@@ -1,0 +1,629 @@
+//! Step checks: the agent node a step names in `check_by` judges the step's output out of the
+//! graph once its writers finished. A failed check sends the output back with its findings up
+//! to the step's retry cap, then fails the turn into Needs you, YOLO or not (CON-006). A passed
+//! check locks the step's protected documents for later steps. Pure: the driver holds the
+//! engine's `CompleteTurn` of a checked step, feeds [`CheckEvent`]s here, records each
+//! [`SpecCheckAttempt`] and does what the [`CheckEffect`] says.
+
+use std::{collections::BTreeMap, num::NonZeroU32};
+
+use flow_contracts::{
+    Blake3Hash, DEFAULT_CHECK_RETRIES, FindingSeverity, FlowTurnDef, FlowValue, MAX_CHECK_RETRIES,
+    NodeId, OutputFinding, ProtectedDocumentSnapshot, Session, SpecCheckAttempt, StepId, TurnId,
+    tools::{AgentToolName, ToolGrantSet},
+};
+use serde_json::Value;
+
+use super::state::read_verdict;
+
+/// Where the check of one turn stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckPhase {
+    /// The step's writers are working; their output is checked as `attempt`.
+    Writing { attempt: NonZeroU32 },
+    /// The checker is judging the output as `attempt`.
+    Checking {
+        attempt: NonZeroU32,
+        checker_node_id: NodeId,
+    },
+    /// The output passed its check (or the step checks nothing): the turn goes on.
+    Passed,
+    /// Check `attempt` failed with no retry left: the turn failed and waits for a person.
+    NeedsYou { attempt: NonZeroU32 },
+    /// A person let the output through without a passing check.
+    Unchecked,
+}
+
+impl CheckPhase {
+    /// A turn before its writers first finish.
+    pub const START: Self = Self::Writing {
+        attempt: NonZeroU32::MIN,
+    };
+}
+
+/// Something that happened to a turn's check.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CheckEvent {
+    /// Every writer of the step finished (the engine would complete the turn).
+    WritersFinished,
+    /// The checker handed in its verdict.
+    Checked {
+        verdict: Option<FlowValue>,
+        checked_at_utc_ms: i64,
+    },
+    /// The person answered Needs you with "go on anyway".
+    GoOnAnyway,
+    /// The person answered Needs you with "revise the step": a fresh set of retries.
+    ReviseStep { comment: String },
+}
+
+/// What the step's check needs from the flow and the session at the moment of an event.
+#[derive(Clone, Copy, Debug)]
+pub struct CheckContext<'a> {
+    pub step: &'a FlowTurnDef,
+    /// The tools the checker node is granted in the flow.
+    pub checker_grants: &'a ToolGrantSet,
+    /// The documents of record the step's own agents declare now
+    /// (`project_rules::step_documents_of_record`).
+    pub declared_documents: &'a [String],
+    /// The content hash of each document in the session's documents folder, by relative path.
+    pub document_hashes: &'a BTreeMap<String, Blake3Hash>,
+    pub yolo_enabled: bool,
+}
+
+/// What the driver does after an event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckEffect {
+    /// The step checks nothing: complete the turn as before.
+    NoCheck,
+    /// Run the checker out of the graph, with `grants` (never `ask_user`).
+    RunChecker {
+        checker_node_id: NodeId,
+        attempt: NonZeroU32,
+        grants: ToolGrantSet,
+    },
+    /// The check passed: record `locked` with the attempt and complete the turn. `dropped`
+    /// are protected documents the step's agents no longer declare (or that do not exist),
+    /// left unlocked, for the escalation and the run notes to name.
+    Lock {
+        locked: Vec<ProtectedDocumentSnapshot>,
+        dropped: Vec<String>,
+    },
+    /// Run the step's writers again with `comment` as the revision request.
+    Revise { comment: String },
+    /// Fail the turn and put the session in Needs you; YOLO never decides it.
+    NeedsYou { sentence: String, yolo_held: bool },
+    /// Complete the turn without a passing check ([`record_unchecked`]).
+    GoOnUnchecked,
+}
+
+/// One step of a turn's check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckStep {
+    pub phase: CheckPhase,
+    /// The check to record (`SessionEvent::SpecChecked`, `SessionTurn::spec_checks`).
+    pub attempt: Option<SpecCheckAttempt>,
+    pub effect: CheckEffect,
+}
+
+/// The event does not fit where the check stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnexpectedCheckEvent {
+    pub phase: CheckPhase,
+}
+
+/// How many revisions a failed check of `step` asks for before a person is asked.
+#[must_use]
+pub fn check_retries(step: &FlowTurnDef) -> u32 {
+    step.max_check_retries.map_or(DEFAULT_CHECK_RETRIES, |cap| {
+        cap.get().min(MAX_CHECK_RETRIES)
+    })
+}
+
+/// Folds one event into the check of a turn.
+pub fn step_check(
+    phase: &CheckPhase,
+    event: CheckEvent,
+    ctx: &CheckContext<'_>,
+) -> Result<CheckStep, UnexpectedCheckEvent> {
+    let step = |phase, attempt, effect| CheckStep {
+        phase,
+        attempt,
+        effect,
+    };
+    match (phase, event) {
+        (CheckPhase::Writing { attempt }, CheckEvent::WritersFinished) => {
+            Ok(match &ctx.step.check_by {
+                None => step(CheckPhase::Passed, None, CheckEffect::NoCheck),
+                Some(checker) => step(
+                    CheckPhase::Checking {
+                        attempt: *attempt,
+                        checker_node_id: checker.clone(),
+                    },
+                    None,
+                    CheckEffect::RunChecker {
+                        checker_node_id: checker.clone(),
+                        attempt: *attempt,
+                        grants: checker_grants(ctx.checker_grants),
+                    },
+                ),
+            })
+        }
+        (
+            CheckPhase::Checking {
+                attempt,
+                checker_node_id,
+            },
+            CheckEvent::Checked {
+                verdict,
+                checked_at_utc_ms,
+            },
+        ) => {
+            let record = read_check(
+                checker_node_id.clone(),
+                *attempt,
+                verdict.as_ref(),
+                checked_at_utc_ms,
+            );
+            let retries = check_retries(ctx.step);
+            Ok(if record.passed {
+                let (locked, dropped) = lock_documents(ctx, checked_at_utc_ms);
+                step(
+                    CheckPhase::Passed,
+                    Some(record),
+                    CheckEffect::Lock { locked, dropped },
+                )
+            } else if attempt.get() <= retries {
+                let comment = revision_comment(&record, retries);
+                step(
+                    CheckPhase::Writing {
+                        attempt: attempt.saturating_add(1),
+                    },
+                    Some(record),
+                    CheckEffect::Revise { comment },
+                )
+            } else {
+                let sentence = format!(
+                    "The check of step '{}' failed {} times; decide whether to revise it or go on anyway.",
+                    ctx.step.title,
+                    attempt.get()
+                );
+                step(
+                    CheckPhase::NeedsYou { attempt: *attempt },
+                    Some(record),
+                    CheckEffect::NeedsYou {
+                        sentence,
+                        yolo_held: ctx.yolo_enabled,
+                    },
+                )
+            })
+        }
+        (CheckPhase::NeedsYou { .. }, CheckEvent::GoOnAnyway) => Ok(step(
+            CheckPhase::Unchecked,
+            None,
+            CheckEffect::GoOnUnchecked,
+        )),
+        (CheckPhase::NeedsYou { .. }, CheckEvent::ReviseStep { comment }) => Ok(step(
+            CheckPhase::START,
+            None,
+            CheckEffect::Revise { comment },
+        )),
+        (
+            CheckPhase::Writing { .. }
+            | CheckPhase::Checking { .. }
+            | CheckPhase::Passed
+            | CheckPhase::NeedsYou { .. }
+            | CheckPhase::Unchecked,
+            CheckEvent::WritersFinished
+            | CheckEvent::Checked { .. }
+            | CheckEvent::GoOnAnyway
+            | CheckEvent::ReviseStep { .. },
+        ) => Err(UnexpectedCheckEvent {
+            phase: phase.clone(),
+        }),
+    }
+}
+
+/// The checker's tools: what its node is granted, but never a question to the person.
+fn checker_grants(granted: &ToolGrantSet) -> ToolGrantSet {
+    let mut grants = granted.clone();
+    grants.tools.retain(|tool| *tool != AgentToolName::AskUser);
+    grants
+}
+
+/// Reads the checker's verdict. An unreadable verdict fails the check. Findings come from the
+/// `findings` list of a JSON verdict: a string, or an object with `message`, the `document`
+/// (or `path`) and the `place` in it. A failed check always carries at least one finding.
+fn read_check(
+    checker_node_id: NodeId,
+    attempt: NonZeroU32,
+    verdict: Option<&FlowValue>,
+    checked_at_utc_ms: i64,
+) -> SpecCheckAttempt {
+    let (passed, mut findings) = match read_verdict(verdict) {
+        Ok(passed) => (passed, verdict.map(parse_findings).unwrap_or_default()),
+        Err(finding) => (false, vec![finding]),
+    };
+    if !passed && findings.is_empty() {
+        let message = match verdict {
+            Some(FlowValue::Text(text)) => text.trim().to_owned(),
+            Some(_) | None => "The checker rejected the output without saying why.".to_owned(),
+        };
+        findings.push(finding(FindingSeverity::Error, message, None));
+    }
+    SpecCheckAttempt {
+        attempt,
+        checker_node_id,
+        passed,
+        findings,
+        checked_at_utc_ms,
+    }
+}
+
+fn parse_findings(verdict: &FlowValue) -> Vec<OutputFinding> {
+    let FlowValue::Json(json) = verdict else {
+        return Vec::new();
+    };
+    let items = json.get("findings").and_then(Value::as_array);
+    let text = |item: &Value, keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| item.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let read = |item: &Value| match item {
+        Value::String(message) => Some(finding(FindingSeverity::Error, message.clone(), None)),
+        Value::Object(_) => {
+            let message = text(item, &["message"])?;
+            let message = match text(item, &["place"]) {
+                Some(place) => format!("{place}: {message}"),
+                None => message,
+            };
+            let severity = match text(item, &["severity"]).as_deref() {
+                Some("warning" | "Warning") => FindingSeverity::Warning,
+                Some(_) | None => FindingSeverity::Error,
+            };
+            Some(finding(
+                severity,
+                message,
+                text(item, &["document", "path"]),
+            ))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => None,
+    };
+    items.into_iter().flatten().filter_map(read).collect()
+}
+
+fn finding(severity: FindingSeverity, message: String, path: Option<String>) -> OutputFinding {
+    OutputFinding {
+        severity,
+        message,
+        path,
+    }
+}
+
+/// The revision request a failed check sends back: each finding with its document and place.
+fn revision_comment(check: &SpecCheckAttempt, retries: u32) -> String {
+    let mut comment = format!(
+        "The check of your output failed (revision {} of {retries}). Revise it for these findings:",
+        check.attempt.get()
+    );
+    for f in &check.findings {
+        comment.push_str("\n- ");
+        if let Some(path) = &f.path {
+            comment.push_str(path);
+            comment.push_str(" — ");
+        }
+        comment.push_str(&f.message);
+    }
+    comment
+}
+
+/// The documents a passing check locks: those both listed in the step's
+/// `protected_documents` and still declared by its own agents, as they are now. The others
+/// are dropped.
+fn lock_documents(
+    ctx: &CheckContext<'_>,
+    now_utc_ms: i64,
+) -> (Vec<ProtectedDocumentSnapshot>, Vec<String>) {
+    let (mut locked, mut dropped) = (Vec::new(), Vec::new());
+    for path in ctx.step.protected_documents.iter().flatten() {
+        let hash = ctx.document_hashes.get(path);
+        match hash.filter(|_| ctx.declared_documents.contains(path)) {
+            Some(hash) => locked.push(ProtectedDocumentSnapshot {
+                path: path.clone(),
+                content_hash: hash.clone(),
+                step_id: ctx.step.id.clone(),
+                locked_at_utc_ms: now_utc_ms,
+            }),
+            None => dropped.push(path.clone()),
+        }
+    }
+    (locked, dropped)
+}
+
+/// The changes `editing_step` made to locked documents that their own step forbids
+/// (`forbid_protected_doc_edits`), one finding per document, for the driver to refuse and
+/// revert to the snapshot. A document that is gone counts as changed. `steps` are the flow's.
+#[must_use]
+pub fn refused_protected_edits(
+    steps: &[FlowTurnDef],
+    locked: &[ProtectedDocumentSnapshot],
+    editing_step: &StepId,
+    document_hashes: &BTreeMap<String, Blake3Hash>,
+) -> Vec<OutputFinding> {
+    let forbids = |id: &StepId| {
+        steps
+            .iter()
+            .any(|s| &s.id == id && s.forbid_protected_doc_edits == Some(true))
+    };
+    let mut refused: Vec<OutputFinding> = Vec::new();
+    for snap in locked {
+        let changed = document_hashes.get(&snap.path) != Some(&snap.content_hash);
+        let repeated = refused.iter().any(|f| f.path.as_ref() == Some(&snap.path));
+        if changed && !repeated && &snap.step_id != editing_step && forbids(&snap.step_id) {
+            let message = format!(
+                "'{}' was locked when step '{}' passed its check; the change is refused and undone.",
+                snap.path, snap.step_id.0
+            );
+            refused.push(finding(
+                FindingSeverity::Error,
+                message,
+                Some(snap.path.clone()),
+            ));
+        }
+    }
+    refused
+}
+
+/// Records that the turn's output went on without a passing check.
+#[must_use]
+pub fn record_unchecked(mut session: Session, turn_id: &TurnId) -> Session {
+    if let Some(turn) = session.turns.iter_mut().find(|t| &t.id == turn_id) {
+        turn.spec_unchecked = Some(true);
+        session.spec_unchecked = Some(true);
+    }
+    session
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    type Res = Result<(), Box<dyn std::error::Error>>;
+    const DOC: &str = "docs/spec.md";
+
+    fn step(extra: Value) -> Result<FlowTurnDef, serde_json::Error> {
+        let mut def = json!({"id": "spec", "order_index": 1, "title": "Spec", "description": ""});
+        if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
+            d.extend(e.clone());
+        }
+        serde_json::from_value(def)
+    }
+
+    fn hashes(hex: &str) -> BTreeMap<String, Blake3Hash> {
+        BTreeMap::from([(DOC.to_owned(), Blake3Hash::new(hex.repeat(64)))])
+    }
+
+    fn run(
+        step: &FlowTurnDef,
+        yolo: bool,
+        events: Vec<CheckEvent>,
+    ) -> Result<Vec<CheckStep>, String> {
+        let grants = ToolGrantSet {
+            tools: vec![AgentToolName::AskUser, AgentToolName::SubmitOutput],
+            ..ToolGrantSet::default()
+        };
+        let declared = vec![DOC.to_owned()];
+        // Exists, but the step's agents no longer declare it.
+        let mut docs = hashes("a");
+        docs.insert("docs/old.md".to_owned(), Blake3Hash::new("c".repeat(64)));
+        let ctx = CheckContext {
+            step,
+            checker_grants: &grants,
+            declared_documents: &declared,
+            document_hashes: &docs,
+            yolo_enabled: yolo,
+        };
+        let mut phase = CheckPhase::START;
+        let mut steps = Vec::new();
+        for event in events {
+            let next = step_check(&phase, event, &ctx).map_err(|e| format!("{e:?}"))?;
+            phase = next.phase.clone();
+            steps.push(next);
+        }
+        Ok(steps)
+    }
+
+    fn checked(verdict: Value) -> CheckEvent {
+        CheckEvent::Checked {
+            verdict: Some(FlowValue::Json(verdict)),
+            checked_at_utc_ms: 7,
+        }
+    }
+
+    fn rejected() -> CheckEvent {
+        checked(json!({"verdict": "rejected", "findings": [
+            {"document": DOC, "place": "Acceptance criteria", "message": "Not measurable"}]}))
+    }
+
+    /// Writers then failed checks until the cap of `step` is used up.
+    fn exhaust(retries: u32) -> Vec<CheckEvent> {
+        (0..=retries)
+            .flat_map(|_| [CheckEvent::WritersFinished, rejected()])
+            .collect()
+    }
+
+    #[test]
+    fn pass_runs_the_checker_without_ask_user_and_locks_declared_documents() -> Res {
+        let none = run(&step(json!({}))?, false, vec![CheckEvent::WritersFinished])?;
+        assert_eq!(none[0].effect, CheckEffect::NoCheck);
+        let checked_step = step(json!({"check_by": "checker",
+            "protected_documents": [DOC, "docs/old.md"]}))?;
+        let steps = run(
+            &checked_step,
+            false,
+            vec![CheckEvent::WritersFinished, checked(json!("approved"))],
+        )?;
+        let CheckEffect::RunChecker {
+            checker_node_id,
+            grants,
+            ..
+        } = &steps[0].effect
+        else {
+            return Err("no checker run".into());
+        };
+        assert_eq!(checker_node_id.0, "checker");
+        assert_eq!(grants.tools, vec![AgentToolName::SubmitOutput]);
+        assert!(steps[1].attempt.as_ref().is_some_and(|a| a.passed));
+        let CheckEffect::Lock { locked, dropped } = &steps[1].effect else {
+            return Err("no lock".into());
+        };
+        assert_eq!(
+            (
+                locked.len(),
+                locked[0].path.as_str(),
+                locked[0].locked_at_utc_ms
+            ),
+            (1, DOC, 7)
+        );
+        assert_eq!(dropped, &vec!["docs/old.md".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_checks_retry_up_to_the_cap_with_document_and_place_findings() -> Res {
+        for (cap, retries) in [(None, DEFAULT_CHECK_RETRIES), (Some(1), 1)] {
+            let s = step(json!({"check_by": "checker", "max_check_retries": cap}))?;
+            let steps = run(&s, false, exhaust(retries))?;
+            let revisions: Vec<&String> = steps
+                .iter()
+                .filter_map(|st| {
+                    if let CheckEffect::Revise { comment } = &st.effect {
+                        Some(comment)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(revisions.len() as u32, retries, "cap {cap:?}");
+            assert!(revisions[0].contains("docs/spec.md — Acceptance criteria: Not measurable"));
+            let attempts: Vec<u32> = steps
+                .iter()
+                .filter_map(|st| st.attempt.as_ref())
+                .map(|a| a.attempt.get())
+                .collect();
+            assert_eq!(attempts, (1..=retries + 1).collect::<Vec<_>>());
+            assert!(matches!(
+                steps.last().map(|s| &s.effect),
+                Some(CheckEffect::NeedsYou { .. })
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_check_waits_for_a_person_even_with_yolo() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 1}))?;
+        for yolo in [false, true] {
+            let steps = run(&s, yolo, exhaust(1))?;
+            let last = steps.last().ok_or("no step")?;
+            assert!(matches!(last.phase, CheckPhase::NeedsYou { .. }));
+            assert!(
+                matches!(&last.effect, CheckEffect::NeedsYou { yolo_held, .. } if *yolo_held == yolo)
+            );
+            // Nothing but a person's answer moves it on.
+            let mut events = exhaust(1);
+            events.push(CheckEvent::WritersFinished);
+            assert!(run(&s, yolo, events).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn go_on_anyway_records_spec_unchecked() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 1}))?;
+        let mut events = exhaust(1);
+        events.push(CheckEvent::GoOnAnyway);
+        let last = run(&s, true, events)?.pop().ok_or("no step")?;
+        assert_eq!(
+            (last.phase, last.effect),
+            (CheckPhase::Unchecked, CheckEffect::GoOnUnchecked)
+        );
+        let session: Session = serde_json::from_value(json!({"id":"ses_1","project_id":null,
+            "project_name":"A","title":"T","brief":"","status":"NeedsYou","yolo_enabled":true,
+            "delivered_round":0,"current_round":1,"delivery_policy":"Manual",
+            "commit_author_mode":"KeepAgentName","active_turn_id":null,"linked_run_id":null,
+            "turns":[{"id":"trn_1","session_id":"ses_1","order_index":1,"round":1,"title":"Spec",
+            "requires":"","output_spec":{"requirement":"Required","expected_kind":"Text",
+            "description":""},"human_gate":false,"loop_label":null,"status":"Failed",
+            "started_at_utc_ms":null,"ended_at_utc_ms":null,"duration_ms":0,
+            "tokens":{"input_tokens":0,"output_tokens":0},"agents":[],"outputs":[],
+            "conversation":[],"activity":[]}],"cards":[],"timeline":[],"assets":[],
+            "created_at_utc_ms":1,"updated_at_utc_ms":2}))?;
+        let session = record_unchecked(session, &TurnId::new("trn_1"));
+        assert_eq!(session.spec_unchecked, Some(true));
+        assert_eq!(session.turns[0].spec_unchecked, Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn revise_step_starts_a_fresh_set_of_retries() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 1}))?;
+        let mut events = exhaust(1);
+        events.push(CheckEvent::ReviseStep {
+            comment: "Add criteria".to_owned(),
+        });
+        events.extend([CheckEvent::WritersFinished, rejected()]);
+        let steps = run(&s, false, events)?;
+        let [.., revise, _, again] = steps.as_slice() else {
+            return Err("too few steps".into());
+        };
+        assert_eq!(
+            revise.effect,
+            CheckEffect::Revise {
+                comment: "Add criteria".to_owned()
+            }
+        );
+        assert_eq!(
+            again.attempt.as_ref().map(|a| a.attempt),
+            Some(NonZeroU32::MIN)
+        );
+        assert!(matches!(again.effect, CheckEffect::Revise { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_later_step_editing_a_locked_document_is_refused_once() -> Res {
+        let steps = [
+            step(json!({"check_by": "checker", "protected_documents": [DOC],
+                "forbid_protected_doc_edits": true}))?,
+            step(
+                json!({"id": "notes", "check_by": "checker", "protected_documents": ["notes.md"]}),
+            )?,
+        ];
+        let snap = |path: &str, step: &str| ProtectedDocumentSnapshot {
+            path: path.to_owned(),
+            content_hash: Blake3Hash::new("a".repeat(64)),
+            step_id: StepId::from(step),
+            locked_at_utc_ms: 1,
+        };
+        let locked = [
+            snap(DOC, "spec"),
+            snap(DOC, "spec"),
+            snap("notes.md", "notes"),
+        ];
+        let build = StepId::from("build");
+        let edited = hashes("b");
+        let refused = refused_protected_edits(&steps, &locked, &build, &edited);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].path.as_deref(), Some(DOC));
+        for (editor, docs) in [(&build, hashes("a")), (&StepId::from("spec"), edited)] {
+            assert!(refused_protected_edits(&steps, &locked, editor, &docs).is_empty());
+        }
+        Ok(())
+    }
+}
