@@ -4,15 +4,16 @@
 //! No I/O, no clock and no randomness: the same inputs always give the same preflight, plan and
 //! judge prompt. Tokens and cost are estimates from catalog prices and the target's past runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, AgentUiMetadata, Blake3Hash, HarnessId, JudgeOutcome, LabArm,
-    LabCaseId, LabCaseInput, LabExperiment, LabExperimentId, LabLimitKind, LabPlannedRun,
-    LabPreflight, LabRunRef, LabRunsPerPlan, LabScoring, PromptTarget, PromptVariant, TokenUsage,
+    AgentOverride, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, Blake3Hash, HarnessId,
+    JudgeOutcome, LabArm, LabCaseId, LabCaseInput, LabExperiment, LabExperimentId, LabLimitKind,
+    LabPlannedRun, LabPreflight, LabRunRef, LabRunsPerPlan, LabScoring, OverrideLayer,
+    PromptTarget, PromptVariant, TokenUsage,
 };
 
-use crate::{HarnessCatalogView, collect_secret_pattern_hits, estimate_token_count};
+use crate::{HarnessCatalogView, collect_secret_pattern_hits, estimate_token_count, resolve_agent};
 
 /// Why a lab experiment, plan or variant cannot go ahead.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,9 +24,13 @@ pub enum LabRefusal {
     StalePreflight,
     /// The agent is not a CLI agent with prompts, or the judge agent was not given.
     NotPromptAgent,
+    /// The given agent is not the agent the target names.
+    TargetMismatch,
+    /// A case or variant id used twice; `field` is the second one's path.
+    DuplicateId { field: String },
     /// A model or effort id that starts with `-` or holds whitespace.
     UnsafeModel,
-    /// A variant field holds a value the shared secret patterns flag.
+    /// A variant field holds a value the shared secret patterns flag; `field` is its path.
     Secret { field: String, pattern: String },
 }
 
@@ -37,6 +42,8 @@ pub struct LabPreflightInput<'a> {
     pub baseline_revision: u32,
     /// The saved agent behind the target (for a flow node task, the node's agent).
     pub target_agent: &'a AgentProfile,
+    /// The flow node's overrides; `Some` only for a flow node task.
+    pub node_override: Option<&'a AgentOverride>,
     /// Required when the scoring is a blind judge.
     pub judge_agent: Option<&'a AgentProfile>,
     /// The merged harness catalogs, with prices.
@@ -45,6 +52,8 @@ pub struct LabPreflightInput<'a> {
     pub plan_labels: &'a BTreeMap<HarnessId, String>,
     /// Token usage of the target's past runs.
     pub past_runs: &'a [TokenUsage],
+    /// Estimated input tokens of recorded-invocation cases, by invocation id.
+    pub recorded_input_tokens: &'a BTreeMap<String, u64>,
 }
 
 /// One step of an execution plan. Steps run one after the other, never two at once.
@@ -93,16 +102,73 @@ fn is_unsafe_id(id: &str) -> bool {
     id.trim_start().starts_with('-') || id.chars().any(char::is_whitespace)
 }
 
-/// The candidate agent a variant runs: a copy of `saved` with the variant's prompt, model,
-/// effort and plugin changes. The saved agent is never changed. A variant holding a secret
-/// pattern, or an unsafe model or effort id, is refused.
+/// The agent the baseline runs: `saved` for an agent target (which must name it), or `saved`
+/// with the flow node's overrides folded in by [`resolve_agent`] for a flow node task.
+fn baseline_agent(
+    saved: &AgentProfile,
+    target: &PromptTarget,
+    node_override: Option<&AgentOverride>,
+) -> Result<AgentProfile, LabRefusal> {
+    let ov = match target {
+        PromptTarget::AgentSystemPrompt { agent_id }
+        | PromptTarget::AgentMainPrompt { agent_id }
+            if agent_id != &saved.id =>
+        {
+            return Err(LabRefusal::TargetMismatch);
+        }
+        PromptTarget::AgentSystemPrompt { .. } | PromptTarget::AgentMainPrompt { .. } => None,
+        PromptTarget::FlowNodeTask { .. } => node_override,
+    };
+    let mut agent = saved.clone();
+    let AgentRuntimeConfig::CliHarness {
+        model,
+        effort,
+        system_prompt,
+        main_prompt,
+        tools,
+        ..
+    } = &mut agent.runtime
+    else {
+        return Err(LabRefusal::NotPromptAgent);
+    };
+    let Some(ov) = ov else { return Ok(agent) };
+    let r = resolve_agent(saved, &[(OverrideLayer::FlowNode, ov)]);
+    *model = r.model.unwrap_or_default();
+    *effort = r.effort;
+    *system_prompt = r.system_prompt;
+    *main_prompt = r.main_prompt;
+    *tools = r.tools;
+    agent.budgets = r.budgets;
+    let node = |origin: OverrideLayer| origin == OverrideLayer::FlowNode;
+    let (o, meta) = (
+        r.origins,
+        agent.ui_meta.get_or_insert_with(AgentUiMetadata::default),
+    );
+    if node(o.fallback_models) {
+        meta.fallback_models = r.fallback_models;
+    }
+    if node(o.context_mode) {
+        meta.context_mode = Some(r.context_mode);
+    }
+    if node(o.env_names) {
+        meta.env_names = Some(r.env_names);
+    }
+    Ok(agent)
+}
+
+/// The candidate agent a variant runs: the baseline agent (with the flow node's overrides for a
+/// flow node task) with the variant's prompt, model, effort and plugin changes. The saved agent
+/// is never changed. A variant holding a secret pattern, or an unsafe model or effort id, is
+/// refused.
 ///
 /// # Errors
-/// [`LabRefusal::Secret`], [`LabRefusal::UnsafeModel`] or [`LabRefusal::NotPromptAgent`].
+/// [`LabRefusal::Secret`], [`LabRefusal::UnsafeModel`], [`LabRefusal::TargetMismatch`] or
+/// [`LabRefusal::NotPromptAgent`].
 pub fn resolve_variant_agent(
     saved: &AgentProfile,
     target: &PromptTarget,
     variant: &PromptVariant,
+    node_override: Option<&AgentOverride>,
 ) -> Result<AgentProfile, LabRefusal> {
     let plugins = variant
         .plugins
@@ -130,7 +196,7 @@ pub fn resolve_variant_agent(
     {
         return Err(LabRefusal::UnsafeModel);
     }
-    let mut candidate = saved.clone();
+    let mut candidate = baseline_agent(saved, target, node_override)?;
     let AgentRuntimeConfig::CliHarness {
         model,
         effort,
@@ -163,7 +229,10 @@ pub fn resolve_variant_agent(
     Ok(candidate)
 }
 
-fn price_usd(
+/// The estimated cost in US dollars of `usage` on `model` (the harness default when `None`),
+/// from the catalog's `price_per_mtok`; `None` when the model has no catalog price.
+#[must_use]
+pub fn estimate_cost_usd(
     catalogs: &BTreeMap<HarnessId, HarnessCatalogView>,
     harness: &HarnessId,
     model: Option<&str>,
@@ -195,26 +264,39 @@ fn average(past: &[TokenUsage]) -> Option<TokenUsage> {
     })
 }
 
-fn case_text(input: &LabCaseInput) -> &str {
-    match input {
-        LabCaseInput::Written { text } => text,
-        LabCaseInput::RecordedInvocation { .. } => "",
-    }
+fn tokens_of(text: &str) -> u64 {
+    estimate_token_count(text) as u64
+}
+
+fn first_duplicate<'a, T: Ord + 'a>(ids: impl Iterator<Item = &'a T>) -> Option<usize> {
+    let mut seen = BTreeSet::new();
+    ids.enumerate()
+        .find_map(|(i, id)| (!seen.insert(id)).then_some(i))
 }
 
 /// What the experiment would run and cost. Cell runs are cases × (1 + variants), the baseline
 /// (the target's current saved version) first in every case; a blind judge adds one run per
-/// case and variant. A run's tokens are the target's average past run, its input adjusted by the
-/// size of the arm's prompt; without past runs the input is estimated from the texts and the
-/// output counts as 0. A run whose model has no catalog price makes the cost unknown, and an
-/// unknown cost counts as over a cost limit.
+/// case and variant. A cell's input is the target's average past input (or, without past runs,
+/// the target text plus the case input), adjusted by the size of the arm's prompt; its output
+/// is the average past output, or without past runs equal to its input. A judge's input is its
+/// wrapper, the case input and both cell outputs; its output follows the same rule. A run whose
+/// model has no catalog price makes the cost unknown, and an unknown cost counts as over a cost
+/// limit.
 ///
 /// # Errors
-/// A variant [`resolve_variant_agent`] refuses, or a missing or non-CLI target or judge agent.
+/// A duplicate case or variant id, a variant [`resolve_variant_agent`] refuses, or a target or
+/// judge agent that is missing, not the target's or not a CLI agent.
 pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflight, LabRefusal> {
     let exp = input.experiment;
-    let (harness, saved_model) =
-        cli_runtime(input.target_agent).ok_or(LabRefusal::NotPromptAgent)?;
+    let dup = |field: String| Err(LabRefusal::DuplicateId { field });
+    if let Some(i) = first_duplicate(exp.cases.iter().map(|c| &c.case_id)) {
+        return dup(format!("cases[{i}].case_id"));
+    }
+    if let Some(i) = first_duplicate(exp.variants.iter().map(|v| &v.variant_id)) {
+        return dup(format!("variants[{i}].variant_id"));
+    }
+    let baseline = baseline_agent(input.target_agent, &exp.target, input.node_override)?;
+    let (harness, baseline_model) = cli_runtime(&baseline).ok_or(LabRefusal::NotPromptAgent)?;
     let judge = match &exp.scoring {
         LabScoring::ChecksOnly => None,
         LabScoring::BlindJudge { judge_agent_id } => Some(
@@ -225,42 +307,67 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
                 .ok_or(LabRefusal::NotPromptAgent)?,
         ),
     };
-    let baseline_tokens = estimate_token_count(target_prompt(input.target_agent, &exp.target));
-    let mut arms = vec![(LabArm::Baseline, saved_model.to_owned(), baseline_tokens)];
-    for variant in &exp.variants {
-        let candidate = resolve_variant_agent(input.target_agent, &exp.target, variant)?;
+    let baseline_text = target_prompt(&baseline, &exp.target);
+    let baseline_tokens = tokens_of(baseline_text);
+    let mut arms = vec![(LabArm::Baseline, baseline_model.to_owned(), baseline_tokens)];
+    for (i, variant) in exp.variants.iter().enumerate() {
+        let candidate = resolve_variant_agent(
+            input.target_agent,
+            &exp.target,
+            variant,
+            input.node_override,
+        )
+        .map_err(|e| match e {
+            LabRefusal::Secret { field, pattern } => LabRefusal::Secret {
+                field: format!("variants[{i}].{field}"),
+                pattern,
+            },
+            other @ (LabRefusal::OverLimits { .. }
+            | LabRefusal::StalePreflight
+            | LabRefusal::NotPromptAgent
+            | LabRefusal::TargetMismatch
+            | LabRefusal::DuplicateId { .. }
+            | LabRefusal::UnsafeModel) => other,
+        })?;
         let model = cli_runtime(&candidate).map_or("", |(_, m)| m).to_owned();
         let arm = LabArm::Variant {
             variant_id: variant.variant_id.clone(),
         };
-        arms.push((arm, model, estimate_token_count(&variant.text)));
+        arms.push((arm, model, tokens_of(&variant.text)));
     }
     let past = average(input.past_runs);
+    let output_of = |input_tokens: u64| past.map_or(input_tokens, |p| p.output_tokens);
+    let wrapper_tokens = tokens_of(&judge_prompt_text("", "", ""));
     let mut runs = Vec::new();
     let mut per_harness: BTreeMap<&HarnessId, u32> = BTreeMap::new();
     let mut tokens = TokenUsage::default();
     let mut cost = Some(0.0);
-    let mut add = |h: &HarnessId, model: Option<&str>, usage: TokenUsage| {
+    let mut add = |h: &HarnessId, model: Option<&str>, input_tokens: u64| {
+        let usage = TokenUsage {
+            input_tokens,
+            output_tokens: output_of(input_tokens),
+        };
         tokens = tokens.saturating_add(&usage);
         cost = cost
-            .zip(price_usd(input.catalogs, h, model, usage))
+            .zip(estimate_cost_usd(input.catalogs, h, model, usage))
             .map(|(a, b)| a + b);
+        usage.output_tokens
     };
     for case in &exp.cases {
-        let case_tokens = estimate_token_count(case_text(&case.input));
-        let base_in = past.map_or(baseline_tokens + case_tokens, |p| p.input_tokens as usize);
-        let output = past.map_or(0, |p| p.output_tokens);
+        let case_tokens = match &case.input {
+            LabCaseInput::Written { text } => tokens_of(text),
+            LabCaseInput::RecordedInvocation { invocation_id } => input
+                .recorded_input_tokens
+                .get(invocation_id)
+                .copied()
+                .unwrap_or(0),
+        };
+        let base_in = past.map_or(baseline_tokens + case_tokens, |p| p.input_tokens);
+        let mut outputs = Vec::new();
         for (arm, model, prompt_tokens) in &arms {
             let model = (!model.trim().is_empty()).then(|| model.clone());
-            let input_tokens = (base_in + prompt_tokens).saturating_sub(baseline_tokens) as u64;
-            add(
-                harness,
-                model.as_deref(),
-                TokenUsage {
-                    input_tokens,
-                    output_tokens: output,
-                },
-            );
+            let cell_in = (base_in + prompt_tokens).saturating_sub(baseline_tokens);
+            outputs.push(add(harness, model.as_deref(), cell_in));
             *per_harness.entry(harness).or_default() += 1;
             runs.push(LabPlannedRun {
                 cell: LabRunRef {
@@ -274,16 +381,10 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
         }
         if let Some((judge_harness, judge_model)) = judge {
             let judge_model = (!judge_model.trim().is_empty()).then_some(judge_model);
-            for _ in &exp.variants {
-                let input_tokens = (case_tokens as u64).saturating_add(output.saturating_mul(2));
-                add(
-                    judge_harness,
-                    judge_model,
-                    TokenUsage {
-                        input_tokens,
-                        output_tokens: 0,
-                    },
-                );
+            let baseline_out = outputs.first().copied().unwrap_or(0);
+            for variant_out in outputs.iter().skip(1) {
+                let judge_in = wrapper_tokens + case_tokens + baseline_out + variant_out;
+                add(judge_harness, judge_model, judge_in);
                 *per_harness.entry(judge_harness).or_default() += 1;
             }
         }
@@ -324,6 +425,7 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
             runs,
         })
         .collect();
+    let estimated_from_past_runs = u32::try_from(input.past_runs.len()).ok();
     let canonical = serde_json::json!([
         exp.experiment_id,
         exp.target,
@@ -332,11 +434,15 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
         exp.scoring,
         exp.limits,
         input.baseline_revision,
+        baseline_text,
+        baseline_model,
+        judge,
         runs,
         judge_runs,
         runs_per_plan,
         tokens,
         cost,
+        estimated_from_past_runs,
     ]);
     let hash = blake3::hash(canonical.to_string().as_bytes())
         .to_hex()
@@ -349,6 +455,7 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
         runs_per_plan,
         estimated_tokens: tokens,
         estimated_cost_usd: cost,
+        estimated_from_past_runs,
         exceeded_limits,
         preflight_hash: Blake3Hash::new(hash),
     })
@@ -375,13 +482,11 @@ pub fn build_lab_execution_plan(
     }
     let judged = preflight.judge_runs > 0;
     let mut steps = Vec::new();
-    for case in &input.experiment.cases {
-        let in_case = |r: &&LabPlannedRun| r.cell.case_id == case.case_id;
-        let cells: Vec<&LabPlannedRun> = preflight.runs.iter().filter(in_case).collect();
-        steps.extend(cells.iter().map(|r| LabPlanStep::Cell((*r).clone())));
-        let variants = cells.iter().filter(|r| r.cell.arm != LabArm::Baseline);
-        steps.extend(variants.filter(|_| judged).map(|r| LabPlanStep::Judge {
-            case_id: case.case_id.clone(),
+    for case_runs in preflight.runs.chunks(input.experiment.variants.len() + 1) {
+        steps.extend(case_runs.iter().cloned().map(LabPlanStep::Cell));
+        let variants = case_runs.iter().skip(1).filter(|_| judged);
+        steps.extend(variants.map(|r| LabPlanStep::Judge {
+            case_id: r.cell.case_id.clone(),
             compared: [LabArm::Baseline, r.cell.arm.clone()],
         }));
     }
@@ -393,6 +498,18 @@ fn arm_key(arm: &LabArm) -> String {
         LabArm::Baseline => "baseline".to_owned(),
         LabArm::Variant { variant_id } => format!("variant:{variant_id}"),
     }
+}
+
+fn judge_prompt_text(task: &str, a: &str, b: &str) -> String {
+    format!(
+        "You compare two answers to the same task. Who or what wrote either one is not told; \
+         judge only what is written.\n\n## Task\n\n{}\n\n## Output A\n\n{}\n\n## Output B\n\n{}\n\n\
+         Compare them on correctness, completeness and clarity. End your reply with exactly one \
+         line: `VERDICT: A`, `VERDICT: B` or `VERDICT: TIE`.\n",
+        task.trim(),
+        a.trim(),
+        b.trim(),
+    )
 }
 
 /// A judge prompt showing two outputs of one case as `A` and `B`, with nothing about the arm,
@@ -419,17 +536,8 @@ pub fn prepare_blind_judge_prompt(
     if blake3::hash(seed.as_bytes()).as_bytes()[0] & 1 == 1 {
         std::mem::swap(&mut a, &mut b);
     }
-    let prompt = format!(
-        "You compare two answers to the same task. Who or what wrote either one is not told; \
-         judge only what is written.\n\n## Task\n\n{}\n\n## Output A\n\n{}\n\n## Output B\n\n{}\n\n\
-         Compare them on correctness, completeness and clarity. End your reply with exactly one \
-         line: `VERDICT: A`, `VERDICT: B` or `VERDICT: TIE`.\n",
-        task.trim(),
-        a.1.trim(),
-        b.1.trim(),
-    );
     BlindJudgePrompt {
-        prompt,
+        prompt: judge_prompt_text(task, a.1, b.1),
         order: [a.0.clone(), b.0.clone()],
     }
 }
@@ -486,22 +594,23 @@ mod tests {
         .unwrap()
     }
 
-    fn catalogs(input_price: f64) -> BTreeMap<HarnessId, HarnessCatalogView> {
-        let model = |id: &str| -> HarnessModelDef {
-            serde_json::from_value(json!({"id": id, "label": id, "efforts": [],
-                "price_per_mtok": {"input": input_price, "output": 2.0}}))
-            .unwrap()
-        };
-        BTreeMap::from([
-            (
-                HarnessId::new("h1"),
-                HarnessCatalogView::from_shipped_models(&[model("m1")], None),
-            ),
-            (
-                HarnessId::new("h2"),
-                HarnessCatalogView::from_shipped_models(&[model("jm")], Some("jm".to_owned())),
-            ),
-        ])
+    fn vars(n: usize) -> Value {
+        (0..n)
+            .map(|i| json!({"variant_id": format!("v{i}"), "label": "L", "text": "Do it well."}))
+            .collect()
+    }
+
+    fn judged() -> Value {
+        json!({"kind": "blind_judge", "judge_agent_id": "agt_j"})
+    }
+
+    fn node(task: &str) -> AgentOverride {
+        AgentOverride {
+            main_prompt: Some(task.to_owned()),
+            system_prompt: Some("Node sys".to_owned()),
+            model: Some("m1n".to_owned()),
+            ..AgentOverride::default()
+        }
     }
 
     const PAST: [TokenUsage; 2] = [
@@ -514,73 +623,82 @@ mod tests {
             output_tokens: 1500,
         },
     ];
-    const JUDGE: &str = r#"{"kind": "blind_judge", "judge_agent_id": "agt_j"}"#;
 
-    fn with_input<R>(
-        exp: &LabExperiment,
+    #[derive(Clone)]
+    struct Fx {
         revision: u32,
         price: f64,
-        past: &[TokenUsage],
-        f: impl FnOnce(&LabPreflightInput<'_>) -> R,
-    ) -> R {
-        let (target, judge, cats) = (
-            agent("agt_t", "h1", "m1"),
-            agent("agt_j", "h2", ""),
-            catalogs(price),
-        );
-        let labels = BTreeMap::from([(HarnessId::new("h1"), "Max".to_owned())]);
-        f(&LabPreflightInput {
-            experiment: exp,
-            baseline_revision: revision,
-            target_agent: &target,
-            judge_agent: Some(&judge),
-            catalogs: &cats,
-            plan_labels: &labels,
-            past_runs: past,
-        })
+        past: Vec<TokenUsage>,
+        node: Option<AgentOverride>,
+        judge_model: &'static str,
     }
 
-    fn preflight(
-        exp: &LabExperiment,
-        revision: u32,
-        price: f64,
-        past: &[TokenUsage],
-    ) -> Result<LabPreflight, LabRefusal> {
-        with_input(exp, revision, price, past, compute_lab_preflight)
+    fn fx() -> Fx {
+        Fx {
+            revision: 1,
+            price: 1.0,
+            past: PAST.to_vec(),
+            node: None,
+            judge_model: "",
+        }
     }
 
-    fn vars(n: usize) -> Value {
-        (0..n)
-            .map(|i| json!({"variant_id": format!("v{i}"), "label": "L", "text": "Do it well."}))
-            .collect()
+    impl Fx {
+        fn with<R>(&self, exp: &LabExperiment, f: impl FnOnce(&LabPreflightInput<'_>) -> R) -> R {
+            let model = |id: &str| -> HarnessModelDef {
+                serde_json::from_value(json!({"id": id, "label": id, "efforts": [],
+                    "price_per_mtok": {"input": self.price, "output": 2.0}}))
+                .unwrap()
+            };
+            let cats = BTreeMap::from([
+                (
+                    HarnessId::new("h1"),
+                    HarnessCatalogView::from_shipped_models(&[model("m1")], None),
+                ),
+                (
+                    HarnessId::new("h2"),
+                    HarnessCatalogView::from_shipped_models(&[model("jm")], Some("jm".to_owned())),
+                ),
+            ]);
+            let (target, judge) = (
+                agent("agt_t", "h1", "m1"),
+                agent("agt_j", "h2", self.judge_model),
+            );
+            let labels = BTreeMap::from([(HarnessId::new("h1"), "Max".to_owned())]);
+            let recorded = BTreeMap::from([("inv_1".to_owned(), 500)]);
+            f(&LabPreflightInput {
+                experiment: exp,
+                baseline_revision: self.revision,
+                target_agent: &target,
+                node_override: self.node.as_ref(),
+                judge_agent: Some(&judge),
+                catalogs: &cats,
+                plan_labels: &labels,
+                past_runs: &self.past,
+                recorded_input_tokens: &recorded,
+            })
+        }
+
+        fn preflight(&self, exp: &LabExperiment) -> Result<LabPreflight, LabRefusal> {
+            self.with(exp, compute_lab_preflight)
+        }
     }
 
     #[test]
     fn preflight_counts_groups_and_estimates() {
         let checks = json!({"kind": "checks_only"});
-        let judge: Value = serde_json::from_str(JUDGE).unwrap();
         // (cases, variants, scoring) -> (cell runs, judge runs, runs per harness)
         let rows = [
-            (2, 2, &checks, 6, 0, vec![6]),
-            (3, 1, &judge, 6, 3, vec![6, 3]),
-            (1, 0, &judge, 1, 0, vec![1]),
+            (2, 2, checks.clone(), 6, 0, vec![6]),
+            (3, 1, judged(), 6, 3, vec![6, 3]),
+            (1, 0, judged(), 1, 0, vec![1]),
         ];
         for (cases, variants, scoring, cells, judges, per_plan) in rows {
-            let exp = experiment(
-                cases,
-                vars(variants),
-                scoring.clone(),
-                json!({"max_runs": 99}),
-            );
-            let p = preflight(&exp, 1, 1.0, &PAST).unwrap();
+            let exp = experiment(cases, vars(variants), scoring, json!({"max_runs": 99}));
+            let p = fx().preflight(&exp).unwrap();
             assert_eq!((p.runs.len(), p.judge_runs), (cells, judges));
-            assert_eq!(
-                p.runs_per_plan
-                    .iter()
-                    .map(|r| r.runs as usize)
-                    .collect::<Vec<_>>(),
-                per_plan
-            );
+            let counts: Vec<usize> = p.runs_per_plan.iter().map(|r| r.runs as usize).collect();
+            assert_eq!(counts, per_plan);
             assert_eq!(p.runs_per_plan[0].plan_label.as_deref(), Some("Max"));
             assert!(
                 p.runs
@@ -588,35 +706,74 @@ mod tests {
                     .all(|c| c[0].cell.arm == LabArm::Baseline)
             );
         }
-        let exp = experiment(1, json!([]), checks.clone(), json!({"max_runs": 9}));
-        let p = preflight(&exp, 1, 1.0, &PAST).unwrap();
-        assert_eq!(
-            p.estimated_tokens,
-            TokenUsage {
-                input_tokens: 2000,
-                output_tokens: 1000
-            }
-        );
-        assert_eq!(p.estimated_cost_usd, Some(0.004));
+        let limits = json!({"max_runs": 9, "max_estimated_cost_usd": 9.0});
+        let mut recorded = experiment(1, json!([]), checks.clone(), limits.clone());
+        recorded.cases[0].input = LabCaseInput::RecordedInvocation {
+            invocation_id: "inv_1".into(),
+        };
         let unpriced = json!([{"variant_id": "v", "label": "L", "text": "x", "model": "m9"}]);
-        let p = preflight(
-            &experiment(
-                1,
-                unpriced,
-                checks,
-                json!({"max_runs": 9, "max_estimated_cost_usd": 9.0}),
+        let no_past = Fx {
+            past: Vec::new(),
+            ..fx()
+        };
+        let judge_in = 2 + 3 + tokens_of(&judge_prompt_text("", "", "")) + 1;
+        // (experiment, fixture) -> (input tokens, output tokens, cost, past runs used)
+        let rows = [
+            (
+                experiment(1, json!([]), checks.clone(), limits.clone()),
+                fx(),
+                (2000, 1000),
+                Some(0.004),
+                2,
             ),
-            1,
-            1.0,
-            &PAST,
-        )
-        .unwrap();
-        assert_eq!(p.estimated_cost_usd, None);
-        assert_eq!(p.exceeded_limits, [LabLimitKind::EstimatedCost]);
+            (
+                recorded,
+                no_past.clone(),
+                (501, 501),
+                Some(1503.0 / 1_000_000.0),
+                0,
+            ),
+            (
+                experiment(1, vars(1), judged(), json!({"max_runs": 9})),
+                no_past,
+                (5 + judge_in, 5 + judge_in),
+                None,
+                0,
+            ),
+            (
+                experiment(1, unpriced, checks, limits),
+                fx(),
+                (3999, 2000),
+                None,
+                2,
+            ),
+        ];
+        for (i, (exp, f, (input_tokens, output_tokens), cost, from_past)) in
+            rows.into_iter().enumerate()
+        {
+            let p = f.preflight(&exp).unwrap();
+            assert_eq!(
+                p.estimated_tokens,
+                TokenUsage {
+                    input_tokens,
+                    output_tokens
+                },
+                "row {i}"
+            );
+            assert_eq!(p.estimated_from_past_runs, Some(from_past), "row {i}");
+            if i != 2 {
+                assert_eq!(p.estimated_cost_usd, cost, "row {i}");
+            }
+            assert_eq!(
+                p.exceeded_limits.contains(&LabLimitKind::EstimatedCost),
+                i == 3,
+                "row {i}"
+            );
+        }
     }
 
     #[test]
-    fn limits_refuse_a_plan_and_a_valid_plan_is_sequential_baseline_first() {
+    fn limits_and_bad_experiments_refuse_a_plan_and_a_valid_plan_is_sequential() {
         use LabLimitKind::{EstimatedCost, EstimatedTokens, Runs};
         let rows = [
             (json!({"max_runs": 10}), vec![]),
@@ -635,10 +792,10 @@ mod tests {
             ),
         ];
         for (limits, exceeded) in rows {
-            let exp = experiment(2, vars(2), serde_json::from_str(JUDGE).unwrap(), limits);
-            let p = preflight(&exp, 1, 1.0, &PAST).unwrap();
+            let exp = experiment(2, vars(2), judged(), limits);
+            let p = fx().preflight(&exp).unwrap();
             assert_eq!(p.exceeded_limits, exceeded);
-            let (stale, plan) = with_input(&exp, 1, 1.0, &PAST, |input| {
+            let (stale, plan) = fx().with(&exp, |input| {
                 let stale = build_lab_execution_plan(input, &Blake3Hash::new("old"));
                 (stale, build_lab_execution_plan(input, &p.preflight_hash))
             });
@@ -669,9 +826,42 @@ mod tests {
                     "c1:variant:v0",
                     "c1:variant:v1",
                     "c1:judge:variant:v0",
-                    "c1:judge:variant:v1"
+                    "c1:judge:variant:v1",
                 ]
             );
+        }
+        let base = experiment(2, vars(2), judged(), json!({"max_runs": 99}));
+        let (mut dup_case, mut dup_var, mut secret, mut other) =
+            (base.clone(), base.clone(), base.clone(), base);
+        dup_case.cases[1].case_id = "c0".into();
+        dup_var.variants[1].variant_id = "v0".into();
+        secret.variants[1].text = "Use sk-ant-a1a1a1a1a1a1a1a1a1a1".into();
+        other.target = PromptTarget::AgentMainPrompt {
+            agent_id: "agt_other".into(),
+        };
+        let dup = |f: &str| LabRefusal::DuplicateId {
+            field: f.to_owned(),
+        };
+        let rows = [
+            (dup_case, dup("cases[1].case_id")),
+            (dup_var, dup("variants[1].variant_id")),
+            (
+                secret,
+                LabRefusal::Secret {
+                    field: "variants[1].text".into(),
+                    pattern: String::new(),
+                },
+            ),
+            (other, LabRefusal::TargetMismatch),
+        ];
+        for (exp, want) in rows {
+            let got = fx().with(&exp, |i| build_lab_execution_plan(i, &Blake3Hash::new("x")));
+            match (got, want) {
+                (Err(LabRefusal::Secret { field, .. }), LabRefusal::Secret { field: w, .. }) => {
+                    assert_eq!(field, w);
+                }
+                (got, want) => assert_eq!(got, Err(want)),
+            }
         }
     }
 
@@ -684,46 +874,69 @@ mod tests {
         let main = PromptTarget::AgentMainPrompt {
             agent_id: saved.id.clone(),
         };
+        let flow = PromptTarget::FlowNodeTask {
+            flow_id: "f".into(),
+            node_id: "n".into(),
+        };
         let secret = |f: &str| {
             Err(LabRefusal::Secret {
                 field: f.to_owned(),
                 pattern: String::new(),
             })
         };
+        let task = node("Node task");
         let rows = [
             (
                 &system,
+                None,
                 json!({"text": "New sys", "model": "m2"}),
                 Ok(("New sys", "Do it.", "m2")),
             ),
             (
                 &main,
+                None,
                 json!({"text": "New main"}),
                 Ok(("Be careful.", "New main", "m1")),
             ),
             (
+                &flow,
+                Some(&task),
+                json!({"text": "New task"}),
+                Ok(("Node sys", "New task", "m1n")),
+            ),
+            (
+                &flow,
+                Some(&task),
+                json!({"text": "x", "model": "m2"}),
+                Ok(("Node sys", "x", "m2")),
+            ),
+            (
                 &main,
+                None,
                 json!({"text": "Use sk-ant-a1a1a1a1a1a1a1a1a1a1"}),
                 secret("text"),
             ),
             (
                 &main,
+                None,
                 json!({"text": "x", "plugins": {"p": {"settings": {"k": "ghp_a1a1a1a1a1a1a1a1a1a1"}}}}),
                 secret("plugins"),
             ),
             (
                 &main,
+                None,
                 json!({"text": "x", "model": "--yolo"}),
                 Err(LabRefusal::UnsafeModel),
             ),
         ];
-        for (target, extra, expected) in rows {
+        for (target, ov, extra, expected) in rows {
             let mut v = json!({"variant_id": "v", "label": "L"});
             v.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            let got = resolve_variant_agent(&saved, target, &serde_json::from_value(v).unwrap())
-                .map(|a| match a.runtime {
+            let variant = serde_json::from_value(v).unwrap();
+            let got =
+                resolve_variant_agent(&saved, target, &variant, ov).map(|a| match a.runtime {
                     AgentRuntimeConfig::CliHarness {
                         system_prompt,
                         main_prompt,
@@ -734,16 +947,32 @@ mod tests {
                 });
             match (got, expected) {
                 (Ok(g), Ok((s, m, md))) => {
-                    assert_eq!((g.0.as_str(), g.1.as_str(), g.2.as_str()), (s, m, md))
+                    assert_eq!((g.0.as_str(), g.1.as_str(), g.2.as_str()), (s, m, md));
                 }
                 (
                     Err(LabRefusal::Secret { field, .. }),
                     Err(LabRefusal::Secret { field: want, .. }),
-                ) => assert_eq!(field, want),
+                ) => {
+                    assert_eq!(field, want);
+                }
                 (g, e) => assert_eq!(g.map(|_| ()), e.map(|_| ())),
             }
         }
         assert_eq!(saved, agent("agt_t", "h1", "m1"));
+        let mut exp = experiment(
+            1,
+            vars(1),
+            json!({"kind": "checks_only"}),
+            json!({"max_runs": 9}),
+        );
+        exp.target = flow;
+        let p = Fx {
+            node: Some(task),
+            ..fx()
+        }
+        .preflight(&exp)
+        .unwrap();
+        assert_eq!(p.runs[0].model.as_deref(), Some("m1n"));
     }
 
     #[test]
@@ -755,21 +984,9 @@ mod tests {
         let mut baseline_first = Vec::new();
         for i in 0..8 {
             let case = LabCaseId::new(format!("c{i}"));
-            let p = prepare_blind_judge_prompt(
-                &exp,
-                &case,
-                "Task",
-                (&base, "old answer\n"),
-                (&draft, "  new answer"),
-            );
-            let swapped = prepare_blind_judge_prompt(
-                &exp,
-                &case,
-                "Task",
-                (&draft, "  new answer"),
-                (&base, "old answer\n"),
-            );
-            assert_eq!(p, swapped);
+            let (old, new) = ((&base, "old answer\n"), (&draft, "  new answer"));
+            let p = prepare_blind_judge_prompt(&exp, &case, "Task", old, new);
+            assert_eq!(p, prepare_blind_judge_prompt(&exp, &case, "Task", new, old));
             for hidden in ["var_hidden", "baseline", "variant", "lab_1", "c0"] {
                 assert!(!p.prompt.to_lowercase().contains(hidden), "{hidden}");
             }
@@ -803,62 +1020,73 @@ mod tests {
 
     #[test]
     fn preflight_hash_is_stable_and_follows_runs_and_cost() {
-        let exp = experiment(
-            1,
-            vars(1),
-            json!({"kind": "checks_only"}),
-            json!({"max_runs": 9}),
-        );
-        let hash = |e: &LabExperiment, rev: u32, price: f64, past: &[TokenUsage]| {
-            preflight(e, rev, price, past).unwrap().preflight_hash
+        let exp = experiment(1, vars(1), judged(), json!({"max_runs": 9}));
+        let mut flow = exp.clone();
+        flow.target = PromptTarget::FlowNodeTask {
+            flow_id: "f".into(),
+            node_id: "n".into(),
         };
-        let base = hash(&exp, 1, 1.0, &PAST);
-        assert_eq!(base, hash(&exp, 1, 1.0, &PAST));
-        assert_eq!(
-            base,
-            hash(
-                &LabExperiment {
-                    name: "Other".into(),
-                    created_at_utc_ms: 5,
-                    ..exp.clone()
-                },
-                1,
-                1.0,
-                &PAST
-            )
+        let hash = |f: Fx, e: &LabExperiment| f.preflight(e).unwrap().preflight_hash;
+        let base = hash(fx(), &exp);
+        assert_eq!(base, hash(fx(), &exp));
+        let renamed = LabExperiment {
+            name: "Other".into(),
+            created_at_utc_ms: 5,
+            ..exp.clone()
+        };
+        assert_eq!(base, hash(fx(), &renamed));
+        let node_a = hash(
+            Fx {
+                node: Some(node("Node task A")),
+                ..fx()
+            },
+            &flow,
         );
         let mut text = exp.clone();
         text.variants[0].text = "Changed".into();
         let rows = [
-            hash(&exp, 2, 1.0, &PAST),
-            hash(&exp, 1, 3.0, &PAST),
-            hash(&exp, 1, 1.0, &PAST[..1]),
-            hash(&text, 1, 1.0, &PAST),
             hash(
-                &experiment(
-                    2,
-                    vars(1),
-                    json!({"kind": "checks_only"}),
-                    json!({"max_runs": 9}),
-                ),
-                1,
-                1.0,
-                &PAST,
+                Fx {
+                    revision: 2,
+                    ..fx()
+                },
+                &exp,
+            ),
+            hash(Fx { price: 3.0, ..fx() }, &exp),
+            hash(
+                Fx {
+                    past: PAST[..1].to_vec(),
+                    ..fx()
+                },
+                &exp,
             ),
             hash(
-                &experiment(
-                    1,
-                    vars(1),
-                    json!({"kind": "checks_only"}),
-                    json!({"max_runs": 8}),
-                ),
-                1,
-                1.0,
-                &PAST,
+                Fx {
+                    judge_model: "jm",
+                    ..fx()
+                },
+                &exp,
+            ),
+            hash(fx(), &text),
+            hash(
+                fx(),
+                &experiment(2, vars(1), judged(), json!({"max_runs": 9})),
+            ),
+            hash(
+                fx(),
+                &experiment(1, vars(1), judged(), json!({"max_runs": 8})),
+            ),
+            hash(
+                Fx {
+                    node: Some(node("Node task B")),
+                    ..fx()
+                },
+                &flow,
             ),
         ];
         for (i, changed) in rows.iter().enumerate() {
-            assert_ne!(changed, &base, "row {i}");
+            let against = if i == 7 { &node_a } else { &base };
+            assert_ne!(changed, against, "row {i}");
         }
     }
 }
