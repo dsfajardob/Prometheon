@@ -19,7 +19,7 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   `packages/canvas/src/plugins/<id>/`, mounted only while on).
 
 ## Handoffs delivered to Line B
-- (see STATUS.md "Handoffs to Line B")
+- **H1 (2026-12-19):** EPC-014 Prompt Lab on `dev` at 5c1cc801 (schema 30). B0-03 is free.
 
 ## Checkpoint findings
 - (none yet)

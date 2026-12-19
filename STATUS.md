@@ -20,14 +20,13 @@ on branch `lane-b`. Read `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` f
   (persist, live recompute, APIs; reads `estimate_defaults` through the harness descriptor),
   ESTIMATE-04 (UI; also wire the TS price lookup keyed by harness id + model id into
   HomeOverviewPage, WorkspacePages, UsageView), then SIZE 1-3, TEAM 1-8; then the epic into `dev`.
-- **EPC-014** (epic/EPC-014-prompt-lab-plugin): LAB and LABSCORE on the epic; feature/EPC-014-PROMPTVER
-  waits for FTR-PROMPTVER-FIX (gated adopt route, no forged origins, If-Match on restore and Undo,
-  `VersionOrigin::Original` baseline). Then the epic's full gate and its merge into `dev` = **H1**.
-  COACH stays Line A (A7, after INSIDE).
+- **EPC-014** merged into `dev` (5c1cc801): LAB, LABSCORE, PROMPTVER; workspace schema 30. COACH
+  stays Line A (A7, after INSIDE). **EPC-007 must renumber its schema step to 31** (ESTIMATE-01's
+  `epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
 - **Next after EPC-007:** EPC-008 (A2).
 
 ## Handoffs to Line B
-- (none yet) H1 = EPC-014 (LAB, LABSCORE, PROMPTVER) on `dev`.
+- **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
 
 ## Waiting on the user
 1. Merge `dev` into `main` (nothing is pushed; `dev` is about 1900 commits ahead).
