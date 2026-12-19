@@ -46,7 +46,7 @@ use flow_engine::{
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
-        routing::{compute_round_team, merge_round_team},
+        routing::{card_bypass, compute_round_team, merge_round_team},
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
@@ -3004,9 +3004,11 @@ impl Driver {
             }
             None => Ok(None),
         };
-        // A card step's nodes off this round's team, worked out over the cards still open, are
-        // not started. The round team kept merges it into the round's earlier dispatches, so a
-        // card that finished keeps its owner and checkers on it ([`merge_round_team`]).
+        // A card step runs on its card only that card's owners, chosen by its own owner tag,
+        // and the agents that check them; its entry routers are passed over, since the owners
+        // were already chosen ([`card_bypass`]). The round team kept, worked out over the cards
+        // still open, merges into the round's earlier dispatches, so a card that finished keeps
+        // its owner and checkers on it ([`merge_round_team`]).
         let mut writers = self.graph.clone();
         let per_card = step.step_mode == Some(flow_contracts::StepMode::PerCardLoop);
         if let Some(session) = session.as_ref().filter(|_| per_card) {
@@ -3015,7 +3017,10 @@ impl Driver {
             if session.round_team.as_ref() != Some(&kept) {
                 self.edit(|s| s.round_team = Some(kept.clone())).await?;
             }
-            let off: BTreeSet<NodeId> = team.off_round_node_ids.into_iter().collect();
+            let off: BTreeSet<NodeId> = match context.card.as_ref() {
+                Some(card) => card_bypass(&self.graph, &step.id, card),
+                None => team.off_round_node_ids.into_iter().collect(),
+            };
             writers = bypass_disabled_nodes(&writers, &off);
         }
         // A step's own checker is not one of its writers: it runs once they finished.

@@ -316,6 +316,19 @@ pub fn compute_round_team(
     }
 }
 
+/// The nodes a per-card run of `step_id` on `card` leaves out: every agent of the step off the
+/// card's own team ([`compute_round_team`] over this card alone: its owners and the agents that
+/// check them stay) and the step's entry routers, since [`route_of`] already chose where the
+/// card goes, so the work handed to a router reaches the card's owners directly.
+#[must_use]
+pub fn card_bypass(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -> BTreeSet<NodeId> {
+    let team = compute_round_team(graph, step_id, 0, std::slice::from_ref(card));
+    let routers = entry_routers(graph, &step_agents(graph, step_id));
+    (team.off_round_node_ids.into_iter())
+        .chain(routers.into_iter().map(|(router, _)| router.id.clone()))
+        .collect()
+}
+
 /// The team kept for a round once `live` was worked out at a per-card dispatch. `live` counts
 /// only the cards still open, so when `stored` is of the same round its members stay (a card
 /// that finished keeps its owner and checkers on the team): each member's cards are the union
@@ -757,6 +770,35 @@ mod tests {
             .collect();
         assert_eq!(roles, [("a", verifier), ("b", verifier), ("own", owner)]);
         assert_eq!(team.off_round_node_ids, [NodeId::from("idle")]);
+
+        // (graph, step, card, nodes its per-card run leaves out): its own owners and their
+        // checkers run, never another card's owner; the entry router is passed over.
+        let cases: [(FlowGraph, &str, SessionCard, &[&str]); 4] = [
+            (
+                graph(true),
+                "build",
+                card(Some("web"), "fld_web"),
+                &["api_dev", "docs", "rt"],
+            ),
+            (
+                graph(true),
+                "build",
+                card(Some("ops"), "fld_web"),
+                &["api_dev", "qa", "rt", "web_dev"],
+            ),
+            (
+                graph(true),
+                "build",
+                card(None, "fld_api"),
+                &["api_dev", "qa", "rt", "web_dev"],
+            ),
+            (factory(true), "impl", card(None, "fld"), &[]),
+        ];
+        for (flow, step, card, want) in cases {
+            let got = card_bypass(&flow, &StepId::from(step), &card);
+            let got: Vec<&str> = got.iter().map(NodeId::as_str).collect();
+            assert_eq!(got, want, "{step} {:?}", card.owner_tag);
+        }
 
         let strict = graph(false);
         let round = [
