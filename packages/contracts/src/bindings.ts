@@ -4310,14 +4310,27 @@ export type SessionNodeOverride = {
 
 /**
  *  A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
- *  never stored. Done cards and cards put off for later are in no wave.
+ *  never stored. Done cards and cards put off for later are in no wave. Every rule the Plan view
+ *  shows is decided here, so the UI repeats none of them.
  */
 export type SessionPlanResponse = {
 	session_id: SessionId,
 	waves: PlanWave[],
 	edges: CardDependencyEdge[],
-	/**  The longest chain of dependent cards still to do, first prerequisite first. */
+	/**
+	 *  The longest chain of dependent cards still to do, first prerequisite first (the engine's
+	 *  longest chain; one name on the wire).
+	 */
 	critical_path_codes: string[],
+	/**
+	 *  How many cards may run at once: the per-card step's `max_parallel_cards`, else the
+	 *  session's default. `None` when no step runs one card at a time.
+	 */
+	max_parallel_cards?: number | null,
+	/**  Cards put off for later (`SessionCard::later`), in no wave. */
+	later_codes: string[],
+	/**  Cards still to do that wait, directly or through other cards, on a Blocked card. */
+	waiting_on_blocked_codes: string[],
 };
 
 /**  One finding of the checks run before a session launches. */
