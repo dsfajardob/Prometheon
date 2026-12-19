@@ -1737,8 +1737,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                     isProjectContext ? projectId : undefined,
                   );
                 } catch (err: unknown) {
-                  // The panel shows a calm line; the disclaimer dialog says the rest.
-                  if (useDisclaimerStore.getState().promptIfRequired(err)) throw new Error('Accept the disclaimer to continue.', { cause: err });
+                  // The disclaimer dialog is the one answer to a refusal, as for a trial.
+                  if (useDisclaimerStore.getState().promptIfRequired(err)) return null;
                   throw err;
                 }
               },

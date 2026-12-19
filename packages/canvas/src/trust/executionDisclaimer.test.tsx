@@ -55,7 +55,7 @@ function agent(id: string, shell: boolean): AgentProfile {
 }
 
 beforeEach(() => {
-  useDisclaimerStore.setState({ client: createDisclaimerApiClient('http://127.0.0.1:4999'), view: null, promptOpen: false });
+  useDisclaimerStore.setState({ client: createDisclaimerApiClient('http://127.0.0.1:4999'), view: null, loadError: null, promptOpen: false });
 });
 
 afterEach(() => {
@@ -115,6 +115,30 @@ describe('execution disclaimer (1440x900)', () => {
     fireEvent.click(screen.getByTestId('execution-disclaimer-confirm'));
     await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull(); });
     expect(accepted).toEqual([{ text_version: 1 }, { text_version: 2 }]);
+  });
+
+  it('a disclaimer that cannot be read shows why and Try again reads it again', async () => {
+    let broken = true;
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(broken
+      ? new Response(JSON.stringify({ status: 500, detail: 'The disclaimer text is broken.', fields: [] }), { status: 500 })
+      : new Response(JSON.stringify(view({ status: 'not_accepted' })))));
+    render(<ExecutionDisclaimerDialog />);
+    act(() => { useDisclaimerStore.getState().openPrompt(); });
+    expect((await screen.findByTestId('execution-disclaimer-load-error')).textContent).toContain('The disclaimer text is broken.');
+    broken = false;
+    fireEvent.click(screen.getByTestId('execution-disclaimer-retry'));
+    expect(await screen.findByTestId('execution-disclaimer-panel')).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => { expect(screen.queryByTestId('execution-disclaimer-dialog')).toBeNull(); });
+  });
+
+  it('opening the dialog after the version was raised never shows the old acceptance', async () => {
+    useDisclaimerStore.setState({ view: view({ status: 'accepted' }, 1) });
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify(view({ status: 'outdated_version', accepted_version: 1, current_version: 2 }, 2)))));
+    render(<ExecutionDisclaimerDialog />);
+    act(() => { useDisclaimerStore.getState().openPrompt(); });
+    expect(screen.queryByText(/The disclaimer is accepted/)).toBeNull();
+    expect(await screen.findByTestId('execution-disclaimer-panel')).toBeTruthy();
   });
 
   it.each([

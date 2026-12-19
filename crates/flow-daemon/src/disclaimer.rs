@@ -121,9 +121,15 @@ pub(crate) async fn is_accepted(data_dir: Option<&Path>) -> bool {
     is_disclaimer_accepted(acceptance.as_ref(), current.text_version)
 }
 
-/// [`require_accepted`] for the app data dir `data_dir`.
+/// [`require_accepted`] for the app data dir `data_dir`. A disclaimer text that cannot be read
+/// or parsed answers 500, not the refusal: no acceptance could ever pass it.
 pub(crate) async fn require_accepted_in(data_dir: Option<&Path>) -> Result<(), Spec002ApiError> {
-    if is_accepted(data_dir).await {
+    let current = current_disclaimer().await?;
+    let acceptance = match data_dir {
+        Some(data_dir) => read_disclaimer_acceptance(data_dir).await.ok().flatten(),
+        None => None,
+    };
+    if is_disclaimer_accepted(acceptance.as_ref(), current.text_version) {
         return Ok(());
     }
     let message = "Read and accept the local execution disclaimer before agents run.";

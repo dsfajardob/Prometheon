@@ -26,7 +26,10 @@ const LIMIT_TEXT: Readonly<Record<LimitKind, string>> = {
   conversation: 'a conversation ran out of messages',
 };
 
-function describePauseReason(reason: PauseReason): string {
+/** The one sentence the UI shows for a session held back by the disclaimer. */
+const DISCLAIMER_REFUSAL = 'Accept the disclaimer to continue.';
+
+function describePauseReason(reason: Exclude<PauseReason, { reason: 'disclaimer_required' }>): string {
   switch (reason.reason) {
     case 'user':
       return 'you paused it';
@@ -40,8 +43,6 @@ function describePauseReason(reason: PauseReason): string {
       return LIMIT_TEXT[reason.kind];
     case 'failure':
       return `something failed: ${reason.message}`;
-    case 'disclaimer_required':
-      return 'the disclaimer is not accepted yet';
     default: {
       const unreachable: never = reason;
       return unreachable;
@@ -64,7 +65,7 @@ export function SessionPauseBanner(props: SessionPauseBannerProps): ReactElement
   if (session.status !== 'Pausing' && (session.status !== 'Paused' || reason == null)) return null;
   const runs = session.finishing_runs_count ?? 0;
   const forDisclaimer = reason?.reason === 'disclaimer_required';
-  const because = reason == null ? '' : forDisclaimer ? 'Accept the disclaimer to continue.' : `because ${describePauseReason(reason)}.`;
+  const because = reason == null ? '' : reason.reason === 'disclaimer_required' ? DISCLAIMER_REFUSAL : `because ${describePauseReason(reason)}.`;
   return (
     <Alert testId="session-pause-banner" className="mx-4 mt-1">
       <div className="flex items-center justify-between gap-3">

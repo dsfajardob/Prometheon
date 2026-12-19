@@ -760,10 +760,8 @@ const flowDefs = toBundledEntries(flowEntries, 'flow_id');
 const sessionDefs = toBundledEntries(sessionEntries, 'template_id');
 
 const lines = [
-  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json definitions/secret-patterns.json and definitions/disclaimer.json via scripts/sync-definitions.mjs.',
+  '// Auto-synced from definitions/{agents,flows,harnesses,sessions}/*.json and definitions/secret-patterns.json via scripts/sync-definitions.mjs.',
   '// Do not edit hardcoded definitions here — edit or add JSON files under definitions/ instead.',
-  '',
-  "import type { DisclaimerDefinitionFile } from '@prometheon/contracts';",
   '',
   'export interface BundledDefinitionEntry {',
   '  readonly fileName: string;',
@@ -796,8 +794,6 @@ const lines = [
   '}',
   '',
   `export const BUNDLED_SECRET_PATTERNS: SecretPatternsConfig = ${JSON.stringify(secretPatternsEntry.data)};`,
-  '',
-  `export const BUNDLED_DISCLAIMER: DisclaimerDefinitionFile = ${JSON.stringify(disclaimerEntry.data, null, 2)};`,
   '',
   `export const BUNDLED_HARNESS_DEFINITION_FILES: readonly BundledDefinitionEntry[] = ${JSON.stringify(harnessDefs, null, 2)};`,
   '',
