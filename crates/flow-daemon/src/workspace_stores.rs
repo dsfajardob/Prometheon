@@ -523,7 +523,14 @@ impl WorkspaceStores {
         let removed = {
             let mut cache = self.stores.write().await;
             match cache.get(key) {
-                Some(cached) if Arc::ptr_eq(cached, closed) => cache.remove(key),
+                Some(cached) if Arc::ptr_eq(cached, closed) => {
+                    // Freed before the cache is unlocked: a writer that then finds the cache
+                    // empty never meets this daemon's own lock (the pool is closed already).
+                    if let Some(lock) = &closed.dir_lock {
+                        lock.release();
+                    }
+                    cache.remove(key)
+                }
                 Some(_) | None => None,
             }
         };
