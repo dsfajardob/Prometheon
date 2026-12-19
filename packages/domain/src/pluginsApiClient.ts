@@ -134,7 +134,10 @@ function parseEntry(v: unknown, f: string): PluginListEntry {
 function parseRefusal(v: unknown): PluginRefusal | null {
   if (!isRecord(v)) return null;
   if (v['code'] === 'run_in_progress') return { code: 'run_in_progress' };
-  if (v['code'] === 'in_use') return { code: 'in_use', agents: strs(v, 'agents', 'refusal'), flows: strs(v, 'flows', 'refusal') };
+  if (v['code'] === 'in_use') {
+    const templates = strs(v, 'session_templates', 'refusal');
+    return { code: 'in_use', agents: strs(v, 'agents', 'refusal'), flows: strs(v, 'flows', 'refusal'), ...(templates.length > 0 ? { session_templates: templates } : {}) };
+  }
   return null;
 }
 

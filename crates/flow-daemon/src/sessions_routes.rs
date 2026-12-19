@@ -3479,6 +3479,7 @@ async fn list_session_templates(
                 compute_session_template_has_cards_contract(&config, &agents_by_id, &flows_by_id);
             SessionTemplateDocument {
                 template_id: config.template_id.clone(),
+                source_plugin_id: crate::plugin_definitions::source_plugin_id(&file_path),
                 file_path,
                 has_cards_contract,
                 config,
@@ -3540,6 +3541,7 @@ async fn import_session_template(
         has_cards_contract,
         config,
         raw_json,
+        source_plugin_id: None,
     };
 
     Ok((StatusCode::CREATED, Json(doc)))

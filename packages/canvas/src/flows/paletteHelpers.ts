@@ -218,14 +218,11 @@ export function groupPluginAgents(
   }));
 }
 
-const PLUGIN_SOURCE_PREFIX = 'plugin:';
-
-/** The name of the plugin a session template comes from (its source reads `plugin:<id>/<file>`), else null. */
+/** The name of the plugin a session template comes from (`source_plugin_id`), else null. */
 export function sessionTemplatePluginName(
   doc: SessionTemplateDocument,
   installed: readonly PluginListEntry[],
 ): string | null {
-  if (!doc.file_path.startsWith(PLUGIN_SOURCE_PREFIX)) return null;
-  const pluginId = doc.file_path.slice(PLUGIN_SOURCE_PREFIX.length).split('/')[0] ?? '';
-  return pluginId.length > 0 ? pluginDisplayName(pluginId, installed) : null;
+  const pluginId = doc.source_plugin_id;
+  return pluginId !== undefined && pluginId !== null ? pluginDisplayName(pluginId, installed) : null;
 }

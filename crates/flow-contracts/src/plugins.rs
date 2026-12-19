@@ -686,6 +686,10 @@ pub enum PluginRefusal {
         /// every API error stays small).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sessions: Option<Box<Vec<PluginSessionUse>>>,
+        /// Session templates (ids) of the user or of another plugin that name the plugin's
+        /// contributed agents or flows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_templates: Option<Box<Vec<String>>>,
     },
     PluginNotEnabled,
     NotApproved,

@@ -36,7 +36,8 @@ impl CliProviderDetector for FakeClaude {
             harness_id: HarnessId::new("ClaudeCode"),
             installed: true,
             version: None,
-            resolved_path: None,
+            // A path where nothing is: a run that got past its checks would fail to start it.
+            resolved_path: Some("/nonexistent/prometheon-test/claude".into()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
@@ -78,6 +79,12 @@ fn agent(id: &str) -> TestResult<Value> {
     a["agent_id"] = json!(id);
     a["name"] = json!(format!("Plugin {id}"));
     a["brain_write"] = json!(true);
+    Ok(a)
+}
+
+fn named(id: &str, name: &str) -> TestResult<Value> {
+    let mut a = agent(id)?;
+    a["name"] = json!(name);
     Ok(a)
 }
 
@@ -209,6 +216,7 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
         .cloned()
         .unwrap_or_default();
     assert_eq!(tpl["config"]["yolo_default"], json!(false));
+    assert_eq!(tpl["source_plugin_id"], json!("plug"));
 
     // The template is not deleted in place; a duplicate is the user's own.
     let tpl_uri = "/api/flow-graph-templates/flw_plug";
@@ -417,6 +425,25 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
             program,
             "custom program",
         ),
+        // Names too, trimmed and case ignored: the shipped agt_starter_reviewer is "Code Reviewer".
+        (
+            "shipped_name",
+            "agents/agt_aaa.json",
+            named("agt_aaa", " code REVIEWER ")?,
+            "the agent 'agt_starter_reviewer' (a shipped definition)",
+        ),
+        (
+            "user_name",
+            "agents/agt_bbb.json",
+            named("agt_bbb", "plugin AGT_MINE")?,
+            "the agent 'agt_mine' (your own definition)",
+        ),
+        (
+            "plugin_name",
+            "agents/agt_ccc.json",
+            named("agt_ccc", "Plugin agt_shared")?,
+            "the agent 'agt_shared' (the plugin 'first')",
+        ),
     ];
     for (name, rel, body, says) in cases {
         let source = package(&tmp.path().join(name), name, &[(rel, body)])?;
@@ -468,5 +495,174 @@ async fn a_missing_project_blocks_off_only_when_there_is_something_to_check() ->
         (StatusCode::CONFLICT, &json!("project_unavailable")),
         "{body}"
     );
+    Ok(())
+}
+
+/// A project at `tmp/<name>`, created through the API: its id and root.
+async fn project(d: &RunningDaemon, tmp: &Path, name: &str) -> TestResult<(String, PathBuf)> {
+    let root = tmp.join(name);
+    std::fs::create_dir_all(&root)?;
+    let req =
+        json!({ "name": name, "description": "", "root_path": root, "asset_output_subdir": null });
+    let (status, project) = call(d, Method::POST, "/api/projects", Some(req)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let id = project["id"].as_str().unwrap_or_default().to_owned();
+    Ok((
+        id,
+        PathBuf::from(project["root_path"].as_str().unwrap_or_default()),
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contributed_agent_never_takes_a_name_from_a_user_file_in_the_index() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data = tmp.path().join("data");
+    let d = boot(&data).await?;
+    let files = [("agents/agt_aaa.json", named("agt_aaa", "Taken Later")?)];
+    let source = package(&tmp.path().join("late"), "late", &files)?;
+    assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
+    assert_eq!(turn(&d, "late", true).await?.0, StatusCode::NO_CONTENT);
+    d.shutdown().await;
+    // A user file with that name appears while the app is closed (the API would refuse it).
+    std::fs::create_dir_all(data.join("agents"))?;
+    std::fs::write(
+        data.join("agents/agt_zzz.json"),
+        named("agt_zzz", "Taken Later")?.to_string(),
+    )?;
+    let shown = |d: &RunningDaemon, id: &'static str| {
+        let uri = format!("/api/agents/{id}");
+        let router = d.router();
+        let (host, origin) = (d.addr().to_string(), d.origin());
+        async move {
+            let req = Request::builder()
+                .uri(uri)
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .body(Body::empty())?;
+            Ok::<_, Box<dyn std::error::Error>>(router.oneshot(req).await?.status())
+        }
+    };
+    // The index already holds the contributed agent under the name: it gives the name up.
+    let d = boot(&data).await?;
+    assert_eq!(shown(&d, "agt_zzz").await?, StatusCode::OK);
+    assert_eq!(shown(&d, "agt_aaa").await?, StatusCode::NOT_FOUND);
+    d.shutdown().await;
+    // A fresh index seeds the user file first.
+    for f in ["state.db", "state.db-wal", "state.db-shm"] {
+        let _ = std::fs::remove_file(data.join(f));
+    }
+    let d = boot(&data).await?;
+    assert_eq!(shown(&d, "agt_zzz").await?, StatusCode::OK);
+    assert_eq!(shown(&d, "agt_aaa").await?, StatusCode::NOT_FOUND);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_template_naming_a_contributed_agent_blocks_off() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data = tmp.path().join("data");
+    let d = boot(&data).await?;
+    let mut own = shipped("sessions/tpl_session_direct_harness.json")?;
+    own["template_id"] = json!("tpl_own");
+    own["turns"][0]["agent_ids"] = json!(["agt_t"]);
+    let files = [
+        ("agents/agt_t.json", agent("agt_t")?),
+        ("sessions/tpl_own.json", own.clone()),
+    ];
+    let source = package(&tmp.path().join("plug"), "plug", &files)?;
+    assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
+    assert_eq!(turn(&d, "plug", true).await?.0, StatusCode::NO_CONTENT);
+    // The plugin's own template leaves with it; the user's copy under another id stays.
+    let mut mine = own;
+    mine["template_id"] = json!("tpl_mine");
+    std::fs::create_dir_all(data.join("session-templates"))?;
+    std::fs::write(
+        data.join("session-templates/tpl_mine.json"),
+        mine.to_string(),
+    )?;
+    let (status, body) = turn(&d, "plug", false).await?;
+    let refusal = json!({ "code": "in_use", "agents": ["agt_t"], "flows": [],
+                          "session_templates": ["tpl_mine"] });
+    assert_eq!(
+        (status, &body["plugin_refusal"]),
+        (StatusCode::CONFLICT, &refusal),
+        "{body}"
+    );
+    assert!(
+        body["detail"]
+            .to_string()
+            .contains("session template 'tpl_mine'")
+    );
+    std::fs::remove_file(data.join("session-templates/tpl_mine.json"))?;
+    assert_eq!(turn(&d, "plug", false).await?.0, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_binding_to_a_contributed_flow_template_blocks_uninstall() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data")).await?;
+    let files = [("flows/flw_b.json", flow("flw_b", "agt_starter_writer")?)];
+    let source = package(&tmp.path().join("plug"), "plug", &files)?;
+    assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
+    assert_eq!(turn(&d, "plug", true).await?.0, StatusCode::NO_CONTENT);
+    let (pid, _) = project(&d, tmp.path(), "bound").await?;
+    let uri = format!("/api/projects/{pid}/flows/flw_b");
+    let req = json!({ "slot_assignments": {} });
+    let (status, body) = call(&d, Method::PUT, &uri, Some(req)).await?;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = call(&d, Method::DELETE, "/api/plugins/plug", None).await?;
+    let refusal = json!({ "code": "in_use", "agents": [], "flows": ["flw_b"] });
+    assert_eq!(
+        (status, &body["plugin_refusal"]),
+        (StatusCode::CONFLICT, &refusal),
+        "{body}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_of_a_plugin_whose_files_changed_are_hidden_and_never_run() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data")).await?;
+    let dir = tmp.path().join("plug");
+    let source = package(&dir, "plug", &[("agents/agt_h.json", agent("agt_h")?)])?;
+    assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
+    assert_eq!(turn(&d, "plug", true).await?.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&d, Method::GET, "/api/agents/agt_h", None).await?.0,
+        StatusCode::OK
+    );
+    // The local folder changes: the plugin needs approval again, and no GET reindexes.
+    let mut changed = agent("agt_h")?;
+    changed["role"] = json!("Changed on disk");
+    std::fs::write(dir.join("agents/agt_h.json"), changed.to_string())?;
+    let (_, list) = call(&d, Method::GET, "/api/agents", None).await?;
+    assert!(!ids(&list).contains(&"agt_h".to_owned()), "{list}");
+    assert!(!ids(&list).is_empty());
+    assert_eq!(
+        call(&d, Method::GET, "/api/agents/agt_h", None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    // Every list of agents leaves it out, not only this route (here the agent cards).
+    let (_, cards) = call(&d, Method::GET, "/api/agents/cards", None).await?;
+    let card_ids: Vec<&str> = (cards.as_array().into_iter().flatten())
+        .filter_map(|c| c["agent_id"].as_str())
+        .collect();
+    assert!(
+        !card_ids.is_empty() && !card_ids.contains(&"agt_h"),
+        "{cards}"
+    );
+    assert!(d.state().db.get_agent(&"agt_h".into()).await?.is_some());
+    let (_, root) = project(&d, tmp.path(), "ws").await?;
+    let req = json!({ "workspace_root": root, "brief": "Say hello" });
+    let (status, body) = call(&d, Method::POST, "/api/agents/agt_h/test", Some(req)).await?;
+    assert_eq!(
+        (status, &body["fields"][0]["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("plugin_not_on")),
+        "{body}"
+    );
+    assert!(body["detail"].to_string().contains("'plug'"), "{body}");
     Ok(())
 }

@@ -41,6 +41,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::detect_raw_command_nodes_in_json,
+    plugin_definitions,
     projects_db::ProjectsDbError,
     routes::AppState,
 };
@@ -895,6 +896,12 @@ pub async fn seed_preconfigured_agents_from_dir(
     }
 
     let ts_ms = now_utc_ms();
+    // Shipped and user files first: a contributed agent never takes their name.
+    let from_plugin = |s: &Option<(String, String)>| {
+        (s.as_ref()).is_some_and(|(label, _)| plugin_definitions::source_plugin_id(label).is_some())
+    };
+    let mut sources: Vec<_> = sources.into_iter().collect();
+    sources.sort_by_key(|(_, s)| from_plugin(s));
     for (stem, source_opt) in sources {
         if skip_rebuild.contains(&stem) || (!can_prune && existing.contains_key(&stem)) {
             continue;
@@ -922,10 +929,26 @@ pub async fn seed_preconfigured_agents_from_dir(
         if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
             profile = preserve_agent_app_state(&prev, profile, file_brain_write);
         }
+        let plugin = plugin_definitions::source_plugin_id(&label);
         if let Some(meta) = profile.ui_meta.as_mut() {
-            meta.source_plugin_id = crate::plugin_definitions::source_plugin_id(&label);
+            meta.source_plugin_id.clone_from(&plugin);
         }
-        match db.upsert_indexed_agent(&profile, &hash).await {
+        let mut res = db.upsert_indexed_agent(&profile, &hash).await;
+        // A contributed agent an earlier index holds under the name gives it up to this file.
+        if matches!(res, Err(ProjectsDbError::DuplicateAgentName)) && plugin.is_none() {
+            let key = profile.name.to_lowercase();
+            let contributed = |a: &AgentProfile| {
+                a.name.to_lowercase() == key
+                    && existing.contains_key(a.id.as_str())
+                    && (a.ui_meta.as_ref()).is_some_and(|m| m.source_plugin_id.is_some())
+            };
+            let agents = db.list_agents().await.map_err(db_err)?;
+            if let Some(holder) = agents.into_iter().find(contributed) {
+                db.delete_agent(&holder.id).await.map_err(db_err)?;
+                res = db.upsert_indexed_agent(&profile, &hash).await;
+            }
+        }
+        match res {
             Ok(()) => {}
             Err(ProjectsDbError::DuplicateAgentName) => {
                 tracing::warn!(file = %label, agent_id = %profile.id, name = %profile.name, "skipping agent definition with duplicate global agent name");

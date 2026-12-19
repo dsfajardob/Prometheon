@@ -70,7 +70,7 @@ import {
   getOfflineBundledSessionTemplates,
 } from '../offlineDefinitions';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
-import { pluginDisplayName, sessionTemplatePluginName } from '../flows/paletteHelpers';
+import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -269,12 +269,14 @@ function NewSessionModalBody(
   const [templatesLoadError, setTemplatesLoadError] = useState<string | null>(
     null,
   );
+  // A session template of a plugin the list shows as not on is hidden, as in the gallery.
+  const installedPlugins = usePluginsStore((state) => state.installed);
   const templates = useMemo<readonly SessionTemplateDocument[]>(
     () =>
-      rawTemplates.map((doc) =>
-        enrichTemplateDocument(doc, agents, resolvedFlows),
-      ),
-    [rawTemplates, agents, resolvedFlows],
+      rawTemplates
+        .filter((doc) => doc.source_plugin_id == null || !pluginIsListedOff(doc.source_plugin_id, installedPlugins))
+        .map((doc) => enrichTemplateDocument(doc, agents, resolvedFlows)),
+    [rawTemplates, agents, resolvedFlows, installedPlugins],
   );
   const firstTemplate = templates[0];
   const agentsRef = useRef<readonly AgentProfile[]>(agents);
@@ -597,7 +599,6 @@ function NewSessionModalBody(
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
   // A session template a plugin contributes says so, quietly; the name falls back to the plugin id.
-  const installedPlugins = usePluginsStore((state) => state.installed);
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];

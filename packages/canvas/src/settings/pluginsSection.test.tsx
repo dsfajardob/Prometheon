@@ -96,6 +96,7 @@ describe('Settings → Plugins (1440x900)', () => {
   it.each([
     { refusal: { code: 'run_in_progress' }, sentence: 'A run is using it; try again when it ends.' },
     { refusal: { code: 'in_use', agents: ['writer'], flows: ['release'] }, sentence: 'It is in use by agent writer, flow release; remove it there first.' },
+    { refusal: { code: 'in_use', agents: [], flows: [], session_templates: ['tpl_mine'] }, sentence: 'It is in use by session template tpl_mine; remove it there first.' },
   ] satisfies { refusal: PluginRefusal; sentence: string }[])('asks before uninstalling and words $refusal.code', async ({ refusal, sentence }) => {
     const uninstall = vi.fn(() => Promise.reject(new PluginsApiError(409, 'conflict', [], refusal)));
     await renderSection(fakeClient([entry('a', 'on')], [], { uninstall }));

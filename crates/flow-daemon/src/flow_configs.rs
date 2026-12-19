@@ -990,6 +990,7 @@ pub async fn list_flow_template_entries(
     data_dir: &Path,
 ) -> Result<Vec<FlowTemplateListEntry>, DaemonError> {
     let mut graphs: Vec<(Option<u32>, FlowTemplateListEntry)> = valid_flow_templates(data_dir)
+        .await?
         .into_iter()
         .map(|(cfg, graph, source_plugin_id)| {
             let entry = FlowTemplateListEntry {
@@ -1017,16 +1018,24 @@ fn flow_template_sources(data_dir: &Path) -> BTreeMap<String, Option<(String, St
 /// Every valid flow template of [`flow_template_sources`] (a file whose name is not its id, or
 /// that does not validate, is skipped with a warning), with the plugin a contributed one comes
 /// from (`None` for a user file, which wins by id).
-fn valid_flow_templates(data_dir: &Path) -> Vec<(FlowConfigFile, FlowGraph, Option<PluginId>)> {
-    let sources = flow_template_sources(data_dir).into_iter();
-    let valid = sources.filter_map(|(stem, source)| {
-        let (label, raw) = source?;
-        let (cfg, graph) = validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
-            parse_valid_flow_config_value(v, None)
-        })?;
-        Some((cfg, graph, plugin_definitions::source_plugin_id(&label)))
+/// The packages and files are read off the async workers.
+async fn valid_flow_templates(
+    data_dir: &Path,
+) -> Result<Vec<(FlowConfigFile, FlowGraph, Option<PluginId>)>, DaemonError> {
+    let data_dir = data_dir.to_path_buf();
+    let read = tokio::task::spawn_blocking(move || {
+        let sources = flow_template_sources(&data_dir).into_iter();
+        let valid = sources.filter_map(|(stem, source)| {
+            let (label, raw) = source?;
+            let (cfg, graph) =
+                validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
+                    parse_valid_flow_config_value(v, None)
+                })?;
+            Some((cfg, graph, plugin_definitions::source_plugin_id(&label)))
+        });
+        valid.collect()
     });
-    valid.collect()
+    read.await.map_err(|e| DaemonError::Internal(e.to_string()))
 }
 
 /// The text of template `id` and the path it shows: its `{data_dir}/flow-templates` file, else
@@ -1038,8 +1047,12 @@ async fn read_flow_template(data_dir: &Path, id: &FlowId) -> Result<(String, Str
     match tokio::fs::read_to_string(flow_template_config_path(data_dir, id)).await {
         Ok(text) => Ok((format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"), text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let contributed =
-                plugin_definitions::layer(data_dir, plugin_definitions::DefKind::Flows);
+            let dir = data_dir.to_path_buf();
+            let kind = plugin_definitions::DefKind::Flows;
+            let read = tokio::task::spawn_blocking(move || plugin_definitions::layer(&dir, kind));
+            let contributed = read
+                .await
+                .map_err(|e| DaemonError::Internal(e.to_string()))?;
             (contributed.into_iter())
                 .find(|(label, _)| json_stem(label) == Some(safe_id.as_str()))
                 .ok_or_else(|| DaemonError::NotFound(format!("flow template '{id}' not found")))
@@ -1055,7 +1068,7 @@ pub async fn list_valid_flow_configs(
     data_dir: &Path,
 ) -> Result<Vec<FlowConfigFile>, DaemonError> {
     let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
-    for (cfg, _, _) in valid_flow_templates(data_dir) {
+    for (cfg, _, _) in valid_flow_templates(data_dir).await? {
         by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
     }
     for summary in db.list_flows().await? {

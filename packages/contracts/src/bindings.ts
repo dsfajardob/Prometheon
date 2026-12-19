@@ -3330,7 +3330,12 @@ export type PluginRefusal = { code: "review_changed" } | { code: "incompatible";
  *  Unfinished sessions that name the plugin's contributed agents or flows (boxed so
  *  every API error stays small).
  */
-sessions?: PluginSessionUse[] | null } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
+sessions?: PluginSessionUse[] | null; 
+/**
+ *  Session templates (ids) of the user or of another plugin that name the plugin's
+ *  contributed agents or flows.
+ */
+session_templates?: string[] | null } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
 /**  A declared data file is over the 2 MiB the host reads. */
 { code: "data_file_too_large" } | 
 /**  A run, a plugin call or a session hook is using the plugin right now. */
@@ -4595,6 +4600,8 @@ export type SessionTemplateDocument = {
 	has_cards_contract: boolean,
 	config: SessionTemplateConfigFile,
 	raw_json: string,
+	/**  The plugin this template comes from, when a plugin contributes it. */
+	source_plugin_id?: PluginId | null,
 };
 
 export type SessionTemplateTurnDef = {
