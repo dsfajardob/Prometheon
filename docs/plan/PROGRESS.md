@@ -129,7 +129,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | implementing | — | — | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
-| ESTIMATE-04 | A | implementing | — | — | task/ESTIMATE-04, .worktrees/ESTIMATE-04 | 2026-12-19 |
+| ESTIMATE-04 | A | review | green (fast) | running | task/ESTIMATE-04, .worktrees/ESTIMATE-04 | 2026-12-19 |
 | ESTIMATE-04B | A | queued (after ESTIMATE-04, 03B) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
 
 ## 7. Waiting on the user
