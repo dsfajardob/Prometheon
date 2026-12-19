@@ -565,6 +565,7 @@ pub fn collect_types() -> Types {
         .register::<PluginDataUsage>()
         .register::<PluginEnablementScope>()
         .register::<SetPluginEnablementRequest>()
+        .register::<SetPluginSettingsRequest>()
         .register::<PluginRefusal>()
         // Custom Program Agents & Invocation Telemetry
         .register::<CustomAgentContractInput>()

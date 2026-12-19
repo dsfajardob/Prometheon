@@ -509,6 +509,7 @@ async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult
     let node = PlannedNode {
         snapshot: fx.plan.agent_snapshot.clone(),
         prompt: ComposedPromptBundle::default(),
+        consult_system_parts: None,
         grants: ToolGrantSet::default(),
     };
     let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);

@@ -542,6 +542,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
     let node = PlannedNode {
         snapshot,
         prompt: ComposedPromptBundle::default(),
+        consult_system_parts: None,
         grants: ToolGrantSet::default(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);

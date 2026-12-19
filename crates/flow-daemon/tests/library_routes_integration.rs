@@ -260,11 +260,10 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
 
     let ps_raw = std::fs::read_to_string(WorkspacePaths::of(&ws_dir).settings_file)?;
     let ps: ProjectSettingsFile = serde_json::from_str(&ps_raw)?;
+    // Not installed: `enabled` is kept as a legacy entry; settings go to the project's layer.
     assert!(ps.enabled_plugins.contains(&"graph-rag".to_owned()));
-    assert_eq!(
-        ps.plugin_settings.get("graph-rag"),
-        Some(&json!({ "note_limit": 35 }))
-    );
+    let saved = serde_json::to_value(&ps.plugins)?;
+    assert_eq!(saved["graph-rag"]["settings"], json!({ "note_limit": 35 }));
 
     let (st, items_proj): (_, Vec<LibraryScannedItem>) = send_json(
         &daemon,

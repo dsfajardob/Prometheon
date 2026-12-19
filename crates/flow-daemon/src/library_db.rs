@@ -1,9 +1,10 @@
 //! Persistence for `{FLOW_DATA_DIR}/library-sources.json` and built-in plugin discovery (HC1, HC2, HC8).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
 };
 
 use flow_contracts::*;
@@ -13,6 +14,46 @@ use crate::{definitions::ensure_no_secret, error::DaemonError};
 
 const LIBRARY_SOURCES_FILE: &str = "library-sources.json";
 const PLUGIN_MANIFEST_FILE: &str = "prometheon-plugin.json";
+
+/// The one lock every writer of `library-sources.json` holds from load to rename, so no write
+/// drops another's change (an install record included).
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_lock() -> MutexGuard<'static, ()> {
+    WRITE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Installed plugins (EPC-024) belong to the enablement resolver alone: the generic library scan
+/// and the legacy injection path skip their sources and their plugin ids.
+#[derive(Clone, Debug, Default)]
+pub struct InstalledPluginExclusions {
+    pub source_ids: BTreeSet<LibrarySourceId>,
+    pub plugin_ids: BTreeSet<String>,
+}
+
+impl InstalledPluginExclusions {
+    #[must_use]
+    pub fn of(cfg: &LibrarySourcesConfigFile) -> Self {
+        let list = cfg.installed_plugins.iter().flatten();
+        Self {
+            source_ids: list.clone().map(|p| p.source_id.clone()).collect(),
+            plugin_ids: list.map(|p| p.plugin_id.to_string()).collect(),
+        }
+    }
+
+    /// Whether an item of `source_id` with this plugin manifest is an installed plugin's.
+    #[must_use]
+    pub fn excludes(
+        &self,
+        source_id: &LibrarySourceId,
+        m: Option<&PrometheonPluginManifest>,
+    ) -> bool {
+        self.source_ids.contains(source_id)
+            || m.is_some_and(|m| self.plugin_ids.contains(&m.plugin_id))
+    }
+}
 
 /// Manages `{FLOW_DATA_DIR}/library-sources.json` atomically without creating `state.db` tables.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +102,11 @@ impl LibraryConfigStore {
 
     /// Atomically persists `cfg` to `{FLOW_DATA_DIR}/library-sources.json` via a sibling `.tmp` file.
     pub fn save(&self, cfg: &LibrarySourcesConfigFile) -> Result<(), DaemonError> {
+        let _guard = write_lock();
+        self.save_locked(cfg)
+    }
+
+    fn save_locked(&self, cfg: &LibrarySourcesConfigFile) -> Result<(), DaemonError> {
         ensure_no_secret(cfg)?;
         std::fs::create_dir_all(&self.data_dir)?;
         let tmp = self.data_dir.join(format!(
@@ -156,14 +202,15 @@ impl LibraryConfigStore {
             })
     }
 
-    fn mutate<R>(
+    pub(crate) fn mutate<R>(
         &self,
         f: impl FnOnce(&mut LibrarySourcesConfigFile) -> (bool, R),
     ) -> Result<R, DaemonError> {
+        let _guard = write_lock();
         let mut cfg = self.load()?;
         let (dirty, out) = f(&mut cfg);
         if dirty {
-            self.save(&cfg)?;
+            self.save_locked(&cfg)?;
         }
         Ok(out)
     }
@@ -184,6 +231,15 @@ impl LibraryConfigStore {
             (d, d)
         })
     }
+    pub fn replace_local_mcps(
+        &self,
+        servers: Vec<LocalMcpServerConfig>,
+    ) -> Result<LibrarySourcesConfigFile, DaemonError> {
+        self.mutate(|c| {
+            c.local_mcp_servers = servers;
+            (true, c.clone())
+        })
+    }
     pub fn upsert_local_mcp(
         &self,
         mcp: LocalMcpServerConfig,
@@ -199,6 +255,23 @@ impl LibraryConfigStore {
             c.local_mcp_servers.retain(|m| &m.id != id);
             let d = c.local_mcp_servers.len() != n;
             (d, d)
+        })
+    }
+    /// Records an installed plugin with its source in one write; `false` (nothing written) when
+    /// a plugin with the same id is already installed.
+    pub fn record_plugin_install(
+        &self,
+        src: LibrarySourceRecord,
+        rec: InstalledPluginRecord,
+    ) -> Result<bool, DaemonError> {
+        self.mutate(|c| {
+            let list = c.installed_plugins.get_or_insert_with(Vec::new);
+            if list.iter().any(|p| p.plugin_id == rec.plugin_id) {
+                return (false, false);
+            }
+            list.push(rec);
+            upsert_by(&mut c.sources, src, |a, b| a.id == b.id);
+            (true, true)
         })
     }
     pub fn set_plugin_settings(
