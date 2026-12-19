@@ -1841,5 +1841,20 @@ async fn submit_commits_only_run_worktrees_through_their_checkpoint() -> TestRes
         run_git_test(&repo, &["rev-parse", hidden]).await?,
         snap.commit_sha
     );
+    // The node's own checkpoint right after stages nothing but keeps the submit's diff;
+    // another node's checkpoint after a submit does not take it.
+    let own = driver
+        .checkpoint(&wt, "refs/flows/run_submit/web/iter_1")
+        .await?;
+    assert!(snap.diff_asset.is_some());
+    assert_eq!(own.diff_asset, snap.diff_asset);
+    std::fs::write(wt.join("src/lib.rs"), "pub fn two() {}\n")?;
+    commit_on_submit(&driver, &runs, &wt, "refs/flows/run_submit/web/submit_2")
+        .await?
+        .ok_or("no commit")?;
+    let other = driver
+        .checkpoint(&wt, "refs/flows/run_submit/qa/iter_1")
+        .await?;
+    assert_eq!(other.diff_asset, None);
     Ok(())
 }

@@ -3340,15 +3340,21 @@ fn card_folder(
     if folder.is_some() {
         return folder;
     }
-    let probe = serde_json::json!({"id": "crd_route_probe", "session_id": session.id, "code": "",
+    let probe = route_probe_card(&session.id)?;
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let resolved = validate_card_folder_scope(std::slice::from_ref(&probe), bindings, linked);
+    resolved.ok()?.remove(&probe.id)
+}
+
+/// A folderless card used only to ask the folder rule which folder such a card lands in; a test
+/// keeps it parsing, so a new required card field cannot silently turn routes folderless.
+fn route_probe_card(session_id: &SessionId) -> Option<SessionCard> {
+    let probe = serde_json::json!({"id": "crd_route_probe", "session_id": session_id, "code": "",
         "title": "", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [],
         "author_name": "", "round": 1, "iteration": 1, "max_iterations": 1, "size": "M",
         "commits_count": 0, "passed_qa_first_try": false, "sent_back_count": 0,
         "total_tokens": 0, "updated_at_utc_ms": 0});
-    let probe: SessionCard = serde_json::from_value(probe).ok()?;
-    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
-    let resolved = validate_card_folder_scope(std::slice::from_ref(&probe), bindings, linked);
-    resolved.ok()?.remove(&probe.id)
+    serde_json::from_value(probe).ok()
 }
 
 /// The owner routes of each folder a card of the session may be in (no folder, its bound
@@ -4875,6 +4881,11 @@ async fn revise_session_spec(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_route_probe_card_still_parses() {
+        assert!(super::route_probe_card(&flow_contracts::SessionId::from("ses_1")).is_some());
+    }
+
     use super::*;
     use serde_json::json;
 
