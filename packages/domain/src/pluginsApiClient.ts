@@ -1,5 +1,6 @@
 import type {
-  FieldValidationError, InstallPluginRequest, InstalledPluginRecord, PluginApproval, PluginCapabilityKind, PluginCompatibility,
+  EffectivePlugin, FieldValidationError, InstallPluginRequest, PluginLayer, PluginOverride, PluginScopeEntry, PluginScopesResponse,
+  PluginTraceList, PluginTraceQuery, Value, InstalledPluginRecord, PluginApproval, PluginCapabilityKind, PluginCompatibility,
   PluginCopyFailure, PluginDataUsage, PluginEnablementResult, PluginIncompatibility, PluginListEntry,
   PluginPin, PluginPreview, PluginRefusal, PluginSourceRequest, PluginState, PluginTrustReview,
   PluginUpdatePreview, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
@@ -34,6 +35,15 @@ export interface PluginsApiClient {
   /** A `204` answers `{}`; a `200` carries the projects where a Git plugin's copy failed. */
   readonly setEnablement: (id: string, req: SetPluginEnablementRequest) => Promise<PluginEnablementResult>;
   readonly setSettings: (id: string, req: SetPluginSettingsRequest) => Promise<void>;
+  /** Every installed plugin in one project (and agent): what is in force and each layer as saved. */
+  readonly scopes: (projectId: string, agentId?: string) => Promise<PluginScopesResponse>;
+  /** The trace files of a plugin that is on in the project, for one run and node. */
+  readonly traces: (id: string, query: PluginTraceQuery) => Promise<PluginTraceList>;
+  /**
+   * Replaces the project's change to one agent for one plugin (`null` clears it), through the
+   * project's agent overrides; the rest of that agent's override is sent back as it was read.
+   */
+  readonly setAgentPlugin: (projectId: string, agentId: string, pluginId: string, next: PluginOverride | null) => Promise<void>;
 }
 
 const STATES: readonly PluginState[] = ['needs_approval', 'incompatible', 'off', 'on'];
@@ -131,6 +141,41 @@ function parseEntry(v: unknown, f: string): PluginListEntry {
   };
 }
 
+const LAYERS: readonly PluginLayer[] = ['app', 'project', 'agent', 'flow_node', 'session'];
+const values = (v: unknown, f: string): Record<string, Value> =>
+  Object.fromEntries(Object.entries(expectRecord(v, f)).map(([k, x]) => [k, parseJsonValue(x, `${f}.${k}`)]));
+
+function parseOverride(v: unknown, f: string): PluginOverride | null {
+  if (v == null) return null;
+  const r = expectRecord(v, f);
+  return {
+    ...(r['enabled'] != null ? { enabled: expectBoolean(r['enabled'], `${f}.enabled`) } : {}),
+    ...(r['settings'] != null ? { settings: values(r['settings'], `${f}.settings`) } : {}),
+    ...(r['context_providers'] != null ? { context_providers: strs(r, 'context_providers', f) } : {}),
+  };
+}
+
+function parseEffective(v: unknown, f: string): EffectivePlugin {
+  const r = expectRecord(v, f);
+  const layer = LAYERS.find((l) => l === r['deciding_layer']);
+  return {
+    plugin_id: str(r, 'plugin_id', f), enabled: expectBoolean(r['enabled'], `${f}.enabled`),
+    ...(layer !== undefined ? { deciding_layer: layer } : {}),
+    settings: values(r['settings'] ?? {}, `${f}.settings`), defaulted_keys: strs(r, 'defaulted_keys', f), forced_safe_keys: strs(r, 'forced_safe_keys', f),
+  };
+}
+
+function parseScopeEntry(v: unknown, f: string): PluginScopeEntry {
+  const r = expectRecord(v, f);
+  const layer = (k: string): PluginOverride | null => parseOverride(r[k], `${f}.${k}`);
+  const [app, project, all, agent, file] = [layer('app'), layer('project'), layer('project_all_agents'), layer('agent'), layer('agent_file')];
+  return {
+    plugin_id: str(r, 'plugin_id', f), effective: parseEffective(r['effective'], `${f}.effective`),
+    ...(app !== null ? { app } : {}), ...(project !== null ? { project } : {}), ...(all !== null ? { project_all_agents: all } : {}),
+    ...(agent !== null ? { agent } : {}), ...(file !== null ? { agent_file: file } : {}),
+  };
+}
+
 function parseRefusal(v: unknown): PluginRefusal | null {
   if (!isRecord(v)) return null;
   if (v['code'] === 'run_in_progress') return { code: 'run_in_progress' };
@@ -194,5 +239,32 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
       return isRecord(r) && r['copy_failures'] != null ? { copy_failures: parseCopyFailures(r['copy_failures'], 'copy_failures') } : {};
     },
     setSettings: async (id, req) => { await send(`${at(id)}/settings`, 'PUT', req); },
+    scopes: async (projectId, agentId) => {
+      const q = `project_id=${encodeURIComponent(projectId)}${agentId === undefined ? '' : `&agent_id=${encodeURIComponent(agentId)}`}`;
+      const r = expectRecord(await send(`${base}/scopes?${q}`, 'GET'), 'PluginScopesResponse');
+      return {
+        project_id: str(r, 'project_id', 'scopes'), ...(typeof r['agent_id'] === 'string' ? { agent_id: r['agent_id'] } : {}),
+        plugins: expectArray(r['plugins'], 'plugins').map((e, i) => parseScopeEntry(e, `plugins[${String(i)}]`)),
+      };
+    },
+    traces: async (id, query) => {
+      const q = Object.entries(query).flatMap(([k, v]) => (typeof v === 'string' ? [`${k}=${encodeURIComponent(v)}`] : [])).join('&');
+      const r = expectRecord(await send(`${at(id)}/traces?${q}`, 'GET'), 'PluginTraceList');
+      return {
+        traces: expectArray(r['traces'], 'traces').map((t) => { const x = expectRecord(t, 'trace'); return { path: str(x, 'path', 'trace'), content: parseJsonValue(x['content'] ?? null, 'trace.content') }; }),
+        truncated: r['truncated'] === true,
+      };
+    },
+    setAgentPlugin: async (projectId, agentId, pluginId, next) => {
+      const url = `${normalizeBaseUrl(baseUrl)}/api/projects/${encodeURIComponent(projectId)}/agent-overrides`;
+      const read = expectRecord(await send(url, 'GET'), 'ProjectAgentOverridesResponse');
+      const row = expectArray(read['agent_overrides'], 'agent_overrides').filter(isRecord).find((o) => o['agent_id'] === agentId);
+      const patch: Record<string, unknown> = isRecord(row?.['override_patch']) ? { ...row['override_patch'] } : {};
+      const plugins: Record<string, unknown> = isRecord(patch['plugins']) ? { ...patch['plugins'] } : {};
+      if (next === null) delete plugins[pluginId]; else plugins[pluginId] = next;
+      if (Object.keys(plugins).length > 0) patch['plugins'] = plugins; else delete patch['plugins'];
+      const revision = typeof row?.['revision'] === 'number' ? row['revision'] : 0;
+      await send(url, 'PUT', { updates: [{ agent_id: agentId, override_patch: patch, expected_revision: revision, replace: true }] });
+    },
   };
 }

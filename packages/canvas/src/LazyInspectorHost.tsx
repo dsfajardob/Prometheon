@@ -18,6 +18,8 @@ import type {
   InspectorPlugin,
   NodeId,
   PluginRegistry,
+  PluginSurfaceScope,
+  PluginTraceList,
 } from '@prometheon/contracts';
 import {
   evaluateNodeReplacements,
@@ -25,6 +27,8 @@ import {
   selectNodeRuntime,
   useAgentRosterStore,
   useFlowGraphStore,
+  usePluginsStore,
+  useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -33,7 +37,9 @@ import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
   countAgentTurnsInGraph,
+  loadPluginTracePanel,
 } from '@prometheon/inspectors';
+import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
@@ -103,6 +109,40 @@ function InspectorSuspenseFallback(props: {
         </p>
       </div>
     </DrawerShell>
+  );
+}
+
+const LazyPluginTracePanel = lazy(loadPluginTracePanel);
+
+/**
+ * What plugins that are on in the open project add under the inspector: the run's trace of each
+ * one that declares a trace (loaded lazily, and only while the run has one), then their panels.
+ */
+export function PluginInspectorExtras(props: { readonly nodeId: NodeId }): ReactElement {
+  const { nodeId } = props;
+  const projectId = useProjectStore((s) => s.activeProjectId);
+  const workspace = useProjectStore((s) => s.projects.find((p) => p.id === s.activeProjectId)?.root_path ?? null);
+  const runId = useRunTelemetryStore((s) => s.activeRunId);
+  const installed = usePluginsStore((s) => s.installed);
+  const client = useMemo(() => defaultPluginsClient(), []);
+  const { entries } = usePluginScopes(client, projectId);
+  const sources = useMemo(() => pluginRows(installed, entries).flatMap(({ entry, scope }) => {
+    const trace = entry.manifest.inspector_trace;
+    return trace != null && scope.effective.enabled ? [{ pluginId: entry.manifest.plugin_id, label: trace.label }] : [];
+  }), [installed, entries]);
+  const loadTraces = useCallback((pluginId: string): Promise<PluginTraceList> => (projectId === null
+    ? Promise.reject(new Error('Open a project to see this.'))
+    : client.traces(pluginId, { project_id: projectId, run_id: runId, node_id: nodeId })), [client, projectId, runId, nodeId]);
+  const scope = useMemo<PluginSurfaceScope | null>(() => (workspace === null ? null : { kind: 'inspector', workspace, nodeId }), [workspace, nodeId]);
+  return (
+    <>
+      {runId !== null && sources.length > 0 ? (
+        <Suspense fallback={null}><LazyPluginTracePanel sources={sources} loadTraces={loadTraces} /></Suspense>
+      ) : null}
+      {scope !== null ? (
+        <ScopedPluginSlot slot="inspector_panel" scope={scope} projectId={projectId} entries={entries} className="max-h-72 overflow-y-auto border-t border-border bg-background px-3 py-3" />
+      ) : null}
+    </>
   );
 }
 
@@ -496,6 +536,7 @@ export function LazyInspectorHost(
           </DrawerShell>
         )}
       </div>
+      <PluginInspectorExtras nodeId={node.id} />
     </div>
   );
 }
