@@ -34,7 +34,10 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import {
+  blockersFromPreflight,
   computeSessionTemplateHasCardsContract,
+  formatGitIdentity,
+  gitIdentityBlockers,
   flowOutputsCode,
   isFlowNodeDisabled,
   isYoloOn,
@@ -44,7 +47,7 @@ import {
   useSessionStore,
   withYoloSwitch,
 } from '@prometheon/domain';
-import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
@@ -71,6 +74,7 @@ import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { IdentityBlockerList, defaultGitDeliveryClient, useProjectIdentity } from '../home/CommitIdentityChip';
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -91,6 +95,8 @@ export interface NewSessionModalProps {
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** Reads who Git merges as per folder; the daemon's own client when a daemon client is given. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
     | undefined;
@@ -249,10 +255,12 @@ function NewSessionModalBody(
     flows,
     spec002Client,
     spec003Client,
+    identityClient,
     listFolderBranches,
     onClose,
     onCreated,
   } = props;
+  const [defaultIdentityClient] = useState<GitDeliveryApiClient | undefined>(() => (spec003Client !== undefined ? defaultGitDeliveryClient() : undefined));
 
   const resolvedFlows = useMemo<readonly FlowGraph[]>(
     () => flows ?? getOfflineBundledFlows(spec003Client),
@@ -347,6 +355,7 @@ function NewSessionModalBody(
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
   const seededLaunchRef = useRef<string>('');
 
   useEffect(() => {
@@ -535,6 +544,7 @@ function NewSessionModalBody(
     (p) => p.id === projectId && p.available !== false,
   );
   const hasChosenProject = chosenProject !== undefined;
+  const folderIdentity = useProjectIdentity(identityClient ?? defaultIdentityClient, chosenProject?.id ?? null);
 
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
@@ -746,17 +756,28 @@ function NewSessionModalBody(
       validation_errors: [],
     };
   });
-  const cannotStart = submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false);
+  // A code flow cannot start while a writable Git folder has no identity (never asked of other flows).
+  const missingIdentity = blockersFromPreflight(preflight?.missing_git_identity);
+  const recheckIdentity = (): void => {
+    folderIdentity.checkAgain();
+    const current = launchReqRef.current;
+    if (current === null) return;
+    const { attachments: _files, ...req } = current;
+    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => { if (res !== null) setPreflight(res); });
+  };
+  const cannotStart = submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
     setLaunchError(null);
+    setLaunchIdentityBlockers([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
       onClose();
     } catch (err: unknown) {
       setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
     }
@@ -1005,6 +1026,15 @@ function NewSessionModalBody(
                   Reuse pauses from the previous session
                   {carriedPauses > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${String(carriedPauses)}`}</span> : null}
                 </label>
+                {missingIdentity.length > 0 ? (
+                  <Alert variant="warning" testId="new-session-missing-git-identity">
+                    <AlertTitle>Git needs a name and email before this flow can commit code</AlertTitle>
+                    <AlertDescription>
+                      <IdentityBlockerList blockers={missingIdentity} testId="new-session-missing-git-identity-list" />
+                      <Button variant="ghost" size="xs" testId="new-session-identity-check" onClick={recheckIdentity}>Check again</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
                 {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
@@ -1188,6 +1218,12 @@ function NewSessionModalBody(
                               {folder.link_status}
                             </span>
                           ) : null}
+                          {isGit && checked && folder.access === 'ReadWrite' ? (() => {
+                            const reading = folderIdentity.overview?.folders.find((f) => f.folder_id === folder.id)?.reading ?? null;
+                            return reading !== null ? (
+                              <span data-testid={`new-session-folder-identity-${folder.id}`} title={`Merges are committed as ${formatGitIdentity(reading)} (${reading.source} config)`} className="truncate text-[11px] text-muted-foreground">{`Merges as ${formatGitIdentity(reading)}`}</span>
+                            ) : null;
+                          })() : null}
                         </label>
                         {isGit && checked ? (
                           <Popover open={openBranchFolderId === folder.id} onOpenChange={(open) => setOpenBranchFolderId(open ? folder.id : null)}>
@@ -1444,7 +1480,10 @@ function NewSessionModalBody(
             ) : null}
             {launchError !== null ? (
               <Alert variant="destructive" testId="new-session-launch-error">
-                <AlertDescription>{launchError}</AlertDescription>
+                <AlertDescription>
+                  {launchError}
+                  {launchIdentityBlockers.length > 0 ? <IdentityBlockerList blockers={launchIdentityBlockers} testId="new-session-launch-identity" /> : null}
+                </AlertDescription>
               </Alert>
             ) : null}
           </div>

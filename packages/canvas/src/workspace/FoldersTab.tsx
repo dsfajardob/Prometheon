@@ -4,7 +4,7 @@ import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport, GitInitPreview,
   LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
 } from '@prometheon/contracts';
-import type { CreateLinkedFolderRequest, Spec002ApiClient } from '@prometheon/domain';
+import type { CreateLinkedFolderRequest, GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
   ActionMenu, Badge, Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -13,9 +13,10 @@ import {
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
-  CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
+  CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
+import { FolderCommitsCell, defaultGitDeliveryClient, useProjectIdentity } from '../home/CommitIdentityChip';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -43,6 +44,8 @@ export interface FoldersTabProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly apiClient?: Spec002ApiClient | undefined;
+  /** Reads who Git commits as in each folder; the daemon's own client when left out. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
 }
 
 interface FolderDraft {
@@ -109,7 +112,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     onCheckDirectory,
     onCreateDirectory,
     apiClient,
+    identityClient,
   } = props;
+  const [defaultIdentityClient] = useState<GitDeliveryApiClient>(defaultGitDeliveryClient);
+  const identity = useProjectIdentity(identityClient ?? defaultIdentityClient, project.id);
 
   const subdirSourceKey = `${project.id}\u0000${project.asset_output_subdir}`;
   const [subdirOverride, setSubdirOverride] = useState<{
@@ -634,9 +640,14 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           title="Linked folders"
           testId="linked-folders-panel"
           headerRight={
-            <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId="add-folder-dialog-button" onClick={(): void => openFolderDialog()}>
-              <Plus className="h-3 w-3" aria-hidden="true" /><span>Add folder</span>
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button type="button" variant="ghost" size="xs" testId="folders-identity-check" title="Read who Git commits as in each folder again" onClick={identity.checkAgain}>
+                <RefreshCw className="h-3 w-3" aria-hidden="true" /><span>Check again</span>
+              </Button>
+              <Button type="button" variant="secondary" size="xs" disabled={isBusy} testId="add-folder-dialog-button" onClick={(): void => openFolderDialog()}>
+                <Plus className="h-3 w-3" aria-hidden="true" /><span>Add folder</span>
+              </Button>
+            </div>
           }
         >
           {displayedFolders.length === 0 ? (
@@ -733,6 +744,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                         </p>
                       ) : null}
                     </div>
+
+                    <FolderCommitsCell folder={folder} identity={identity.overview?.folders.find((f) => f.folder_id === folder.id)} />
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`preflight-trigger-${folder.id}`} onClick={(): void => { if (openPreflightId === folder.id) { setOpenPreflightId(null); } else { void runPreflight(folder.id); } }}>
