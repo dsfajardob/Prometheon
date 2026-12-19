@@ -338,20 +338,28 @@ pub(crate) fn builder_flow_config_for_save(
     flow_config_for_save(graph, Some(settings))
 }
 
+/// `stored` is the file being written over: the keys it holds that this version does not know
+/// (written by a newer Prometheon) are kept beside the new content.
 fn build_flow_config(
     graph: &FlowGraph,
     base: Option<FlowSettings>,
+    stored: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = flow_config_for_save(graph, base)?;
+    let mut config = flow_config_for_save(graph, base)?;
+    if let Some(on_disk) = stored.and_then(|raw| serde_json::from_str::<FlowConfigFile>(raw).ok()) {
+        for (key, value) in on_disk.extra {
+            config.extra.entry(key).or_insert(value);
+        }
+    }
     let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph, None)?.1)
+    Ok(build_flow_config(graph, None, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
@@ -379,7 +387,7 @@ pub(crate) async fn persist_flow_file_with_settings(
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
-    let (config, body) = build_flow_config(graph, base)?;
+    let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {

@@ -44,6 +44,9 @@ pub enum DaemonError {
         message: String,
         current_version: i64,
     },
+    /// A store written by a newer Prometheon: it is never written or downgraded by this one.
+    #[error("{0}")]
+    NewerStore(String),
 }
 
 impl From<sqlx::Error> for DaemonError {
@@ -157,6 +160,10 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::Conflict { message, .. } => (
             StatusCode::CONFLICT,
             api_error("CONCURRENCY_CONFLICT", message.clone()),
+        ),
+        DaemonError::NewerStore(message) => (
+            StatusCode::CONFLICT,
+            api_error("STORE_NEWER_THAN_APP", message.clone()),
         ),
         DaemonError::Database(_)
         | DaemonError::Io(_)
@@ -276,6 +283,7 @@ impl From<DaemonError> for Spec002ApiError {
             }
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
+            DaemonError::NewerStore(message) => Self::conflict(message, Vec::new()),
             DaemonError::Conflict {
                 message,
                 current_version,

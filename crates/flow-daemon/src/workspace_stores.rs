@@ -240,7 +240,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         DaemonError::Io(io_err) | DaemonError::Contract(ContractError::Io(io_err)) => {
             Some(classify_io_reason(io_err))
         }
-        DaemonError::Unprocessable(msg) => Some(msg.clone()),
+        DaemonError::Unprocessable(msg) | DaemonError::NewerStore(msg) => Some(msg.clone()),
         DaemonError::Validation(_)
         | DaemonError::FieldValidation(_)
         | DaemonError::NotFound(_)

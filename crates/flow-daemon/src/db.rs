@@ -22,7 +22,7 @@ use sqlx::{
     },
 };
 
-use crate::{error::DaemonError, event_store::WorkspaceEventStore};
+use crate::{error::DaemonError, event_store::WorkspaceEventStore, storage_compat};
 
 const DB_FILENAME: &str = "state.db";
 const DEFAULT_MAX_CONNECTIONS: u32 = 8;
@@ -73,6 +73,9 @@ const MIGRATION_EPC023_BUILDER_CLI: &str = include_str!("../migrations/epc023_bu
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
 pub const WORKSPACE_SCHEMA_VERSION: i64 = 26;
+/// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
+/// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
+pub const DAEMON_SCHEMA_VERSION: u32 = 1;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -220,11 +223,24 @@ pub struct DaemonDb {
 impl DaemonDb {
     /// Opens (or creates) `{data_dir}/state.db` in WAL mode and runs idempotent app-level schema
     /// migrations (`flows`, `workspaces`, global `agent_profiles`, `agent_ui_metadata`).
+    ///
+    /// The data folder is made private (0700) and `state.db` 0600. A `state.db` stamped newer
+    /// than [`DAEMON_SCHEMA_VERSION`] is refused before anything is written to it; an older one
+    /// is backed up beside itself first and restored if a migration fails.
     pub async fn connect(data_dir: &Path) -> Result<Self, DaemonError> {
-        tokio::fs::create_dir_all(data_dir).await?;
-        let pool =
-            connect_wal_pool(&data_dir.join(DB_FILENAME), DEFAULT_MAX_CONNECTIONS, None).await?;
-        run_daemon_migrations(&pool).await?;
+        storage_compat::create_private_dir(data_dir)?;
+        let db_path = data_dir.join(DB_FILENAME);
+        let stored = storage_compat::check_store_version(&db_path, DAEMON_SCHEMA_VERSION).await?;
+        storage_compat::prepare_private_sqlite_file(&db_path)?;
+        let pool = connect_wal_pool(&db_path, DEFAULT_MAX_CONNECTIONS, None).await?;
+        storage_compat::migrate_with_backup(
+            &pool,
+            &db_path,
+            stored,
+            DAEMON_SCHEMA_VERSION,
+            run_daemon_migrations,
+        )
+        .await?;
         Ok(Self { pool })
     }
 
@@ -359,24 +375,39 @@ pub struct WorkspaceDb {
 impl WorkspaceDb {
     /// Opens (or creates) `<workspace>/.prometheon/store.db` in WAL mode and runs idempotent
     /// workspace store schema migrations.
+    ///
+    /// Like [`DaemonDb::connect`], a newer store is refused untouched and an older one is backed
+    /// up beside itself before its upgrade. The store is 0600; folders it creates are 0700.
     pub async fn connect(store_db_path: &Path) -> Result<Self, DaemonError> {
         if let Some(parent) = store_db_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+            storage_compat::create_private_dirs(parent)?;
         }
+        let app_schema = u32::try_from(WORKSPACE_SCHEMA_VERSION)
+            .map_err(|err| DaemonError::Internal(err.to_string()))?;
+        let stored = storage_compat::check_store_version(store_db_path, app_schema).await?;
+        storage_compat::prepare_private_sqlite_file(store_db_path)?;
         let pool = connect_wal_pool(
             store_db_path,
             WORKSPACE_MAX_CONNECTIONS,
             Some(Duration::from_secs(WORKSPACE_IDLE_TIMEOUT_SECS)),
         )
         .await?;
-        run_workspace_migrations(&pool).await?;
+        storage_compat::migrate_with_backup(
+            &pool,
+            store_db_path,
+            stored,
+            app_schema,
+            run_workspace_migrations,
+        )
+        .await?;
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Self { pool, event_store })
     }
 
     /// Opens an existing `<workspace>/.prometheon/store.db` strictly read-only without running
     /// migrations or modifying the database file. Returns `Ok(None)` when `PRAGMA user_version`
-    /// is older than [`WORKSPACE_SCHEMA_VERSION`] so callers can upgrade on a write open.
+    /// is older than [`WORKSPACE_SCHEMA_VERSION`] so callers can upgrade on a write open. A store
+    /// written by a newer Prometheon opens read-only too; only a write open refuses it.
     pub async fn connect_readonly(store_db_path: &Path) -> Result<Option<Self>, DaemonError> {
         let options = SqliteConnectOptions::new()
             .filename(store_db_path)
@@ -403,10 +434,8 @@ impl WorkspaceDb {
             return Ok(None);
         }
         if version > WORKSPACE_SCHEMA_VERSION {
-            pool.close().await;
-            return Err(DaemonError::Database(format!(
-                "workspace store schema version {version} is newer than supported ({WORKSPACE_SCHEMA_VERSION})"
-            )));
+            tracing::warn!(store = %store_db_path.display(), version,
+                "workspace store is newer than this Prometheon; opened read-only");
         }
         let event_store = Arc::new(WorkspaceEventStore::new(pool.clone()));
         Ok(Some(Self { pool, event_store }))
@@ -1054,6 +1083,12 @@ async fn run_daemon_migrations(pool: &SqlitePool) -> Result<(), DaemonError> {
             since_utc_ms INTEGER NOT NULL
         )",
     )
+    .execute(pool)
+    .await?;
+    // Version 1 is the idempotent baseline above; a numbered step added later bumps the version.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {DAEMON_SCHEMA_VERSION}"
+    )))
     .execute(pool)
     .await?;
 
