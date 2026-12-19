@@ -18,6 +18,7 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub(crate) mod card_git;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
@@ -163,6 +164,9 @@ pub struct RunningDaemon {
     server_handle: JoinHandle<Result<(), std::io::Error>>,
     trigger_ticks: JoinHandle<()>,
     trigger_stop: CancellationToken,
+    /// The start-up pass over card branches ([`card_git::spawn_boot_refresh`]) and its stop.
+    card_git_boot: JoinHandle<()>,
+    card_git_stop: CancellationToken,
     db_lock: StateDbLock,
 }
 
@@ -195,6 +199,11 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // The start-up pass over card branches stops with the git it runs.
+        self.card_git_stop.cancel();
+        if let Err(err) = self.card_git_boot.await {
+            tracing::warn!(error = %err, "card branch pass panicked or was aborted");
+        }
         // Triggers first, so no session starts while the others are being stopped.
         self.trigger_stop.cancel();
         if let Err(err) = self.trigger_ticks.await {
@@ -240,7 +249,7 @@ pub async fn start_daemon_as(
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
-    start_daemon_inner(config, harness_registry, detector, origin).await
+    start_daemon_inner(config, harness_registry, detector, origin, None).await
 }
 
 /// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
@@ -263,6 +272,26 @@ pub async fn start_daemon_with_detector(
         harness_registry,
         provider_detector,
         LockOrigin::Daemon,
+        None,
+    )
+    .await
+}
+
+/// Same as [`start_daemon_with_detector`] with the triggers reading `clock` from their first
+/// tick on: for tests only, so no release build can change the daemon's clock.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_daemon_with_clock(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    clock: Arc<dyn triggers_service::TriggerClock>,
+) -> Result<RunningDaemon, DaemonError> {
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    start_daemon_inner(
+        config,
+        harness_registry,
+        provider_detector,
+        LockOrigin::Daemon,
+        Some(clock),
     )
     .await
 }
@@ -272,6 +301,7 @@ async fn start_daemon_inner(
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
     origin: LockOrigin,
+    trigger_clock: Option<Arc<dyn triggers_service::TriggerClock>>,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
@@ -327,14 +357,17 @@ async fn start_daemon_inner(
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
+    // Made before the probe, which registers its CLI with the emergency stop.
+    let emergency_stop: Arc<emergency_stop::EmergencyStopCoordinator> = Arc::default();
     let probe = limit_holds::AdapterProbe {
         harnesses: Arc::clone(&harness_registry),
         adapter: Arc::clone(&harness_adapter),
         detection: detection_cache.clone(),
+        loose_clis: emergency_stop.loose_clis(),
     };
     let limit_holds =
-        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
-    limit_holds.reload().await;
+        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe))
+            .held_by(Arc::clone(&emergency_stop));
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),
         detection: Some(detection_cache.clone()),
@@ -386,6 +419,8 @@ async fn start_daemon_inner(
         }
     });
 
+    let trigger_clock =
+        trigger_clock.unwrap_or_else(|| Arc::new(triggers_service::SystemClock::new(db.clone())));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -402,16 +437,18 @@ async fn start_daemon_inner(
         tool_service,
         limit_holds,
         session_drivers,
-        emergency_stop: Arc::default(),
+        emergency_stop,
         concurrency,
         settings_writes: Arc::default(),
-        triggers: Arc::default(),
+        triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
-    state.emergency_stop.restore(&state.db).await;
+    state.emergency_stop.restore(&state).await;
+    // After the hold is taken back, so a probe due at boot waits while triggers are held.
+    state.limit_holds.reload().await;
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::SessionsStopHook {
             state: state.clone(),
@@ -454,6 +491,16 @@ async fn start_daemon_inner(
             .await
     });
 
+    // Card branches changed while the daemon was off are stored in the background (a GET
+    // only reads them); start-up never waits for Git.
+    let card_git_stop = CancellationToken::new();
+    let card_git_boot = card_git::spawn_boot_refresh(
+        state.db.clone(),
+        Arc::clone(&state.workspaces),
+        state.run_manager.delivery_driver(),
+        card_git_stop.clone(),
+    );
+
     tracing::info!(
         origin = %format!("http://{addr}"),
         data_dir = %config.data_dir.display(),
@@ -468,6 +515,8 @@ async fn start_daemon_inner(
         server_handle,
         trigger_ticks,
         trigger_stop,
+        card_git_boot,
+        card_git_stop,
         db_lock,
     })
 }

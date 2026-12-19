@@ -581,7 +581,8 @@ async fn dismiss(
 /// Turns triggers on again until the next emergency stop: no listed session holds them back
 /// any more.
 pub(crate) async fn release_triggers(state: &AppState) -> Result<(), DaemonError> {
-    state.emergency_stop.resume_triggers(&state.db).await?;
+    (state.emergency_stop.resume_triggers(state).await)
+        .map_err(|err| DaemonError::Internal(err.0.detail))?;
     for stopped in list_stopped(state).await {
         let store = state.workspaces.open(&stopped.root).await?;
         sqlx::query("UPDATE recovery_notices SET triggers_suspended = 0 WHERE session_id = ?1")

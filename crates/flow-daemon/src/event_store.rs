@@ -67,6 +67,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::TargetBroughtIn { .. } => "session.target_brought_in",
             SessionEvent::ConflictFixCardAdded { .. } => "session.conflict_fix_card_added",
             SessionEvent::BranchesTidied { .. } => "session.branches_tidied",
+            SessionEvent::CardGitUpdated { .. } => "session.card_git_updated",
             SessionEvent::FirstVersionDelivered { .. } => "session.first_version_delivered",
             SessionEvent::GitIdentityChanged { .. } => "session.git_identity_changed",
             SessionEvent::DocumentsSynced { .. } => "session.documents_synced",

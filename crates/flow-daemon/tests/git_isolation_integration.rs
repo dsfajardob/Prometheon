@@ -1609,6 +1609,59 @@ async fn a_session_without_a_recorded_target_is_refused_never_the_open_branch() 
     Ok(())
 }
 
+/// GETGIT-01: a delivery record lost while the session's driver keeps running (K-2 still
+/// works) is kept again from the log by the next Deliver itself, not only when a new driver
+/// starts.
+#[tokio::test]
+async fn a_lost_delivery_record_is_kept_again_while_the_driver_runs() -> TestResult {
+    if !isolated_git("a_lost_delivery_record_is_kept_again_while_the_driver_runs")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms =
+        r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) sleep 8; echo two > two.txt ;;"#;
+    let extra = json!({"k2_after_k1": true, "delivery_policy": "AfterEachCard"});
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let history = format!("/api/sessions/{}/deliveries", s.id);
+    let records =
+        |body: Value| -> TestResult<Vec<DeliveryRecord>> { Ok(serde_json::from_value(body)?) };
+    let mut first = None;
+    for _ in 0..100 {
+        first = records(send(&d, Method::GET, &history, None).await?.1)?
+            .into_iter()
+            .next();
+        if first.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let first = first.ok_or("K-1 was never delivered")?;
+    assert!(
+        d.state().session_drivers.driving(&s.id),
+        "the driver should still run K-2"
+    );
+    sqlx::query("DELETE FROM deliveries WHERE session_id = ?1")
+        .bind(s.id.as_str())
+        .execute(store.db().pool())
+        .await?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        d.state().session_drivers.driving(&s.id),
+        "K-2 should still run"
+    );
+    let again = records(send(&d, Method::GET, &history, None).await?.1)?;
+    assert!(
+        again.iter().any(|r| r.delivery_id == first.delivery_id),
+        "the record was not kept again: {again:?}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
 /// A delivery reached `main`, then its record was lost (its row deleted from the workspace
 /// store). The next time the driver wakes it keeps the record again from the log, with the
 /// same heads and cards.

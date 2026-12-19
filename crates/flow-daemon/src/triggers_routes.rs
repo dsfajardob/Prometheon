@@ -15,11 +15,11 @@ use flow_contracts::{
     CreateSessionRequest, CreateSessionTurnInput, FieldValidationError, ProjectId,
     RunTriggerRequest, Session, SessionAttachment, SessionFolderBinding, SessionId,
     SessionToTriggerRequest, TriggerConfig, TriggerDraft, TriggerDryRun, TriggerId, TriggerKind,
-    TriggerRunRecord, generate_prefixed_ulid, now_utc_ms,
+    TriggerRunRecord, generate_prefixed_ulid,
 };
 use flow_engine::{
-    TriggerFireDecision, TriggerRenderContext, call_idempotency_key, compute_next_fire_times,
-    render_trigger_launch, validate_trigger_config,
+    TriggerFireDecision, TriggerRenderContext, call_idempotency_key, render_trigger_launch,
+    validate_trigger_config,
 };
 use serde::Deserialize;
 
@@ -30,7 +30,8 @@ use crate::{
     secret_scan::ensure_no_secret,
     sessions_routes::find_session_store_for_write,
     triggers_service::{
-        decide, delete_trigger, fire, list_runs, list_triggers, save_trigger, utc_offset_minutes,
+        Offsets, decide, delete_trigger, fire, list_runs, list_triggers, next_slots, save_trigger,
+        utc_offset_minutes,
     },
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
@@ -64,7 +65,7 @@ fn build_config(
     draft: TriggerDraft,
     id: TriggerId,
     project_id: ProjectId,
-    created_at_utc_ms: i64,
+    (created_at_utc_ms, now): (i64, i64),
 ) -> Result<TriggerConfig, Spec002ApiError> {
     let mut launch = draft.launch;
     launch.project_id = Some(project_id.clone());
@@ -78,7 +79,7 @@ fn build_config(
         overlap: draft.overlap.unwrap_or_default(),
         daily_ceiling: draft.daily_ceiling,
         created_at_utc_ms,
-        updated_at_utc_ms: now_utc_ms(),
+        updated_at_utc_ms: now,
     };
     if config.name.is_empty() {
         return Err(invalid("name", "A trigger needs a name.".to_owned()));
@@ -149,7 +150,8 @@ async fn create_trigger(
 ) -> Result<(StatusCode, Json<TriggerConfig>), Spec002ApiError> {
     let store = project_store(&state, &project_id).await?;
     let id = TriggerId::new(generate_prefixed_ulid("trg"));
-    let config = build_config(draft, id, project_id, now_utc_ms())?;
+    let now = state.triggers.now_utc_ms();
+    let config = build_config(draft, id, project_id, (now, now))?;
     save_trigger(store.db(), &config).await?;
     Ok((StatusCode::CREATED, Json(config)))
 }
@@ -160,7 +162,8 @@ async fn update_trigger(
     Json(draft): Json<TriggerDraft>,
 ) -> Result<Json<TriggerConfig>, Spec002ApiError> {
     let (store, old) = find_trigger(&state, &id, true).await?;
-    let config = build_config(draft, id, old.project_id, old.created_at_utc_ms)?;
+    let now = state.triggers.now_utc_ms();
+    let config = build_config(draft, id, old.project_id, (old.created_at_utc_ms, now))?;
     save_trigger(store.db(), &config).await?;
     state.triggers.forget(&config.id);
     Ok(Json(config))
@@ -230,7 +233,7 @@ async fn run_trigger(
     if !config.enabled {
         return Err(Spec002ApiError::conflict("The trigger is off.", Vec::new()));
     }
-    let now = now_utc_ms();
+    let now = state.triggers.now_utc_ms();
     let (key, ctx) = call_context(&state, &req, now).await?;
     if let Some(record) = fire(&state, &store, &config, key.clone(), &ctx, now).await? {
         return Ok(Json(record));
@@ -251,25 +254,32 @@ async fn dry_run_trigger(
 ) -> Result<Json<TriggerDryRun>, Spec002ApiError> {
     only_this_computer(&peer)?;
     let (store, config) = find_trigger(&state, &id, false).await?;
-    let now = now_utc_ms();
+    let now = state.triggers.now_utc_ms();
     let (key, ctx) = call_context(&state, &req, now).await?;
     let launch = render_trigger_launch(&config.launch, &ctx);
     let next_fire_utc_ms = match &config.kind {
-        TriggerKind::Schedule { schedule } => compute_next_fire_times(
-            schedule,
-            config.updated_at_utc_ms,
-            now,
-            ctx.utc_offset_minutes,
-        )
-        .map_err(|err| invalid("kind", err.to_string()))?,
+        TriggerKind::Schedule { schedule } => {
+            let offsets = &mut Offsets::new(state.triggers.clock());
+            next_slots(offsets, schedule, config.updated_at_utc_ms, now)
+                .await
+                .map_err(|err| invalid("kind", err.to_string()))?
+        }
         TriggerKind::FileWatch { .. } | TriggerKind::LocalCall => Vec::new(),
     };
-    let (outcome, detail) =
-        match decide(&state, &store, &config, (&key, false), &launch, now).await? {
-            TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
-            TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
-            TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
-        };
+    let (outcome, detail) = match decide(
+        &state,
+        &store,
+        &config,
+        (&key, false),
+        &launch,
+        (now, ctx.utc_offset_minutes),
+    )
+    .await?
+    {
+        TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
+        TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
+        TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
+    };
     Ok(Json(TriggerDryRun {
         next_fire_utc_ms,
         launch,
@@ -392,7 +402,8 @@ async fn session_to_trigger(
         daily_ceiling: req.daily_ceiling,
     };
     let id = TriggerId::new(generate_prefixed_ulid("trg"));
-    let config = build_config(draft, id, project_id, now_utc_ms())?;
+    let now = state.triggers.now_utc_ms();
+    let config = build_config(draft, id, project_id, (now, now))?;
     save_trigger(store.db(), &config).await?;
     Ok((StatusCode::CREATED, Json(config)))
 }
