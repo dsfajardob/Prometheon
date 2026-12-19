@@ -50,6 +50,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::RunCut { .. } => "session.run_cut",
             SessionEvent::OutputSubmitted { .. } => "session.output_submitted",
             SessionEvent::OutputChecked { .. } => "session.output_checked",
+            SessionEvent::SpecChecked { .. } => "session.spec_checked",
             SessionEvent::GateOpened { .. } => "session.gate_opened",
             SessionEvent::GateResolved { .. } => "session.gate_resolved",
             SessionEvent::CardCreated { .. } => "session.card_created",

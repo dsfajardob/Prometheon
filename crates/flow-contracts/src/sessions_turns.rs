@@ -5,8 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
-    FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
-    ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind, OutputValidationRecord,
+    PauseReason, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -270,6 +271,37 @@ pub struct SessionTurn {
     /// session read fills it from the turn's checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<AttemptEnd>,
+    /// Every check of this turn's output by its step's `check_by` checker, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_checks: Option<Vec<SpecCheckAttempt>>,
+    /// The output went on without a passing check (a person let it through).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_unchecked: Option<bool>,
+}
+
+/// One check of a step's output by the agent node its step names in `check_by`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecCheckAttempt {
+    /// 1 for the first check, one more for each revision checked again.
+    pub attempt: NonZeroU32,
+    pub checker_node_id: NodeId,
+    pub passed: bool,
+    pub findings: Vec<OutputFinding>,
+    #[specta(type = specta_typescript::Number)]
+    pub checked_at_utc_ms: i64,
+}
+
+/// A document a passed check made read-only for later steps, as it was when it was locked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProtectedDocumentSnapshot {
+    /// Relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files` and `SessionDocumentItem::relative_path`.
+    pub path: String,
+    pub content_hash: Blake3Hash,
+    /// The step that declared it in `protected_documents`.
+    pub step_id: StepId,
+    #[specta(type = specta_typescript::Number)]
+    pub locked_at_utc_ms: i64,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -684,6 +716,12 @@ pub struct Session {
     /// so a later change in Settings never changes a session that already started (D-066).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_yolo: Option<YoloConfig>,
+    /// The documents passed step checks have locked, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_documents: Option<Vec<ProtectedDocumentSnapshot>>,
+    /// Some turn's output went on without a passing check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_unchecked: Option<bool>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -1384,6 +1422,63 @@ mod tests {
             serde_json::from_str::<CopySessionDocsResponse>(&resp_json)?,
             resp
         );
+        Ok(())
+    }
+
+    #[test]
+    fn spec_check_fields_leave_old_sessions_unchanged_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let turn = r#"{"id":"trn_1","session_id":"ses_1","order_index":1,"round":1,
+            "title":"Spec","requires":"","output_spec":{"requirement":"Required",
+            "expected_kind":"Text","description":""},"human_gate":false,"loop_label":null,
+            "status":"Done","started_at_utc_ms":null,"ended_at_utc_ms":null,"duration_ms":0,
+            "tokens":{"input_tokens":0,"output_tokens":0},"agents":[],"outputs":[],
+            "conversation":[],"activity":[]}"#;
+        let old = format!(
+            r#"{{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[{turn}],"cards":[],
+            "timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let mut session: Session = serde_json::from_str(&old)?;
+        assert_eq!(
+            serde_json::to_value(&session)?,
+            serde_json::from_str::<serde_json::Value>(&old)?
+        );
+        let attempt = SpecCheckAttempt {
+            attempt: NonZeroU32::MIN,
+            checker_node_id: NodeId::from("checker"),
+            passed: false,
+            findings: vec![OutputFinding {
+                severity: crate::FindingSeverity::Error,
+                message: "No acceptance criteria".to_owned(),
+                path: Some("docs/spec.md".to_owned()),
+            }],
+            checked_at_utc_ms: 3,
+        };
+        session.spec_unchecked = Some(true);
+        session.protected_documents = Some(vec![ProtectedDocumentSnapshot {
+            path: "docs/spec.md".to_owned(),
+            content_hash: Blake3Hash::new("ab".repeat(32)),
+            step_id: StepId::from("spec"),
+            locked_at_utc_ms: 4,
+        }]);
+        if let Some(first) = session.turns.first_mut() {
+            first.spec_checks = Some(vec![attempt.clone()]);
+            first.spec_unchecked = Some(true);
+        }
+        let json = serde_json::to_string(&session)?;
+        assert_eq!(serde_json::from_str::<Session>(&json)?, session);
+        let event = crate::SessionEvent::SpecChecked {
+            turn_id: TurnId::new("trn_1"),
+            attempt,
+            locked: session.protected_documents.clone(),
+        };
+        let wire = serde_json::to_value(&event)?;
+        assert_eq!(wire["type"], "spec_checked");
+        assert_eq!(wire["locked"][0]["path"], "docs/spec.md");
+        assert_eq!(serde_json::from_value::<crate::SessionEvent>(wire)?, event);
         Ok(())
     }
 }

@@ -22,9 +22,10 @@ use flow_contracts::{
     FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId,
     FlowNode, FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
     ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
-    ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
-    generate_prefixed_ulid, now_utc_ms,
+    InstantiateTemplateResponse, MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract,
+    OutputKind, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError, WorkspacePaths,
+    YoloConfig, default_ports_for_kind, documents_of_record_paths, generate_prefixed_ulid,
+    now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -131,7 +132,120 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
 pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonError> {
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    validate_authored_flow(graph).map_err(DaemonError::Validation)
+    validate_authored_flow(graph).map_err(DaemonError::Validation)?;
+    let checked = graph.ui_meta.as_ref().is_some_and(|meta| {
+        meta.turns.iter().any(|turn| {
+            turn.check_by.is_some()
+                || turn.max_check_retries.is_some()
+                || turn.protected_documents.is_some()
+                || turn.forbid_protected_doc_edits.is_some()
+        })
+    });
+    if checked {
+        validate_step_checks(&TurnRoundFlowEngine.extract_config_file(graph, false)?)?;
+    }
+    Ok(())
+}
+
+/// Refuses step check fields that point nowhere: a `check_by` that is not an agent node of the
+/// flow answering with a verdict, a retry cap above [`MAX_CHECK_RETRIES`], the other check
+/// fields without a checker, and a protected document that is not one concrete file inside the
+/// documents folder (the rule of [`documents_of_record_paths`]). The error names the field.
+fn validate_step_checks(config: &FlowConfigFile) -> Result<(), DaemonError> {
+    for turn in &config.turns {
+        let tid = turn.id.as_str();
+        if let Some(checker) = &turn.check_by {
+            let Some(agent) = config.agents.iter().find(|a| &a.node_id == checker) else {
+                return refuse_step(
+                    tid,
+                    "check_by",
+                    &format!("names unknown agent node '{checker}'"),
+                );
+            };
+            let step_kind = || {
+                let step = config
+                    .turns
+                    .iter()
+                    .find(|t| agent.turn_id.as_ref() == Some(&t.id));
+                step.and_then(|t| t.output_kind)
+            };
+            if agent.output_kind.or_else(step_kind) != Some(OutputKind::Verdict) {
+                return refuse_step(
+                    tid,
+                    "check_by",
+                    &format!("names '{checker}', which outputs no Verdict"),
+                );
+            }
+        }
+        let needs_checker = [
+            ("max_check_retries", turn.max_check_retries.is_some()),
+            ("protected_documents", turn.protected_documents.is_some()),
+            (
+                "forbid_protected_doc_edits",
+                turn.forbid_protected_doc_edits.is_some(),
+            ),
+        ];
+        if let Some((field, _)) = needs_checker
+            .iter()
+            .find(|(_, set)| *set && turn.check_by.is_none())
+        {
+            return refuse_step(tid, field, "needs check_by");
+        }
+        if turn
+            .max_check_retries
+            .is_some_and(|cap| cap.get() > MAX_CHECK_RETRIES)
+        {
+            return refuse_step(
+                tid,
+                "max_check_retries",
+                &format!("must be at most {MAX_CHECK_RETRIES}"),
+            );
+        }
+        for path in turn.protected_documents.iter().flatten() {
+            let one = OutputContract::Text {
+                expected_files: vec![path.clone()],
+            };
+            if documents_of_record_paths([&one]).is_empty() {
+                return refuse_step(
+                    tid,
+                    "protected_documents",
+                    &format!(
+                        "path '{path}' must name one file inside the documents folder, not a pattern"
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a protected document that is not among the documents of record its own step's
+/// agents declare (`agents` are the known agents; one not found declares none).
+fn validate_protected_documents_declared(
+    config: &FlowConfigFile,
+    agents: &[AgentProfile],
+) -> Result<(), DaemonError> {
+    for turn in &config.turns {
+        let Some(protected) = &turn.protected_documents else {
+            continue;
+        };
+        let declared =
+            flow_engine::project_rules::step_documents_of_record(&config.agents, &turn.id, agents);
+        if let Some(path) = protected.iter().find(|path| !declared.contains(path)) {
+            return refuse_step(
+                turn.id.as_str(),
+                "protected_documents",
+                &format!("path '{path}' is not a document of record this step declares"),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn refuse_step(tid: &str, field: &str, why: &str) -> Result<(), DaemonError> {
+    Err(DaemonError::Unprocessable(format!(
+        "Turn '{tid}' {field} {why}"
+    )))
 }
 
 /// Reads `<workspace>/.prometheon/settings.json` strictly read-only and returns node IDs
@@ -837,6 +951,7 @@ fn validate_flow_config_structure(
         }
     }
 
+    validate_step_checks(config)?;
     ensure_flow_config_cli_ids(config)?;
     Ok(())
 }
@@ -1336,6 +1451,7 @@ async fn prepare_imported_flow(
 
     let local_agents = collect_local_agents_for_flow_inputs(state, &config).await?;
     let unresolved = resolve_imported_agent_refs(&mut config, &raw_agent_names, &local_agents);
+    validate_protected_documents_declared(&config, &local_agents)?;
     let (mut quarantined, mut report) = quarantine_imported_flow(&config);
     if !unresolved.is_empty() {
         report.unresolved_agent_names = Some(unresolved);
@@ -1540,6 +1656,10 @@ pub(crate) fn parse_create_flow_payload(
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 }],
                 is_template: false,
                 template_badge: None,
@@ -1876,6 +1996,106 @@ mod tests {
     use crate::agent_configs::preconfigured_flow_graph_templates;
 
     use super::*;
+
+    #[test]
+    fn step_check_fields_are_optional_and_refused_when_they_point_nowhere()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shipped: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../definitions/flows/tpl_software_factory.json"
+        ))?;
+        // A shipped flow without the fields loads as before and writes none of them back.
+        let (config, _) = validate_and_compile_imported_flow(shipped.clone(), true, true)?;
+        let written = serde_json::to_string(&config.turns)?;
+        assert!(!written.contains("check_by") && !written.contains("protected_documents"));
+        // (step fields of the first step, the refusal it gets; `None` is accepted).
+        let cases: [(serde_json::Value, Option<&str>); 11] = [
+            (
+                serde_json::json!({ "check_by": "agent-qa", "max_check_retries": 5,
+                    "protected_documents": [" docs/architecture.md "],
+                    "forbid_protected_doc_edits": true }),
+                None,
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-ghost" }),
+                Some("check_by names unknown agent node 'agent-ghost'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-pm" }),
+                Some("check_by names 'agent-pm', which outputs no Verdict"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "max_check_retries": 6 }),
+                Some("max_check_retries must be at most 5"),
+            ),
+            (
+                serde_json::json!({ "max_check_retries": 2 }),
+                Some("max_check_retries needs check_by"),
+            ),
+            (
+                serde_json::json!({ "protected_documents": ["docs/architecture.md"] }),
+                Some("protected_documents needs check_by"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["../outside.md"] }),
+                Some("protected_documents path '../outside.md'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["/etc/passwd"] }),
+                Some("protected_documents path '/etc/passwd'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/*.md"] }),
+                Some("protected_documents path 'docs/*.md' must name one file"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/spec.md"] }),
+                Some("protected_documents path 'docs/spec.md' is not a document of record"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": "docs/architecture.md" }),
+                Some("Invalid FlowConfigFile schema"),
+            ),
+        ];
+        let agents = crate::agent_configs::preconfigured_agent_profiles();
+        let import = |raw: serde_json::Value| {
+            let (config, graph) = validate_and_compile_imported_flow(raw, true, true)?;
+            validate_protected_documents_declared(&config, &agents)?;
+            Ok::<_, DaemonError>((config, graph))
+        };
+        for (fields, refusal) in cases {
+            let mut raw = shipped.clone();
+            for (key, value) in fields.as_object().ok_or("fields")? {
+                raw["turns"][0][key] = value.clone();
+            }
+            match (refusal, import(raw.clone())) {
+                (None, Ok((config, graph))) => {
+                    let first = config.turns.first().ok_or("no step")?;
+                    let kept = Some(vec!["docs/architecture.md".to_owned()]);
+                    assert_eq!(first.protected_documents, kept);
+                    validate_flow_for_write(&graph)?;
+                    let saved = TurnRoundFlowEngine.extract_config_file(&graph, true)?;
+                    assert_eq!(saved.turns.first(), Some(first));
+                }
+                (Some(expected), Err(DaemonError::Unprocessable(message))) => {
+                    assert!(message.contains(expected), "{message}");
+                    // A shape refusal holds for a flow saved from the editor as well.
+                    let Ok(config) = serde_json::from_value::<FlowConfigFile>(raw) else {
+                        continue;
+                    };
+                    let graph = TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+                    let saved = validate_flow_for_write(&graph);
+                    let declared = expected.contains("document of record");
+                    assert!(
+                        declared
+                            || matches!(&saved, Err(DaemonError::Unprocessable(m)) if m.contains(expected)),
+                        "{saved:?}"
+                    );
+                }
+                (expected, other) => return Err(format!("{expected:?}: {other:?}").into()),
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn builder_save_keeps_future_keys_drops_cleared_ones_and_refuses_newer_files()

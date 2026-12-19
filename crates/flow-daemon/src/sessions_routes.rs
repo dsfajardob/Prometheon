@@ -18,8 +18,8 @@ use axum::{
     routing::{get, patch, post},
 };
 use flow_contracts::session_runtime::{
-    Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
-    SessionCommand,
+    Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
+    LimitHoldSummary, PauseReason, SessionCommand,
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
@@ -34,10 +34,10 @@ use flow_contracts::{
     SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
     SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms, session_branch_name,
+    SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
+    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -49,6 +49,7 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
+        spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
         yolo::resolve_yolo_config,
     },
@@ -79,13 +80,15 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, card_repos, own_card_branch, remove_session_card_worktrees,
+        Answer, RUN_GONE, StoredCheck, card_repos, edit_session, findings_note, own_card_branch,
+        remove_session_card_worktrees,
     },
     session_storage::SessionStorage,
     sessions_db::{
-        apply_turn_status_transition, attach_open_gates, build_session_turn,
-        compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item, next_card_code,
+        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
+        build_session_turn, check_answer_gate, compute_session_status, derive_attention_items,
+        find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -133,6 +136,18 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/turns/{turn_id}/retry",
             post(retry_session_turn),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/go-on-anyway",
+            post(go_on_anyway),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/retry-with-comment",
+            post(retry_with_comment),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/revise",
+            post(revise_checked_step),
         )
         .route(
             "/sessions/{id}/turns/{turn_id}/sync-cards",
@@ -1694,6 +1709,8 @@ pub(crate) async fn create_session_as(
         assets: Vec::new(),
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
+        protected_documents: None,
+        spec_unchecked: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -2382,6 +2399,199 @@ async fn retry_session_turn(
     }
     wake_driver(&state, &store, &session_id).await;
     Ok((StatusCode::ACCEPTED, Json(retries)))
+}
+
+/// The comment a person sends with an answer to a failed step check.
+#[derive(Debug, Default, Deserialize)]
+struct CheckAnswerBody {
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+impl CheckAnswerBody {
+    fn comment(self) -> Option<String> {
+        let comment = self.comment.map(|c| c.trim().to_owned());
+        comment.filter(|c| !c.is_empty())
+    }
+}
+
+type CheckAnswered = Result<(StatusCode, Json<Session>), Spec002ApiError>;
+
+/// Lets the turn's output through without a passing check (`spec_unchecked`).
+async fn go_on_anyway(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+) -> CheckAnswered {
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    answer_check(&state, &sid, &turn_id, None).await
+}
+
+/// Revises the step with the person's comment, which may not be empty.
+async fn retry_with_comment(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+    Json(body): Json<CheckAnswerBody>,
+) -> CheckAnswered {
+    let comment = body.comment().ok_or_else(|| {
+        Spec002ApiError::unprocessable("Say what the step should change", Vec::new())
+    })?;
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    answer_check(&state, &sid, &turn_id, Some(comment)).await
+}
+
+/// Revises the step with a fresh set of retries; without a comment its writers get the last
+/// check's findings, unless the check could not run: then only the checker runs again.
+async fn revise_checked_step(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+    body: Option<Json<Option<CheckAnswerBody>>>,
+) -> CheckAnswered {
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    let comment = body.and_then(|Json(b)| b?.comment());
+    let (_, session) = find_session_store_for_write(&state, &sid).await?;
+    let bare = comment.is_none();
+    let comment = match comment {
+        Some(comment) => comment,
+        None => {
+            let turn = session.turns.iter().find(|t| t.id == turn_id);
+            let last = turn.and_then(|t| t.spec_checks.as_ref()?.last());
+            last.map(findings_note).unwrap_or_default()
+        }
+    };
+    answer_check_as(&state, &sid, &turn_id, Some(comment), bare).await
+}
+
+/// Answers the escalation of a turn whose step check failed with no retry left: "go on anyway"
+/// (`revise` `None`) or "revise the step" with that comment. The pure check rules decide; the
+/// answer is stored with its time (with the next attempts a revise asks for), then the turn
+/// moves on and the driver is woken. 409 unless the turn waits in Needs you for a failed check
+/// or when someone answered first.
+async fn answer_check(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+) -> CheckAnswered {
+    answer_check_as(state, sid, turn_id, revise, false).await
+}
+
+/// [`answer_check`]; `bare` is a revise without the person's comment, which after a check that
+/// could not run retries the check alone: the answer is stored with no next attempt, so no
+/// writer runs again and the driver runs the checker once more.
+async fn answer_check_as(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+    bare: bool,
+) -> CheckAnswered {
+    let (store, session) = find_session_store_for_write(state, sid).await?;
+    let db = store.db();
+    let turn = session.turns.iter().find(|t| &t.id == turn_id);
+    let turn =
+        turn.ok_or_else(|| Spec002ApiError::not_found(format!("Turn '{turn_id}' not found")))?;
+    let waits =
+        || Spec002ApiError::conflict("The turn does not wait for a failed check", Vec::new());
+    let snapshot = session.launch_snapshot.as_ref();
+    let steps = snapshot.map_or(&[][..], |s| s.flow.turns.as_slice());
+    let step = steps.iter().find(|s| Some(&s.id) == turn.step_id.as_ref());
+    let step = step
+        .filter(|_| turn.status == TurnStatus::WaitingForYou)
+        .ok_or_else(waits)?;
+    let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
+    let retry_check = bare && revise.is_some() && stored.not_run_waits();
+    let event = match revise {
+        Some(comment) => CheckEvent::ReviseStep { comment },
+        None => CheckEvent::GoOnAnyway,
+    };
+    let ctx = CheckContext {
+        step,
+        checker_grants: &ToolGrantSet::default(),
+        declared_documents: &[],
+        document_hashes: &BTreeMap::new(),
+        yolo_enabled: session.yolo_enabled,
+    };
+    let next = step_check(&stored.phase(step), event, &ctx).map_err(|_| waits())?;
+    let (decision, pending, text) = match next.effect {
+        CheckEffect::GoOnUnchecked => (
+            GateDecision::Approve,
+            Vec::new(),
+            WENT_ON_UNCHECKED.to_owned(),
+        ),
+        CheckEffect::Revise { .. } if retry_check => (
+            GateDecision::SendBack {
+                note: RETRY_THE_CHECK.to_owned(),
+            },
+            Vec::new(),
+            RETRY_THE_CHECK.to_owned(),
+        ),
+        CheckEffect::Revise { comment } => {
+            let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
+            for cp in db.list_checkpoints(sid).await? {
+                if &cp.turn_id == turn_id {
+                    latest.insert(cp.card_id.clone(), cp);
+                }
+            }
+            let pending = (latest.into_values())
+                .map(|cp| SessionCheckpoint {
+                    attempt: cp.attempt.saturating_add(1),
+                    state: CardExecutionState::Pending,
+                    run_id: None,
+                    output_validation: Vec::new(),
+                    error: None,
+                    verdict_approved: None,
+                    ended_by: None,
+                    updated_at_utc_ms: now_utc_ms(),
+                    ..cp
+                })
+                .collect();
+            let text = format!("Revise asked for: {comment}");
+            (GateDecision::SendBack { note: comment }, pending, text)
+        }
+        CheckEffect::NoCheck
+        | CheckEffect::RunChecker { .. }
+        | CheckEffect::Lock { .. }
+        | CheckEffect::NeedsYou { .. } => return Err(waits()),
+    };
+    let answered = db.check_answers(sid, turn_id).await?.len();
+    let record = GateDecisionRecord {
+        gate_id: check_answer_gate(turn_id),
+        session_id: sid.clone(),
+        version: std::num::NonZeroU32::MIN
+            .saturating_add(u32::try_from(answered).unwrap_or(u32::MAX)),
+        decision: decision.clone(),
+        by: Actor::User,
+        decided_at_utc_ms: now_utc_ms(),
+    };
+    if !db.record_check_answer(&record, &pending).await? {
+        return Err(Spec002ApiError::conflict(
+            "Someone answered this check first",
+            Vec::new(),
+        ));
+    }
+    let go_on = decision == GateDecision::Approve;
+    let edited = edit_session(db, sid, None, |s| {
+        if go_on {
+            *s = record_unchecked(s.clone(), turn_id);
+        }
+        let now = now_utc_ms();
+        if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+            let to = if go_on || retry_check {
+                TurnStatus::Running
+            } else {
+                TurnStatus::Pending
+            };
+            apply_turn_status_transition(t, to, now);
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        }
+        Ok(true)
+    });
+    edited.await?;
+    wake_driver(state, &store, sid).await;
+    let saved = db.get_session(sid, None).await?;
+    let saved =
+        saved.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
 /// Wakes the session's driver after a change to its cards, turns or gates, so a session

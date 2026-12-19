@@ -13,6 +13,7 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
+  specCheckWaits,
   parseStructuredCardsPayload,
   useAppSettingsStore,
   useSessionStore,
@@ -21,6 +22,7 @@ import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send }
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
+import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import {
   formatDateTimeStamp,
@@ -224,8 +226,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     );
 
   const isTerminal = turn.status === 'Done' || turn.status === 'Skipped';
-  // While a gate waits on the turn, only its decision moves the turn on.
-  const canComplete = !isTerminal && gate === null;
+  // While a gate or its spec check (failed, or could not run) waits on the turn, only its answer moves the turn on.
+  const checkFailed = specCheckWaits(turn);
+  const canComplete = !isTerminal && gate === null && !checkFailed;
   const canCompleteWithoutOutput =
     canComplete && turn.output_spec.requirement !== 'Required';
   const canCompleteWithOutput =
@@ -425,7 +428,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
             {/* Until the open gates are read once, a gate may be open: the turn is never marked done
                 past it. After that the last good list decides, even when a later read fails. */}
-            {turn.status === 'WaitingForYou' && gatesRead && gate === null ? (
+            {turn.status === 'WaitingForYou' && gatesRead && gate === null && !checkFailed ? (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -476,6 +479,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
         ) : null}
+
+        <SpecChecksPanel turn={turn} />
 
         {retryError !== null ? (
           <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">

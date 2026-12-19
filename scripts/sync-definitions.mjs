@@ -184,6 +184,72 @@ function findConditionProblem(raw) {
   return null;
 }
 
+// The most revisions a step check may ask for; the same cap as Rust `MAX_CHECK_RETRIES`.
+const MAX_CHECK_RETRIES = 5;
+
+function isSafeRelativePath(raw) {
+  if (typeof raw !== 'string' || raw.includes('\0')) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /^[/\\]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed)) return false;
+  const segments = trimmed.split(/[/\\]/);
+  return !segments.includes('..') && segments.some((s) => s.length > 0 && s !== '.');
+}
+
+// One concrete file inside the documents folder: the rule of Rust `documents_of_record_paths`.
+function isDocumentOfRecordPath(path) {
+  return !/[*?[{]/.test(path) && isSafeRelativePath(path);
+}
+
+// The documents of record a step's own agents declare in their Text output contracts.
+function stepDocumentsOfRecord(stepId, agents, agentContracts) {
+  const declared = new Set();
+  for (const binding of agents.filter((a) => isNonNullObject(a) && a.turn_id === stepId)) {
+    const contract = agentContracts.get(binding.agent_id);
+    if (contract?.kind !== 'text' || !Array.isArray(contract.expected_files)) continue;
+    for (const file of contract.expected_files.map((f) => String(f).trim())) {
+      if (isDocumentOfRecordPath(file)) declared.add(file);
+    }
+  }
+  return declared;
+}
+
+function validateStepCheckFields(fileName, turns, agents, agentContracts, errors) {
+  const steps = turns.filter(isNonNullObject);
+  for (const turn of steps) {
+    const id = String(turn.id);
+    if (turn.check_by != null) {
+      const agent = agents.find((a) => isNonNullObject(a) && a.node_id === turn.check_by);
+      const kind = agent?.output_kind ?? steps.find((s) => agent && s.id === agent.turn_id)?.output_kind;
+      if (!agent) errors.push(`${fileName}: turn '${id}' check_by names unknown agent node '${String(turn.check_by)}'`);
+      else if (kind !== 'Verdict') errors.push(`${fileName}: turn '${id}' check_by names '${String(turn.check_by)}', which outputs no Verdict`);
+    }
+    for (const field of ['max_check_retries', 'protected_documents', 'forbid_protected_doc_edits']) {
+      if (turn[field] != null && turn.check_by == null) errors.push(`${fileName}: turn '${id}' ${field} needs check_by`);
+    }
+    const cap = turn.max_check_retries;
+    if (cap != null && (!Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES)) {
+      errors.push(`${fileName}: turn '${id}' max_check_retries must be an integer from 1 to ${MAX_CHECK_RETRIES}`);
+    }
+    const docs = turn.protected_documents;
+    if (docs != null && !Array.isArray(docs)) {
+      errors.push(`${fileName}: turn '${id}' protected_documents must be a list of paths`);
+    } else if (Array.isArray(docs)) {
+      const declared = stepDocumentsOfRecord(turn.id, agents, agentContracts);
+      for (const doc of docs) {
+        const path = typeof doc === 'string' ? doc.trim() : null;
+        if (path === null || !isDocumentOfRecordPath(path)) {
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${String(doc)}' must name one file inside the documents folder, not a pattern`);
+        } else if (!declared.has(path)) {
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${path}' is not a document of record this step declares`);
+        }
+      }
+    }
+    if (turn.forbid_protected_doc_edits != null && typeof turn.forbid_protected_doc_edits !== 'boolean') {
+      errors.push(`${fileName}: turn '${id}' forbid_protected_doc_edits must be true or false`);
+    }
+  }
+}
+
 function validateStepTransitionFields(fileName, turns, connections, errors) {
   const steps = turns.filter(isNonNullObject);
   for (const turn of steps) {
@@ -219,7 +285,7 @@ function validateStepTransitionFields(fileName, turns, connections, errors) {
   }
 }
 
-function validateFlows(flowEntries, knownAgentIds, errors) {
+function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
   const knownFlowById = new Map();
 
   for (const { fileName, data } of flowEntries) {
@@ -427,6 +493,7 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
     }
 
     validateStepTransitionFields(fileName, turns, connections, errors);
+    validateStepCheckFields(fileName, turns, agents, agentContracts, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;
     for (const conn of connections) {
@@ -794,7 +861,8 @@ const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
-const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
+const agentContracts = new Map(agentEntries.map(({ data }) => [data?.agent_id, data?.output_contract]));
+const knownFlowById = validateFlows(flowEntries, knownAgentIds, agentContracts, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
