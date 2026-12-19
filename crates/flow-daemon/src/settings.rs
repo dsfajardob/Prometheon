@@ -11,8 +11,8 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, DaemonSettingsFile, FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION,
-    UnknownKeys,
+    AppSettings, DaemonSettingsFile, DisclaimerAcceptance, FieldValidationError, HarnessId,
+    SETTINGS_SCHEMA_VERSION, UnknownKeys,
 };
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
@@ -46,6 +46,11 @@ pub(crate) const KNOWN_KEYS: [&str; 19] = [
     "notifications",
     "confirmations",
 ];
+
+/// The settings key of the disclaimer acceptance. It is no setting a settings write names
+/// (not in [`KNOWN_KEYS`]): every write keeps the stored value, and only
+/// [`write_disclaimer_acceptance`] changes it.
+const DISCLAIMER_ACCEPTANCE_KEY: &str = "disclaimer_acceptance";
 
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
@@ -145,6 +150,7 @@ fn parse_settings_object(raw: &Value) -> Result<AppSettings, Spec002ApiError> {
         appearance: parse_opt(obj, "appearance", &mut errors),
         notifications: parse_opt(obj, "notifications", &mut errors),
         confirmations: parse_opt(obj, "confirmations", &mut errors),
+        disclaimer_acceptance: None,
     };
     if let Some(raw_url) = settings.local_model_server_url.take() {
         match validate_local_server_url(&raw_url) {
@@ -356,13 +362,18 @@ async fn write_settings(
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = validate_settings(state, raw, changed)?;
     let path = settings_file_path(&state.data_dir);
+    // The acceptance is carried over from the document the write lies over, never from `raw`.
+    let on_disk = AppSettings {
+        disclaimer_acceptance: acceptance_in(stored),
+        ..settings.clone()
+    };
     // The header is stamped on every write; the keys this version does not own (at the top
     // level, and at any depth inside the groups of `SETTINGS_NESTED_GROUPS`) are kept with the new
     // settings laid over them.
     let typed = serde_json::to_value(DaemonSettingsFile {
         schema_version: Some(SETTINGS_SCHEMA_VERSION),
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        settings: settings.clone(),
+        settings: on_disk,
         extra: UnknownKeys::new(),
     })
     .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
@@ -392,6 +403,40 @@ async fn write_settings(
         .concurrency
         .set_settings(settings.concurrency_or_default());
     Ok(Json(settings))
+}
+
+fn acceptance_in(file: &Map<String, Value>) -> Option<DisclaimerAcceptance> {
+    serde_json::from_value(file.get(DISCLAIMER_ACCEPTANCE_KEY)?.clone()).ok()
+}
+
+/// The disclaimer acceptance stored in the settings file, `None` when there is none (or it does
+/// not parse). Writes nothing.
+pub(crate) async fn read_disclaimer_acceptance(
+    data_dir: &Path,
+) -> Result<Option<DisclaimerAcceptance>, Spec002ApiError> {
+    let Some(text) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_str::<Map<String, Value>>(&text)
+        .ok()
+        .and_then(|file| acceptance_in(&file)))
+}
+
+/// Stores `acceptance` in the settings file through the one settings writer, every other stored
+/// key kept as it is.
+pub(crate) async fn write_disclaimer_acceptance(
+    state: &AppState,
+    acceptance: DisclaimerAcceptance,
+) -> Result<(), Spec002ApiError> {
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    let value = serde_json::to_value(acceptance)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize: {err}")))?;
+    stored.insert(DISCLAIMER_ACCEPTANCE_KEY.to_owned(), value);
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(drop)
 }
 
 /// Parses `raw` as the whole settings and checks the preference rule on the keys `changed`
@@ -549,6 +594,8 @@ mod tests {
             appearance: Some(flow_contracts::AppearancePreferences::default()),
             notifications: Some(flow_contracts::NotificationPreferences::default()),
             confirmations: Some(flow_contracts::ConfirmationPreferences::default()),
+            // Not a setting: only `POST /api/disclaimer/accept` writes it.
+            disclaimer_acceptance: None,
         };
         let value = serde_json::to_value(&full)?;
         let obj = value

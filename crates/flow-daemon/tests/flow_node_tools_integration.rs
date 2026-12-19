@@ -11,6 +11,8 @@
 //! MCP, the helper on `PATH` otherwise, and neither without a line, when its budget allows no
 //! consult, or in a trial run. Fake CLIs only.
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -248,13 +250,13 @@ async fn fixture() -> TestResult<Fixture> {
         Duration::from_millis(1_500),
     ));
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir,
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
-        },
+        }),
         detector,
     )
     .await?;

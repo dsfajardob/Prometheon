@@ -23,6 +23,7 @@ pub mod coordinator;
 pub mod custom_program;
 pub mod default_cli;
 pub mod disabled_effects;
+pub mod disclaimer_rules;
 pub mod executors;
 pub mod expr;
 pub mod fallback;
@@ -95,6 +96,9 @@ pub use custom_program::{
 };
 pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
+pub use disclaimer_rules::{
+    disclaimer_status, is_disclaimer_accepted, parse_disclaimer_definition,
+};
 pub use executors::{
     AgentExecutor, DefaultNodeExecutorRegistry, FlowGateRequest, GateExecutor, GateHook,
     InputExecutor, LeaseTrackingWorktreeDriver, LoopControllerExecutor, NodeKindKey,

@@ -706,18 +706,45 @@ function validateHarnesses(harnessEntries, errors) {
   }
 }
 
+const DISCLAIMER_TOPICS = [
+  'user_permissions', 'file_edits', 'shell_commands', 'network', 'plan_costs', 'review_duty', 'no_app_telemetry',
+];
+
+function validateDisclaimer(entry, errors) {
+  if (!entry) return;
+  const { fileName, data } = entry;
+  const nonEmptyStr = (v) => typeof v === 'string' && v.trim().length > 0;
+  if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+  if (!Number.isInteger(data.text_version) || data.text_version < 1) errors.push(`${fileName}: text_version must be an integer >= 1`);
+  for (const key of ['title', 'summary', 'accept_label']) {
+    if (!nonEmptyStr(data[key])) errors.push(`${fileName}: ${key} must be non-empty`);
+  }
+  if (!Array.isArray(data.sections)) { errors.push(`${fileName}: sections must be an array`); return; }
+  for (const [idx, s] of data.sections.entries()) {
+    if (!isNonNullObject(s) || !nonEmptyStr(s.heading) || !nonEmptyStr(s.body) || !DISCLAIMER_TOPICS.includes(s.topic)) {
+      errors.push(`${fileName}: sections[${String(idx)}] needs a known topic and a non-empty heading and body`);
+    }
+  }
+  for (const topic of DISCLAIMER_TOPICS) {
+    const count = data.sections.filter((s) => isNonNullObject(s) && s.topic === topic).length;
+    if (count !== 1) errors.push(`${fileName}: topic '${topic}' must appear exactly once, found ${String(count)}`);
+  }
+}
+
 const errors = [];
 const harnessEntries = readDirJsonEntries('harnesses', errors);
 const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
 const sessionEntries = readDirJsonEntries('sessions', errors);
 const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
+const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
+validateDisclaimer(disclaimerEntry, errors);
 
 if (errors.length > 0) {
   console.error('Definition validation failed:');

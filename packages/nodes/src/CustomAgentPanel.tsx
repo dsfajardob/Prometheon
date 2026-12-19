@@ -26,7 +26,8 @@ export interface CustomAgentPanelProps {
   readonly onFrameworkChange?: ((framework: string) => void) | undefined;
   readonly onLoadCode?: ((agentId: AgentId) => Promise<CustomAgentCodeResponse>) | undefined;
   readonly onEnable?: ((agentId: AgentId, req: EnableCustomAgentRequest) => Promise<AgentProfile>) | undefined;
-  readonly onPrepare?: ((agentId: AgentId) => Promise<PrepareCustomAgentResponse>) | undefined;
+  /** Answers null when the host answered the refusal itself (a dialog): the panel shows nothing. */
+  readonly onPrepare?: ((agentId: AgentId) => Promise<PrepareCustomAgentResponse | null>) | undefined;
   readonly onAgentUpdated?: ((agent: AgentProfile) => void) | undefined;
 }
 

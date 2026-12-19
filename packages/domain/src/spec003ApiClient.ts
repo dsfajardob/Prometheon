@@ -990,6 +990,7 @@ function parsePauseReason(value: unknown, field: string): PauseReason {
     case 'user':
     case 'restart':
     case 'emergency_stop':
+    case 'disclaimer_required':
       return { reason: rec['reason'] };
     case 'quota':
       return { reason: 'quota', status: parseQuotaStatus(rec['status'], `${field}.status`) };

@@ -9,6 +9,7 @@ pub mod agent_cards;
 pub mod builder;
 pub mod catalog;
 pub mod delivery;
+pub mod disclaimer;
 pub mod export;
 pub mod flow_schema;
 pub mod harness;
@@ -45,6 +46,10 @@ pub use delivery::{
     SessionBranch, SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome,
     TakeBackPreview, TakeBackRequest, TakenBackMark, card_branch_name, session_branch_name,
     session_short_hash,
+};
+pub use disclaimer::{
+    AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
+    DisclaimerDefinitionFile, DisclaimerSection, DisclaimerStatus, DisclaimerTopic, DisclaimerView,
 };
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,

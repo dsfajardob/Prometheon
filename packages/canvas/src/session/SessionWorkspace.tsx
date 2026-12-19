@@ -35,7 +35,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { sessionYoloSwitches, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
@@ -470,7 +470,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       .getState()
       .controlSession(session.id, action, spec003Client)
       .then((ok) => {
-        setControlError(ok ? null : useSessionStore.getState().errorMessage ?? 'The session could not be changed.');
+        // A disclaimer refusal opened its dialog: that is the one answer, no line here too.
+        const refusedForDisclaimer = !ok && useDisclaimerStore.getState().promptOpen;
+        setControlError(ok || refusedForDisclaimer ? null : useSessionStore.getState().errorMessage ?? 'The session could not be changed.');
       })
       .finally(() => {
         setControlBusy(false);
