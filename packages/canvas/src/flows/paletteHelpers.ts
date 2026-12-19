@@ -1,10 +1,13 @@
 import type {
+  AgentProfile,
   FlowNode,
   FlowNodeUiMeta,
   NodeId,
   NodeKindTag,
   NodePosition,
+  PluginListEntry,
   PluginRegistry,
+  SessionTemplateDocument,
 } from '@prometheon/contracts';
 import type {
   FlowPaletteDropPayload,
@@ -168,4 +171,65 @@ export function parseFlowPaletteDropPayload(
     return null;
   }
   return null;
+}
+
+/** The name of plugin `pluginId` from the plugin list, else the id itself. */
+export function pluginDisplayName(
+  pluginId: string,
+  installed: readonly PluginListEntry[],
+): string {
+  return installed.find((e) => e.manifest.plugin_id === pluginId)?.manifest.name ?? pluginId;
+}
+
+export interface PluginAgentGroup {
+  readonly pluginId: string;
+  readonly title: string;
+  readonly agents: readonly AgentProfile[];
+}
+
+/** One group per plugin the agents come from (`source_plugin_id`), in order of first appearance. */
+export function groupPluginAgents(
+  agents: readonly AgentProfile[],
+  installed: readonly PluginListEntry[],
+): readonly PluginAgentGroup[] {
+  const byPlugin = new Map<string, AgentProfile[]>();
+  for (const agent of agents) {
+    const pluginId = agent.ui_meta?.source_plugin_id;
+    if (pluginId === undefined || pluginId === null) continue;
+    const list = byPlugin.get(pluginId) ?? [];
+    list.push(agent);
+    byPlugin.set(pluginId, list);
+  }
+  return [...byPlugin].map(([pluginId, list]) => ({
+    pluginId,
+    title: pluginDisplayName(pluginId, installed),
+    agents: list,
+  }));
+}
+
+/** The flow template ids the plugins that are on contribute (a file's name is its id), with the plugin's name. */
+export function contributedFlowTemplateNames(
+  installed: readonly PluginListEntry[],
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const entry of installed) {
+    if (entry.state !== 'on') continue;
+    for (const file of entry.manifest.contributes?.flows ?? []) {
+      const stem = file.split('/').pop()?.replace(/\.json$/u, '') ?? '';
+      if (stem.length > 0) names.set(stem, entry.manifest.name);
+    }
+  }
+  return names;
+}
+
+const PLUGIN_SOURCE_PREFIX = 'plugin:';
+
+/** The name of the plugin a session template comes from (its source reads `plugin:<id>/<file>`), else null. */
+export function sessionTemplatePluginName(
+  doc: SessionTemplateDocument,
+  installed: readonly PluginListEntry[],
+): string | null {
+  if (!doc.file_path.startsWith(PLUGIN_SOURCE_PREFIX)) return null;
+  const pluginId = doc.file_path.slice(PLUGIN_SOURCE_PREFIX.length).split('/')[0] ?? '';
+  return pluginId.length > 0 ? pluginDisplayName(pluginId, installed) : null;
 }

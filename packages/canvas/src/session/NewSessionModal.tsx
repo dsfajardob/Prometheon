@@ -40,6 +40,7 @@ import {
   isYoloOn,
   parseAndValidateSessionTemplateJson,
   useAppSettingsStore,
+  usePluginsStore,
   useProjectStore,
   useSessionStore,
   withYoloSwitch,
@@ -68,6 +69,7 @@ import {
   getOfflineBundledSessionTemplates,
 } from '../offlineDefinitions';
 import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
+import { contributedFlowTemplateNames, sessionTemplatePluginName } from '../flows/paletteHelpers';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
@@ -592,6 +594,10 @@ function NewSessionModalBody(
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  // A template a plugin contributes says so, quietly; the name falls back to the plugin id.
+  const installedPlugins = usePluginsStore((state) => state.installed);
+  const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
+  const flowFromPlugin = flowLaunch && selectedFlowId !== null ? contributedFlowTemplateNames(installedPlugins).get(selectedFlowId) : undefined;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
   const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
@@ -964,6 +970,9 @@ function NewSessionModalBody(
                     <option key={f.id} value={f.id}>{f.name}</option>
                   ))}
                 </select>
+                {flowFromPlugin !== undefined ? (
+                  <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
+                ) : null}
               </label>
             </div>
 
@@ -1091,6 +1100,9 @@ function NewSessionModalBody(
                   ))}
                   <option value={CUSTOM_PRESET_ID}>Custom from scratch</option>
                 </select>
+                {templateFromPlugin !== null ? (
+                  <span data-testid="new-session-template-source" className="text-[11px] text-muted-foreground">From {templateFromPlugin}</span>
+                ) : null}
                 {selectedTemplateDoc !== null &&
                 selectedTemplateDoc.has_cards_contract ? (
                   <span
