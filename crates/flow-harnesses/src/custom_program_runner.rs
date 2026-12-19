@@ -189,7 +189,7 @@ fn validate_source_path(path: &Path) -> Result<(), CustomProgramError> {
     Ok(())
 }
 
-fn is_baseline_runtime_env(name: &str) -> bool {
+pub(crate) fn is_baseline_runtime_env(name: &str) -> bool {
     name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("UV_"))
         || BASELINE_RUNTIME_ENV_CSV
             .split(',')
