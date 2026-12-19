@@ -51,6 +51,12 @@ pub struct DaemonSettingsFile {
     pub schema_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// When the last emergency stop held triggers back, kept until the person turns them on
+    /// again, so a restart keeps them held. No settings write names it: only the emergency stop
+    /// sets it and only turning triggers on again removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub triggers_held_since_utc_ms: Option<i64>,
     #[serde(flatten)]
     pub settings: AppSettings,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]

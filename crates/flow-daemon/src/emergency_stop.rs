@@ -4,6 +4,7 @@
 //! stop now and wait, paused, on the recovery banner.
 
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{
@@ -26,21 +27,19 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    sync::Notify,
     time::timeout,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::DaemonDb,
-    error::{DaemonError, Spec002ApiError},
-    lock::LOCK_OWNER_FILE_NAME,
-    recovery,
-    routes::AppState,
-    sessions_routes::stop_session_now_as,
-    workspace_stores::WorkspaceStore,
+    error::Spec002ApiError, lock::LOCK_OWNER_FILE_NAME, recovery, routes::AppState,
+    sessions_routes::stop_session_now_as, settings, workspace_stores::WorkspaceStore,
 };
 
-/// The row of `app_holds` (state.db) kept while the emergency stop holds triggers back.
-const TRIGGERS_HOLD: &str = "triggers";
+/// The row of `app_holds` (state.db) that keeps the hold when the settings file cannot (and
+/// where a daemon before the settings file kept it); moved into the settings file at boot.
+const LEGACY_TRIGGERS_HOLD: &str = "triggers";
 
 /// How long the stop may take before it answers; a part still stopping then is named in the
 /// answer and keeps stopping.
@@ -54,11 +53,13 @@ const CLI_STEP: Duration = Duration::from_secs(2);
 /// keeps that state alive.
 type HookFactory = Arc<dyn Fn(&AppState) -> Arc<dyn EmergencyStopHook> + Send + Sync>;
 
-/// The registered parts the stop halts, and the app-wide hold on triggers.
+/// The registered parts the stop halts, the CLIs that run outside any run, and the app-wide
+/// hold on triggers.
 #[derive(Default)]
 pub struct EmergencyStopCoordinator {
     hooks: Mutex<Vec<HookFactory>>,
     triggers_suspended: AtomicBool,
+    loose_clis: Arc<LooseClis>,
 }
 
 impl EmergencyStopCoordinator {
@@ -70,59 +71,95 @@ impl EmergencyStopCoordinator {
         hooks.push(Arc::new(hook));
     }
 
+    /// The CLIs started outside any run (Builder chat turns, limit probes): each registers its
+    /// cancel handle here, so the stop ends it.
+    pub fn loose_clis(&self) -> Arc<LooseClis> {
+        Arc::clone(&self.loose_clis)
+    }
+
     /// Whether triggers are held back since the last emergency stop.
     pub fn triggers_suspended(&self) -> bool {
         self.triggers_suspended.load(Ordering::SeqCst)
     }
 
-    /// Takes back the hold a stopped daemon left in the app's state: called at boot, before
-    /// any trigger can fire.
-    pub async fn restore(&self, db: &DaemonDb) {
-        let held: Result<Option<i64>, _> =
-            sqlx::query_scalar("SELECT 1 FROM app_holds WHERE name = ?1")
-                .bind(TRIGGERS_HOLD)
-                .fetch_optional(db.pool())
-                .await;
-        match held {
-            Ok(held) => {
-                if held.is_some() {
-                    self.triggers_suspended.store(true, Ordering::SeqCst);
-                    tracing::info!("triggers stay held back since an emergency stop");
+    /// Takes back the hold a stopped daemon left: called at boot, before any trigger can fire.
+    /// The settings file keeps it; a hold kept in the app's state (by an older daemon, or by a
+    /// stop that could not write the settings file) is moved there, and stays where it is while
+    /// it cannot be. A settings file that cannot be read keeps triggers held back.
+    pub async fn restore(&self, state: &AppState) {
+        let _writing = state.settings_writes.lock().await;
+        let read = settings::read_triggers_hold(&state.data_dir).await;
+        if let Err(err) = &read {
+            tracing::warn!(error = %err.0.detail, "the triggers hold could not be read");
+        }
+        let legacy = read_legacy_hold(state).await;
+        let in_file = match (&read, legacy) {
+            (Ok(Some(_)), _) => true,
+            (Ok(None), Some(since)) => match settings::hold_triggers_locked(state, since).await {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::warn!(error = %err.0.detail, "the kept triggers hold was not moved");
+                    false
                 }
-            }
-            Err(err) => tracing::warn!(error = %err, "the triggers hold could not be read"),
+            },
+            (Ok(None), None) | (Err(_), _) => false,
+        };
+        // Removed only once the settings file holds it.
+        if in_file
+            && legacy.is_some()
+            && let Err(err) = drop_legacy_hold(state).await
+        {
+            tracing::warn!(error = %err, "the kept triggers hold was not removed");
+        }
+        if read.is_err() || in_file || legacy.is_some() {
+            self.triggers_suspended.store(true, Ordering::SeqCst);
+            tracing::info!("triggers stay held back since an emergency stop");
         }
     }
 
-    /// Lets triggers fire again; the stored hold goes first, so a failed write keeps them held.
+    /// Lets triggers fire again, and the automatic limit probes held back with them; the stored
+    /// hold goes first, so a failed write keeps them held.
     ///
     /// # Errors
-    /// The app's state cannot be written.
-    pub async fn resume_triggers(&self, db: &DaemonDb) -> Result<(), DaemonError> {
-        sqlx::query("DELETE FROM app_holds WHERE name = ?1")
-            .bind(TRIGGERS_HOLD)
-            .execute(db.pool())
-            .await?;
+    /// The app settings or the app's state cannot be written.
+    pub async fn resume_triggers(&self, state: &AppState) -> Result<(), Spec002ApiError> {
+        let writing = state.settings_writes.lock().await;
+        settings::release_triggers_locked(state).await?;
+        (drop_legacy_hold(state).await)
+            .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
         self.triggers_suspended.store(false, Ordering::SeqCst);
+        drop(writing);
+        state.limit_holds.resume_parked();
         Ok(())
     }
 
     /// Holds triggers back, then runs every hook at once and answers by the deadline with what
     /// they ended; a hook still running (or failed) is named in `unfinished_hooks`. The hold is
-    /// kept in the app's state, so a restart keeps it.
+    /// kept in the app settings (in the app's state when the settings file cannot be written),
+    /// so a restart keeps it. No CLI outside a run starts until the stop answers.
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
+        let _stopping = self.loose_clis.stopping();
+        // Held at once, before waiting on a settings writer; set again under the lock, so a
+        // resume that held the lock meanwhile cannot let triggers go.
         self.triggers_suspended.store(true, Ordering::SeqCst);
-        let kept = sqlx::query(
-            "INSERT INTO app_holds (name, since_utc_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-        )
-        .bind(TRIGGERS_HOLD)
-        .bind(now_utc_ms())
-        .execute(state.db.pool())
-        .await;
-        if let Err(err) = kept {
-            tracing::warn!(error = %err, "the triggers hold is not kept across a restart");
+        let writing = state.settings_writes.lock().await;
+        self.triggers_suspended.store(true, Ordering::SeqCst);
+        let now = now_utc_ms();
+        if let Err(err) = settings::hold_triggers_locked(state, now).await {
+            tracing::warn!(error = %err.0.detail, "the triggers hold is kept in the app's state");
+            let kept = sqlx::query(
+                "INSERT INTO app_holds (name, since_utc_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            )
+            .bind(LEGACY_TRIGGERS_HOLD)
+            .bind(now)
+            .execute(state.db.pool())
+            .await;
+            if let Err(err) = kept {
+                tracing::warn!(error = %err, "the triggers hold is not kept across a restart");
+            }
         }
+        drop(writing);
         let deadline = started + STOP_DEADLINE;
         let hooks = self
             .hooks
@@ -168,6 +205,137 @@ impl EmergencyStopCoordinator {
             workspace_root: None,
             unfinished_hooks: (!unfinished.is_empty()).then_some(unfinished),
         }
+    }
+}
+
+/// The hold kept in the app's state (`app_holds`), when there is one.
+async fn read_legacy_hold(state: &AppState) -> Option<i64> {
+    let held: Result<Option<i64>, _> =
+        sqlx::query_scalar("SELECT since_utc_ms FROM app_holds WHERE name = ?1")
+            .bind(LEGACY_TRIGGERS_HOLD)
+            .fetch_optional(state.db.pool())
+            .await;
+    held.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "the kept triggers hold could not be read");
+        None
+    })
+}
+
+async fn drop_legacy_hold(state: &AppState) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM app_holds WHERE name = ?1")
+        .bind(LEGACY_TRIGGERS_HOLD)
+        .execute(state.db.pool())
+        .await
+        .map(drop)
+}
+
+/// The CLIs that run outside any run: Builder chat turns and limit probes (Try now and the
+/// automatic ones). Each holds a registered cancel handle while its CLI runs; the emergency stop
+/// cancels them all, and none starts while a stop is under way.
+#[derive(Default)]
+pub struct LooseClis {
+    live: Mutex<LiveClis>,
+    ended: Notify,
+}
+
+#[derive(Default)]
+struct LiveClis {
+    /// Stops under way; no CLI starts while one is.
+    stopping: u32,
+    next_id: u64,
+    tokens: HashMap<u64, CancellationToken>,
+}
+
+/// One CLI started outside a run: its cancel handle stays registered until this is dropped,
+/// which the owner does once the CLI has ended.
+pub struct LooseCli {
+    id: u64,
+    token: CancellationToken,
+    owner: Arc<LooseClis>,
+}
+
+impl LooseCli {
+    /// The handle to pass to the CLI's run: the emergency stop cancels it.
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
+impl Drop for LooseCli {
+    fn drop(&mut self) {
+        self.owner.lock().tokens.remove(&self.id);
+        self.owner.ended.notify_waiters();
+    }
+}
+
+/// Holds new loose CLIs back while one stop is under way; dropped when the stop answers (or its
+/// request goes away).
+struct Stopping(Arc<LooseClis>);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let mut live = self.0.lock();
+        live.stopping = live.stopping.saturating_sub(1);
+    }
+}
+
+impl LooseClis {
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveClis> {
+        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Registers a CLI about to start; `None` while an emergency stop is under way, and then the
+    /// CLI must not start.
+    pub fn start(self: &Arc<Self>) -> Option<LooseCli> {
+        let mut live = self.lock();
+        if live.stopping > 0 {
+            return None;
+        }
+        let id = live.next_id;
+        live.next_id = live.next_id.wrapping_add(1);
+        let token = CancellationToken::new();
+        live.tokens.insert(id, token.clone());
+        Some(LooseCli {
+            id,
+            token,
+            owner: Arc::clone(self),
+        })
+    }
+
+    /// Whether an emergency stop is under way, so a loose CLI would be refused.
+    pub fn is_stopping(&self) -> bool {
+        self.lock().stopping > 0
+    }
+
+    fn stopping(self: &Arc<Self>) -> Stopping {
+        let mut live = self.lock();
+        live.stopping = live.stopping.saturating_add(1);
+        drop(live);
+        Stopping(Arc::clone(self))
+    }
+
+    /// Cancels every live CLI, then waits until each has ended or `deadline` passes; answers
+    /// how many it cancelled.
+    pub async fn stop_all(&self, deadline: Instant) -> u32 {
+        let cancelled: Vec<u64> = {
+            let live = self.lock();
+            live.tokens.values().for_each(CancellationToken::cancel);
+            live.tokens.keys().copied().collect()
+        };
+        let due = tokio::time::Instant::from_std(deadline);
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            let left = {
+                let live = self.lock();
+                cancelled.iter().any(|id| live.tokens.contains_key(id))
+            };
+            if !left || tokio::time::timeout_at(due, ended).await.is_err() {
+                break;
+            }
+        }
+        u32::try_from(cancelled.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -258,9 +426,9 @@ const fn stops_session(
     }
 }
 
-/// The runs that belong to no session (plain flow runs and trial runs): each is cancelled and
-/// ends Cancelled.
-// TODO(STOP): Builder chat CLIs and limit-hold probe CLIs have no reachable cancel handle yet.
+/// The runs that belong to no session (plain flow runs and trial runs), each cancelled so it ends
+/// Cancelled, and the CLIs outside any run (Builder chat turns, limit probes), each ended. Every
+/// one it ends counts as a cut run.
 pub struct RunsStopHook {
     pub state: AppState,
 }
@@ -271,17 +439,22 @@ impl EmergencyStopHook for RunsStopHook {
         "runs"
     }
 
-    async fn stop_within(&self, _deadline: Instant) -> ContractResult<EmergencyStopCounts> {
+    async fn stop_within(&self, deadline: Instant) -> ContractResult<EmergencyStopCounts> {
         let runs = &self.state.run_manager;
         let ids = runs.runs_outside_sessions().await;
-        let answers = join_all(ids.iter().map(|id| runs.cancel_run(id))).await;
+        let loose = self.state.emergency_stop.loose_clis();
+        let (answers, loose) = tokio::join!(
+            join_all(ids.iter().map(|id| runs.cancel_run(id))),
+            loose.stop_all(deadline)
+        );
         // A run that ended on its own before the cancel reached it was not cut by the stop.
         let cut = answers
             .iter()
             .filter(|answer| answer.as_ref().is_ok_and(|a| a.cancelled))
             .count();
+        let cut = u32::try_from(cut).unwrap_or(u32::MAX);
         Ok(EmergencyStopCounts {
-            cut_run_count: u32::try_from(cut).unwrap_or(u32::MAX),
+            cut_run_count: cut.saturating_add(loose),
             ..EmergencyStopCounts::default()
         })
     }
@@ -395,6 +568,30 @@ pub async fn request_daemon(data_dir: &Path, path: &str, body: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_loose_cli_starts_while_a_stop_is_under_way_and_the_stop_cancels_the_live_ones() {
+        let clis = Arc::new(LooseClis::default());
+        let running = clis.start();
+        let token = running.as_ref().map(LooseCli::token);
+        let stopping = clis.stopping();
+        assert!(clis.start().is_none(), "a CLI started during the stop");
+        // The CLI's owner ends it once its token is cancelled.
+        let ender = tokio::spawn(async move {
+            if let Some(token) = token {
+                token.cancelled().await;
+            }
+            drop(running);
+        });
+        let cancelled = clis.stop_all(Instant::now() + STOP_DEADLINE).await;
+        assert_eq!(cancelled, 1);
+        assert!(ender.await.is_ok());
+        drop(stopping);
+        assert!(
+            clis.start().is_some(),
+            "a CLI is refused after the stop answered"
+        );
+    }
 
     #[test]
     fn the_cli_reaches_only_a_daemon_on_this_computer() {
