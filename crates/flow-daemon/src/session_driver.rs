@@ -81,6 +81,7 @@ use crate::{
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
+    session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
@@ -3282,6 +3283,9 @@ impl Driver {
             };
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
+            if let Some(card_id) = &key.card_id {
+                self.record_card_run(card_id, &step.id, details).await;
+            }
             self.event(event, Some(run_id)).await?;
         }
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
@@ -3854,6 +3858,9 @@ impl Driver {
             })
             .await;
         edited.map_err(|e| e.to_string())?;
+        if refused.is_none() {
+            self.refresh_estimate().await;
+        }
         refused.map_or(Ok(()), Err)
     }
 
@@ -4200,7 +4207,86 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
+        let moved = if let SessionEvent::CardMoved {
+            card_id, from, to, ..
+        } = &event
+        {
+            Some((card_id.clone(), *from, *to))
+        } else {
+            None
+        };
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
+        if let Some((card_id, from, to)) = moved {
+            let done = BoardColumn::Done;
+            if (from == done) != (to == done) {
+                let set =
+                    session_estimates::set_card_done(self.store.db().pool(), &card_id, to == done);
+                if let Err(err) = set.await {
+                    tracing::warn!(session = %self.sid, error = %err, "card_done not kept");
+                }
+            }
+            self.refresh_estimate().await;
+        }
+        Ok(())
+    }
+
+    /// Stores the span of a card's finished run (FTR-ESTIMATE), then the estimate again.
+    async fn record_card_run(&self, card_id: &CardId, step: &StepId, details: &RunDetailsResponse) {
+        let stored = async {
+            let session = self.store.db().get_session(&self.sid, None).await?;
+            let harness_of = (self.runs)
+                .agent_harnesses(&self.store.paths().workspace_root)
+                .await?;
+            let row = session.as_ref().and_then(|s| {
+                let at = (&self.graph, step, card_id);
+                session_estimates::interval_row(s, at, details, &harness_of, now_utc_ms())
+            });
+            if let Some(row) = row {
+                session_estimates::insert_interval(self.store.db().pool(), &row).await?;
+            }
+            Ok::<(), DaemonError>(())
+        };
+        if let Err(err) = stored.await {
+            tracing::warn!(session = %self.sid, error = %err, "card run interval not kept");
+        }
+        self.refresh_estimate().await;
+    }
+
+    /// Recomputes the session's estimate and, when it changed, writes it (`first_estimate`
+    /// once) and logs `PlanEstimated`. A failure is logged and never fails the session.
+    async fn refresh_estimate(&self) {
+        let written = async {
+            let db = self.store.db();
+            let Some(session) = db.get_session(&self.sid, None).await? else {
+                return Ok(());
+            };
+            let root = &self.store.paths().workspace_root;
+            let harness_of = self.runs.agent_harnesses(root).await?;
+            let history = session_estimates::load_history(db.pool()).await?;
+            let registry = self.runs.harnesses();
+            let estimate = session_estimates::session_estimate(
+                &session,
+                &history,
+                &harness_of,
+                registry,
+                now_utc_ms(),
+            );
+            let stored = session.current_estimate.as_ref();
+            let Some(estimate) = estimate.and_then(|e| session_estimates::changed(e, stored))
+            else {
+                return Ok(());
+            };
+            self.edit(|s| {
+                s.first_estimate.get_or_insert_with(|| estimate.clone());
+                s.current_estimate = Some(estimate.clone());
+            })
+            .await?;
+            let event = SessionEvent::PlanEstimated { estimate };
+            commit_session_event(&self.store, &self.runs, &self.sid, None, event).await
+        };
+        if let Err(err) = written.await {
+            tracing::warn!(session = %self.sid, error = %err, "session estimate not kept");
+        }
     }
 
     async fn checkpoint(
