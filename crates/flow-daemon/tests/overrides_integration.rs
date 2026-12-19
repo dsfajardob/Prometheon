@@ -63,6 +63,7 @@ async fn boot_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, Arc<AtomicUs
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
     };
     let daemon = start_daemon_with_detector(
         config,

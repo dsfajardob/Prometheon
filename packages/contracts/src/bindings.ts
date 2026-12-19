@@ -359,6 +359,8 @@ export type AgentUiMetadata = {
 	env_names?: string[] | null,
 	sort_index?: number | null,
 	avatar_file?: string | null,
+	/**  The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
 export type AgentUsageReference = {
@@ -3378,6 +3380,8 @@ export type PluginUpdatePreview = {
 	to_pin: PluginPin,
 	diff: PluginTrustDiff,
 	compatibility: PluginCompatibility,
+	/**  The new version's review hash: applying an update that widens the review needs it. */
+	review_hash?: Blake3Hash | null,
 };
 
 export type PluginViewCard = {
@@ -4505,6 +4509,15 @@ export type SetPluginEnablementRequest = {
 };
 
 /**
+ *  Replace a plugin's settings at one scope; each value is checked against the manifest's
+ *  settings schema and the secret scan.
+ */
+export type SetPluginSettingsRequest = {
+	scope: PluginEnablementScope,
+	settings: { [key in string]: Value },
+};
+
+/**
  *  The layer each setting of a resolved agent came from. One field per setting an
  *  [`AgentOverride`] can change, so adding a setting cannot leave its origin out.
  */
@@ -5110,10 +5123,15 @@ export type UpdateLibrarySourceRequest = {
 	apply: boolean,
 };
 
-/**  Check for an update, or apply it. An update that widens the review needs its hash. */
+/**  Check for an update, or apply it with the review hash and pin its preview showed. */
 export type UpdatePluginRequest = {
 	apply: boolean,
 	approved_review_hash?: Blake3Hash | null,
+	/**
+	 *  The pin the update preview showed (`to_pin`). Required to apply: refused with
+	 *  `ReviewChanged` when absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
 };
 
 export type UpdateProjectRequest = {

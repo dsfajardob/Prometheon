@@ -132,7 +132,7 @@ pub fn export_agent_config_file(
         .unwrap_or_else(|| backend.capabilities());
 
     Some(AgentConfigFile {
-        plugins: None,
+        plugins: ui_meta.and_then(|meta| meta.plugins.clone()),
         schema_version: 1,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -199,7 +199,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
     };
     let ui = profile.ui_meta.as_ref();
     Some(AgentConfigFile {
-        plugins: None,
+        plugins: ui.and_then(|m| m.plugins.clone()),
         schema_version: 1,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -326,6 +326,7 @@ pub fn agent_profile_from_config_file(
                     .clone()
                     .or_else(|| cfg.declared_env_names.clone()),
                 sort_index: cfg.sort_index,
+                plugins: cfg.plugins.clone(),
                 ..AgentUiMetadata::default()
             }),
             created_at_utc_ms: ts_ms,
@@ -428,6 +429,7 @@ pub fn agent_profile_from_config_file(
             env_names: cfg.env_names.clone(),
             sort_index: cfg.sort_index,
             avatar_file: None,
+            plugins: cfg.plugins.clone(),
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,

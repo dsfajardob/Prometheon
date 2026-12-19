@@ -235,6 +235,7 @@ fn asker(
             PlannedNode {
                 snapshot,
                 prompt,
+                consult_system_parts: None,
                 grants: ToolGrantSet::default(),
             },
         );

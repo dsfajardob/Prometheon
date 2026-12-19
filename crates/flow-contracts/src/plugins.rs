@@ -563,12 +563,16 @@ pub struct InstallPluginRequest {
     pub expected_pin: Option<PluginPin>,
 }
 
-/// Check for an update, or apply it. An update that widens the review needs its hash.
+/// Check for an update, or apply it with the review hash and pin its preview showed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct UpdatePluginRequest {
     pub apply: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_review_hash: Option<Blake3Hash>,
+    /// The pin the update preview showed (`to_pin`). Required to apply: refused with
+    /// `ReviewChanged` when absent or the files changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pin: Option<PluginPin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -579,6 +583,9 @@ pub struct PluginUpdatePreview {
     pub to_pin: PluginPin,
     pub diff: PluginTrustDiff,
     pub compatibility: PluginCompatibility,
+    /// The new version's review hash: applying an update that widens the review needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_hash: Option<Blake3Hash>,
 }
 
 /// How much data a plugin keeps in one workspace, shown before it is deleted.
@@ -602,6 +609,14 @@ pub struct SetPluginEnablementRequest {
     pub scope: PluginEnablementScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+}
+
+/// Replace a plugin's settings at one scope; each value is checked against the manifest's
+/// settings schema and the secret scan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetPluginSettingsRequest {
+    pub scope: PluginEnablementScope,
+    pub settings: BTreeMap<String, serde_json::Value>,
 }
 
 /// Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`.

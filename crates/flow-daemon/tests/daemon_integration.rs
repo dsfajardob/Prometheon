@@ -208,6 +208,7 @@ async fn start_test_daemon_with_origins(
             port: 0,
             static_dir,
             allowed_origins,
+            plugin_clone_dir: std::env::temp_dir(),
         },
         detector,
     )

@@ -113,6 +113,7 @@ async fn main() -> ExitCode {
         port: cli.port,
         static_dir: cli.static_dir,
         allowed_origins: cli.allowed_origins,
+        plugin_clone_dir: std::env::temp_dir(),
     };
 
     let daemon = match start_daemon(config).await {
