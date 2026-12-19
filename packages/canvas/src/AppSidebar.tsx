@@ -207,6 +207,13 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   );
   const pluginPagesLoading = pageProjectId !== null && projectPluginScopes === null;
   const [openPluginPage, setOpenPluginPage] = useState<{ readonly pluginId: string; readonly surfaceId: string } | null>(null);
+  // A page belongs to the project it was opened in: switching project closes it, so it never
+  // closes while the new project's answer loads and then reopens by itself.
+  const [pageOpenedIn, setPageOpenedIn] = useState(activeProjectId);
+  if (pageOpenedIn !== activeProjectId) {
+    setPageOpenedIn(activeProjectId);
+    setOpenPluginPage(null);
+  }
   const shownPluginPage = pluginPages.find(
     (p) => p.entry.manifest.plugin_id === openPluginPage?.pluginId && p.surface.id === openPluginPage.surfaceId,
   );

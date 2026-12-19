@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
   PluginHostApi, PluginListEntry, PluginScopeEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginUiPlugin, PluginViewData, PrometheonPluginManifest,
 } from '@prometheon/contracts';
@@ -156,6 +156,13 @@ describe('plugin slots (1440x900)', () => {
     expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
     expect(screen.queryByTestId('nav-item-plugin-a-page')).toBeNull();
     expect(scopes).toHaveBeenCalledWith('proj', undefined);
+    // A page open in one project closes on a switch and stays closed once the next one answers.
+    fireEvent.click(screen.getByTestId('nav-item-plugin-b-page'));
+    expect(await screen.findByTestId('plugin-page')).toBeTruthy();
+    act(() => { useProjectStore.setState({ activeProjectId: 'proj2' }); });
+    await waitFor(() => { expect(scopes).toHaveBeenCalledWith('proj2', undefined); });
+    expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
+    expect(screen.queryByTestId('plugin-page')).toBeNull();
   });
 
   // Files of a compiled module (`./<module>/…`) import only contracts, ui and libraries canvas

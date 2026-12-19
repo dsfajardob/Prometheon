@@ -13,14 +13,6 @@ export interface PluginSettingsFormProps {
   readonly errors?: Readonly<Record<string, string>> | undefined;
 }
 
-/** Each field's starting value: its default, else an empty value of its type. */
-export function pluginSettingDefaults(schema: readonly PluginSettingField[]): Record<string, Value> {
-  const empty = (f: PluginSettingField): Value => (f.field_type === 'boolean' ? false
-    : f.field_type === 'integer' || f.field_type === 'number' ? (f.min ?? 0)
-      : f.field_type === 'enum' ? (f.options?.[0] ?? '') : '');
-  return Object.fromEntries(schema.map((f) => [f.key, f.default_value ?? empty(f)]));
-}
-
 /** The value typed so far, within the field's range; `null` while it is not a number yet. */
 function toNumber(f: PluginSettingField, raw: string): number | null {
   const parsed = f.field_type === 'integer' ? Number.parseInt(raw, 10) : Number.parseFloat(raw);
