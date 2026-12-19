@@ -122,8 +122,11 @@ pub fn check_retries(step: &FlowTurnDef) -> u32 {
 
 /// Rebuilds where a turn's check stands from what the turn stored, after a restart. The last
 /// stored attempt rules, because attempt numbers start again at 1 after a person asks for a
-/// revision. `unchecked` is `SessionTurn::spec_unchecked`; `revise_pending` says the person
-/// answered the escalation with "revise the step" (the stored escalation decision). A check
+/// revision. `unchecked` is `SessionTurn::spec_unchecked` of this turn in this round.
+/// `revise_answered_at_utc_ms` is when the person last answered an escalation of this turn with
+/// "revise the step" (the stored escalation decision): only an answer given after the last stored
+/// attempt starts the writers again, so an older answer never carries past a later set of failed
+/// checks, and an answer in the same millisecond waits for a person (fail-safe, CON-006). A check
 /// that was running when the daemon stopped resumes as writing: the driver sends
 /// [`CheckEvent::WritersFinished`] again and the checker runs once more.
 #[must_use]
@@ -131,7 +134,7 @@ pub fn resume_phase(
     step: &FlowTurnDef,
     attempts: &[SpecCheckAttempt],
     unchecked: bool,
-    revise_pending: bool,
+    revise_answered_at_utc_ms: Option<i64>,
 ) -> CheckPhase {
     match attempts.last() {
         None => CheckPhase::START,
@@ -140,7 +143,9 @@ pub fn resume_phase(
             attempt: last.attempt.saturating_add(1),
         },
         Some(_) if unchecked => CheckPhase::Unchecked,
-        Some(_) if revise_pending => CheckPhase::START,
+        Some(last) if revise_answered_at_utc_ms.is_some_and(|at| at > last.checked_at_utc_ms) => {
+            CheckPhase::START
+        }
         Some(last) => CheckPhase::NeedsYou {
             attempt: last.attempt,
         },
@@ -715,19 +720,41 @@ mod tests {
                 ),
                 CheckEvent::WritersFinished,
             ),
+            // Revised, then the new set of checks ran out too: a person is asked again.
+            (
+                after(
+                    exhaust(1),
+                    vec![
+                        revise(),
+                        CheckEvent::WritersFinished,
+                        rejected(),
+                        CheckEvent::WritersFinished,
+                        rejected(),
+                    ],
+                ),
+                revise(),
+            ),
         ];
         for (events, next) in cases {
             let unchecked = events.contains(&CheckEvent::GoOnAnyway);
-            let revise_pending = events
-                .iter()
-                .any(|e| matches!(e, CheckEvent::ReviseStep { .. }));
+            // Every check is stored at 7: a revise answered after the last check is stored
+            // later (8), one answered before it earlier (6).
+            let is_check = |e: &CheckEvent| matches!(e, CheckEvent::Checked { .. });
+            let is_revise = |e: &CheckEvent| matches!(e, CheckEvent::ReviseStep { .. });
+            let revise_answered = events.iter().rposition(is_revise).map(|r| {
+                if events.iter().rposition(is_check).is_none_or(|c| r > c) {
+                    8
+                } else {
+                    6
+                }
+            });
             let steps = run(&s, false, events)?;
             let live = steps
                 .last()
                 .map_or(CheckPhase::START, |st| st.phase.clone());
             let attempts: Vec<SpecCheckAttempt> =
                 steps.into_iter().filter_map(|st| st.attempt).collect();
-            let rebuilt = resume_phase(&s, &attempts, unchecked, revise_pending);
+            let rebuilt = resume_phase(&s, &attempts, unchecked, revise_answered);
             assert_eq!(rebuilt, live, "{attempts:?}");
             assert_eq!(
                 run_from(&s, false, rebuilt, vec![next.clone()]),
