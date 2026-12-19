@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   PluginActionDef,
+  PluginGraphEdge,
   PluginHostApi,
   PluginSurfaceDef,
   PluginToolResult,
@@ -20,7 +21,14 @@ export interface PluginViewRendererProps {
   /** The manifest asks for a confirmation before an action runs. */
   readonly confirmActions: boolean;
   readonly host: Pick<PluginHostApi, 'loadData' | 'runAction'>;
+  /** Why the surface cannot be read or acted on here (no project open); nothing is loaded then. */
+  readonly unavailable?: string | null | undefined;
 }
+
+const MAX_TABLE_ROWS = 500;
+const NEEDS_FORM = 'This action needs a form that is not built yet.';
+/** An argument without a default can only come from a form, which is not built yet. */
+const needsForm = (action: PluginActionDef): boolean => (action.arguments ?? []).some((f) => f.default_value == null);
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -43,11 +51,15 @@ function outcomeSentence(label: string, result: PluginToolResult): string {
 function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'graph' }> }): ReactElement {
   const prefix = useId();
   const domId = (id: string): string => `${prefix}-${id}`;
-  const labelOf = (id: string): string => props.data.nodes.find((n) => n.id === id)?.label ?? id;
+  const { labels, outgoing } = useMemo(() => {
+    const out = new Map<string, PluginGraphEdge[]>();
+    for (const edge of props.data.edges) out.set(edge.from, [...(out.get(edge.from) ?? []), edge]);
+    return { labels: new Map(props.data.nodes.map((n) => [n.id, n.label])), outgoing: out };
+  }, [props.data]);
   return (
     <ol className="space-y-2 text-sm" data-testid="plugin-view-graph">
       {props.data.nodes.map((node) => {
-        const out = props.data.edges.filter((e) => e.from === node.id);
+        const out = outgoing.get(node.id) ?? [];
         return (
           <li key={node.id} id={domId(node.id)} tabIndex={-1} className="rounded-md px-2 py-1 focus:bg-muted/50 focus:outline-none">
             <span className="font-medium text-foreground">{node.label}</span>
@@ -58,7 +70,7 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
                   <span key={`${edge.to}-${String(i)}`}>
                     {i > 0 ? ', ' : null}
                     <Button variant="link" size="xs" onClick={(): void => { document.getElementById(domId(edge.to))?.focus(); }}>
-                      {labelOf(edge.to)}
+                      {labels.get(edge.to) ?? edge.to}
                     </Button>
                     {edge.label != null ? ` (${edge.label})` : null}
                   </span>
@@ -73,19 +85,24 @@ function GraphList(props: { readonly data: Extract<PluginViewData, { kind: 'grap
 }
 
 /** Draws one declared view kind; every plugin string is plain React text (no HTML, no markdown). */
-export function PluginViewBody(props: { readonly data: PluginViewData }): ReactElement {
+export function PluginViewBody(props: { readonly data: PluginViewData }): ReactElement | null {
   const { data } = props;
   switch (data.kind) {
     case 'table':
       return (
+        <div className="space-y-1">
         <table className="w-full text-left text-sm tabular-nums" data-testid="plugin-view-table">
           <thead className="text-muted-foreground"><tr>{data.columns.map((c, i) => <th key={i} className="px-2 py-1 font-medium">{c}</th>)}</tr></thead>
           <tbody>
-            {data.rows.map((row, r) => (
+            {data.rows.slice(0, MAX_TABLE_ROWS).map((row, r) => (
               <tr key={r} className="border-t border-border">{data.columns.map((_, i) => <td key={i} className="px-2 py-1">{cellText(row[i])}</td>)}</tr>
             ))}
           </tbody>
         </table>
+        {data.rows.length > MAX_TABLE_ROWS ? (
+          <p className="text-xs text-muted-foreground tabular-nums">{`Showing ${String(MAX_TABLE_ROWS)} of ${String(data.rows.length)}`}</p>
+        ) : null}
+        </div>
       );
     case 'key_value':
       return (
@@ -146,29 +163,33 @@ export function PluginViewBody(props: { readonly data: PluginViewData }): ReactE
     case 'graph':
       return <GraphList data={data} />;
     default:
-      return data satisfies never;
+      return null;
   }
 }
 
 /** A declared surface: its title, its actions (one button, the rest in a menu) and its data. */
 export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement {
-  const { surface, actions, confirmActions, host } = props;
+  const { surface, actions, confirmActions, host, unavailable = null } = props;
   const { loadData, runAction } = host;
-  // What the last read of this surface gave; a read for another surface counts as loading.
-  const [read, setRead] = useState<{ readonly surface: PluginSurfaceDef; readonly data: PluginViewData | null; readonly error: string | null } | null>(null);
+  // The last read and the last action's sentence, each for one surface and one host (project):
+  // another surface or project counts as not read yet and has no sentence.
+  const [read, setRead] = useState<{ readonly surface: PluginSurfaceDef; readonly loadData: unknown; readonly reload: number; readonly data: PluginViewData | null; readonly error: string | null } | null>(null);
+  const [notice, setNotice] = useState<{ readonly runAction: unknown; readonly text: string } | null>(null);
   const [asking, setAsking] = useState<PluginActionDef | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  // Bumped after an action finishes, so the surface's data is read again.
+  const [reloads, setReloads] = useState(0);
   const running = useRef(false);
 
   useEffect(() => {
+    if (unavailable !== null) return undefined;
     let live = true;
     loadData(surface).then(
-      (data) => { if (live) setRead({ surface, data, error: null }); },
-      (err: unknown) => { if (live) setRead({ surface, data: null, error: messageOf(err) }); },
+      (data) => { if (live) setRead({ surface, loadData, reload: reloads, data, error: null }); },
+      (err: unknown) => { if (live) setRead({ surface, loadData, reload: reloads, data: null, error: messageOf(err) }); },
     );
     return (): void => { live = false; };
-  }, [surface, loadData]);
+  }, [surface, loadData, unavailable, reloads]);
 
   const run = async (action: PluginActionDef): Promise<void> => {
     if (running.current) return;
@@ -176,9 +197,11 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
     setBusy(true);
     setNotice(null);
     try {
-      setNotice(outcomeSentence(action.label, await runAction(action.id, {})));
+      const result = await runAction(action.id, {});
+      setNotice({ runAction, text: outcomeSentence(action.label, result) });
+      if (result.outcome === 'ok') setReloads((n) => n + 1);
     } catch (err: unknown) {
-      setNotice(messageOf(err));
+      setNotice({ runAction, text: messageOf(err) });
     } finally {
       running.current = false;
       setBusy(false);
@@ -189,19 +212,21 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
     else void run(action);
   };
 
-  const current = read?.surface === surface ? read : null;
+  const current = read?.surface === surface && read.loadData === loadData ? read : null;
   const data = current?.data ?? null;
   const loadError = current?.error ?? null;
+  const noticeText = notice?.runAction === runAction ? notice.text : null;
+  const blocked = (a: PluginActionDef): boolean => busy || unavailable !== null || needsForm(a);
   const [first, ...rest] = actions;
   const actionBar = first === undefined ? null : (
     <div className="flex items-center gap-1">
-      <Button variant="secondary" size="sm" disabled={busy} testId={`plugin-action-${first.id}`} onClick={(): void => { choose(first); }}>
+      <Button variant="secondary" size="sm" disabled={blocked(first)} title={needsForm(first) ? NEEDS_FORM : undefined} testId={`plugin-action-${first.id}`} onClick={(): void => { choose(first); }}>
         {first.label}
       </Button>
       {rest.length > 0 ? (
         <ActionMenu ariaLabel={`More actions for ${surface.title}`} testId={`plugin-actions-menu-${surface.id}`}>
           {rest.map((a) => (
-            <DropdownMenuItem key={a.id} disabled={busy} testId={`plugin-action-${a.id}`} onSelect={(): void => { choose(a); }}>{a.label}</DropdownMenuItem>
+            <DropdownMenuItem key={a.id} disabled={blocked(a)} testId={`plugin-action-${a.id}`} onSelect={(): void => { choose(a); }}>{a.label}</DropdownMenuItem>
           ))}
         </ActionMenu>
       ) : null}
@@ -211,8 +236,13 @@ export function PluginViewRenderer(props: PluginViewRendererProps): ReactElement
   return (
     <section className="space-y-3" data-testid={`plugin-surface-${surface.id}`}>
       <SectionHeading title={surface.title} actions={actionBar} />
-      {notice !== null ? <p role="status" className="text-sm text-muted-foreground">{notice}</p> : null}
-      {loadError !== null ? (
+      {actions.filter(needsForm).map((a) => (
+        <p key={a.id} className="text-xs text-muted-foreground" data-testid={`plugin-action-needs-form-${a.id}`}>{`${a.label}: ${NEEDS_FORM}`}</p>
+      ))}
+      {noticeText !== null ? <p role="status" className="text-sm text-muted-foreground">{noticeText}</p> : null}
+      {unavailable !== null ? (
+        <p className="text-sm text-muted-foreground">{unavailable}</p>
+      ) : loadError !== null ? (
         <p className="text-sm text-status-error">{loadError}</p>
       ) : data === null ? (
         <p className="text-sm text-muted-foreground">Loading…</p>

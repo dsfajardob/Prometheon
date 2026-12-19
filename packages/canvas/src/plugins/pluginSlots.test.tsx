@@ -84,6 +84,23 @@ describe('plugin slots (1440x900)', () => {
     await waitFor(() => { expect(screen.getByRole('status').textContent).toBe('Go finished.'); });
   });
 
+  it('disables an action whose arguments need a form, keeps defaulted ones sendable, and reads the data again after it ran', async () => {
+    const field = { key: 'q', label: 'Q', field_type: 'string' } as const;
+    const formOnly = { id: 'ask', label: 'Ask', tool: 't', arguments: [field] };
+    const { unmount } = render(<PluginViewRenderer surface={surface('f')} actions={[formOnly]} confirmActions={false} host={host()} />);
+    expect(screen.getByTestId<HTMLButtonElement>('plugin-action-ask').disabled).toBe(true);
+    expect(screen.getByTestId('plugin-action-needs-form-ask').textContent).toBe('Ask: This action needs a form that is not built yet.');
+    unmount();
+    let reads = 0;
+    const loadData = vi.fn(() => Promise.resolve<PluginViewData>({ kind: 'text', text: `read ${String(++reads)}` }));
+    const runAction = vi.fn(() => Promise.resolve(ok));
+    render(<PluginViewRenderer surface={surface('r')} actions={[{ id: 'go', label: 'Go', tool: 't', arguments: [{ ...field, default_value: 'x' }] }]} confirmActions={false} host={host({ loadData, runAction })} />);
+    expect(await screen.findByText('read 1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('plugin-action-go'));
+    expect(await screen.findByText('read 2')).toBeTruthy();
+    expect(runAction).toHaveBeenCalledWith('go', {});
+  });
+
   it('lists a plugin page in the sidebar only while its plugin is on', async () => {
     useProjectStore.setState({ activeProjectId: null });
     const sidebar = (): ReactElement => <AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} />;
@@ -96,11 +113,16 @@ describe('plugin slots (1440x900)', () => {
     }
     fireEvent.click(screen.getByTestId('nav-item-plugin-p-page'));
     expect(await screen.findByText('Open a project to see this.')).toBeTruthy();
+    for (const state of ['off', 'on'] as const) {
+      usePluginsStore.setState({ installed: [entry('p', state)] });
+      rerender(sidebar());
+    }
+    expect(screen.queryByTestId('plugin-page')).toBeNull();
   });
 
   // Files of a compiled module (`./<module>/…`) import only contracts, ui and libraries canvas
   // already has, and nothing of canvas outside their own folder.
-  const sources = import.meta.glob<string>(['./*/**/*.{ts,tsx}', '!./*/**/*.test.{ts,tsx}'], { query: '?raw', import: 'default', eager: true });
+  const sources = import.meta.glob<string>(['./*/**/*.{ts,tsx,js,jsx,mjs}', '!./*/**/*.test.{ts,tsx,js,jsx,mjs}'], { query: '?raw', import: 'default', eager: true });
   const pkgRaw = Object.values(import.meta.glob<string>('../../package.json', { query: '?raw', import: 'default', eager: true }))[0] ?? '{}';
   const deps = /"dependencies"\s*:\s*\{([^}]*)\}/.exec(pkgRaw)?.[1] ?? '';
   const thirdParty = [...deps.matchAll(/"([^"]+)"\s*:/g)].map((m) => m[1] ?? '').filter((d) => !d.startsWith('@prometheon/'));

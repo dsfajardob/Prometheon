@@ -111,11 +111,13 @@ export interface PluginSurfaceViewProps {
   readonly scope: PluginSurfaceScope;
   readonly host: PluginHostApi;
   readonly getPluginUi?: ((uiModule: string) => PluginUiPlugin | undefined) | undefined;
+  /** Why the surface cannot be read here, such as no project open. */
+  readonly unavailable?: string | null | undefined;
 }
 
 /** One surface: through its compiled module when the app has one, else drawn from its data. */
 export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement | null {
-  const { selected, scope, host, getPluginUi = findPluginUi } = props;
+  const { selected, scope, host, getPluginUi = findPluginUi, unavailable = null } = props;
   const { entry, surface } = selected;
   const uiModule = entry.manifest.ui_module;
   const ui = uiModule == null ? undefined : getPluginUi(uiModule);
@@ -143,6 +145,7 @@ export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement |
       actions={actions}
       confirmActions={entry.manifest.permissions?.spends_quota === true}
       host={host}
+      unavailable={unavailable}
     />
   );
 }

@@ -196,6 +196,8 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const shownPluginPage = pluginPages.find(
     (p) => p.entry.manifest.plugin_id === openPluginPage?.pluginId && p.surface.id === openPluginPage.surfaceId,
   );
+  // A page whose plugin went off is closed, so turning the plugin on again does not reopen it.
+  if (openPluginPage !== null && shownPluginPage === undefined) setOpenPluginPage(null);
   const shownPluginId = shownPluginPage?.entry.manifest.plugin_id ?? null;
   const pluginPageHost = useMemo(
     () => (shownPluginId === null ? null : createPluginHostApi(resolveApiBaseUrl(), shownPluginId, activeProjectId, (surfaceId) => {
@@ -1044,7 +1046,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
       <Dialog open={shownPluginPage !== undefined} onOpenChange={(open): void => { if (!open) setOpenPluginPage(null); }}>
         <DialogContent ariaLabel={shownPluginPage?.surface.title ?? 'Plugin page'} className="max-w-4xl" testId="plugin-page">
           {shownPluginPage !== undefined && pluginPageHost !== null ? (
-            <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} />
+            <PluginSurfaceView selected={shownPluginPage} scope={APP_SCOPE} host={pluginPageHost} unavailable={activeProjectId === null ? 'Open a project to see this.' : null} />
           ) : null}
         </DialogContent>
       </Dialog>
