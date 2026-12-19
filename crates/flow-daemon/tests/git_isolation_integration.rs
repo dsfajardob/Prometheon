@@ -354,7 +354,8 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// A daemon whose Hermes runs `arms` (shell `case` arms on its arguments; anything else prints
 /// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
 /// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). `extra`
-/// fields go into the session's request, except `target` (the branch the workspace folder's
+/// fields go into the session's request, except `select_gate` (the Cards step asks which
+/// cards to work on), `target` (the branch the workspace folder's
 /// binding names), `settings` (the project's, set first), `folders` (more writable folders) and
 /// `no_global_identity` (the daemon's sandbox global config holds no identity; else it holds
 /// [`support::TEST_GIT_CONFIG`]'s).
@@ -420,12 +421,16 @@ async fn cards_session(
             link(from, "text", id)
         });
     }
+    let mut plan = json!({"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"});
+    if extra.get("select_gate").is_some() {
+        plan["gate"] = json!({"kind": "select_items"});
+    }
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        "turns": [plan,
             {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
         "inputs": [], "loops": [], "agents": agents, "connections": links,
     }))?;
@@ -460,7 +465,7 @@ async fn cards_session(
                 }
                 write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
-            "no_global_identity" | "k2_after_k1" => {}
+            "no_global_identity" | "k2_after_k1" | "select_gate" => {}
             "default_timing" => {
                 req.as_object_mut().map(|r| r.remove("delivery_policy"));
             }
@@ -1449,7 +1454,9 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
 
 /// Manual timing: `main` moved on with a change of its own to the file a card changed, so the
 /// delivery conflicts; bringing `main` in conflicts too and adds a Backlog card to fix it. The
-/// session had completed and has no selection gate to reopen: it is blocked on that card.
+/// session had completed and has no selection gate to reopen: it is blocked on that card. Once
+/// the user took their change back, Try again delivers, and the session is `Completed` again
+/// with no block.
 #[tokio::test]
 async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
     if !isolated_git("bringing_a_conflicting_target_in_adds_a_fix_card")? {
@@ -1485,6 +1492,18 @@ async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
         matches!(e, SessionEvent::ConflictFixCardAdded { card_id, files, .. } if card_id == fix.id && files == ["shared.txt"])
     });
     assert!(added);
+
+    git(&ws, &["revert", "--no-edit", "HEAD"])?;
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["results"][0]["outcome"]["outcome"], "delivered",
+        "{body}"
+    );
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let session: Session = serde_json::from_value(body)?;
+    assert_eq!(session.status, SessionStatus::Completed);
+    assert!(session.blocked_by.unwrap_or_default().is_empty());
     d.shutdown().await;
     Ok(())
 }
@@ -1544,6 +1563,294 @@ async fn bringing_a_clean_target_in_delivers_again_into_the_launch_target() -> T
         )
     });
     assert!(matches!((brought, delivered), (Some(a), Some(b)) if a < b));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The binding of the session's folder lost its target branch (set to NULL in the workspace
+/// store) and the user's checkout is on `other`: a delivery refuses that folder with the
+/// reason, and neither `other` nor `main` moves.
+#[tokio::test]
+async fn a_session_without_a_recorded_target_is_refused_never_the_open_branch() -> TestResult {
+    if !isolated_git("a_session_without_a_recorded_target_is_refused_never_the_open_branch")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], json!({})).await?;
+    completed(&d, &s).await?;
+    sqlx::query("UPDATE session_folders SET target_branch = NULL WHERE session_id = ?1")
+        .bind(s.id.as_str())
+        .execute(store.db().pool())
+        .await?;
+    git(&ws, &["switch", "-q", "-c", "other"])?;
+    let heads = |ws: &Path| -> TestResult<(String, String)> {
+        Ok((
+            git(ws, &["rev-parse", "main"])?,
+            git(ws, &["rev-parse", "other"])?,
+        ))
+    };
+    let before = heads(&ws)?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let outcome = &body["results"][0]["outcome"];
+    assert_eq!(outcome["outcome"], "refused", "{body}");
+    let reason = outcome["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("no target branch"), "{body}");
+    assert_eq!(heads(&ws)?, before);
+    assert_eq!(git(&ws, &["symbolic-ref", "HEAD"])?, "refs/heads/other");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A delivery reached `main`, then its record was lost (its row deleted from the workspace
+/// store). The next time the driver wakes it keeps the record again from the log, with the
+/// same heads and cards.
+#[tokio::test]
+async fn a_lost_delivery_record_is_kept_again_from_the_log() -> TestResult {
+    if !isolated_git("a_lost_delivery_record_is_kept_again_from_the_log")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], json!({})).await?;
+    completed(&d, &s).await?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["results"][0]["outcome"]["outcome"], "delivered",
+        "{body}"
+    );
+    let history = format!("/api/sessions/{}/deliveries", s.id);
+    let records =
+        |body: Value| -> TestResult<Vec<DeliveryRecord>> { Ok(serde_json::from_value(body)?) };
+    let kept = records(send(&d, Method::GET, &history, None).await?.1)?;
+    let first = kept.first().ok_or("no record")?.clone();
+    assert_eq!(first.cards.as_ref().map(Vec::len), Some(2));
+    sqlx::query("DELETE FROM deliveries WHERE session_id = ?1")
+        .bind(s.id.as_str())
+        .execute(store.db().pool())
+        .await?;
+    assert!(records(send(&d, Method::GET, &history, None).await?.1)?.is_empty());
+
+    // Waking the driver (Try again, which has nothing new to deliver) rebuilds the record.
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = records(send(&d, Method::GET, &history, None).await?.1)?;
+    let back = again
+        .iter()
+        .find(|r| r.delivery_id == first.delivery_id)
+        .ok_or("the record was not kept again")?;
+    assert_eq!(
+        (&back.previous_head, &back.delivered_head),
+        (&first.previous_head, &first.delivered_head)
+    );
+    let sorted = |r: &DeliveryRecord| {
+        let mut cards = r.cards.clone().unwrap_or_default();
+        cards.sort();
+        cards
+    };
+    assert_eq!(sorted(back), sorted(&first));
+    assert_eq!(
+        (&back.folder_id, &back.target_branch, &back.repo),
+        (&first.folder_id, &first.target_branch, &first.repo)
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The gate of the session's Cards step once it is open, with its version.
+async fn open_select_gate(
+    store: &WorkspaceStore,
+    s: &Session,
+    not: &[String],
+) -> TestResult<(String, NonZeroU32)> {
+    for _ in 0..300 {
+        let gates = store.db().list_gates(Some(&s.id)).await?;
+        let open = gates.into_iter().find(|(g, _)| {
+            g.closed_note.is_none()
+                && g.kind == flow_contracts::GateKind::SelectItems
+                && !not.contains(&g.gate_id.0)
+        });
+        if let Some((gate, _)) = open {
+            return Ok((gate.gate_id.0, gate.version));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("no selection gate opened".into())
+}
+
+/// The session once its status is `want`.
+async fn status_is(d: &RunningDaemon, s: &Session, want: SessionStatus) -> TestResult<Session> {
+    let uri = format!("/api/sessions/{}", s.id);
+    let mut last = None;
+    for _ in 0..300 {
+        let session: Session = serde_json::from_value(send(d, Method::GET, &uri, None).await?.1)?;
+        if session.status == want {
+            return Ok(session);
+        }
+        last = Some(session.status);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("the session stayed {last:?}, not {want:?}").into())
+}
+
+/// A session cancelled at its selection gate does not bring the target in: 422 before any Git
+/// work, its session branch, cards, status and log as they were.
+#[tokio::test]
+async fn bringing_the_target_into_a_cancelled_session_is_refused() -> TestResult {
+    if !isolated_git("bringing_the_target_into_a_cancelled_session_is_refused")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let extra = json!({ "select_gate": true });
+    let (d, s, project, store) = cards_session(&root, &ws, "", &["build"], extra).await?;
+    open_select_gate(&store, &s, &[]).await?;
+    let (status, body) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{}/cancel", s.id),
+        None,
+    )
+    .await?;
+    assert!(status.is_success(), "{body}");
+    let before = status_is(&d, &s, SessionStatus::Cancelled).await?;
+    let branch = session_branch_name(&s.id);
+    let head = git(&ws, &["rev-parse", "--verify", &branch])?;
+    std::fs::write(ws.join("shared.txt"), "theirs\n")?;
+    git(&ws, &["commit", "-q", "-am", "theirs"])?;
+    let log = session_log(&store, &s).await?.len();
+
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let uri = format!("/api/sessions/{}/folders/{folder}/bring-target", s.id);
+    let (status, body) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("this session has ended"), "{body}");
+    assert_eq!(git(&ws, &["rev-parse", "--verify", &branch])?, head);
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let after: Session = serde_json::from_value(body)?;
+    assert_eq!(after.status, SessionStatus::Cancelled);
+    assert_eq!(after.cards.len(), before.cards.len());
+    assert_eq!(session_log(&store, &s).await?.len(), log);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A completed session whose Cards step asks which cards to work on: `main` conflicts with a
+/// card's work, so bringing it in adds a fix card and reopens the session with one more round
+/// (`SessionReopened` first, the limit raised in the stored snapshot) and its selection gate
+/// asked again; nothing runs before that gate is decided. After a restart of the daemon (the
+/// rebuild path), choosing the fix card runs it in the added round and the session completes.
+#[tokio::test]
+async fn a_reopened_session_runs_its_fix_card_after_the_selection_also_after_a_restart()
+-> TestResult {
+    if !isolated_git(
+        "a_reopened_session_runs_its_fix_card_after_the_selection_also_after_a_restart",
+    )? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "select_gate": true });
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let (gate, version) = open_select_gate(&store, &s, &[]).await?;
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let planned: Session = serde_json::from_value(body)?;
+    let ids: Vec<_> = planned.cards.iter().map(|c| c.id.clone()).collect();
+    let select = format!("/api/sessions/{}/gates/{gate}/select-cards", s.id);
+    let pick = json!({ "expected_version": version, "card_ids": ids });
+    let (status, body) = send(&d, Method::POST, &select, Some(pick)).await?;
+    assert!(status.is_success(), "{body}");
+    completed(&d, &s).await?;
+
+    std::fs::write(ws.join("shared.txt"), "theirs\n")?;
+    git(&ws, &["commit", "-q", "-am", "theirs"])?;
+    let deliver = format!("/api/sessions/{}/deliver", s.id);
+    let (status, body) = send(&d, Method::POST, &deliver, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let uri = format!("/api/sessions/{}/folders/{folder}/bring-target", s.id);
+    let (status, body) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "conflict", "{body}");
+    let (again, again_version) = open_select_gate(&store, &s, std::slice::from_ref(&gate)).await?;
+
+    let log = session_log(&store, &s).await?;
+    let at = |want: fn(&SessionEvent) -> bool| log.iter().rposition(want);
+    let reopened = at(
+        |e| matches!(e, SessionEvent::SessionReopened { max_rounds, .. } if max_rounds.get() == 2),
+    );
+    let round = at(|e| matches!(e, SessionEvent::RoundStarted { round: 2 }));
+    let opened = at(|e| matches!(e, SessionEvent::GateOpened { .. }));
+    assert!(
+        matches!((reopened, round, opened), (Some(a), Some(b), Some(c)) if a < b && b < c),
+        "{log:?}"
+    );
+    let ran = |log: &[SessionEvent], from: usize| {
+        log.iter()
+            .skip(from)
+            .any(|e| matches!(e, SessionEvent::TurnStarted { .. }))
+    };
+    let from = reopened.unwrap_or_default();
+    assert!(!ran(&log, from), "{log:?}");
+    let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+    let waiting: Session = serde_json::from_value(body)?;
+    let snapshot = waiting.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    assert_eq!(snapshot.max_rounds.map(NonZeroU32::get), Some(2));
+    let note = "Round 2 added to fix the conflict brought in from main";
+    let noted = (waiting.turns.iter())
+        .flat_map(|t| t.activity.iter())
+        .any(|a| a.text.contains(note));
+    assert!(noted, "{waiting:?}");
+    let fix = (waiting.cards.iter())
+        .find(|c| c.title == "Fix conflicts with main")
+        .ok_or("no fix card")?
+        .id
+        .clone();
+
+    // The rebuild path: a new daemon over the same data and workspace.
+    d.shutdown().await;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(root.join("hermes")))).await?;
+    let select = format!("/api/sessions/{}/gates/{again}/select-cards", s.id);
+    let pick = json!({ "expected_version": again_version, "card_ids": [fix] });
+    let (status, body) = send(&d, Method::POST, &select, Some(pick)).await?;
+    assert!(status.is_success(), "{body}");
+    let session = completed(&d, &s).await?;
+    let card = (session.cards.iter())
+        .find(|c| c.id == fix)
+        .ok_or("no fix card")?;
+    assert_eq!(card.column, BoardColumn::Done);
+    // Looked up once the session wrote: the store a read opened is replaced by the write's.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let log = session_log(&store, &s).await?;
+    let decided = (log.iter()).rposition(
+        |e| matches!(e, SessionEvent::GateResolved { gate_id, .. } if gate_id.0 == again),
+    );
+    let started = (log.iter())
+        .rposition(|e| matches!(e, SessionEvent::TurnStarted { round: 2, step_id, .. } if step_id.as_str() == "build"));
+    assert!(
+        matches!((decided, started), (Some(a), Some(b)) if a < b),
+        "{log:?}"
+    );
     d.shutdown().await;
     Ok(())
 }

@@ -7,7 +7,10 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
+
+use axum::http::StatusCode;
 
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
@@ -33,9 +36,9 @@ use flow_engine::{
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
-            BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView,
+            BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
-            fix_cards_to_select, select_fix_card,
+            fix_cards_to_select, restore_reopen, select_fix_card,
         },
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
@@ -58,7 +61,7 @@ use crate::{
         HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
     },
     db::WorkspaceDb,
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     gates_routes::{Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
@@ -146,11 +149,14 @@ impl SessionDrivers {
         let control = self.control(&sid);
         let asks = self.queue(&sid);
         tokio::spawn(async move {
-            // A driver that panics or is dropped frees its slot, so the next wake starts anew.
+            // A driver that panics or is dropped frees its slot and answers what was asked of
+            // it, so the next wake starts anew and no route waits for it.
             let mut slot = Slot {
                 drivers: drivers.clone(),
                 sid: Some(sid.clone()),
+                asks,
             };
+            let asks = &slot.asks;
             let mut ready = Some(ready_tx);
             loop {
                 let cleared = drivers.lock_parked().1;
@@ -160,7 +166,7 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    match drive(&store, (&runs, held, &asks), &sid, &control, &mut ready).await {
+                    match drive(&store, (&runs, held, asks), &sid, &control, &mut ready).await {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
@@ -178,6 +184,8 @@ impl SessionDrivers {
                         asks.refuse("the app is stopping");
                     }
                     active.remove(&sid);
+                    drivers.forget_queue(&sid, asks);
+                    drop(active);
                     slot.sid = None;
                     break;
                 }
@@ -191,14 +199,15 @@ impl SessionDrivers {
 
     /// Hands delivery commands to the session's driver and waits for its answers, in order.
     /// The driver carries them out one at a time between its own steps; no route does Git
-    /// work or edits the board itself.
+    /// work or edits the board itself. A driver that stops without answering answers "try
+    /// again"; past [`ASK_TIMEOUT`] the route answers 504 with the same text.
     pub(crate) async fn ask(
         &self,
         store: Arc<WorkspaceStore>,
         runs: Arc<RunManager>,
         sid: SessionId,
         commands: Vec<SessionCommand>,
-    ) -> Result<Vec<Answer>, DaemonError> {
+    ) -> Result<Vec<Answer>, Spec002ApiError> {
         let queue = self.queue(&sid);
         let replies: Vec<_> = {
             let mut asks = queue.lock();
@@ -211,24 +220,47 @@ impl SessionDrivers {
                 .collect()
         };
         queue.wake.notify_one();
-        self.ensure(store, runs, sid).await;
-        let mut answers = Vec::with_capacity(replies.len());
-        for answer in replies {
-            let stopped =
-                || DaemonError::Unprocessable("the session stopped before it answered".into());
-            answers.push(
-                answer
-                    .await
-                    .map_err(|_| stopped())?
-                    .map_err(DaemonError::Unprocessable)?,
-            );
+        drop(queue);
+        let wait = async {
+            self.ensure(store, runs, sid).await;
+            let mut answers = Vec::with_capacity(replies.len());
+            for answer in replies {
+                let stopped =
+                    || DaemonError::Unprocessable("the session stopped before it answered".into());
+                answers.push(
+                    answer
+                        .await
+                        .map_err(|_| stopped())?
+                        .map_err(DaemonError::Unprocessable)?,
+                );
+            }
+            Ok::<_, DaemonError>(answers)
+        };
+        match tokio::time::timeout(ASK_TIMEOUT, wait).await {
+            Ok(answers) => Ok(answers?),
+            Err(_) => Err(Spec002ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                DRIVER_STOPPED,
+                Vec::new(),
+            )),
         }
-        Ok(answers)
     }
 
     fn queue(&self, sid: &SessionId) -> Arc<AskQueue> {
         let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(asks.entry(sid.clone()).or_default())
+    }
+
+    /// Drops the session's queue once its driver (holding `ours`) ends with nothing in it and
+    /// no route holds it: a route that took it before keeps it, and a new driver serves it.
+    fn forget_queue(&self, sid: &SessionId, ours: &Arc<AskQueue>) {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let idle = asks.get(sid).is_some_and(|q| {
+            Arc::ptr_eq(q, ours) && Arc::strong_count(ours) == 2 && q.lock().is_empty()
+        });
+        if idle {
+            asks.remove(sid);
+        }
     }
 
     /// Drops the control lock of `sid` once nobody holds or waits for it: the next control
@@ -292,16 +324,48 @@ impl SessionDrivers {
     }
 }
 
-/// Frees a driver's entry when its task ends without doing so itself.
+/// How long a route waits for the session's driver to answer; a delivery's own Git work
+/// times out well before.
+const ASK_TIMEOUT: Duration = Duration::from_secs(600);
+/// What a route hears when the driver it asked is gone or never answered.
+const DRIVER_STOPPED: &str = "the session driver stopped; try again";
+/// Why a session in `status` does not bring a target in, if it does not: it was cancelled,
+/// stopped or failed (it has ended), or it waits for a decision or is pausing. Only
+/// `Running`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
+pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'static str> {
+    match status {
+        SessionStatus::Running
+        | SessionStatus::Paused
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Completed => None,
+        SessionStatus::Cancelled
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Failed => {
+            Some("this session has ended; start a new session to bring the target in")
+        }
+        SessionStatus::NeedsYou | SessionStatus::Pausing => Some(
+            "this session waits for a decision or is pausing; bring the target in once it runs, pauses or completes",
+        ),
+    }
+}
+
+/// Frees a driver's entry when its task ends without doing so itself (it panicked or was
+/// dropped), and answers every command still waiting for it.
 struct Slot {
     drivers: SessionDrivers,
     sid: Option<SessionId>,
+    asks: Arc<AskQueue>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(sid) = self.sid.take() {
-            self.drivers.lock().remove(&sid);
+            // Under the driver lock: a route that asks meanwhile starts a new driver after.
+            let mut active = self.drivers.lock();
+            active.remove(&sid);
+            self.asks.refuse(DRIVER_STOPPED);
+            self.drivers.forget_queue(&sid, &self.asks);
         }
     }
 }
@@ -1131,16 +1195,8 @@ impl Driver {
                 log.push(event);
             }
         }
-        let mut logged = logged_rounds(&log);
-        // A session that opened a gate after it finished was reopened to fix a conflict.
-        let finished_at =
-            (log.iter()).rposition(|e| matches!(e, SessionEvent::SessionFinished { .. }));
-        let reopened = finished_at.is_some_and(|at| {
-            (log.iter().skip(at)).any(|e| matches!(e, SessionEvent::GateOpened { .. }))
-        });
-        if reopened {
-            logged.ended = None;
-        }
+        // A session reopened after it finished (`SessionReopened`) has not ended.
+        let logged = logged_rounds(&log);
         state.round = logged.round;
         // A turn completes in the round its log says; one a person marked done, in this one.
         for turn in session
@@ -1200,6 +1256,9 @@ impl Driver {
             }
         }
         state.round = logged.round;
+        // A reopened session waits for its selection gate in the round it was given, as the
+        // live path left it.
+        let mut state = restore_reopen(state, &log);
         let mut entry = EntryInputs::new();
         let mut reawait = Vec::new();
         let mut latest: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
@@ -1284,6 +1343,7 @@ impl Driver {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
         }
+        driver.recover_deliveries().await;
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -1616,6 +1676,7 @@ impl Driver {
         folder_id: &str,
         triggers: &[DeliveryTrigger],
     ) -> Result<bool, DaemonError> {
+        self.recover_deliveries().await;
         let db = self.store.db();
         let records = db.list_session_deliveries(&self.sid).await?;
         let last = last_outcomes(db, &self.sid).await?;
@@ -1708,7 +1769,7 @@ impl Driver {
     /// that cannot be kept is noted and does not undo it. With the project's tidy-up on, a
     /// delivery is followed by one.
     async fn deliver_folder(
-        &self,
+        &mut self,
         delivery_id: DeliveryId,
         folder_id: &str,
     ) -> Result<FolderDeliveryResult, DaemonError> {
@@ -1758,7 +1819,9 @@ impl Driver {
         {
             if previous_head != delivered_head {
                 let heads = (previous_head.as_str(), delivered_head.as_str());
-                let kept = self.keep_delivery(&delivery, &folder, &delivery_id, heads, source);
+                let at = now_utc_ms();
+                let kept =
+                    self.keep_delivery(&delivery, &folder, &delivery_id, heads, (source, at));
                 if let Err(err) = kept.await {
                     let target = &folder.target;
                     self.note(format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
@@ -1772,6 +1835,10 @@ impl Driver {
                     self.note(format!("Tidy-up left the branches: {err}")).await;
                 }
             }
+            if let Err(err) = self.unblock_fixed(&folder.id).await {
+                self.note(format!("The session stays blocked on its fix card: {err}"))
+                    .await;
+            }
         }
         Ok(FolderDeliveryResult {
             folder_id: folder.id,
@@ -1780,14 +1847,15 @@ impl Driver {
         })
     }
 
-    /// Keeps the delivery with the folder's `Done` cards whose merged work it brought.
+    /// Keeps the delivery, made at `at` with the identity from `identity_source`, with the
+    /// folder's `Done` cards whose merged work it brought.
     async fn keep_delivery(
         &self,
         delivery: &GitDeliveryDriver,
         folder: &DeliveryFolder,
         delivery_id: &DeliveryId,
         (previous, delivered): (&str, &str),
-        identity_source: Option<GitIdentitySource>,
+        (identity_source, at): (Option<GitIdentitySource>, i64),
     ) -> Result<(), DaemonError> {
         let session = self.session().await?;
         let mut cards = Vec::new();
@@ -1812,7 +1880,7 @@ impl Driver {
             target_branch: folder.target.clone(),
             previous_head: previous.to_owned(),
             delivered_head: delivered.to_owned(),
-            delivered_at_utc_ms: now_utc_ms(),
+            delivered_at_utc_ms: at,
             session_id: Some(self.sid.clone()),
             folder_id: Some(folder.id.clone()),
             cards: Some(cards),
@@ -1822,13 +1890,146 @@ impl Driver {
         self.store.db().save_delivery(&record).await
     }
 
+    /// Keeps again, from the log, every delivery that moved a target branch and has no record
+    /// (`DeliveryFinished` was logged, then keeping the record failed): `DeliveryStarted` says
+    /// the folder and target, `DeliveryFinished` the two heads, and the cards are those it
+    /// brought. A failure is noted and never stops the driver.
+    async fn recover_deliveries(&self) {
+        if let Err(err) = self.try_recover_deliveries().await {
+            self.note(format!(
+                "A lost delivery record could not be kept again: {err}"
+            ))
+            .await;
+        }
+    }
+
+    async fn try_recover_deliveries(&self) -> Result<(), DaemonError> {
+        let db = self.store.db();
+        let kept: BTreeSet<DeliveryId> = (db.list_session_deliveries(&self.sid).await?)
+            .into_iter()
+            .map(|r| r.delivery_id)
+            .collect();
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let (mut started, mut lost) = (BTreeMap::new(), Vec::new());
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::DeliveryStarted {
+                delivery_id,
+                folder_id,
+                target_branch,
+            } = event
+            {
+                started.insert(delivery_id, (folder_id, target_branch));
+            } else if let SessionEvent::DeliveryFinished {
+                delivery_id,
+                outcome:
+                    DeliveryOutcome::Delivered {
+                        previous_head,
+                        delivered_head,
+                    },
+            } = event
+                && previous_head != delivered_head
+                && !kept.contains(&delivery_id)
+                && let Some((folder_id, target)) = started.get(&delivery_id)
+            {
+                let heads = (previous_head, delivered_head);
+                let at = stored.ts_utc_ms;
+                lost.push((delivery_id, folder_id.clone(), target.clone(), heads, at));
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let session = self.session().await?;
+        let folders = session_folders(&self.store, &session).await?;
+        let delivery = self.runs.delivery_driver();
+        for (delivery_id, folder_id, target, (previous, delivered), at) in lost {
+            let Some(found) = folders.iter().find(|f| f.id == folder_id) else {
+                continue;
+            };
+            let binding =
+                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder_id);
+            let folder = DeliveryFolder {
+                id: folder_id,
+                repo: found.path.clone(),
+                target,
+                session_branch: (binding.and_then(|b| b.session_branch.clone()))
+                    .unwrap_or_default(),
+            };
+            let heads = (previous.as_str(), delivered.as_str());
+            self.keep_delivery(&delivery, &folder, &delivery_id, heads, (None, at))
+                .await?;
+            tracing::info!(session = %self.sid, delivery = %delivery_id, "a lost delivery record was kept again");
+        }
+        Ok(())
+    }
+
+    /// A delivery of the folder succeeded: the conflict-fix cards of that folder no longer
+    /// block the session, and a `Completed` session blocked only by them is `Completed` again.
+    async fn unblock_fixed(&mut self, folder_id: &str) -> Result<(), DaemonError> {
+        let Some(blocked) = self.blocked.clone() else {
+            return Ok(());
+        };
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let mut fixes = BTreeSet::new();
+        for stored in self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?
+        {
+            if let EventPayload::Session(SessionEvent::ConflictFixCardAdded {
+                card_id,
+                folder_id: of,
+                ..
+            }) = stored.payload
+                && of == folder_id
+            {
+                fixes.insert(card_id);
+            }
+        }
+        let left: Vec<CardId> = (blocked.iter())
+            .filter(|c| !fixes.contains(*c))
+            .cloned()
+            .collect();
+        if left.len() == blocked.len() {
+            return Ok(());
+        }
+        self.blocked = (!left.is_empty()).then_some(left);
+        let completed = self.finished && self.ended.is_none();
+        let ended = (completed && self.blocked.is_none()).then_some(SessionStatus::Completed);
+        let block = self.blocked.clone();
+        edit_session_as(
+            self.store.db(),
+            &self.sid,
+            ended,
+            Some(&block),
+            false,
+            |_| Ok(true),
+        )
+        .await
+    }
+
     /// Merges the folder's target branch into the session branch after a delivery conflicted
     /// (`TargetBroughtIn`), then does what the pure rules say follows: deliver again when the
     /// timing calls for it, or, on a conflict, add a Backlog card that fixes it, selected. A
-    /// `Completed` session goes on again to run it when a selection gate can reopen, else it
-    /// is blocked on that card.
+    /// `Completed` session with a selection gate is reopened with one more round, in which the
+    /// card runs once that gate is decided again; without one it is blocked on that card. A
+    /// session that ended any other way is refused before any Git work.
     async fn bring_target_in(&mut self, folder_id: &str) -> Result<MergeOutcome, DaemonError> {
         let session = self.session().await?;
+        if let Some(why) = bring_target_refusal(session.status) {
+            return Err(DaemonError::Unprocessable(why.to_owned()));
+        }
         let folder = delivery_folder(&self.store, &session, folder_id).await?;
         let folder = folder.map_err(DaemonError::Unprocessable)?;
         let head = format!("refs/heads/{}^{{commit}}", folder.session_branch);
@@ -1870,21 +2071,12 @@ impl Driver {
                 }
             }
             BringTargetStep::FixConflicts {
-                reopen: Some(command),
+                reopen: Some(reopen),
                 ..
-            } => {
-                let now = Lifecycle {
-                    status,
-                    pause_reason: None,
-                    finishing_runs: 0,
-                };
-                let next = transition(&now, &LifecycleRequest::Reopen, &self.state);
-                let next = next.map_err(|e| DaemonError::Unprocessable(format!("{e:?}")))?;
-                (self.finished, self.ended) = (false, None);
-                self.edit(|s| s.status = next.status).await?;
-                self.exec(command).await?;
-            }
-            BringTargetStep::FixConflicts { reopen: None, .. } if is_ended(status) => {
+            } => self.reopen(status, &reopen, &folder.target).await?,
+            BringTargetStep::FixConflicts { reopen: None, .. }
+                if status == SessionStatus::Completed =>
+            {
                 self.blocked = Some(vec![card_id]);
                 let block = self.blocked.clone();
                 let db = self.store.db();
@@ -1897,6 +2089,56 @@ impl Driver {
             BringTargetStep::FixConflicts { reopen: None, .. } => {}
         }
         Ok(outcome)
+    }
+
+    /// Reopens a `Completed` session for its fix card: `SessionReopened` is logged first, then
+    /// the session gets its added round (in the stored snapshot too) and goes on, and the
+    /// selection gate opens again in that round.
+    async fn reopen(
+        &mut self,
+        status: SessionStatus,
+        reopen: &Reopen,
+        target: &str,
+    ) -> Result<(), DaemonError> {
+        let now = Lifecycle {
+            status,
+            pause_reason: None,
+            finishing_runs: 0,
+        };
+        let next = transition(&now, &LifecycleRequest::Reopen, &self.state);
+        let next = next.map_err(|e| DaemonError::Unprocessable(format!("{e:?}")))?;
+        let (max_rounds, round) = (reopen.max_rounds, reopen.round);
+        let reason =
+            format!("Round {max_rounds} added to fix the conflict brought in from {target}");
+        let reopened = SessionEvent::SessionReopened {
+            session_id: self.sid.clone(),
+            max_rounds,
+            reason: reason.clone(),
+        };
+        self.event(reopened, None).await?;
+        (self.finished, self.ended) = (false, None);
+        let db = self.store.db();
+        db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;
+        self.edit(|s| {
+            s.status = next.status;
+            s.current_round = round;
+            if let Some(snapshot) = s.launch_snapshot.as_mut() {
+                snapshot.max_rounds = Some(max_rounds);
+            }
+            let now = now_utc_ms();
+            let turn = s.turns.iter_mut().find(|t| t.id == reopen.turn_id);
+            if let Some(t) = turn {
+                t.activity
+                    .push(make_turn_activity_item(reason.clone(), now));
+            }
+        })
+        .await?;
+        self.event(SessionEvent::RoundStarted { round }, None)
+            .await?;
+        for command in decide(&self.state) {
+            self.exec(command).await?;
+        }
+        Ok(())
     }
 
     /// Compiles the unit's step slice and starts it as a run with the session's brief, the
@@ -4282,6 +4524,44 @@ mod run_order_tests {
         let of = |n: &NodeId| reaches.get(n).cloned().unwrap_or_default();
         assert_eq!(of(&lc), BTreeSet::from([b.clone(), c.clone()]));
         assert!(of(&b).is_empty() && of(&c).is_empty(), "{reaches:?}");
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use std::{sync::Arc, time::Duration};
+
+    use flow_contracts::{SessionCommand, SessionId};
+    use tokio::sync::oneshot;
+
+    use super::{Ask, DRIVER_STOPPED, SessionDrivers, Slot};
+
+    /// A driver task that ends without answering (it panicked) answers every route still
+    /// waiting with "try again", and its idle queue goes.
+    #[tokio::test]
+    async fn a_dropped_slot_answers_its_waiting_asks() {
+        let drivers = SessionDrivers::default();
+        let sid = SessionId::new("ses_1");
+        let queue = drivers.queue(&sid);
+        let (reply, answer) = oneshot::channel();
+        let command = SessionCommand::TidyBranches {
+            folder_id: "fld_1".to_owned(),
+        };
+        queue.lock().push(Ask { command, reply });
+        drivers.lock().insert(sid.clone(), false);
+        let slot = Slot {
+            drivers: drivers.clone(),
+            sid: Some(sid.clone()),
+            asks: Arc::clone(&queue),
+        };
+        drop(queue);
+        drop(slot);
+        let answered = tokio::time::timeout(Duration::from_secs(5), answer).await;
+        let answered = answered.map(|a| a.map(|a| a.err()).ok().flatten());
+        assert_eq!(answered.ok(), Some(Some(DRIVER_STOPPED.to_owned())));
+        assert!(!drivers.driving(&sid));
+        let asks = drivers.asks.lock().map(|a| a.contains_key(&sid));
+        assert_eq!(asks.ok(), Some(false));
     }
 }
 

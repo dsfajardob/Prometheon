@@ -9,7 +9,7 @@
 //! `verified: false` and `has_integration: false`. Nothing here is derived from agent or step
 //! names.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
     APP_BRANCH_PREFIX, BoardColumn, CardId, DeliveryOutcome, DeliveryPolicy, GateKind,
@@ -18,9 +18,8 @@ use flow_contracts::{
 };
 
 use super::{
-    decide::EngineCommand,
     gates::declared_gates,
-    state::{ApplyError, EngineCard, EngineEvent, SessionState, apply},
+    state::{ApplyError, EngineCard, EngineEvent, Reopened, SessionState, apply},
 };
 
 /// What the delivery rules know of one `Done` card of the folder. Cards taken back are left
@@ -197,16 +196,27 @@ pub enum BringTargetStep {
     /// The target is in the session branch: the delivery can be tried again.
     DeliverAgain,
     /// A conflict-fix card was added to the Backlog, already selected, for these files.
-    /// `reopen` opens the selection gate again when the session had completed.
+    /// `reopen` says how a completed session goes on to run it.
     FixConflicts {
         files: Vec<String>,
-        reopen: Option<EngineCommand>,
+        reopen: Option<Reopen>,
     },
 }
 
+/// A completed session reopened for its fix card: it was given one more round, `round`, with
+/// `max_rounds` as its new limit, and waits there for the selection gate of `turn_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reopen {
+    pub turn_id: TurnId,
+    pub round: u32,
+    pub max_rounds: NonZeroU32,
+}
+
 /// The pure transition after `bring_target_in`: on a conflict, adds the card `card_id` / `code`
-/// (made by the driver) to the Backlog through `apply`, selects it with [`select_fix_card`],
-/// and reopens the selection gate of a completed session on the turn that chose the cards.
+/// (made by the driver) to the Backlog through `apply` and selects it with
+/// [`select_fix_card`]. A completed session with a selection gate is reopened: exactly one
+/// round is added and started, and nothing runs in it before that gate is decided again
+/// (`SessionState::reopened`); the fix card then runs in that round.
 pub fn bring_target_in(
     state: SessionState,
     outcome: &MergeOutcome,
@@ -228,15 +238,58 @@ pub fn bring_target_in(
         selected: true,
     };
     let state = apply(state, &EngineEvent::CardAdded { card })?;
-    let state = select_fix_card(state, &card_id)?;
-    let reopen = (status == SessionStatus::Completed)
+    let mut state = select_fix_card(state, &card_id)?;
+    let turn = (status == SessionStatus::Completed)
         .then(|| selection_turn(&state))
-        .flatten()
-        .map(|turn_id| EngineCommand::OpenGate {
-            turn_id,
-            kind: GateKind::SelectItems,
-        });
-    Ok((state, BringTargetStep::FixConflicts { files, reopen }))
+        .flatten();
+    let Some(turn_id) = turn else {
+        let step = BringTargetStep::FixConflicts {
+            files,
+            reopen: None,
+        };
+        return Ok((state, step));
+    };
+    let round = state.round.saturating_add(1);
+    state.max_rounds = state.max_rounds.saturating_add(1);
+    let mut state = apply(state, &EngineEvent::RoundStarted { round })?;
+    state.reopened = Some(Reopened {
+        turn_id: turn_id.clone(),
+        round,
+    });
+    let reopen = Reopen {
+        turn_id,
+        round,
+        max_rounds: state.max_rounds,
+    };
+    let step = BringTargetStep::FixConflicts {
+        files,
+        reopen: Some(reopen),
+    };
+    Ok((state, step))
+}
+
+/// The reopening a rebuilt session is in: the `SessionReopened` of `log` logged after its last
+/// `SessionFinished`, if any. Its round is the one after the round the log had then; its limit
+/// is never lower than the stored one. Call it once the log's gates are replayed, so the
+/// selection turn is found as [`bring_target_in`] found it.
+#[must_use]
+pub fn restore_reopen(mut state: SessionState, log: &[SessionEvent]) -> SessionState {
+    let mut round = 0;
+    let mut reopened = None;
+    for event in log {
+        if let SessionEvent::RoundStarted { round: r } = event {
+            round = round.max(*r);
+        } else if let SessionEvent::SessionFinished { .. } = event {
+            reopened = None;
+        } else if let SessionEvent::SessionReopened { max_rounds, .. } = event {
+            reopened = Some((round.saturating_add(1), *max_rounds));
+        }
+    }
+    if let Some((round, max_rounds)) = reopened {
+        state.max_rounds = state.max_rounds.max(max_rounds);
+        state.reopened = selection_turn(&state).map(|turn_id| Reopened { turn_id, round });
+    }
+    state
 }
 
 /// Selects a conflict-fix card already on the board: `apply` leaves a card added after a
@@ -363,7 +416,10 @@ mod tests {
 
     use flow_contracts::session_runtime::{Actor, GateDecision, GateId};
 
-    use super::super::decide::tests::{Res, card, opened, run, sess, turn};
+    use super::super::decide::{
+        EngineCommand, HoldReason, decide,
+        tests::{Res, card, key, opened, pass, run, sess, turn},
+    };
     use super::*;
 
     fn c(id: &str, delivered: bool, regression: bool, verified: bool) -> DeliveryCard {
@@ -556,9 +612,10 @@ mod tests {
             (SessionStatus::Running, None),
             (
                 SessionStatus::Completed,
-                Some(EngineCommand::OpenGate {
+                Some(Reopen {
                     turn_id: TurnId::new("trn_plan"),
-                    kind: GateKind::SelectItems,
+                    round: 2,
+                    max_rounds: NonZeroU32::new(2).ok_or("2")?,
                 }),
             ),
         ] {
@@ -575,6 +632,154 @@ mod tests {
             let files = vec!["x.rs".to_owned()];
             assert_eq!(step, BringTargetStep::FixConflicts { files, reopen });
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_reopened_session_runs_its_fix_card_after_the_selection() -> Res<()> {
+        let plan = vec![
+            turn(
+                "plan",
+                1,
+                json!({ "output_kind": "Cards", "gate": { "kind": "select_items" } }),
+            )?,
+            turn("build", 2, json!({ "step_mode": "per_card_loop" }))?,
+        ];
+        // Round 1 of 1: the plan's cards were selected, built and moved Done.
+        let mut s = sess(plan, &[card("a", &[])])?;
+        s = pass(s, &key("plan", None, 1)?)?;
+        let first = [
+            opened("g1", "plan", GateKind::SelectItems)?,
+            EngineEvent::GateDecided {
+                gate_id: GateId::new("g1"),
+                version: NonZeroU32::MIN,
+                decision: GateDecision::Select {
+                    item_ids: vec!["crd_a".to_owned()],
+                },
+            },
+            EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_plan"),
+            },
+        ];
+        s = run(s, &first)?;
+        s = pass(s, &key("build", Some("a"), 1)?)?;
+        let done = [
+            EngineEvent::CardMoved {
+                card_id: CardId::new("crd_a"),
+                to: BoardColumn::Done,
+            },
+            EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_build"),
+            },
+        ];
+        s = run(s, &done)?;
+        assert_eq!((s.round, s.max_rounds.get()), (1, 1));
+        assert_eq!(decide(&s), vec![EngineCommand::FinishSession]);
+
+        let conflict = MergeOutcome::Conflict {
+            files: vec!["x.rs".to_owned()],
+        };
+        let fix = CardId::new("crd_fix");
+        let (s, _) = bring_target_in(
+            s,
+            &conflict,
+            SessionStatus::Completed,
+            fix.clone(),
+            "FIX-1".to_owned(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!((s.round, s.max_rounds.get()), (2, 2));
+        let moves = |cmds: &[EngineCommand]| {
+            cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    EngineCommand::StartTurn { .. }
+                        | EngineCommand::StartRound { .. }
+                        | EngineCommand::FinishSession
+                        | EngineCommand::EndSession { .. }
+                )
+            })
+        };
+        let gate = EngineCommand::OpenGate {
+            turn_id: TurnId::new("trn_plan"),
+            kind: GateKind::SelectItems,
+        };
+        assert_eq!(decide(&s), vec![gate]);
+        let s = run(s, &[opened("g2", "plan", GateKind::SelectItems)?])?;
+        let held = decide(&s);
+        assert!(!moves(&held), "{held:?}");
+        assert!(
+            matches!(held.as_slice(), [EngineCommand::Hold { reason: HoldReason::Gate(g), .. }] if g.as_str() == "g2"),
+            "{held:?}"
+        );
+        let select = EngineEvent::GateDecided {
+            gate_id: GateId::new("g2"),
+            version: NonZeroU32::MIN,
+            decision: GateDecision::Select {
+                item_ids: vec![fix.0.clone()],
+            },
+        };
+        let s = run(s, &[select])?;
+        let next = decide(&s);
+        let start = EngineCommand::StartTurn {
+            key: key("build", Some("fix"), 1)?,
+            step_id: flow_contracts::StepId::new("build"),
+            round: 2,
+        };
+        assert!(next.contains(&start), "{next:?}");
+        let ends = |c: &EngineCommand| {
+            matches!(
+                c,
+                EngineCommand::FinishSession | EngineCommand::EndSession { .. }
+            )
+        };
+        assert!(!next.iter().any(ends), "{next:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rebuilt_reopened_session_waits_for_the_same_gate() -> Res<()> {
+        let plan = vec![
+            turn(
+                "plan",
+                1,
+                json!({ "output_kind": "Cards", "gate": { "kind": "select_items" } }),
+            )?,
+            turn("build", 2, json!({ "step_mode": "per_card_loop" }))?,
+        ];
+        let base = run(
+            sess(plan, &[])?,
+            &[opened("g1", "plan", GateKind::SelectItems)?],
+        )?;
+        let reopened = SessionEvent::SessionReopened {
+            session_id: SessionId::new("ses_1"),
+            max_rounds: NonZeroU32::new(2).ok_or("2")?,
+            reason: String::new(),
+        };
+        let finished = SessionEvent::SessionFinished {
+            status: SessionStatus::Completed,
+        };
+        let r1 = SessionEvent::RoundStarted { round: 1 };
+        // A restart before the reopened round was logged starts it, then asks again.
+        let log = [r1.clone(), finished.clone(), reopened.clone()];
+        let s = restore_reopen(base.clone(), &log);
+        assert_eq!(s.max_rounds.get(), 2);
+        assert_eq!(decide(&s), vec![EngineCommand::StartRound { round: 2 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 2 }])?;
+        assert!(matches!(
+            decide(&s).as_slice(),
+            [EngineCommand::OpenGate { .. }]
+        ));
+        // A gate opened after the session finished, with no reopening, reopens nothing.
+        let log = [r1, finished, SessionEvent::RoundStarted { round: 2 }];
+        assert_eq!(restore_reopen(base.clone(), &log).reopened, None);
+        let log = [
+            reopened,
+            SessionEvent::SessionFinished {
+                status: SessionStatus::Completed,
+            },
+        ];
+        assert_eq!(restore_reopen(base, &log).reopened, None);
         Ok(())
     }
 

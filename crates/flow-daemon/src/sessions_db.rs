@@ -538,6 +538,27 @@ impl WorkspaceDb {
         Ok(held)
     }
 
+    /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
+    /// it): the one change a snapshot takes after launch, when a completed session is reopened
+    /// with one more round to fix a delivery conflict.
+    pub async fn raise_snapshot_max_rounds(
+        &self,
+        session_id: &SessionId,
+        max_rounds: NonZeroU32,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE sessions SET launch_snapshot_json =
+             json_set(launch_snapshot_json, '$.max_rounds', ?2)
+             WHERE id = ?1 AND launch_snapshot_json IS NOT NULL
+             AND COALESCE(json_extract(launch_snapshot_json, '$.max_rounds'), 0) < ?2",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(max_rounds.get()))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// The highest `C-<n>` card code the session ever held (kept across card deletes), 0 for
     /// none or an unknown session.
     pub async fn card_code_high(&self, session_id: &SessionId) -> Result<u32, DaemonError> {

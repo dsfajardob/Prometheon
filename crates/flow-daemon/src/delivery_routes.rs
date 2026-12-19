@@ -27,7 +27,7 @@ use crate::{
     error::Spec002ApiError,
     folder_probe::list_branches_readonly,
     routes::AppState,
-    session_driver::{Answer, session_folders},
+    session_driver::{Answer, bring_target_refusal, session_folders},
     sessions_routes::{find_session_store_for_write, load_probed_project_folders},
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
@@ -56,7 +56,7 @@ async fn ask(
 ) -> Result<Vec<Answer>, Spec002ApiError> {
     let runs = Arc::clone(&state.run_manager);
     let drivers = &state.session_drivers;
-    Ok(drivers.ask(store, runs, sid.clone(), commands).await?)
+    drivers.ask(store, runs, sid.clone(), commands).await
 }
 
 fn unexpected() -> Spec002ApiError {
@@ -92,13 +92,18 @@ async fn deliver(
 }
 
 /// Merges the folder's target into the session branch; the driver then delivers again, or
-/// adds a selected card that fixes the conflict.
+/// adds a selected card that fixes the conflict. A session that ended other than `Completed`
+/// answers 422 and nothing changes.
 async fn bring_target(
     State(state): State<AppState>,
     AxumPath((id, folder_id)): AxumPath<(String, String)>,
 ) -> Result<Json<MergeOutcome>, Spec002ApiError> {
     let sid = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &sid).await?;
+    let (store, session) = find_session_store_for_write(&state, &sid).await?;
+    // Refused before any Git work: an ended session is never brought back to life.
+    if let Some(why) = bring_target_refusal(session.status) {
+        return Err(Spec002ApiError::unprocessable(why, Vec::new()));
+    }
     let command = SessionCommand::BringTargetIn { folder_id };
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
