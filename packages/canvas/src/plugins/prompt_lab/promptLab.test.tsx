@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { LabArm, LabExperiment, LabExperimentView, LabPreflight, LabRunEvent, LabRunRef, PluginHostApi } from '@prometheon/contracts';
 import { findPluginUi, loadPluginUi } from '../pluginUiRegistry';
-import { PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
+import { AGENT_LAB_SURFACE, PROMPT_LAB_SURFACE, createPromptLabUi } from './index';
 import type { PromptLabClient, PromptLabTarget } from './PromptLabPage';
 
 const T: PromptLabTarget[] = [
@@ -49,6 +49,7 @@ function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; e
     putMark: vi.fn((_id, m) => Promise.resolve(m)),
     readOutput: vi.fn(() => Promise.resolve('hello output')),
     follow: vi.fn((_id, handler: (ev: LabRunEvent) => void, onClose: () => void) => { on = handler; closed = onClose; return (): void => undefined; }),
+    promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(() => Promise.resolve(null)),
     ...over,
   };
   return { client, emit: (ev) => { act(() => { on(ev); }); }, close: () => { act(() => { closed(); }); } };
@@ -202,6 +203,6 @@ describe('Prompt Lab workbench (1440x900)', () => {
     expect(manifest).toContain(`{ "id": "${PROMPT_LAB_SURFACE}", "title": "Prompt Lab", "slot": "app_page"`);
     const ui = findPluginUi('prompt_lab');
     if (ui === undefined) throw new Error('not registered');
-    expect(Object.keys((await loadPluginUi(ui)).components)).toEqual([PROMPT_LAB_SURFACE]);
+    expect(Object.keys((await loadPluginUi(ui)).components)).toEqual([PROMPT_LAB_SURFACE, AGENT_LAB_SURFACE]);
   });
 });

@@ -64,7 +64,8 @@
   ],
   "contributes": {
     "surfaces": [
-      { "id": "lab", "title": "Prompt Lab", "slot": "app_page", "view": "text", "data_file": "lab.json" }
+      { "id": "lab", "title": "Prompt Lab", "slot": "app_page", "view": "text", "data_file": "lab.json" },
+      { "id": "agent_lab", "title": "Prompt Lab", "slot": "agent_section", "view": "text", "data_file": "agent_lab.json" }
     ],
     "agents": [
       "definitions/agents/agt_lab_judge.json",
