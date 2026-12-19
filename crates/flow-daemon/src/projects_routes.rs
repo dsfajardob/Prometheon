@@ -1921,7 +1921,9 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    Ok(Json(list_agents_for_scope(&state, project_id.as_ref()).await?))
+    Ok(Json(
+        list_agents_for_scope(&state, project_id.as_ref()).await?,
+    ))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(

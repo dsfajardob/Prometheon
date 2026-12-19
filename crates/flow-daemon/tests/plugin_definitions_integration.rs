@@ -650,7 +650,10 @@ async fn agents_of_a_plugin_whose_files_changed_are_hidden_and_never_run() -> Te
     let card_ids: Vec<&str> = (cards.as_array().into_iter().flatten())
         .filter_map(|c| c["agent_id"].as_str())
         .collect();
-    assert!(!card_ids.is_empty() && !card_ids.contains(&"agt_h"), "{cards}");
+    assert!(
+        !card_ids.is_empty() && !card_ids.contains(&"agt_h"),
+        "{cards}"
+    );
     assert!(d.state().db.get_agent(&"agt_h".into()).await?.is_some());
     let (_, root) = project(&d, tmp.path(), "ws").await?;
     let req = json!({ "workspace_root": root, "brief": "Say hello" });
