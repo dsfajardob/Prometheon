@@ -927,6 +927,12 @@ pub struct UpdateSessionCardRequest {
     pub size: Option<CardSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_unfinished_branch: Option<bool>,
+    /// Puts the card off for later (`true`) or back in the plan (`false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
+    /// Ticks (`true`) or unticks (`false`) the card in advance at the next selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preselected: Option<bool>,
 }
 
 // ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────

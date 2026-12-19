@@ -5152,6 +5152,10 @@ export type UpdateSessionCardRequest = {
 	assigned_agent_name?: string | null,
 	size?: CardSize | null,
 	keep_unfinished_branch?: boolean | null,
+	/**  Puts the card off for later (`true`) or back in the plan (`false`). */
+	later?: boolean | null,
+	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
+	preselected?: boolean | null,
 };
 
 export type UpdateSessionRequest = {

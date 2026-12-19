@@ -15,29 +15,29 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode, header},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
     LimitHoldSummary, PauseReason, SessionCommand,
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
-    AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState,
-    CardId, CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
-    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
-    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
+    APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash,
+    BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest, CopySessionDocsResponse,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, EventStore,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
+    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
+    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
+    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    Session, SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution,
+    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths,
+    YoloConfig, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -51,6 +51,7 @@ use flow_engine::{
         },
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        waves::{compute_waves, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -161,6 +162,15 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route("/sessions/{id}/plan", get(get_session_plan))
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies",
+            post(add_card_dependency),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies/{depends_on_code}",
+            delete(remove_card_dependency),
         )
         .route(
             "/sessions/{id}/copy-to-project",
@@ -3031,6 +3041,7 @@ async fn create_session_card(
     };
 
     session.cards.push(card);
+    check_card_dependencies(&session.cards, &[])?;
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
@@ -3089,6 +3100,11 @@ async fn update_session_card(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
     };
+
+    let added: Vec<String> = (req.depends_on_codes.iter().flatten())
+        .filter(|c| !card_snapshot.depends_on_codes.contains(c))
+        .cloned()
+        .collect();
 
     if req.column == Some(BoardColumn::InProgress) {
         let effective_deps = req
@@ -3190,8 +3206,15 @@ async fn update_session_card(
         if let Some(keep) = req.keep_unfinished_branch {
             card.keep_unfinished_branch = keep.then_some(true);
         }
+        if let Some(later) = req.later {
+            card.later = later.then_some(true);
+        }
+        if let Some(preselected) = req.preselected {
+            card.preselected = Some(preselected);
+        }
         card.updated_at_utc_ms = now;
     }
+    check_card_dependencies(&session.cards, &added)?;
 
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
@@ -3210,6 +3233,120 @@ async fn update_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// Refuses (422 on `depends_on_codes`) a dependency among `added` on a code no card of the
+/// session has (`unknown_card`), and cards that would wait for each other (`dependency_cycle`,
+/// the cycle named).
+fn check_card_dependencies(cards: &[SessionCard], added: &[String]) -> Result<(), Spec002ApiError> {
+    let known = |code: &&str| cards.iter().any(|c| c.code == *code);
+    let unknown: Vec<&str> = added
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !known(c))
+        .collect();
+    if !unknown.is_empty() {
+        let why = format!(
+            "No card of this session has the code {}",
+            unknown.join(", ")
+        );
+        return Err(unprocessable_field("depends_on_codes", "unknown_card", why));
+    }
+    validate_card_dependency_graph(cards).map_err(|cycle| {
+        let why = format!(
+            "These cards would wait for each other: {}",
+            cycle.codes.join(" -> ")
+        );
+        unprocessable_field("depends_on_codes", "dependency_cycle", why)
+    })
+}
+
+/// The session's plan, computed from its cards on each read. A pure read: the store is opened
+/// read-only, and nothing is written or started.
+async fn get_session_plan(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionPlanResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| async move {
+            Ok(store.db().get_session(sid, None).await?)
+        })
+        .await?;
+    let WorkspaceSearch::Found(session) = found else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let snap = session.launch_snapshot.as_ref();
+    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let default = snap.and_then(|s| s.default_max_parallel_cards);
+    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    Ok(Json(plan))
+}
+
+/// Makes the card wait for the card `prerequisite_code` (nothing changes when it already does).
+async fn add_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id)): AxumPath<(String, String)>,
+    Json(req): Json<AddCardDependencyRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let code = req.prerequisite_code.trim().to_owned();
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        if !deps.contains(&code) {
+            deps.push(code.clone());
+        }
+        Ok(vec![code])
+    })
+    .await
+}
+
+/// The card no longer waits for the card `depends_on_code`.
+async fn remove_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        let before = deps.len();
+        deps.retain(|d| *d != code);
+        if deps.len() == before {
+            let why = format!("The card does not wait for '{code}'");
+            return Err(Spec002ApiError::not_found(why));
+        }
+        Ok(Vec::new())
+    })
+    .await
+}
+
+/// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
+/// an unknown code or a cycle (422) before the session is saved.
+async fn edit_card_dependencies(
+    state: &AppState,
+    id: String,
+    card_id: String,
+    edit: impl FnOnce(&mut Vec<String>) -> Result<Vec<String>, Spec002ApiError>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
+    let (store, mut session) = find_session_store_for_write(state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
+    let now = now_utc_ms();
+    let Some(card) = session.cards.iter_mut().find(|c| c.id == card_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Card '{card_id}' not found in session '{session_id}'"
+        )));
+    };
+    let added = edit(&mut card.depends_on_codes)?;
+    card.updated_at_utc_ms = now;
+    check_card_dependencies(&session.cards, &added)?;
+    session.updated_at_utc_ms = now;
+    let Some(saved) = store.db().update_session(&session, read).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    wake_driver(state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
