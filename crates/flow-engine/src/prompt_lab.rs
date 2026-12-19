@@ -601,6 +601,17 @@ struct JudgeScoreWire {
     reason: String,
 }
 
+/// The scale every judge score is asked on: a whole number from 1 to this.
+const JUDGE_SCALE: u32 = 5;
+/// The most characters kept of the judge's summary, and of each score's reason.
+const JUDGE_SUMMARY_CHARS: usize = 4000;
+const JUDGE_REASON_CHARS: usize = 1000;
+
+/// `text` trimmed and cut to at most `max` characters.
+fn capped(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
 /// The judge's reply mapped back to the arms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JudgeReading {
@@ -615,8 +626,9 @@ pub struct JudgeReading {
 /// Reads the judge's reply, which must be exactly one JSON object (whitespace around it is
 /// allowed; a code fence or any prose is no verdict, never guessed), and maps `A` and `B` back to
 /// the arms behind them in `order`. An outcome other than `A`, `B` or `TIE` is no verdict. A score
-/// outside `1..=out_of`, with an empty criterion or for an output other than `A` or `B` is
-/// dropped, the rest kept.
+/// not on the asked scale (out of 5, from 1 to 5), with an empty criterion, for an output other
+/// than `A` or `B`, or repeating a criterion already scored for that output is dropped, the rest
+/// kept. The summary and each reason are capped in length.
 #[must_use]
 pub fn unblind_judge_verdict(order: &[LabArm; 2], reply: &str) -> JudgeReading {
     let trimmed = reply.trim();
@@ -630,10 +642,10 @@ pub fn unblind_judge_verdict(order: &[LabArm; 2], reply: &str) -> JudgeReading {
     let Ok(wire) = serde_json::from_str::<JudgeReplyWire>(trimmed) else {
         return no_verdict(
             "the judge's reply was not one JSON object with an outcome",
-            trimmed.to_owned(),
+            capped(trimmed, JUDGE_SUMMARY_CHARS),
         );
     };
-    let summary = wire.summary.trim().to_owned();
+    let summary = capped(&wire.summary, JUDGE_SUMMARY_CHARS);
     let outcome = match wire.outcome.as_str() {
         "A" => JudgeOutcome::Winner {
             arm: order[0].clone(),
@@ -655,14 +667,16 @@ pub fn unblind_judge_verdict(order: &[LabArm; 2], reply: &str) -> JudgeReading {
             _ => continue,
         };
         let criterion = s.criterion.trim();
-        if criterion.is_empty() || s.score == 0 || s.score > s.out_of {
+        let off_scale = s.out_of != JUDGE_SCALE || s.score == 0 || s.score > JUDGE_SCALE;
+        let repeated = per_output[slot].iter().any(|c| c.criterion == criterion);
+        if criterion.is_empty() || off_scale || repeated {
             continue;
         }
         per_output[slot].push(LabCriterionScore {
             criterion: criterion.to_owned(),
             score: s.score,
             out_of: s.out_of,
-            reason: s.reason.trim().to_owned(),
+            reason: capped(&s.reason, JUDGE_REASON_CHARS),
         });
     }
     let scores = order
@@ -1148,6 +1162,25 @@ mod tests {
     }
 
     #[test]
+    fn judge_summary_and_reasons_are_capped() {
+        let order = [LabArm::Baseline, LabArm::Baseline];
+        let long = "x".repeat(JUDGE_SUMMARY_CHARS * 2);
+        let reply = json!({"outcome": "TIE", "summary": long, "scores": [
+            {"output": "A", "criterion": "quality", "score": 3, "out_of": 5, "reason": long}]})
+        .to_string();
+        let got = unblind_judge_verdict(&order, &reply);
+        assert_eq!(got.summary.chars().count(), JUDGE_SUMMARY_CHARS);
+        let reason = got
+            .scores
+            .first()
+            .and_then(|a| a.criteria.first())
+            .map(|c| c.reason.chars().count());
+        assert_eq!(reason, Some(JUDGE_REASON_CHARS));
+        let prose = unblind_judge_verdict(&order, &long);
+        assert_eq!(prose.summary.chars().count(), JUDGE_SUMMARY_CHARS);
+    }
+
+    #[test]
     fn judge_reply_is_one_json_object_read_back_to_the_arms() {
         let base = LabArm::Baseline;
         let draft = LabArm::Variant {
@@ -1207,7 +1240,10 @@ mod tests {
             {"output": "A", "criterion": " ", "score": 3, "out_of": 5, "reason": "r"},
             {"output": "A", "criterion": "quality", "score": -1, "out_of": 5, "reason": "r"},
             {"output": "A", "criterion": "quality", "score": 3, "reason": "r"},
-            {"output": "B", "criterion": "tone", "score": 5, "out_of": 5, "reason": "Kind."}]})
+            {"output": "A", "criterion": "quality", "score": 90, "out_of": 100, "reason": "r"},
+            {"output": "A", "criterion": "quality", "score": 3, "out_of": 4294967295_u64, "reason": "r"},
+            {"output": "B", "criterion": "tone", "score": 5, "out_of": 5, "reason": "Kind."},
+            {"output": "B", "criterion": "tone", "score": 1, "out_of": 5, "reason": "Again."}]})
         .to_string();
         let got = unblind_judge_verdict(&order, &bad);
         assert_eq!(
