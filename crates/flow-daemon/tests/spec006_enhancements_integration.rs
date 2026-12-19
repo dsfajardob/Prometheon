@@ -342,6 +342,7 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path) -> serde_json::Value {
 
 fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
+        extra: Default::default(),
         schema_version: 1,
         agent_id: flow_contracts::AgentId::new(agent_id),
         name: name.to_owned(),
@@ -717,6 +718,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
 
     // 7. Session template import with empty turns, duplicate turn id, round 0, or secret -> 422.
     let empty_turns_tpl = SessionTemplateConfigFile {
+        extra: Default::default(),
         schema_version: 1,
         template_id: "tpl_session_empty_turns".to_owned(),
         name: "Empty Turns".to_owned(),
@@ -738,6 +740,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     assert_eq!(empty_tpl_status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let dup_turn_tpl = SessionTemplateConfigFile {
+        extra: Default::default(),
         schema_version: 1,
         template_id: "tpl_session_dup_turn".to_owned(),
         name: "Duplicate Turn".to_owned(),
@@ -797,6 +800,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     assert!(dup_tpl_err.fields.iter().any(|f| f.code == "invalid_round"));
 
     let secret_tpl = SessionTemplateConfigFile {
+        extra: Default::default(),
         schema_version: 1,
         template_id: "tpl_session_secret".to_owned(),
         name: "Secret Session".to_owned(),
@@ -878,6 +882,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
 
     // 2. Import and export a custom session template round-trip.
     let custom_tpl_cfg = SessionTemplateConfigFile {
+        extra: Default::default(),
         schema_version: 1,
         template_id: "tpl_session_custom_cards".to_owned(),
         name: "Custom Cards Session".to_owned(),

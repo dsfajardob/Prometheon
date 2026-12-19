@@ -1140,6 +1140,17 @@ export type CutRunRecord = {
 	cut_at_utc_ms: number,
 };
 
+/**
+ *  `{data_dir}/settings.json` as it is on disk: the version header beside the [`AppSettings`]
+ *  keys, in one flat object. It wraps `AppSettings` (whose shape does not change) rather than
+ *  being a second settings file. Both header fields are optional, so a file written before
+ *  storage was versioned still loads.
+ */
+export type DaemonSettingsFile = {
+	schema_version?: number | null,
+	app_version?: string | null,
+} & AppSettings;
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -4280,6 +4291,19 @@ export type StoppedSessionNotice = {
 	stopped_at_utc_ms: number,
 	/**  The name of the project (workspace) the session belongs to. */
 	workspace?: string | null,
+};
+
+/**
+ *  What wrote a stored file or database: a newer `schema_version` than the app knows is refused,
+ *  an older one is upgraded.
+ */
+export type StorageVersionHeader = {
+	schema_version: number,
+	/**
+	 *  The app version that last wrote it. Missing for data written before storage was
+	 *  versioned.
+	 */
+	app_version?: string | null,
 };
 
 /**
