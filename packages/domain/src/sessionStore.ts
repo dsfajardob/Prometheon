@@ -122,6 +122,9 @@ async function runDeliveryAction(sessionId: SessionId, client: Spec003ApiClient 
   patchDelivery(sessionId, { ...result, busy: false });
 }
 
+/** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
+const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
   'delivery_started', 'delivery_finished', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
@@ -130,24 +133,28 @@ const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
 
-/** One line about a Deliver now: how many folders went in, conflicted or were refused, and why. */
-export function describeDeliverResponse(resp: DeliverResponse): string {
-  if (resp.results.length === 0) return 'No folder of this session can be delivered.';
-  const outcomes = resp.results.map((r) => r.outcome);
+/**
+ * One line about a Deliver now: how many folders went in, conflicted or were refused, and why. A
+ * refusal with no delivery for a folder the status bar does not list (read-only, not Git) is left out.
+ */
+export function describeDeliverResponse(resp: DeliverResponse, deliverable: ReadonlySet<string>): string {
+  const results = resp.results.filter((r) => r.outcome.outcome !== 'refused' || r.delivery_id != null || deliverable.has(r.folder_id));
+  if (results.length === 0) return 'No folder of this session can be delivered.';
+  const outcomes = results.map((r) => r.outcome);
   const delivered = outcomes.filter((o) => o.outcome === 'delivered').length;
   const conflicts = outcomes.filter((o) => o.outcome === 'conflict').length;
   const reasons = outcomes.flatMap((o) => (o.outcome === 'refused' ? [o.reason] : []));
   return [
     delivered > 0 ? `Delivered ${plural(delivered, 'folder')}.` : '',
     conflicts > 0 ? `${plural(conflicts, 'folder')} conflicted with the target.` : '',
-    ...reasons.map((r) => `Not delivered: ${r}`),
+    ...reasons,
   ].filter((p) => p.length > 0).join(' ');
 }
 
-/** One line about bringing the target into the session. */
-export function describeMergeOutcome(outcome: MergeOutcome): string {
+/** One line about bringing the target into the session; the driver delivers again by itself only after each card. */
+export function describeMergeOutcome(outcome: MergeOutcome, policy: DeliveryPolicy | undefined): string {
   switch (outcome.outcome) {
-    case 'merged': return 'The target is in the session now; delivering again.';
+    case 'merged': return policy === 'AfterEachCard' ? 'The target is in the session now; delivering again.' : 'The target is in the session now. Try again to deliver.';
     case 'conflict': return `The target conflicts on ${plural(outcome.files.length, 'file')}: a card to fix them was added.`;
     case 'nothing_to_merge': return 'The target had nothing new for the session.';
     default: return outcome satisfies never;
@@ -1761,18 +1768,41 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         patchDelivery(sessionId, { error: NO_DAEMON });
         return;
       }
-      try {
-        patchDelivery(sessionId, { folders: await activeClient.getDeliveryStatus(sessionId), error: null });
-      } catch (err: unknown) {
-        patchDelivery(sessionId, { error: extractErrorMessage(err) });
+      // Known from the first ask on, so events during the first read already ask again.
+      if (get().deliveries[sessionId] === undefined) patchDelivery(sessionId, {});
+      // One read at a time: a read asked for meanwhile runs after it, so an older answer never lands last.
+      const running = deliveryReads.get(sessionId);
+      if (running !== undefined) {
+        running.again = true;
+        return running.done;
       }
+      const getStatus = activeClient.getDeliveryStatus.bind(activeClient);
+      const read = { again: false, done: Promise.resolve() };
+      deliveryReads.set(sessionId, read);
+      read.done = (async (): Promise<void> => {
+        try {
+          do {
+            read.again = false;
+            try {
+              patchDelivery(sessionId, { folders: await getStatus(sessionId), error: null });
+            } catch (err: unknown) {
+              patchDelivery(sessionId, { error: extractErrorMessage(err) });
+            }
+          } while (read.again);
+        } finally {
+          deliveryReads.delete(sessionId);
+        }
+      })();
+      return read.done;
     },
 
     async deliverSession(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
       const activeClient = client ?? get().client ?? undefined;
       await runDeliveryAction(sessionId, activeClient, async () => {
         if (activeClient?.deliverSession === undefined) throw new Error(NO_DAEMON);
-        return describeDeliverResponse(await activeClient.deliverSession(sessionId));
+        const resp = await activeClient.deliverSession(sessionId);
+        const listed = (get().deliveries[sessionId]?.folders ?? []).map((f) => f.folder_id);
+        return describeDeliverResponse(resp, new Set(listed));
       });
     },
 
@@ -1780,15 +1810,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       const activeClient = client ?? get().client ?? undefined;
       await runDeliveryAction(sessionId, activeClient, async () => {
         if (activeClient?.bringTargetIn === undefined) throw new Error(NO_DAEMON);
-        return describeMergeOutcome(await activeClient.bringTargetIn(sessionId, folderId));
+        const outcome = await activeClient.bringTargetIn(sessionId, folderId);
+        return describeMergeOutcome(outcome, get().sessions.find((s) => s.id === sessionId)?.delivery_policy);
       });
     },
 
     async setDeliveryTiming(sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient): Promise<void> {
       const activeClient = client ?? get().client ?? undefined;
+      // The refusal is shown on the bar only, never also as the session-wide error.
       await runDeliveryAction(sessionId, activeClient, async () => {
-        const saved = await get().updateSession(sessionId, { delivery_policy: policy }, activeClient);
-        if (saved === null) throw new Error(get().errorMessage ?? 'The delivery timing could not be changed.');
+        const target = get().sessions.find((s) => s.id === sessionId);
+        const saved = activeClient === undefined
+          ? (target === undefined ? undefined : { ...target, delivery_policy: policy })
+          : await activeClient.updateSession(sessionId, { delivery_policy: policy });
+        if (saved !== undefined) set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
         return null;
       });
     },
@@ -1796,6 +1831,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
+      deliveryReads.clear();
       set(createInitialData());
     },
   }));

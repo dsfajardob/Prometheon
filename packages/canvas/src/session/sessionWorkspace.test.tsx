@@ -1281,7 +1281,7 @@ describe('Session delivery status bar', () => {
   const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
 
   /** Stubs fetch with `METHOD /suffix` answers (the latest status first); returns the calls. */
-  function stubDaemon(answers: Record<string, () => Response>): Mock<FetchStub> {
+  function stubDaemon(answers: Record<string, () => Response | Promise<Response>>): Mock<FetchStub> {
     const fetchSpy = vi.fn<FetchStub>((input, init) => {
       const url = urlOf(input);
       const key = Object.keys(answers).find((k) => k.startsWith(`${init?.method ?? 'GET'} `) && url.endsWith(k.split(' ')[1] ?? ''));
@@ -1324,6 +1324,7 @@ describe('Session delivery status bar', () => {
     fireEvent.click(screen.getByTestId('session-delivery-trigger'));
     fireEvent.click(screen.getByTestId('session-deliver-now'));
     expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('Delivered 1 folder.');
+    expect((await screen.findByTestId('session-delivery-notice')).textContent).toBe('Delivered 1 folder.');
     await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
     expect(calls(spy, 'POST /api/sessions/ses_dlv/deliver')).toBe(1);
 
@@ -1369,5 +1370,37 @@ describe('Session delivery status bar', () => {
     status = folder(null, ['crd_a']);
     onEvent?.({ seq: 9, stream: 'session', type: 'delivery_finished' });
     await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+  });
+
+  it('under Manual, a target brought in asks to try again instead of claiming a delivery', async () => {
+    stubDaemon({
+      'GET /delivery-status': () => json(folder({ wait: 'conflict', files: ['src/calc.ts'] })),
+      'POST /folders/fld_starter_primary/bring-target': () => json({ outcome: 'merged', commit: 'c0ffee' }),
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    fireEvent.click(await screen.findByTestId('delivery-folder-fld_starter_primary'));
+    fireEvent.click(screen.getByTestId('delivery-bring-target-fld_starter_primary'));
+    expect((await screen.findByTestId('delivery-status-notice')).textContent).toBe('The target is in the session now. Try again to deliver.');
+  });
+
+  it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
+    let status = folder({ wait: 'you' });
+    const pending: (() => void)[] = [];
+    stubDaemon({
+      'GET /delivery-status': () => {
+        const body = status;
+        return new Promise<Response>((resolve) => { pending.push(() => { resolve(json(body)); }); });
+      },
+    });
+    render(<Harness initialSessionId="ses_dlv" />);
+    await waitFor(() => { expect(pending).toHaveLength(1); });
+    status = folder(null, ['crd_a']);
+    onEvent?.({ seq: 1, stream: 'session', type: 'card_merged' });
+    onEvent?.({ seq: 2, stream: 'session', type: 'delivery_finished' });
+    // Every read waiting is answered newest first, until the bar settles.
+    await waitFor(() => {
+      for (const answer of pending.splice(0).reverse()) answer();
+      expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
+    });
   });
 });

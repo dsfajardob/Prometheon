@@ -304,7 +304,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
-  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
+  const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
   const [copyFolderId, setCopyFolderId] = useState<string>('');
   const [copySubdir, setCopySubdir] = useState<string>('');
@@ -364,7 +364,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
   const deliveredCount = (delivery?.folders ?? []).reduce((n, f) => n + f.delivered.length, 0);
   const handleDeliverNow = (): void => {
-    void useSessionStore.getState().deliverSession(session.id, spec003Client);
+    setDeliveryNotice(null);
+    // The outcome shows here, where the person clicked, as well as on the status bar.
+    void useSessionStore.getState().deliverSession(session.id, spec003Client).then(() => {
+      const done = useSessionStore.getState().deliveries[session.id];
+      const text = done?.error ?? done?.notice ?? null;
+      setDeliveryNotice(text === null ? null : { text, error: done?.error != null });
+    });
   };
 
   const handleTakeBackDelivery = (): void => {
@@ -372,11 +378,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     void useSessionStore
       .getState()
       .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice(
-      nextRound === 0
+    setDeliveryNotice({
+      text: nextRound === 0
         ? `Took back delivery of ${session.project_name}.`
         : `Reverted delivery to round ${String(nextRound)}.`,
-    );
+      error: false,
+    });
   };
 
   const handleCreateTurn = async (
@@ -409,7 +416,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         ...(trimmedSubdir.length > 0 ? { target_subdir: trimmedSubdir } : {}),
       });
       const label = writableFolders.find((f) => f.id === resp.folder_id)?.label ?? resp.folder_id;
-      setDeliveryNotice(`Copied ${String(resp.written_paths.length)} file(s) to ${label}.`);
+      setDeliveryNotice({ text: `Copied ${String(resp.written_paths.length)} file(s) to ${label}.`, error: false });
       setCopyDialogOpen(false);
       onCopyToProject?.(session);
     } catch (err: unknown) {
@@ -726,8 +733,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 </div>
 
                 {deliveryNotice !== null ? (
-                  <span className="text-[11px] tabular-nums text-status-success">
-                    {deliveryNotice}
+                  <span data-testid="session-delivery-notice" className={`text-[11px] tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
+                    {deliveryNotice.text}
                   </span>
                 ) : null}
               </div>
