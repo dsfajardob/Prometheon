@@ -845,9 +845,20 @@ async fn put_flow(
         return Ok(resp);
     }
 
-    validate_flow_for_write(&graph)?;
-    graph = flow_engine::authored_graph(graph);
+    let (graph, rev) = save_flow_update(&state, graph, origin).await?;
+    Ok((etag_header(rev), Json(graph)).into_response())
+}
 
+/// Saves a changed flow as `PUT /api/flows/{id}` does: validated (secret scan included), file
+/// first, then its version labelled with `origin`. The caller holds the definition write lock and
+/// has checked `If-Match`.
+pub(crate) async fn save_flow_update(
+    state: &AppState,
+    graph: FlowGraph,
+    origin: Option<flow_contracts::VersionOrigin>,
+) -> Result<(FlowGraph, u32), DaemonError> {
+    validate_flow_for_write(&graph)?;
+    let graph = flow_engine::authored_graph(graph);
     let rev = crate::flow_configs::persist_flow_file_with_settings(
         &state.db,
         &state.data_dir,
@@ -857,7 +868,7 @@ async fn put_flow(
         origin,
     )
     .await?;
-    Ok((etag_header(rev), Json(graph)).into_response())
+    Ok((graph, rev))
 }
 
 async fn validate_flow_handler(

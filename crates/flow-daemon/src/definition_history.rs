@@ -276,51 +276,52 @@ pub(crate) async fn record_version_with_origin(
     next_rev
 }
 
-/// The 422 field error for an origin a save sent from outside may not name: only the restore
-/// route records a restore (a save that names none, or names a manual edit, is a manual edit),
-/// and an experiment or proposal id must be a safe id of at most 128 characters that carries no
-/// secret, because it is written into the version file.
+/// The 422 field error for an origin a save sent from outside may not name. A generic save is a
+/// manual edit (it names none or `manual_edit`); an experiment's version is written only by the
+/// Prompt Lab's adopt route, a restore only by the restore route, an original only by the first
+/// save of a definition without history, and an accepted proposal by no route yet.
 #[must_use]
 pub(crate) fn wire_origin_error(origin: Option<&VersionOrigin>) -> Option<FieldValidationError> {
-    let refuse = |field: &str, code: &str, message: &str| {
-        Some(FieldValidationError {
-            field: field.to_owned(),
-            code: code.to_owned(),
-            message: message.to_owned(),
-        })
-    };
-    let (field, id) = match origin {
-        None | Some(VersionOrigin::ManualEdit) => return None,
-        Some(VersionOrigin::Restore) => {
-            return refuse(
-                "origin",
-                "invalid_origin",
-                "Only restoring a version records a restore; a save may name lab_experiment or accepted_proposal",
-            );
-        }
-        Some(VersionOrigin::LabExperiment { experiment_id }) => {
-            ("origin.experiment_id", experiment_id.as_str())
-        }
-        Some(VersionOrigin::AcceptedProposal { proposal_id }) => {
-            ("origin.proposal_id", proposal_id.as_str())
-        }
-    };
-    let safe = !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !safe {
-        return refuse(
-            field,
-            "invalid_id",
-            "An id may use only letters, digits, _ and -, at most 128 characters",
-        );
+    match origin {
+        None | Some(VersionOrigin::ManualEdit) => None,
+        Some(
+            VersionOrigin::LabExperiment { .. }
+            | VersionOrigin::AcceptedProposal { .. }
+            | VersionOrigin::Restore
+            | VersionOrigin::Original,
+        ) => Some(FieldValidationError {
+            field: "origin".to_owned(),
+            code: "invalid_origin".to_owned(),
+            message: "A save may name only manual_edit; the other origins are recorded by their own routes".to_owned(),
+        }),
     }
-    if crate::secret_scan::detect_secret_pattern(id).is_some() {
-        return refuse(field, "secret_detected", "This id looks like a secret key");
+}
+
+/// Whether the history in `dir` holds no version yet: the definition was never saved (a shipped
+/// or plugin definition), or its history path is unusable (then nothing is recorded either).
+#[must_use]
+pub(crate) fn history_is_empty(dir: &std::io::Result<PathBuf>) -> bool {
+    dir.as_ref()
+        .is_ok_and(|dir| read_versions_ascending(dir).is_empty())
+}
+
+/// Records `before`, the definition as it was before its first saved change, as the
+/// [`VersionOrigin::Original`] version, so the text it had stays restorable. Call it only when
+/// [`history_is_empty`] said so, before recording the write itself.
+pub(crate) async fn record_original(
+    dir: &std::io::Result<PathBuf>,
+    before: Result<Value, serde_json::Error>,
+) {
+    if let Ok(dir) = dir {
+        let _ = record_version_with_origin(
+            Ok(dir.clone()),
+            before,
+            None,
+            None,
+            Some(VersionOrigin::Original),
+        )
+        .await;
     }
-    None
 }
 
 /// Checks `If-Match` against `dir`; returns `Some(400/409 Response)` on malformed header or mismatch.
@@ -506,10 +507,13 @@ fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
         .find(|v| v.revision == rev)
 }
 
+/// Restores a version as a new one. With `If-Match`, a definition saved since that revision is
+/// answered 409 and nothing is restored (an Undo never drops a later edit).
 async fn restore_agent_version(
     State(state): State<AppState>,
     AxumPath((id, revision)): AxumPath<(String, u32)>,
-) -> Result<(HeaderMap, Json<EntityVersionDetail>), Spec002ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, Spec002ApiError> {
     let _write_guard = lock_definition_writes().await;
     let agent_id = AgentId::new(id);
     let _ = validate_safe_agent_id(&agent_id)
@@ -519,6 +523,9 @@ async fn restore_agent_version(
         .into_write_result(format!("Agent '{agent_id}' not found"))?;
     let dir = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &existing.id)
         .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    if let Some(conflict) = check_if_match_response(&headers, &dir, VersionedEntityKind::Agent) {
+        return Ok(conflict);
+    }
     let target = stored_version(&dir, revision)
         .ok_or_else(|| Spec002ApiError::not_found(format!("Version {revision} not found")))?;
     ensure_no_secret(&target.definition)?;
@@ -562,18 +569,23 @@ async fn restore_agent_version(
         new_rev,
     )
     .ok_or_else(|| Spec002ApiError::internal("Restored version missing after write"))?;
-    Ok((etag_header(new_rev), Json(detail)))
+    Ok((etag_header(new_rev), Json(detail)).into_response())
 }
 
+/// [`restore_agent_version`] for a flow.
 async fn restore_flow_version(
     State(state): State<AppState>,
     AxumPath((id, revision)): AxumPath<(String, u32)>,
-) -> Result<(HeaderMap, Json<EntityVersionDetail>), DaemonError> {
+    headers: HeaderMap,
+) -> Result<Response, DaemonError> {
     let _write_guard = lock_definition_writes().await;
     let flow_id = FlowId::new(id);
     let dir = flow_history_dir(&state.data_dir, &flow_id).map_err(map_path_err)?;
     if state.db.get_flow(&flow_id).await?.is_none() {
         return Err(DaemonError::NotFound(format!("flow '{flow_id}' not found")));
+    }
+    if let Some(conflict) = check_if_match_response(&headers, &dir, VersionedEntityKind::Flow) {
+        return Ok(conflict);
     }
     let target = stored_version(&dir, revision)
         .ok_or_else(|| DaemonError::NotFound(format!("version {revision} not found")))?;
@@ -594,5 +606,5 @@ async fn restore_flow_version(
         new_rev,
     )
     .ok_or_else(|| DaemonError::Internal("Restored version missing after write".to_owned()))?;
-    Ok((etag_header(new_rev), Json(detail)))
+    Ok((etag_header(new_rev), Json(detail)).into_response())
 }

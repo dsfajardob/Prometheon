@@ -21,7 +21,10 @@ export interface PromptHistoryPanelProps {
   readonly testId?: string | undefined;
 }
 
-type Row = { readonly target: PromptTarget; readonly version: EntityVersionSummary };
+/** One prompt's change in a version. */
+type Change = { readonly target: PromptTarget; readonly version: EntityVersionSummary };
+/** One version, with the change of each shown prompt it changed. */
+type Row = Change & { readonly changes: readonly Change[] };
 
 /** Where a version came from, in words. */
 export function originWords(v: EntityVersionSummary): string {
@@ -32,6 +35,7 @@ export function originWords(v: EntityVersionSummary): string {
   }
   switch (o.kind) {
     case 'manual_edit': return 'Edited by hand';
+    case 'original': return 'Original';
     case 'lab_experiment': return 'From an experiment';
     case 'accepted_proposal': return 'From an accepted proposal';
     default: return o satisfies never;
@@ -61,9 +65,11 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
     Promise.all(wanted.map(async (target) => (await client.promptHistory(target)).map((version) => ({ target, version })))).then(
       (lists) => {
         if (!on) return;
-        // One save can change two prompts of a definition: shown once, under the first.
-        const rows = lists.flat().sort((a, b) => b.version.revision - a.version.revision)
-          .filter((r, i, all) => all.findIndex((x) => x.version.revision === r.version.revision) === i);
+        // One save can change two prompts of a definition: one row with both changes.
+        const byRevision = new Map<number, Change[]>();
+        for (const c of lists.flat()) byRevision.set(c.version.revision, [...(byRevision.get(c.version.revision) ?? []), c]);
+        const rows = [...byRevision.values()].flatMap((changes): Row[] => (changes[0] === undefined ? [] : [{ ...changes[0], changes }]))
+          .sort((a, b) => b.version.revision - a.version.revision);
         setLoaded({ wanted, generation, rows: limit === undefined ? rows : rows.slice(0, limit) });
         setError(null);
       },
@@ -88,23 +94,26 @@ export function PromptHistoryPanel(props: PromptHistoryPanelProps): ReactElement
       {loaded?.wanted === wanted && rows.length === 0 && error === null ? <p className="text-xs text-muted-foreground">No saved version changed this prompt yet.</p> : null}
       {rows.map((row) => {
         const v = row.version;
-        const change = lineDiff(v.prompt_change?.before ?? '', v.prompt_change?.after ?? '').filter((l) => l.op !== ' ');
         return (
           <div key={v.revision} className="space-y-1 rounded-md border border-border p-2" data-testid="prompt-version">
             <div className="flex items-center gap-2 text-xs">
               <span className="font-medium tabular-nums">{`Version ${String(v.revision)}`}</span>
               <span data-testid="prompt-version-origin">{originWords(v)}</span>
-              {targets.length > 1 ? <span className="text-muted-foreground">{TARGET_WORDS[row.target.kind]}</span> : null}
               <span className="ml-auto text-muted-foreground tabular-nums">{new Date(v.saved_at_utc_ms).toLocaleString()}</span>
               <ActionMenu ariaLabel={`More actions for version ${String(v.revision)}`} testId={`prompt-version-menu-${String(v.revision)}`}>
                 <DropdownMenuItem testId={`prompt-version-restore-${String(v.revision)}`} onSelect={(): void => { setConfirm(row); }}>Restore</DropdownMenuItem>
               </ActionMenu>
             </div>
-            <pre className="max-h-32 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="prompt-version-diff">
-              {change.map((l, i) => (
-                <div key={i} className={l.op === '+' ? 'text-status-success' : 'text-status-error'}>{`${l.op} ${l.text}`}</div>
-              ))}
-            </pre>
+            {row.changes.map((c) => (
+              <div key={JSON.stringify(c.target)} className="space-y-1">
+                {targets.length > 1 ? <p className="text-xs text-muted-foreground" data-testid="prompt-version-target">{TARGET_WORDS[c.target.kind]}</p> : null}
+                <pre className="max-h-32 overflow-auto rounded-md bg-muted/50 p-2 text-xs" data-testid="prompt-version-diff">
+                  {lineDiff(c.version.prompt_change?.before ?? '', c.version.prompt_change?.after ?? '').filter((l) => l.op !== ' ').map((l, i) => (
+                    <div key={i} className={l.op === '+' ? 'text-status-success' : 'text-status-error'}>{`${l.op} ${l.text}`}</div>
+                  ))}
+                </pre>
+              </div>
+            ))}
           </div>
         );
       })}

@@ -25,14 +25,23 @@ pub enum VersionedEntityKind {
 }
 
 /// Where a saved version came from. A save that does not say is a manual edit; versions saved
-/// before origins existed carry none.
+/// before origins existed carry none. A save from outside may name only a manual edit: an
+/// experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
+/// route, and the original by the first save of a definition that had no history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VersionOrigin {
     ManualEdit,
-    LabExperiment { experiment_id: LabExperimentId },
-    AcceptedProposal { proposal_id: LabProposalId },
+    LabExperiment {
+        experiment_id: LabExperimentId,
+    },
+    AcceptedProposal {
+        proposal_id: LabProposalId,
+    },
     Restore,
+    /// The definition as it was before its first saved change (a shipped or plugin definition
+    /// that was never saved), kept so its first text stays restorable.
+    Original,
 }
 
 /// One saved version in a definition's history, newest first in lists.
@@ -54,8 +63,8 @@ pub struct EntityVersionSummary {
     pub prompt_change: Option<VersionDiffEntry>,
 }
 
-/// The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
-/// from outside may not name `restore`; none or `manual_edit` is a manual edit.
+/// The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. Only none or
+/// `manual_edit` is accepted; any other origin is answered 422 naming `origin`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct UpdateFlowRequest {
     #[serde(flatten)]

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  AgentId, EntityVersionSummary, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView,
-  LabJudgeRequest, LabMark, LabPreflight, LabRunEvent, LabStartRequest, LabStartResponse, PluginSurfaceProps,
-  PromptTarget, PromptVariant, RunId,
+  AgentId, EntityVersionSummary, LabAdoptResponse, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary,
+  LabExperimentView, LabJudgeRequest, LabMark, LabPreflight, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId,
+  PluginSurfaceProps, PromptTarget, PromptVariant, RunId,
 } from '@prometheon/contracts';
 import {
   Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
@@ -41,9 +41,10 @@ export interface PromptLabClient {
   readonly readOutput: (runId: RunId) => Promise<string>;
   readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
   readonly promptHistory: (target: PromptTarget) => Promise<readonly EntityVersionSummary[]>;
-  readonly restoreVersion: (target: PromptTarget, revision: number) => Promise<void>;
-  /** Saves a variant as a new version from the experiment; answers the revision it replaced (null when none is kept). */
-  readonly adoptVariant: (target: PromptTarget, text: string, experimentId: LabExperimentId) => Promise<number | null>;
+  /** With `ifMatch`, refused (409) when the definition was saved since that revision. */
+  readonly restoreVersion: (target: PromptTarget, revision: number, ifMatch?: number) => Promise<void>;
+  /** Writes the variant's stored text into the experiment's target prompt, as a version from the experiment. */
+  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId, shown: string) => Promise<LabAdoptResponse>;
 }
 
 export interface PromptLabPageProps extends PluginSurfaceProps {
@@ -83,6 +84,8 @@ const preflightChanged = (e: unknown): boolean => {
   const { fields } = e;
   return isList(fields) && fields.some((f) => typeof f === 'object' && f !== null && 'code' in f && f.code === 'preflight_changed');
 };
+/** Whether the daemon refused because the definition changed since (409). */
+const changedSince = (e: unknown): boolean => typeof e === 'object' && e !== null && 'status' in e && e.status === 409;
 /** A preflight waiting for the user's confirmation; `changed` when it replaced one whose figures went stale. */
 type Pending = { readonly judge: AgentId | null; readonly preflight: LabPreflight; readonly changed: boolean };
 const newId = (prefix: string): string => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -189,10 +192,26 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     const variant = exp?.variants.find((v) => v.variant_id === variantId);
     if (exp === null || variant === undefined) return;
     const target = exp.target;
-    const before = await client.adoptVariant(target, variant.text, exp.experiment_id);
+    if (current === undefined) throw new Error('The prompt this experiment tries is gone.');
+    let adopted: LabAdoptResponse;
+    try { adopted = await client.adoptVariant(target, exp.experiment_id, variant.variant_id, current.current); } catch (e: unknown) {
+      if (!changedSince(e)) throw e;
+      reread();
+      throw new Error('This prompt changed since the page loaded: look at it again before using a variant', { cause: e });
+    }
+    const { before, after, changed } = adopted;
+    if (!changed) { toast.info('Already the current version'); return; }
     reread();
-    toast.success(`${variant.label} is now the current version`, before === null ? {} : {
-      action: { label: 'Undo', onClick: (): void => { attempt(async () => { await client.restoreVersion(target, before); reread(); }); } },
+    // Undo restores the version before only while nothing was saved after this one.
+    const undo = (back: number): void => attempt(async () => {
+      try { await client.restoreVersion(target, back, after); } catch (e: unknown) {
+        if (!changedSince(e)) throw e;
+        throw new Error('Changed since you used this variant: open the history to restore by hand', { cause: e });
+      }
+      reread();
+    });
+    toast.success(`${variant.label} is now the current version`, before == null ? {} : {
+      action: { label: 'Undo', onClick: (): void => { undo(before); } },
     });
   });
   const confirm = (p: Pending): void => attempt(async () => {

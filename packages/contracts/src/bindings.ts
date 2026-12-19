@@ -2825,6 +2825,19 @@ export type JudgeVerdict = {
 	summary: string,
 };
 
+/**
+ *  The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
+ *  experiment's target belongs to, as saved, with the revision before the write and after it
+ *  (also its new `ETag`). `changed` is `false` when the prompt already had the variant's text;
+ *  then nothing was written and `before` is `after` (none while no version is kept).
+ */
+export type LabAdoptResponse = {
+	definition: Value,
+	before?: number | null,
+	after: number,
+	changed: boolean,
+};
+
 /**  Which side of a case a run is: the target's current saved version or one draft. */
 export type LabArm = { kind: "baseline" } | { kind: "variant"; variant_id: LabVariantId };
 
@@ -5854,8 +5867,8 @@ export type UpdateAgentProfileRequest = {
 	/**  The agent's loop guard. Kept as it was on update when missing. */
 	loop_guard?: LoopGuardConfig | null,
 	/**
-	 *  Where this save comes from; none or `manual_edit` is a manual edit, and `restore` is
-	 *  refused (only restoring a version records one).
+	 *  Where this save comes from: only none or `manual_edit` is accepted; any other origin is
+	 *  answered 422 naming `origin` (only their own routes record them).
 	 */
 	origin?: VersionOrigin | null,
 };
@@ -5865,8 +5878,8 @@ export type UpdateFlowBindingRequest = {
 };
 
 /**
- *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
- *  from outside may not name `restore`; none or `manual_edit` is a manual edit.
+ *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. Only none or
+ *  `manual_edit` is accepted; any other origin is answered 422 naming `origin`.
  */
 export type UpdateFlowRequest = {
 	origin?: VersionOrigin | null,
@@ -6051,9 +6064,16 @@ export type VersionDiffResponse = {
 
 /**
  *  Where a saved version came from. A save that does not say is a manual edit; versions saved
- *  before origins existed carry none.
+ *  before origins existed carry none. A save from outside may name only a manual edit: an
+ *  experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
+ *  route, and the original by the first save of a definition that had no history.
  */
-export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: LabExperimentId } | { kind: "accepted_proposal"; proposal_id: LabProposalId } | { kind: "restore" };
+export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: LabExperimentId } | { kind: "accepted_proposal"; proposal_id: LabProposalId } | { kind: "restore" } | 
+/**
+ *  The definition as it was before its first saved change (a shipped or plugin definition
+ *  that was never saved), kept so its first text stays restorable.
+ */
+{ kind: "original" };
 
 export type VersionedEntityKind = "agent" | "flow";
 

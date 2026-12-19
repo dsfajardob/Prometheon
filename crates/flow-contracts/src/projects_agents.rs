@@ -1133,8 +1133,8 @@ pub struct UpdateAgentProfileRequest {
     /// The agent's loop guard. Kept as it was on update when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
-    /// Where this save comes from; none or `manual_edit` is a manual edit, and `restore` is
-    /// refused (only restoring a version records one).
+    /// Where this save comes from: only none or `manual_edit` is accepted; any other origin is
+    /// answered 422 naming `origin` (only their own routes record them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::VersionOrigin>,
 }

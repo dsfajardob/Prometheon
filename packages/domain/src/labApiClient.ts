@@ -1,8 +1,8 @@
 import type {
-  AgentId, EntityVersionSummary, JudgeOutcome, JudgeVerdict, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment,
-  LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabMark, LabPreflight,
-  LabRunEvent, LabRunRef, LabStartRequest, LabStartResponse, LabStopReason, LimitHoldReason, PluginOverride, ProjectId,
-  PromptTarget, PromptVariant, RunId, TokenUsage, UpdateAgentProfileRequest, UpdateFlowRequest, VersionOrigin,
+  AgentId, EntityVersionSummary, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus,
+  LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabMark, LabPreflight,
+  LabRunEvent, LabRunRef, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId,
+  PromptTarget, PromptVariant, RunId, TokenUsage, VersionOrigin,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseRunStatus } from './apiClient';
 import { parseJsonValue } from './libraryApiClient';
@@ -10,7 +10,8 @@ import { createSpec002ApiClient } from './spec002ApiClient';
 import { createTrialsApiClient } from './trialsApiClient';
 import { createVersionsApiClient, parseEntityVersionSummary } from './versionsApiClient';
 import {
-  expectArray, expectBoolean, expectNumber, expectRecord, expectString, expectStringArray, fetchJson, normalizeBaseUrl, parseVersionDiffEntry,
+  expectArray, expectBoolean, expectNumber, expectRecord, expectString, expectStringArray, fetchJson, fetchJsonWithEtag, normalizeBaseUrl,
+  parseVersionDiffEntry,
 } from './wireHelpers';
 
 /** One prompt an experiment may vary, with its current saved text (the baseline). */
@@ -46,10 +47,11 @@ export interface LabApiClient {
   readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
   /** The versions where `target` changed, newest first, each with its origin and change (the one version store, D-087). */
   readonly promptHistory: (target: PromptTarget) => Promise<readonly EntityVersionSummary[]>;
-  /** Restores the definition `target` belongs to as it was at `revision`, as a new version. */
-  readonly restoreVersion: (target: PromptTarget, revision: number) => Promise<void>;
-  /** Saves `text` as `target`'s prompt, a new version from the experiment; answers the revision it replaced (null when none is kept). */
-  readonly adoptVariant: (target: PromptTarget, text: string, experimentId: LabExperimentId) => Promise<number | null>;
+  /** Restores the definition `target` belongs to as it was at `revision`, as a new version; with `ifMatch`, refused (409) when it was saved since. */
+  readonly restoreVersion: (target: PromptTarget, revision: number, ifMatch?: number) => Promise<void>;
+  /** Use this variant: the daemon writes the variant's stored text into the experiment's target prompt, as a version from the experiment. */
+  /** `shown` is the prompt text the page compared against: refused when the prompt changed since. */
+  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId, shown: string) => Promise<LabAdoptResponse>;
 }
 
 type P<T> = (v: unknown, f: string) => T;
@@ -122,11 +124,18 @@ const parseOrigin: P<VersionOrigin | null> = (v, f) => {
   if (v == null) return null;
   const r = expectRecord(v, f);
   switch (r['kind']) {
-    case 'manual_edit': case 'restore': return { kind: r['kind'] };
+    case 'manual_edit': case 'restore': case 'original': return { kind: r['kind'] };
     case 'lab_experiment': return { kind: 'lab_experiment', experiment_id: at(r, 'experiment_id', str, f) };
     case 'accepted_proposal': return { kind: 'accepted_proposal', proposal_id: at(r, 'proposal_id', str, f) };
     default: return null;
   }
+};
+const parseAdopt: P<LabAdoptResponse> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    definition: parseJsonValue(r['definition'], `${f}.definition`), before: at(r, 'before', opt(num), f), after: at(r, 'after', num, f),
+    changed: at(r, 'changed', expectBoolean, f),
+  };
 };
 const parsePromptVersion: P<EntityVersionSummary> = (v, f) => {
   const r = expectRecord(v, f);
@@ -245,12 +254,10 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
   const versions = createVersionsApiClient(base);
   const owner = (t: PromptTarget): { readonly kind: 'agent' | 'flow'; readonly id: string } =>
     t.kind === 'flow_node_task' ? { kind: 'flow', id: t.flow_id } : { kind: 'agent', id: t.agent_id };
-  /** Writes a definition against the revision read before it; answers that revision when one is kept. */
-  const put = async (path: string, revision: number | null, body: unknown): Promise<number | null> => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (revision !== null) headers['If-Match'] = `"${String(revision)}"`;
-    await fetchJson(`${base}/api/${path}`, { method: 'PUT', headers, body: JSON.stringify(body) }, () => null);
-    return revision !== null && revision > 0 ? revision : null;
+  /** The definition's current revision, from its `ETag`. */
+  const revisionOf = async (t: PromptTarget): Promise<number | null> => {
+    const { kind, id } = owner(t);
+    return (await fetchJsonWithEtag(`${base}/api/${kind}s/${encodeURIComponent(id)}`, { method: 'GET' }, () => null)).revision;
   };
   const url = (id: LabExperimentId | null, tail = ''): string => {
     const project = projectId();
@@ -263,8 +270,7 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
   const read = <T>(u: string, p: P<T>): Promise<T> => fetchJson(u, { method: 'GET' }, (raw) => p(raw, 'body'));
   const del = (u: string): Promise<LabExperiment> => fetchJson(u, { method: 'DELETE' }, (raw) => parseExperiment(raw, 'body'));
   const started: P<LabStartResponse> = (v, f) => ({ experiment_id: at(expectRecord(v, f), 'experiment_id', str, f) });
-  return {
-    listTargets: async () => {
+  const listTargets = async (): Promise<readonly LabTargetOption[]> => {
       const project = projectId();
       const [all, summaries] = await Promise.all([agents.listAgents(project ?? undefined), flows.listFlows()]);
       const cli = all.flatMap((a) => (a.runtime.runtime_kind === 'cli_harness' ? [{ a, rt: a.runtime }] : []));
@@ -284,7 +290,9 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
         }
       }
       return out;
-    },
+  };
+  return {
+    listTargets,
     listExperiments: async () => read(url(null), list(parseSummary)),
     createExperiment: async (exp) => send('POST', url(null), exp, parseExperiment),
     getExperiment: async (id) => read(url(id), parseView),
@@ -319,29 +327,22 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const qs = new URLSearchParams(t.kind === 'flow_node_task' ? { prompt_target: t.kind, node_id: t.node_id } : { prompt_target: t.kind });
       return read(`${base}/api/${kind}s/${encodeURIComponent(id)}/versions?${qs.toString()}`, list(parsePromptVersion));
     },
-    restoreVersion: async (t, revision) => {
+    restoreVersion: async (t, revision, ifMatch) => {
       const { kind, id } = owner(t);
-      await versions.restoreVersion(kind, id, revision);
+      await versions.restoreVersion(kind, id, revision, ifMatch);
     },
-    adoptVariant: async (t, text, experimentId) => {
-      const origin: VersionOrigin = { kind: 'lab_experiment', experiment_id: experimentId };
-      if (t.kind === 'flow_node_task') {
-        const g = await flows.getFlow(t.flow_id);
-        const nodes = g.nodes.map((n) => {
-          const a = n.kind.Agent;
-          return n.id === t.node_id && a != null ? { ...n, kind: { Agent: { ...a, overrides: { ...a.overrides, main_prompt: text } } } } : n;
-        });
-        const body: UpdateFlowRequest = { ...g, nodes, origin };
-        return put(`flows/${encodeURIComponent(g.id)}`, flows.getFlowRevision?.(g.id) ?? null, body);
+    adoptVariant: async (t, experimentId, variantId, shown) => {
+      // The revision first, then the text: a write between the two moves the revision past it, so
+      // the adopt's If-Match refuses it; a text unlike the one shown is refused here.
+      const revision = await revisionOf(t);
+      if (revision === null) throw new Error('This prompt has no revision to check against: reload the page.');
+      const now = (await listTargets()).find((o) => JSON.stringify(o.target) === JSON.stringify(t));
+      if (now === undefined || now.current !== shown) {
+        throw Object.assign(new Error('This prompt changed since the page loaded: look at it again before using a variant.'), { status: 409 });
       }
-      const a = await agents.getAgent(t.agent_id);
-      if (a.runtime.runtime_kind !== 'cli_harness') throw new Error('Only a CLI agent has a prompt the lab can change.');
-      const runtime = t.kind === 'agent_system_prompt' ? { ...a.runtime, system_prompt: text } : { ...a.runtime, main_prompt: text };
-      const body: UpdateAgentProfileRequest = {
-        name: a.name, role: a.role, avatar_cas_hash: a.avatar_cas_hash ?? null, runtime, output_contract: a.output_contract, budgets: a.budgets,
-        ui_meta: a.ui_meta ?? null, origin,
-      };
-      return put(`agents/${encodeURIComponent(a.id)}`, agents.getAgentRevision?.(a.id) ?? null, body);
+      const u = url(experimentId, `/variants/${encodeURIComponent(variantId)}/adopt`);
+      const headers = { 'If-Match': `"${String(revision)}"` };
+      return fetchJson(u, { method: 'POST', headers }, (raw) => parseAdopt(raw, 'body'));
     },
   };
 }

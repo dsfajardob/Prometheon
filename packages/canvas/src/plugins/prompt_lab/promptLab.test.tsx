@@ -49,7 +49,7 @@ function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; e
     putMark: vi.fn((_id, m) => Promise.resolve(m)),
     readOutput: vi.fn(() => Promise.resolve('hello output')),
     follow: vi.fn((_id, handler: (ev: LabRunEvent) => void, onClose: () => void) => { on = handler; closed = onClose; return (): void => undefined; }),
-    promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(() => Promise.resolve(null)),
+    promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(() => Promise.resolve({ definition: null, before: null, after: 0, changed: false })),
     ...over,
   };
   return { client, emit: (ev) => { act(() => { on(ev); }); }, close: () => { act(() => { closed(); }); } };

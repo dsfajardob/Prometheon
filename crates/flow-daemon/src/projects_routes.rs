@@ -44,7 +44,8 @@ use crate::{
     },
     definition_history::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
-        lock_definition_writes, record_version_with_origin, wire_origin_error,
+        history_is_empty, lock_definition_writes, record_original, record_version_with_origin,
+        wire_origin_error,
     },
     definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
@@ -1990,6 +1991,19 @@ pub(crate) fn agent_validation_error(errors: Vec<FieldValidationError>) -> Spec0
     Spec002ApiError::unprocessable(detail, errors)
 }
 
+/// An agent as its history keeps it: its config file, or the profile when it has none.
+fn agent_history_value(
+    agent: &AgentProfile,
+    registry: &dyn flow_contracts::HarnessRegistry,
+) -> Result<serde_json::Value, serde_json::Error> {
+    export_agent_config_file(agent, registry)
+        .or_else(|| crate::agent_configs::export_custom_program_config_file(agent))
+        .map_or_else(
+            || serde_json::to_value(agent),
+            |cfg| serde_json::to_value(&cfg),
+        )
+}
+
 pub(crate) async fn save_agent(
     state: &AppState,
     entry_opt: Option<&WorkspaceListEntry>,
@@ -2043,26 +2057,34 @@ pub(crate) async fn save_agent(
     profile.name = profile.name.trim().to_owned();
     profile.role = profile.role.trim().to_owned();
     profile.runtime = normalize_runtime_config(profile.runtime);
+    let registry = state.harness_registry.as_ref();
+    // An agent changed for the first time (shipped, or from a plugin) keeps how it was as its
+    // original version.
+    let history = agent_history_dir_for(&state.data_dir, entry_opt, &profile.id);
+    let first_change = is_update && history_is_empty(&history);
 
     match entry_opt {
         Some(entry) => {
             let store = open_project_store_for_write(state, &entry.root_path).await?;
             let saved = if is_update {
-                store.db().update_agent(&profile).await?.ok_or_else(|| {
+                let before = if first_change {
+                    store.db().get_agent(&profile.id, &entry.id).await?
+                } else {
+                    None
+                };
+                let saved = store.db().update_agent(&profile).await?.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Agent '{}' not found", profile.id))
-                })?
+                })?;
+                if let Some(before) = before {
+                    record_original(&history, agent_history_value(&before, registry)).await;
+                }
+                saved
             } else {
                 store.db().create_agent(&profile).await?
             };
-            let def_val = export_agent_config_file(&saved, state.harness_registry.as_ref())
-                .or_else(|| crate::agent_configs::export_custom_program_config_file(&saved))
-                .map_or_else(
-                    || serde_json::to_value(&saved),
-                    |cfg| serde_json::to_value(&cfg),
-                );
             let rev = record_version_with_origin(
-                agent_history_dir_for(&state.data_dir, Some(entry), &saved.id),
-                def_val,
+                history,
+                agent_history_value(&saved, registry),
                 restored_from,
                 None,
                 origin,
@@ -2071,6 +2093,10 @@ pub(crate) async fn save_agent(
             Ok((saved, rev))
         }
         None => {
+            // The global save records its version itself, so the original is recorded first.
+            if first_change && let Some(before) = state.db.get_agent(&profile.id).await? {
+                record_original(&history, agent_history_value(&before, registry)).await;
+            }
             persist_global_agent_profile_with_origin(
                 &state.db,
                 &state.data_dir,
