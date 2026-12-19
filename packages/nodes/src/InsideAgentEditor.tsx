@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   AgentConfigFileDocument,
   AgentId,
@@ -58,6 +58,8 @@ export interface InsideAgentEditorProps {
   readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
+  /** The agent's plugin section, built and passed in by the canvas (plugins it may turn on). */
+  readonly pluginSection?: ReactNode;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
@@ -90,6 +92,7 @@ export function InsideAgentEditor(
     catalog,
     librarySkills,
     mcpServers,
+    pluginSection,
     className,
     testId,
   } = props;
@@ -130,6 +133,7 @@ export function InsideAgentEditor(
           librarySkills={librarySkills}
           mcpServers={mcpServers}
         />
+        {pluginSection}
       </div>
     </div>
   );

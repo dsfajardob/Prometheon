@@ -27,6 +27,7 @@ function fakeClient(installed: PluginListEntry[], available: PluginListEntry[] =
     list: vi.fn(() => Promise.resolve({ installed, available })), preview: vi.fn(), install: vi.fn(() => Promise.resolve()),
     uninstall: vi.fn(() => Promise.resolve()), previewUpdate: vi.fn(), applyUpdate: vi.fn(), rollback: vi.fn(),
     dataUsage: vi.fn(() => Promise.resolve([])), setEnablement: vi.fn(() => Promise.resolve({})), setSettings: vi.fn(() => Promise.resolve()),
+    scopes: vi.fn(), traces: vi.fn(), setAgentPlugin: vi.fn(),
     ...overrides,
   };
 }
