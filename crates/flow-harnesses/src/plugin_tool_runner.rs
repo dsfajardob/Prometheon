@@ -31,7 +31,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    custom_program_runner::is_baseline_runtime_env,
+    custom_program_runner::is_os_baseline_env,
     platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
     runner::drain_reader_task,
 };
@@ -231,7 +231,7 @@ fn is_env_name(name: &str) -> bool {
 fn apply_plugin_env(cmd: &mut Command, spec: &PluginServerSpec) {
     cmd.env_clear();
     for (key, value) in std::env::vars_os() {
-        if key.to_str().is_some_and(is_baseline_runtime_env) {
+        if key.to_str().is_some_and(is_os_baseline_env) {
             cmd.env(key, value);
         }
     }
@@ -320,21 +320,27 @@ struct FrameReader<R> {
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
-    /// Reads messages until the reply to `id`, skipping notifications and anything else.
+    /// Reads messages until the reply to `id`. Anything with a `method` is the server's own
+    /// request or notification, never a reply, even when its id matches: it is skipped.
     async fn reply_to(&mut self, id: u64, meter: &OutputMeter) -> Result<Value, Stop> {
         loop {
             let message = self.next_message(meter).await?;
-            if message.get("id").and_then(Value::as_u64) != Some(id) {
+            if message.get("method").is_some()
+                || message.get("id").and_then(Value::as_u64) != Some(id)
+            {
                 continue;
             }
-            if let Some(error) = message.get("error") {
-                let text = error.get("message").and_then(Value::as_str);
-                return Err(Stop::Failed(
-                    text.unwrap_or("the plugin server answered with an error")
-                        .to_owned(),
-                ));
+            if let Some(result) = message.get("result") {
+                return Ok(result.clone());
             }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+            let text = message
+                .get("error")
+                .map(|e| e.get("message").and_then(Value::as_str))
+                .map_or(
+                    "the plugin server answered with neither a result nor an error",
+                    |t| t.unwrap_or("the plugin server answered with an error"),
+                );
+            return Err(Stop::Failed(text.to_owned()));
         }
     }
 

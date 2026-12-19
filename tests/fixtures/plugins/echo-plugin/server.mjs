@@ -18,6 +18,10 @@ const tools = {
   fail: () => text({ error: 'asked to fail' }, true),
   flood: () => text('x'.repeat(2 * 1024 * 1024)),
   grandchild: () => text({ pid: grandchild().pid }),
+  // A server-to-client request that reuses the call's id comes before the real reply.
+  ping_first: (_, id) => (send({ jsonrpc: '2.0', id, method: 'ping' }), text({ pinged: true })),
+  // A reply with neither a result nor an error.
+  empty_reply: (_, id) => (send({ jsonrpc: '2.0', id }), null),
   hang: (args) => {
     if (typeof args.pid_file === 'string') writeFileSync(args.pid_file, String(grandchild().pid));
     return null;
@@ -39,7 +43,7 @@ process.stdin.on('data', (chunk) => {
       const tool = tools[msg.params?.name];
       if (!tool) send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unknown tool' } });
       else {
-        const result = tool(msg.params.arguments ?? {});
+        const result = tool(msg.params.arguments ?? {}, msg.id);
         if (result) send({ jsonrpc: '2.0', id: msg.id, result });
       }
     }

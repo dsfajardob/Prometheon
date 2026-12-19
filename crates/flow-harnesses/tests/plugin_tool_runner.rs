@@ -8,20 +8,26 @@ use std::{
 use flow_contracts::{
     PluginCallReason, PluginId, PluginToolOutcome, PluginToolResult, PrometheonPluginManifest,
 };
-use flow_harnesses::{PluginCallLimits, PluginServerSpec, is_process_alive, run_plugin_tool};
+use flow_harnesses::{
+    PluginCallLimits, PluginServerSpec, is_os_baseline_env, is_process_alive, run_plugin_tool,
+};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-/// (server args, tool, arguments, timeout, cancel after, expected outcome)
+/// (server args, tool, arguments, timeout, cancel once the grandchild runs, expected outcome)
 type BoundedCase = (
     &'static [&'static str],
     &'static str,
     Value,
     Duration,
-    Option<Duration>,
+    bool,
     PluginToolOutcome,
 );
+
+/// Set only in the child test process that carries a fake credential (no `set_var`).
+const CHILD_MARK: &str = "PLUGHOST_ENV_CHILD";
+const FAKE_SECRET: &str = "fake-uv-publish-token-value";
 
 fn spec(
     workspace: &Path,
@@ -80,8 +86,57 @@ async fn assert_gone(pid: u32) {
     assert!(!is_process_alive(pid), "grandchild {pid} survived the call");
 }
 
+/// Polls (10 s at most) until the fixture wrote its grandchild's pid.
+async fn wait_for_pid(file: &Path) -> Result<u32, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return Ok(pid);
+        }
+        if Instant::now() > deadline {
+            return Err("the fixture never wrote its grandchild's pid".into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn answered_calls_in_both_framings_with_only_allowed_env() -> TestResult {
+    if std::env::var_os(CHILD_MARK).is_none() {
+        // Rerun this test in a child process whose environment holds a fake uv credential.
+        let mut child = tokio::process::Command::new(std::env::current_exe()?);
+        child
+            .args([
+                "answered_calls_in_both_framings_with_only_allowed_env",
+                "--exact",
+            ])
+            .env(CHILD_MARK, "1")
+            .env("UV_PUBLISH_TOKEN", FAKE_SECRET)
+            .env("CARGO_PKG_NAME", "flow-harnesses")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(120), child.output()).await??;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        return Ok(());
+    }
+    // What the OS itself adds to an empty environment (`__CF_USER_TEXT_ENCODING` on macOS).
+    let probe = std::process::Command::new("node")
+        .args([
+            "-e",
+            "process.stdout.write(JSON.stringify(Object.keys(process.env)))",
+        ])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let os_added: Vec<String> = serde_json::from_slice(&probe.stdout)?;
     let ws = tempfile::tempdir()?;
     for framing in [&[][..], &["--framed"][..]] {
         let spec = spec(ws.path(), framing)?;
@@ -105,16 +160,26 @@ async fn answered_calls_in_both_framings_with_only_allowed_env() -> TestResult {
         ] {
             assert!(names.contains(&runtime), "{runtime} missing");
         }
-        assert_eq!(
-            names.contains(&"CARGO_PKG_NAME"),
-            std::env::var_os("CARGO_PKG_NAME").is_some()
-        );
         assert!(
-            !names.contains(&"CARGO_MANIFEST_DIR"),
-            "an undeclared variable reached the plugin"
+            names.contains(&"CARGO_PKG_NAME"),
+            "a declared variable is missing"
         );
-        assert!(!serde_json::to_string(&echo)?.contains(env!("CARGO_MANIFEST_DIR")));
+        for name in &names {
+            let allowed = is_os_baseline_env(name)
+                || os_added.iter().any(|added| added == name)
+                || name.starts_with("PROMETHEON_")
+                || spec.env_names.iter().any(|d| d == name);
+            assert!(allowed, "{name} reached the plugin without being declared");
+        }
+        assert!(!serde_json::to_string(&echo)?.contains(FAKE_SECRET));
 
+        let pinged = call(&spec, "ping_first", json!({}), &limits).await;
+        assert_eq!(
+            text_of(&pinged.outcome),
+            Some((json!({ "pinged": true }), false))
+        );
+        let empty = call(&spec, "empty_reply", json!({}), &limits).await;
+        assert!(matches!(empty.outcome, PluginToolOutcome::Failed { .. }));
         let failed = call(&spec, "fail", json!({}), &limits).await;
         assert_eq!(text_of(&failed.outcome).map(|(_, e)| e), Some(true));
         let unknown = call(&spec, "missing", json!({}), &limits).await;
@@ -134,12 +199,13 @@ async fn bounded_calls_end_the_whole_tree() -> TestResult {
     let hang = json!({ "pid_file": pid_file });
     let second = Duration::from_secs(1);
     let cases: [BoundedCase; 4] = [
+        // Three seconds: the pid is written long before the timeout, and is required below.
         (
             &[],
             "hang",
             hang.clone(),
-            second,
-            None,
+            Duration::from_secs(3),
+            false,
             PluginToolOutcome::TimedOut,
         ),
         (
@@ -147,7 +213,7 @@ async fn bounded_calls_end_the_whole_tree() -> TestResult {
             "hang",
             hang,
             Duration::from_secs(30),
-            Some(Duration::from_millis(500)),
+            true,
             PluginToolOutcome::Cancelled,
         ),
         (
@@ -155,7 +221,7 @@ async fn bounded_calls_end_the_whole_tree() -> TestResult {
             "flood",
             json!({}),
             Duration::from_secs(20),
-            None,
+            false,
             PluginToolOutcome::OutputTooLarge,
         ),
         (
@@ -163,26 +229,29 @@ async fn bounded_calls_end_the_whole_tree() -> TestResult {
             "echo",
             json!({}),
             second,
-            None,
+            false,
             PluginToolOutcome::TimedOut,
         ),
     ];
-    for (args, tool, arguments, timeout, cancel_after, expected) in cases {
+    for (args, tool, arguments, timeout, cancel, expected) in cases {
         let _ = std::fs::remove_file(&pid_file);
-        let limits = limits(timeout);
-        if let Some(after) = cancel_after {
-            let token = limits.cancel.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(after).await;
-                token.cancel();
-            });
-        }
+        let (spec, limits) = (spec(ws.path(), args)?, limits(timeout));
+        let token = limits.cancel.clone();
         let started = Instant::now();
-        let result = call(&spec(ws.path(), args)?, tool, arguments, &limits).await;
+        let task = tokio::spawn(async move { call(&spec, tool, arguments, &limits).await });
+        let grandchild = if tool == "hang" {
+            Some(wait_for_pid(&pid_file).await?)
+        } else {
+            None
+        };
+        if cancel {
+            token.cancel();
+        }
+        let result = task.await?;
         assert_eq!(result.outcome, expected, "{tool} {args:?}");
         assert!(started.elapsed() < timeout.min(Duration::from_secs(5)) + Duration::from_secs(3));
-        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-            assert_gone(pid.trim().parse()?).await;
+        if let Some(pid) = grandchild {
+            assert_gone(pid).await;
         }
     }
     Ok(())
