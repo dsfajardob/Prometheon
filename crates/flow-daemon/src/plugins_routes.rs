@@ -39,6 +39,7 @@ use crate::{
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::shallow_clone_git,
+    plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_db::WorkspaceListEntry,
     projects_routes::open_project_store_for_write,
@@ -132,8 +133,8 @@ fn stand_in(raw: Option<&Value>, fallback_id: &str) -> PrometheonPluginManifest 
 }
 
 /// An unfit package is never `compatible`: it keeps what its manifest says does not fit this app
-/// (no host module is compiled into this daemon yet, so a manifest naming one is incompatible) or
-/// else is `package_unreadable` with the reason.
+/// (a manifest naming a host module this daemon does not have is incompatible) or else is
+/// `package_unreadable` with the reason.
 fn unfit(
     raw: Option<&Value>,
     id: &str,
@@ -141,7 +142,8 @@ fn unfit(
     code: &'static str,
     reason: String,
 ) -> Box<Unfit> {
-    let checked = raw.map(|v| check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &[]));
+    let checked =
+        raw.map(|v| check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &known_module_ids()));
     let incompatibility = match checked {
         Some(PluginCompatibility::Incompatible { reason }) => reason,
         Some(PluginCompatibility::Compatible) | None => PluginIncompatibility::PackageUnreadable {
@@ -170,7 +172,8 @@ fn read_manifest(
         return Err(unfit(None, id, "manifest", "invalid_manifest", reason));
     };
     let original = value.clone();
-    let mut compatibility = check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION, &[]);
+    let mut compatibility =
+        check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION, &known_module_ids());
     let known = |v: &Value| serde_json::from_value::<PluginCapabilityKind>(v.clone()).is_ok();
     if let Some(caps) = value.get_mut("capabilities").and_then(Value::as_array_mut) {
         caps.retain(known);

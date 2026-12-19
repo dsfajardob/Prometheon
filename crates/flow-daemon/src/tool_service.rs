@@ -154,6 +154,8 @@ pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
+    /// The host modules, and the module tools offered to each live node.
+    pub host_modules: Arc<crate::plugin_modules::HostModuleRegistry>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {

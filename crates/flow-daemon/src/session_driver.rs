@@ -2082,8 +2082,15 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
+        let ended = matches!(event, SessionEvent::SessionFinished { .. });
         let new = NewEvent::session(self.sid.clone(), run, event);
         self.store.db().event_store().append(new).await?;
+        // The one call of the host modules' session hook, once the end is committed.
+        if ended {
+            let (modules, data_dir) = self.runs.host_modules();
+            let root = self.store.paths().workspace_root.clone();
+            crate::plugin_modules::session_ended(modules, data_dir, root, self.sid.clone());
+        }
         Ok(())
     }
 

@@ -1476,6 +1476,7 @@ impl RunManager {
                     planned: &planned,
                     endpoint: &self.invocation_runner.endpoint,
                     helper: &self.invocation_runner.helper,
+                    modules: &self.invocation_runner.tools.host_modules,
                 },
                 PluginRunScope {
                     session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
@@ -1774,6 +1775,7 @@ impl RunManager {
         };
 
         let registry = Arc::clone(&self.registry);
+        let host_modules = Arc::clone(&self.invocation_runner.tools.host_modules);
         let stopping = Arc::clone(&self.stopping);
 
         tokio::spawn(async move {
@@ -1934,6 +1936,7 @@ impl RunManager {
             }
 
             sweep_leases_for_run(&db, worktree_driver.as_ref(), &run_id).await;
+            host_modules.withdraw(&run_id);
 
             let mut reg = registry.write().await;
             let handle = reg.handles.remove(&run_id);
@@ -1944,6 +1947,20 @@ impl RunManager {
         });
 
         Ok(response)
+    }
+
+    /// The host modules and the app's data folder, for the session end hook.
+    pub(crate) fn host_modules(
+        &self,
+    ) -> (
+        Arc<crate::plugin_modules::HostModuleRegistry>,
+        Option<PathBuf>,
+    ) {
+        let runner = &self.invocation_runner;
+        (
+            Arc::clone(&runner.tools.host_modules),
+            runner.data_dir.clone(),
+        )
     }
 
     /// The session's step runs still going.
@@ -2455,6 +2472,8 @@ struct NodeToolWiring<'a> {
     planned: &'a BTreeMap<NodeId, PlannedNode>,
     endpoint: &'a ToolEndpoint,
     helper: &'a Path,
+    /// Offered the host modules each node's plugins name.
+    modules: &'a crate::plugin_modules::HostModuleRegistry,
 }
 
 impl NodeToolWiring<'_> {
@@ -2616,6 +2635,16 @@ async fn apply_workspace_library_injection(
             agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
         let resolve = |kind| run_plugins_for(&installed, &layers, kind, approved);
         let work = resolve(PluginRunKind::Work);
+        let on: Vec<_> = (work.iter())
+            .map(|p| {
+                let i = installed
+                    .iter()
+                    .find(|i| i.record.plugin_id == p.plugin.plugin_id);
+                let module = i.and_then(|i| i.manifest.host_module.clone());
+                (p.plugin.plugin_id.clone(), module)
+            })
+            .collect();
+        tools.modules.offer(run_id, &node.id, &on);
         if !work.is_empty() {
             consult_plugins.insert(node.id.clone(), resolve(PluginRunKind::Consult));
             run_plugins.insert(node.id.clone(), work);
@@ -3004,6 +3033,7 @@ mod tests {
                 planned: &BTreeMap::new(),
                 endpoint: &endpoint,
                 helper: Path::new(""),
+                modules: &crate::plugin_modules::HostModuleRegistry::default(),
             },
             PluginRunScope {
                 session: None,

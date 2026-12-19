@@ -174,6 +174,15 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
                 .collect();
+            // A host module's tools, only where its plugin is on for this node.
+            let modules = state
+                .tool_service
+                .host_modules
+                .tool_specs(&ctx.run_id, &ctx.node_id);
+            let modules = modules.into_iter().map(|t| {
+                json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
+            });
+            let tools: Vec<Value> = tools.into_iter().chain(modules).collect();
             rpc_ok(id, json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -181,13 +190,20 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_err(id, -32602, "Invalid params");
             };
-            let Ok(tool) = serde_json::from_value::<AgentToolName>(json!(name)) else {
-                return rpc_err(id, -32601, format!("Unknown tool '{name}'"));
-            };
             let args = params
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            let Ok(tool) = serde_json::from_value::<AgentToolName>(json!(name)) else {
+                let node = (&ctx.run_id, &ctx.node_id, ctx.workspace_root.as_path());
+                let modules = &state.tool_service.host_modules;
+                return match modules.call_tool(node, name, args).await {
+                    Some((payload, is_error)) => {
+                        rpc_ok(id, tool_result(ToolReply { payload, is_error }))
+                    }
+                    None => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
+                };
+            };
             match state
                 .tool_service
                 .call(&state.workspaces, ticket, tool, args)
