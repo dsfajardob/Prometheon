@@ -140,6 +140,10 @@ pub fn sessions_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/cards", post(create_session_card))
         .route(
+            "/sessions/{id}/cards/requeue-taken-back",
+            post(requeue_taken_back_cards),
+        )
+        .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
         )
@@ -2963,7 +2967,12 @@ async fn delete_session_card(
                 Err(Spec002ApiError::conflict(why, vec![field]))
             }
             Some(
-                Answer::Delivered(_) | Answer::BroughtIn(_) | Answer::Tidied(_) | Answer::Committed,
+                Answer::Delivered(_)
+                | Answer::BroughtIn(_)
+                | Answer::Tidied(_)
+                | Answer::Committed
+                | Answer::TakenBack(_)
+                | Answer::Requeued(_),
             )
             | None => Err(crate::delivery_routes::unexpected()),
         };
@@ -2979,6 +2988,52 @@ async fn delete_session_card(
     };
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RequeueTakenBackBody {
+    /// The cards to put back; every taken-back card when absent.
+    #[serde(default)]
+    card_ids: Option<Vec<CardId>>,
+}
+
+/// Puts taken-back cards (one, some, or every one) from Done back on the Backlog through the
+/// session's driver ([`SessionCommand::RequeueTakenBack`]); a card that is not taken back
+/// answers 409 `not_taken_back` naming it, and nothing moves.
+async fn requeue_taken_back_cards(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<RequeueTakenBackBody>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let (store, _) = find_session_store_for_write(&state, &session_id).await?;
+    let command = SessionCommand::RequeueTakenBack {
+        card_ids: body.card_ids,
+    };
+    let runs = Arc::clone(&state.run_manager);
+    let drivers = &state.session_drivers;
+    let asked = drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command]);
+    match asked.await?.into_iter().next() {
+        Some(Answer::Requeued(Ok(()))) => {
+            let saved = store.db().get_session(&session_id, None).await?;
+            let saved = saved.ok_or_else(|| {
+                Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+            })?;
+            Ok(Json(with_stopped_by(&store, saved).await?))
+        }
+        Some(Answer::Requeued(Err((code, why)))) => {
+            Err(crate::delivery_routes::refused("card_ids", code, why))
+        }
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_),
+        )
+        | None => Err(crate::delivery_routes::unexpected()),
+    }
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────

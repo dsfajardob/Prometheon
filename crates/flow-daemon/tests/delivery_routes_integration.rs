@@ -707,3 +707,190 @@ async fn a_running_card_is_not_deleted() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+/// UNDO-02: K-1 and K-2 are delivered one by one. The preview changes nothing; each refusal
+/// answers 409 with its code and changes nothing; a take-back keeps its revert on the record,
+/// reverts `main` and the session branch, marks the card and is logged once; a second one is
+/// refused, and a revert Git holds for a record that lost its mark is kept again. After a
+/// restart, cards that are not taken back are refused and one, then all, go back to Backlog.
+#[cfg(unix)]
+#[tokio::test]
+async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
+    let done = completed_session(&d, &project, extra).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    let uri = format!("/api/sessions/{sid}");
+    let card = |s: &Value, code: &str| {
+        (s["cards"].as_array().into_iter().flatten())
+            .find(|c| c["code"] == code)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (k1, k2) = (
+        card(&done, "K-1")["id"].clone(),
+        card(&done, "K-2")["id"].clone(),
+    );
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    let of = |id: &Value| {
+        (records.as_array().into_iter().flatten())
+            .find(|r| r["cards"] == json!([id]))
+            .map(|r| r["delivery_id"].as_str().unwrap_or_default().to_owned())
+            .ok_or(format!("no delivery of {id} alone: {records}"))
+    };
+    let (d1, d2) = (of(&k1)?, of(&k2)?);
+    let snapshot = || -> TestResult<String> {
+        let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+        let status = git(&ws, &["status", "--porcelain", "--ignored"])?;
+        Ok(format!(
+            "{refs}\n{status}\n{}",
+            std::fs::read_to_string(ws.join("one.txt"))?
+        ))
+    };
+    let taken = |n: &str| format!("{uri}/deliveries/{n}/take-back");
+
+    let before = snapshot()?;
+    let (status, preview) = send(
+        &d,
+        Method::GET,
+        &format!("{}/preview", taken(&d1)),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        (status, &preview["cards"]),
+        (StatusCode::OK, &json!([k1])),
+        "{preview}"
+    );
+    assert!(preview["blocked"].is_null(), "{preview}");
+    let (status, _) = send(
+        &d,
+        Method::GET,
+        &format!("{}/preview", taken("dlv_none")),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(snapshot()?, before);
+
+    // (what is in the way, the refusal code, how the test puts it away again)
+    let in_way: [(&dyn Fn() -> TestResult, &str, &[&str]); 2] = [
+        (
+            &|| Ok(std::fs::write(ws.join("one.txt"), "mine\n")?),
+            "changes_in_the_way",
+            &["checkout", "--", "one.txt"],
+        ),
+        (
+            &|| {
+                std::fs::write(ws.join("one.txt"), "later\n")?;
+                git(&ws, &["commit", "-qam", "later"]).map(drop)
+            },
+            "later_commits_conflict",
+            &["reset", "-q", "--hard", "HEAD~1"],
+        ),
+    ];
+    for (setup, code, undo) in in_way {
+        setup()?;
+        let before = snapshot()?;
+        let (status, body) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.to_string().contains(code), "{body}");
+        assert_eq!(snapshot()?, before, "{code}");
+        git(&ws, undo)?;
+    }
+
+    let (status, record) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    let revert = git(&ws, &["rev-parse", "main"])?;
+    assert_eq!(record["taken_back"]["revert_commit"], json!(revert));
+    assert!(
+        record["taken_back"]["taken_back_at_utc_ms"].is_i64(),
+        "{record}"
+    );
+    assert!(!ws.join("one.txt").exists());
+    let branch = flow_contracts::session_branch_name(&sid);
+    assert_eq!(shown(&ws, &format!("{branch}:one.txt"))?, None);
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(card(&now, "K-1")["taken_back_delivery_id"], json!(d1));
+    let snap = || -> TestResult<String> {
+        git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])
+    };
+    let refs = snap()?;
+    let (status, body) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("already_taken_back"), "{body}");
+    assert_eq!(snap()?, refs);
+
+    // The record lost its mark (the daemon stopped before keeping it): Git's revert is kept.
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut lost: flow_contracts::DeliveryRecord = serde_json::from_value(record.clone())?;
+    lost.taken_back = None;
+    store.db().save_delivery(&lost).await?;
+    let (status, again) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
+    assert_eq!(
+        (status, &again["taken_back"]["revert_commit"]),
+        (StatusCode::OK, &json!(revert))
+    );
+    assert_eq!(snap()?, refs);
+    d.shutdown().await;
+
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    let requeue = format!("{uri}/cards/requeue-taken-back");
+    let (status, body) = send(&d, Method::POST, &requeue, json!({"card_ids": [k2]})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("not_taken_back") && body.to_string().contains("K-2"),
+        "{body}"
+    );
+    let (status, body) = send(&d, Method::POST, &taken(&d2), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let columns = |s: &Value| {
+        ["K-1", "K-2"].map(|c| {
+            (
+                card(s, c)["column"].clone(),
+                card(s, c)["taken_back_delivery_id"].is_string(),
+            )
+        })
+    };
+    let (status, one) = send(&d, Method::POST, &requeue, json!({"card_ids": [k1]})).await?;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(
+        columns(&one),
+        [(json!("Backlog"), false), (json!("Done"), true)]
+    );
+    let (status, all) = send(&d, Method::POST, &requeue, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(
+        columns(&all),
+        [(json!("Backlog"), false), (json!("Backlog"), false)]
+    );
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let logged = (events.iter())
+        .filter(|e| matches!(&e.payload, EventPayload::Session(SessionEvent::DeliveryTakenBack { delivery_id, .. }) if delivery_id.as_str() == d1))
+        .count();
+    assert_eq!(logged, 2, "one take-back and the one kept again");
+    let marked = store.db().list_session_deliveries(&sid).await?;
+    assert!(marked.iter().all(|r| r.taken_back.is_some()), "{marked:?}");
+    d.shutdown().await;
+    Ok(())
+}

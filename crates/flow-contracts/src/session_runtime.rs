@@ -1104,6 +1104,18 @@ pub enum SessionCommand {
         card_id: CardId,
         confirm_delete_commits: bool,
     },
+    /// Take the delivery back with one revert commit on its target and session branch, then
+    /// mark its Done cards taken back. Refused, with nothing changed, as
+    /// `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
+    TakeBack {
+        delivery_id: DeliveryId,
+    },
+    /// Put taken-back cards (every one when `card_ids` is `None`) from Done back on the
+    /// Backlog; a running session picks them up in its next round, never the one going on.
+    RequeueTakenBack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_ids: Option<Vec<CardId>>,
+    },
     /// Commit the session's changed documents of record onto its own branch, when the project
     /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
     CommitDocuments {

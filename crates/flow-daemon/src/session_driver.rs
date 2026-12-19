@@ -23,9 +23,10 @@ use flow_contracts::{
     OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
     SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    StepGateDef, StepId, StructuredCardDraft, TimelineSpanKind, TokenUsage, TurnId,
-    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    StepGateDef, StepId, StructuredCardDraft, TakeBackOutcome, TakeBackRequest, TakenBackMark,
+    TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
+    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
+    session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -48,6 +49,7 @@ use flow_engine::{
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
+        take_back::cards_to_mark,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
@@ -103,8 +105,15 @@ pub(crate) enum Answer {
     /// The documents were committed, or the failure was said on the turn.
     Committed,
     /// The card was deleted, or why it was not: a refusal code and its reason.
-    CardDeleted(Result<(), (&'static str, String)>),
+    CardDeleted(Result<(), DriverRefusal>),
+    /// The delivery's record with its taken-back mark, or why nothing was changed.
+    TakenBack(Result<DeliveryRecord, DriverRefusal>),
+    /// The cards went back to the Backlog, or why none did.
+    Requeued(Result<(), DriverRefusal>),
 }
+
+/// Why the driver changed nothing: a refusal code (a route answers it as 409) and its reason.
+pub(crate) type DriverRefusal = (&'static str, String);
 
 /// One delivery command a route handed to a session's driver, with where its answer goes.
 struct Ask {
@@ -1389,6 +1398,20 @@ impl Driver {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
         }
+        // Cards put back on the Backlog after this round passed them wait for the next round
+        // ([`Self::pick_up_requeued`]), as they do while the driver lives.
+        let waiting: Vec<CardId> = (driver.state.cards.iter())
+            .filter(|c| c.column == BoardColumn::Backlog && driver.state.card_approved(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        for card in driver
+            .state
+            .cards
+            .iter_mut()
+            .filter(|c| waiting.contains(&c.id))
+        {
+            card.column = BoardColumn::Done;
+        }
         driver.recover_deliveries().await;
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
@@ -1462,6 +1485,7 @@ impl Driver {
                     self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
                         .await;
                 }
+                self.pick_up_requeued().await?;
                 self.apply(EngineEvent::RoundStarted { round })?;
                 self.edit(|s| {
                     s.current_round = round;
@@ -1656,6 +1680,11 @@ impl Driver {
                 return Ok(false);
             }
             EngineCommand::FinishSession => {
+                // Cards put back on the Backlog meanwhile run in one more round, if allowed.
+                let more = self.state.round < self.state.max_rounds.get();
+                if !self.finished && more && self.pick_up_requeued().await? {
+                    return Ok(true);
+                }
                 if !std::mem::replace(&mut self.finished, true) {
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
@@ -1817,6 +1846,10 @@ impl Driver {
         {
             let deleted = self.delete_card(&card_id, confirm_delete_commits).await?;
             Ok(Answer::CardDeleted(deleted))
+        } else if let SessionCommand::TakeBack { delivery_id } = command {
+            Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
+        } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
+            Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
@@ -1846,7 +1879,7 @@ impl Driver {
         &mut self,
         card_id: &CardId,
         confirm: bool,
-    ) -> Result<Result<(), (&'static str, String)>, DaemonError> {
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
         let session = self.session().await?;
         let Some(card) = session.cards.iter().find(|c| &c.id == card_id).cloned() else {
             return Err(DaemonError::NotFound(format!(
@@ -2118,11 +2151,15 @@ impl Driver {
             run_id: None,
         };
         let (mut started, mut lost, mut first_logged) = (BTreeMap::new(), Vec::new(), false);
+        let mut taken_logged = BTreeSet::new();
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             let EventPayload::Session(event) = stored.payload else {
                 continue;
             };
             first_logged |= matches!(event, SessionEvent::FirstVersionDelivered { .. });
+            if let SessionEvent::DeliveryTakenBack { delivery_id, .. } = &event {
+                taken_logged.insert(delivery_id.clone());
+            }
             if let SessionEvent::DeliveryStarted {
                 delivery_id,
                 folder_id,
@@ -2172,6 +2209,12 @@ impl Driver {
                 }
             }
         }
+        // A take-back whose mark was kept but whose cards and event were not is finished now.
+        for record in db.list_session_deliveries(&self.sid).await? {
+            if record.taken_back.is_some() && !taken_logged.contains(&record.delivery_id) {
+                self.mark_taken_back(&record).await?;
+            }
+        }
         if lost.is_empty() {
             return Ok(());
         }
@@ -2197,6 +2240,175 @@ impl Driver {
             tracing::info!(session = %self.sid, delivery = %delivery_id, "a lost delivery record was kept again");
         }
         Ok(())
+    }
+
+    /// Takes the delivery back with one revert commit ([`DeliveryDriver::take_back`]). Refused,
+    /// with nothing changed, as that refuses, when it was taken back already, or while a run
+    /// will merge onto the session branch. The mark is kept on the record first, then the
+    /// cards are marked and `DeliveryTakenBack` logged; a revert Git already holds for a record
+    /// without its mark (the daemon stopped before keeping it) is kept the same way. Then the
+    /// documents of record go onto the session branch again, when the project syncs them.
+    async fn take_back(
+        &mut self,
+        delivery_id: &DeliveryId,
+    ) -> Result<Result<DeliveryRecord, DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let Some(record) = records.into_iter().find(|r| &r.delivery_id == delivery_id) else {
+            let sid = &self.sid;
+            let why = format!("Delivery '{delivery_id}' not found in session '{sid}'");
+            return Err(DaemonError::NotFound(why));
+        };
+        if let Some(mark) = &record.taken_back {
+            let why = format!(
+                "Delivery {delivery_id} was taken back by {}",
+                mark.revert_commit
+            );
+            return Ok(Err(("already_taken_back", why)));
+        }
+        let binding = (session.folder_bindings.iter().flatten())
+            .find(|b| Some(&b.folder_id) == record.folder_id.as_ref());
+        let session_branch = (binding.and_then(|b| b.session_branch.clone()))
+            .unwrap_or_else(|| session_branch_name(&self.sid));
+        let merging = (self.run_ids.iter()).any(|(key, run)| {
+            let on = |b: &Option<UnitBranch>| b.as_ref().is_some_and(|b| b.name == session_branch);
+            self.live.contains(run) && self.branches.get(key).is_some_and(on)
+        });
+        if merging {
+            let why = "A step runs on the session branch; take it back once it has finished";
+            return Ok(Err(("session_busy", why.to_owned())));
+        }
+        let message = format!("Take back {delivery_id}: {}", session.title);
+        let req = TakeBackRequest {
+            record,
+            session_branch,
+            message,
+        };
+        let (revert_commit, left) = match self.runs.delivery_driver().take_back(&req).await? {
+            TakeBackOutcome::TakenBack { revert_commit }
+            | TakeBackOutcome::AlreadyTakenBack { revert_commit } => (revert_commit, None),
+            TakeBackOutcome::SessionBranchNotReverted {
+                revert_commit,
+                reason,
+            } => (revert_commit, Some(reason)),
+            TakeBackOutcome::Conflict { files } => {
+                let why = format!("Later commits change the same lines: {}", files.join(", "));
+                return Ok(Err(("later_commits_conflict", why)));
+            }
+            TakeBackOutcome::Refused { reason, files } if !files.is_empty() => {
+                let why = format!("{reason}: {}", files.join(", "));
+                return Ok(Err(("changes_in_the_way", why)));
+            }
+            TakeBackOutcome::Refused { reason, .. } => {
+                return Ok(Err(("take_back_refused", reason)));
+            }
+        };
+        let mut record = req.record;
+        record.taken_back = Some(TakenBackMark {
+            revert_commit,
+            taken_back_at_utc_ms: now_utc_ms(),
+        });
+        self.store.db().save_delivery(&record).await?;
+        self.mark_taken_back(&record).await?;
+        if let Some(reason) = left {
+            self.note(format!(
+                "Delivery {delivery_id} was taken back, but {reason}"
+            ))
+            .await;
+        }
+        let first = session.turns.first().map(|t| t.id.clone());
+        if let Some(turn_id) = session.active_turn_id.clone().or(first) {
+            let title = format!("after taking back {delivery_id}");
+            self.commit_documents_out(&turn_id, &title).await;
+        }
+        Ok(Ok(record))
+    }
+
+    /// Marks the Done cards of the taken-back `record` (they stay in Done), then logs its
+    /// `DeliveryTakenBack`.
+    async fn mark_taken_back(&self, record: &DeliveryRecord) -> Result<(), DaemonError> {
+        let id = &record.delivery_id;
+        let to_mark = cards_to_mark(record, &self.session().await?.cards);
+        self.edit(|s| {
+            let cards = s.cards.iter_mut().filter(|c| to_mark.contains(&c.id));
+            cards.for_each(|c| c.taken_back_delivery_id = Some(id.clone()));
+        })
+        .await?;
+        let session = self.session().await?;
+        let marked =
+            (session.cards.iter()).filter(|c| c.taken_back_delivery_id.as_ref() == Some(id));
+        let event = SessionEvent::DeliveryTakenBack {
+            delivery_id: id.clone(),
+            revert_commit: record.taken_back.as_ref().map(|m| m.revert_commit.clone()),
+            cards: Some(marked.map(|c| c.id.clone()).collect()),
+        };
+        self.event(event, None).await
+    }
+
+    /// Puts taken-back cards (`card_ids`, else every one) from Done back on the Backlog with
+    /// their history; refused, naming them, when any of `card_ids` is not one. The engine
+    /// takes them at its next round ([`Self::pick_up_requeued`]), never in the one going on.
+    async fn requeue_taken_back(
+        &mut self,
+        card_ids: Option<Vec<CardId>>,
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let taken =
+            |c: &&SessionCard| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_some();
+        let ids: Vec<CardId> = match card_ids {
+            Some(ids) => {
+                let not: Vec<&str> = (ids.iter())
+                    .filter(|id| !session.cards.iter().filter(taken).any(|c| &c.id == *id))
+                    .map(|id| {
+                        let card = session.cards.iter().find(|c| &c.id == id);
+                        card.map_or(id.as_str(), |c| c.code.as_str())
+                    })
+                    .collect();
+                if !not.is_empty() {
+                    let why = format!("Not taken back, so not put back: {}", not.join(", "));
+                    return Ok(Err(("not_taken_back", why)));
+                }
+                ids
+            }
+            None => (session.cards.iter().filter(taken))
+                .map(|c| c.id.clone())
+                .collect(),
+        };
+        let to = BoardColumn::Backlog;
+        self.edit(|s| {
+            let now = now_utc_ms();
+            for c in s.cards.iter_mut().filter(|c| ids.contains(&c.id)) {
+                (c.column, c.taken_back_delivery_id, c.updated_at_utc_ms) = (to, None, now);
+            }
+        })
+        .await?;
+        for card_id in ids {
+            let from = BoardColumn::Done;
+            let event = SessionEvent::CardMoved {
+                card_id,
+                from,
+                to,
+                by: Actor::User,
+            };
+            self.event(event, None).await?;
+        }
+        Ok(Ok(()))
+    }
+
+    /// Cards on the Backlog that the engine still has in Done (put back after a take-back)
+    /// join it; `true` when any did. Called only where a round ends.
+    async fn pick_up_requeued(&mut self) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        let mut any = false;
+        for card in (session.cards.iter()).filter(|c| c.column == BoardColumn::Backlog) {
+            let engine = self.state.cards.iter().find(|c| c.id == card.id);
+            if engine.is_some_and(|c| c.column == BoardColumn::Done) {
+                let (card_id, to) = (card.id.clone(), BoardColumn::Backlog);
+                self.apply(EngineEvent::CardMoved { card_id, to })?;
+                any = true;
+            }
+        }
+        Ok(any)
     }
 
     /// A delivery of the folder succeeded: the conflict-fix cards of that folder no longer
