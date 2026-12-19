@@ -2037,6 +2037,9 @@ async fn update_session(
     if let Some(current_round) = req.current_round {
         session.current_round = current_round;
     }
+    let timing_changed = req
+        .delivery_policy
+        .is_some_and(|p| p != session.delivery_policy);
     if let Some(delivery_policy) = req.delivery_policy {
         session.delivery_policy = delivery_policy;
     }
@@ -2059,6 +2062,22 @@ async fn update_session(
     };
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
+    }
+    if timing_changed {
+        // Cards the new timing makes due are delivered by the session's driver, which owns the
+        // Git writes; the answer does not wait for that delivery (the status bar follows it).
+        let (state, store, sid) = (state.clone(), Arc::clone(&store), session_id.clone());
+        tokio::spawn(async move {
+            let runs = Arc::clone(&state.run_manager);
+            let command = vec![SessionCommand::DeliveryTimingChanged];
+            let asked = state
+                .session_drivers
+                .ask(store, runs, sid.clone(), command)
+                .await;
+            if let Err(err) = asked {
+                tracing::warn!(session = %sid, error = ?err, "the new delivery timing was not applied");
+            }
+        });
     }
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3051,7 +3070,8 @@ async fn delete_session_card(
                 | Answer::Tidied(_)
                 | Answer::Committed
                 | Answer::TakenBack(_)
-                | Answer::Requeued(_),
+                | Answer::Requeued(_)
+                | Answer::TimingApplied,
             )
             | None => Err(crate::delivery_routes::unexpected()),
         };
@@ -3103,7 +3123,8 @@ async fn requeue_taken_back_cards(
             | Answer::Tidied(_)
             | Answer::Committed
             | Answer::CardDeleted(_)
-            | Answer::TakenBack(_),
+            | Answer::TakenBack(_)
+            | Answer::TimingApplied,
         )
         | None => Err(crate::delivery_routes::unexpected()),
     }

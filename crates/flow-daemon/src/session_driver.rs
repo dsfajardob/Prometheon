@@ -110,6 +110,8 @@ pub(crate) enum Answer {
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
     /// The cards went back to the Backlog, or why none did.
     Requeued(Result<(), DriverRefusal>),
+    /// The folders the new timing made due were delivered; a failure was said on the session.
+    TimingApplied,
 }
 
 /// Why the driver changed nothing: a refusal code (a route answers it as 409) and its reason.
@@ -1769,20 +1771,8 @@ impl Driver {
         let db = self.store.db();
         let records = db.list_session_deliveries(&self.sid).await?;
         let last = last_outcomes(db, &self.sid).await?;
-        let delivered = delivered_cards(&records, folder_id);
-        let cards = done_cards(session).map(|id| DeliveryCard {
-            delivered: delivered.contains(&id),
-            id,
-            regression: false,
-            verified: false,
-        });
-        let view = DeliveryView {
-            policy: session.delivery_policy,
-            cards: cards.collect(),
-            last_outcome: last.get(folder_id).cloned(),
-            has_integration: false,
-            completed: triggers.contains(&DeliveryTrigger::SessionCompleted),
-        };
+        let completing = triggers.contains(&DeliveryTrigger::SessionCompleted);
+        let view = delivery_view(session, &records, &last, folder_id, completing);
         Ok((triggers.iter()).any(|t| decide_delivery(&view, *t) == DeliveryDecision::Deliver))
     }
 
@@ -1864,6 +1854,10 @@ impl Driver {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
             Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
+        } else if let SessionCommand::DeliveryTimingChanged = command {
+            self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
+                .await;
+            Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
@@ -4497,6 +4491,34 @@ pub(crate) fn take_back_branch(
     (binding.and_then(|b| b.session_branch.clone())).unwrap_or_else(|| session_branch_name(sid))
 }
 
+/// What the delivery rules see of one folder of the session: its `Done` cards not taken back,
+/// which of them a delivery not taken back brought into the target, and how the folder's last
+/// delivery ended. The session counts as completed once it is, or while it is completing.
+/// Until the flows have an Integration step, no card is a regression or verified. The driver
+/// decides with it and the delivery status bar's read shows it, so the two never disagree.
+pub(crate) fn delivery_view(
+    session: &Session,
+    records: &[DeliveryRecord],
+    last: &BTreeMap<String, DeliveryOutcome>,
+    folder_id: &str,
+    completing: bool,
+) -> DeliveryView {
+    let delivered = delivered_cards(records, folder_id);
+    let cards = done_cards(session).map(|id| DeliveryCard {
+        delivered: delivered.contains(&id),
+        id,
+        regression: false,
+        verified: false,
+    });
+    DeliveryView {
+        policy: session.delivery_policy,
+        cards: cards.collect(),
+        last_outcome: last.get(folder_id).cloned(),
+        has_integration: false,
+        completed: completing || session.status == SessionStatus::Completed,
+    }
+}
+
 /// The session's `Done` cards whose work is on the session branch (taken-back cards are not).
 fn done_cards(session: &Session) -> impl Iterator<Item = CardId> + '_ {
     (session.cards.iter())
@@ -4513,7 +4535,7 @@ fn delivered_cards(records: &[DeliveryRecord], folder_id: &str) -> BTreeSet<Card
 }
 
 /// How the latest delivery of each folder ended, from the session's log.
-async fn last_outcomes(
+pub(crate) async fn last_outcomes(
     db: &WorkspaceDb,
     sid: &SessionId,
 ) -> Result<BTreeMap<String, DeliveryOutcome>, DaemonError> {

@@ -12,10 +12,7 @@
 //! session's driver ([`crate::session_driver::SessionDrivers::ask`]): no route does Git work or
 //! edits the board.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
@@ -23,19 +20,21 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, BoardColumn, DeliverResponse, DeliveryDriver as _, DeliveryId,
-    DeliveryRecord, DeliveryWaitInfo, EventFilter, EventPayload, EventStore, FieldValidationError,
-    FolderAccessMode, FolderDeliveryStatus, MergeOutcome, ProjectId, SessionCommand,
-    SessionDocumentItem, SessionEvent, SessionId, SessionStatus, TakeBackPreview, TakeBackRequest,
+    APP_BRANCH_PREFIX, DeliverResponse, DeliveryDriver as _, DeliveryId, DeliveryRecord,
+    DeliveryWaitInfo, FieldValidationError, FolderAccessMode, FolderDeliveryStatus, MergeOutcome,
+    ProjectId, SessionCommand, SessionDocumentItem, SessionId, TakeBackPreview, TakeBackRequest,
     WorkspacePaths, generate_prefixed_ulid,
 };
-use flow_engine::session_engine::delivery::{DeliveryCard, DeliveryView, DeliveryWait};
+use flow_engine::session_engine::delivery::DeliveryWait;
 
 use crate::{
     error::Spec002ApiError,
     folder_probe::list_branches_readonly,
     routes::AppState,
-    session_driver::{Answer, bring_target_refusal, session_folders, take_back_branch},
+    session_driver::{
+        Answer, bring_target_refusal, delivery_view, last_outcomes, session_folders,
+        take_back_branch,
+    },
     sessions_routes::{
         collect_session_docs, find_session_store, find_session_store_for_write,
         load_probed_project_folders,
@@ -135,7 +134,8 @@ async fn bring_target(
             | Answer::Committed
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
-            | Answer::Requeued(_),
+            | Answer::Requeued(_)
+            | Answer::TimingApplied,
         )
         | None => Err(unexpected()),
     }
@@ -158,7 +158,8 @@ async fn tidy(
             | Answer::Committed
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
-            | Answer::Requeued(_),
+            | Answer::Requeued(_)
+            | Answer::TimingApplied,
         )
         | None => Err(unexpected()),
     }
@@ -250,7 +251,8 @@ async fn take_back(
             | Answer::Tidied(_)
             | Answer::Committed
             | Answer::CardDeleted(_)
-            | Answer::Requeued(_),
+            | Answer::Requeued(_)
+            | Answer::TimingApplied,
         )
         | None => Err(unexpected()),
     }
@@ -327,59 +329,13 @@ async fn delivery_status(
                     return Ok(None);
                 };
                 let records = db.list_session_deliveries(&sid).await?;
-                // The latest outcome of each folder, from the session's log.
-                let filter = EventFilter {
-                    session_id: Some(sid.clone()),
-                    run_id: None,
-                };
-                let (mut folder_of, mut last) = (BTreeMap::new(), BTreeMap::new());
-                let log = db.event_store().replay(&filter, 0, u32::MAX).await;
-                for stored in log.map_err(crate::error::DaemonError::from)? {
-                    let EventPayload::Session(event) = stored.payload else {
-                        continue;
-                    };
-                    if let SessionEvent::DeliveryStarted {
-                        delivery_id,
-                        folder_id,
-                        ..
-                    } = event
-                    {
-                        folder_of.insert(delivery_id, folder_id);
-                    } else if let SessionEvent::DeliveryFinished {
-                        delivery_id,
-                        outcome,
-                    } = event
-                        && let Some(folder_id) = folder_of.get(&delivery_id)
-                    {
-                        last.insert(folder_id.clone(), outcome);
-                    }
-                }
+                let last = last_outcomes(db, &sid).await?;
                 let folders = session_folders(&store, &session).await?;
                 let writable = (folders.into_iter()).filter(|f| {
                     f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true)
                 });
                 let status = writable.map(|folder| {
-                    let delivered: BTreeSet<_> = (records.iter())
-                        .filter(|r| r.folder_id.as_deref() == Some(folder.id.as_str()))
-                        .filter(|r| r.taken_back.is_none())
-                        .flat_map(|r| r.cards.clone().unwrap_or_default())
-                        .collect();
-                    let cards = (session.cards.iter())
-                        .filter(|c| c.column == BoardColumn::Done)
-                        .filter(|c| c.taken_back_delivery_id.is_none())
-                        .map(|c| DeliveryCard {
-                            delivered: delivered.contains(&c.id),
-                            id: c.id.clone(),
-                            regression: false,
-                            verified: false,
-                        });
-                    let view = DeliveryView {
-                        policy: session.delivery_policy,
-                        cards: cards.collect(),
-                        last_outcome: last.get(&folder.id).cloned(),
-                        has_integration: false,
-                        completed: session.status == SessionStatus::Completed,
-                    };
+                    let view = delivery_view(&session, &records, &last, &folder.id, false);
                     let s = flow_engine::session_engine::delivery::delivery_status(&view);
                     FolderDeliveryStatus {
                         folder_id: folder.id,

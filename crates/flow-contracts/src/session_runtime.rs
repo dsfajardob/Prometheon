@@ -1125,6 +1125,10 @@ pub enum SessionCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         card_ids: Option<Vec<CardId>>,
     },
+    /// The user changed the session's delivery timing: deliver each writable Git folder whose
+    /// new timing says its Done cards are due now (`DeliveryTrigger::TimingChanged`), as the
+    /// delivery status bar would show them waiting. Nothing else changes.
+    DeliveryTimingChanged,
     /// Commit the session's changed documents of record onto its own branch, when the project
     /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
     CommitDocuments {
