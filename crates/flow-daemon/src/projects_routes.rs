@@ -327,6 +327,8 @@ pub(crate) async fn list_agents_for_scope(
                 .then_with(|| a.id.cmp(&b.id))
         });
     }
+    // Every list of agents leaves out those of a plugin that is not listed On (a read; no reindex).
+    crate::plugin_definitions::hide_inactive_agents(&state.data_dir, &mut agents).await;
     Ok(agents)
 }
 
@@ -1919,9 +1921,7 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    let mut agents = list_agents_for_scope(&state, project_id.as_ref()).await?;
-    crate::plugin_definitions::hide_inactive_agents(&state.data_dir, &mut agents).await;
-    Ok(Json(agents))
+    Ok(Json(list_agents_for_scope(&state, project_id.as_ref()).await?))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(
