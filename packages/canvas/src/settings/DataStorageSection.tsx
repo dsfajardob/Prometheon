@@ -96,8 +96,14 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = 'prometheon-settings.json';
-      anchor.click();
-      URL.revokeObjectURL(url);
+      document.body.appendChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+      }
+      // Defer revoke so WKWebView / WebKit can read the blob URL before it is released.
+      window.setTimeout((): void => { URL.revokeObjectURL(url); }, 1000);
     } catch {
       throw new Error('The export could not be saved here: this window refused the download.');
     }
