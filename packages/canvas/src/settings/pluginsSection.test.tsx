@@ -149,6 +149,40 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(setSettings).toHaveBeenLastCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 7, mode: 'deep', ratio: 0.5, write: false, url: 'http://notes.test' } });
   });
 
+  it('reopens settings from the value just saved, so a second save does not put the old one back', async () => {
+    const schema: PluginSettingField[] = [
+      { key: 'depth', label: 'Depth', field_type: 'integer', default_value: 3, min: 1, max: 9 },
+      { key: 'mode', label: 'Mode', field_type: 'enum', options: ['fast', 'deep'], default_value: 'fast' },
+    ];
+    let stored: NonNullable<PluginListEntry['app_settings']> = { depth: 4, mode: 'fast' };
+    const current = (): PluginListEntry => entry('a', 'on', { manifest: manifest('a', { settings_schema: schema }), app_settings: { ...stored } });
+    const setSettings = vi.fn<PluginsApiClient['setSettings']>((_id, req) => { stored = { ...req.settings }; return Promise.resolve(); });
+    const list = vi.fn(() => Promise.resolve({ installed: [current()], available: [] }));
+    await renderSection(fakeClient([], [], { list, setSettings }));
+    fireEvent.click(screen.getByTestId('plugin-menu-a'));
+    fireEvent.click(screen.getByTestId('plugin-open-settings-a'));
+    fireEvent.change(await screen.findByTestId('plugin-setting-mode'), { target: { value: 'deep' } });
+    fireEvent.click(screen.getByTestId('plugin-settings-save'));
+    await waitFor(() => { expect(screen.queryByTestId('plugin-settings-form')).toBeNull(); });
+    fireEvent.click(screen.getByTestId('plugin-menu-a'));
+    fireEvent.click(screen.getByTestId('plugin-open-settings-a'));
+    expect((await screen.findByTestId<HTMLSelectElement>('plugin-setting-mode')).value).toBe('deep');
+    fireEvent.change(screen.getByTestId('plugin-setting-depth'), { target: { value: '6' } });
+    fireEvent.blur(screen.getByTestId('plugin-setting-depth'));
+    fireEvent.click(screen.getByTestId('plugin-settings-save'));
+    await waitFor(() => { expect(setSettings).toHaveBeenCalledTimes(2); });
+    expect(setSettings).toHaveBeenLastCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 6, mode: 'deep' } });
+  });
+
+  it('shows no size beside "Also delete its data" when the size cannot be read', async () => {
+    const dataUsage = vi.fn(() => Promise.reject(new Error('down')));
+    await renderSection(fakeClient([entry('a', 'on')], [], { dataUsage }));
+    fireEvent.click(screen.getByTestId('plugin-menu-a'));
+    fireEvent.click(screen.getByTestId('plugin-uninstall-a'));
+    await screen.findByTestId('plugin-uninstall-delete-data');
+    expect(screen.queryByTestId('plugin-uninstall-size')).toBeNull();
+  });
+
   it('keeps the typed number text and settles it within range on blur', async () => {
     const schema: PluginSettingField[] = [{ key: 'depth', label: 'Depth', field_type: 'integer', default_value: 3, min: 2, max: 9 }];
     await renderSection(fakeClient([entry('a', 'on', { manifest: manifest('a', { settings_schema: schema }) })]));

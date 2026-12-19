@@ -48,7 +48,7 @@ type Change = () => Promise<readonly PluginCopyFailure[]>;
 type Open =
   | { readonly kind: 'install' }
   | { readonly kind: 'settings'; readonly entry: PluginListEntry }
-  | { readonly kind: 'uninstall'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] }
+  | { readonly kind: 'uninstall'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] | null }
   | { readonly kind: 'update'; readonly entry: PluginListEntry; readonly preview: PluginUpdatePreview }
   | { readonly kind: 'usage'; readonly entry: PluginListEntry; readonly usage: readonly PluginDataUsage[] };
 
@@ -103,6 +103,9 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
     setErrors({}); onError(null); setSaving(true);
     try {
       await client.setSettings(entry.manifest.plugin_id, { scope: { kind: 'app' }, settings: values });
+      // The list carries the saved values the form opens from next time: read it again first,
+      // or a later save would put the old values back (a save replaces the whole map).
+      await usePluginsStore.getState().refresh(client);
       onDone();
     } catch (err: unknown) {
       const refused = (err instanceof PluginsApiError ? err.fields : []).map((f): [string, string] => [f.field.replace(/^settings\./, ''), f.message]);
@@ -118,15 +121,16 @@ function SettingsBody(props: { readonly entry: PluginListEntry; readonly client:
   );
 }
 
-function UninstallBody(props: { readonly usage: readonly PluginDataUsage[]; readonly busy: boolean; readonly onConfirm: (deleteData: boolean) => void }): ReactElement {
+function UninstallBody(props: { readonly usage: readonly PluginDataUsage[] | null; readonly busy: boolean; readonly onConfirm: (deleteData: boolean) => void }): ReactElement {
   const [deleteData, setDeleteData] = useState<boolean>(false);
-  const bytes = props.usage.reduce((sum, u) => sum + u.bytes, 0);
+  // No size when it could not be read: '0 B' would look like a measurement.
+  const bytes = props.usage?.reduce((sum, u) => sum + u.bytes, 0) ?? null;
   return (
     <>
       <DialogDescription>It is removed from the app. Its data stays in your projects unless you delete it too.</DialogDescription>
       <label className="flex items-center gap-2 text-xs text-foreground">
         <input type="checkbox" checked={deleteData} data-testid="plugin-uninstall-delete-data" className="size-4 accent-primary" onChange={(e): void => { setDeleteData(e.currentTarget.checked); }} />
-        Also delete its data <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>
+        Also delete its data{bytes !== null && <span className="text-muted-foreground tabular-nums" data-testid="plugin-uninstall-size">{sizeText(bytes)}</span>}
       </label>
       <DialogFooter><Button variant="destructive" size="sm" testId="plugin-uninstall-confirm" disabled={props.busy} onClick={(): void => { props.onConfirm(deleteData); }}>Uninstall</Button></DialogFooter>
     </>
@@ -198,7 +202,7 @@ export function PluginsSectionView(props: PluginsSectionViewProps): ReactElement
           <DropdownMenuItem disabled={waiting} testId={`plugin-update-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'update', entry, preview: await client.previewUpdate(id) })); }}>Update</DropdownMenuItem>
           {entry.record?.previous_pin != null ? <DropdownMenuItem disabled={waiting} testId={`plugin-rollback-${id}`} onSelect={(): void => { void act(id, name, async () => (await client.rollback(id)).copy_failures ?? []); }}>Roll back</DropdownMenuItem> : null}
           <DropdownMenuItem disabled={waiting} testId={`plugin-usage-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'usage', entry, usage: await client.dataUsage(id) })); }}>Data usage</DropdownMenuItem>
-          <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => []) })); }}>Uninstall</DropdownMenuItem>
+          <DropdownMenuItem disabled={waiting} destructive testId={`plugin-uninstall-${id}`} onSelect={(): void => { void load(id, async () => ({ kind: 'uninstall', entry, usage: await client.dataUsage(id).catch(() => null) })); }}>Uninstall</DropdownMenuItem>
         </ActionMenu>
         <input
           type="checkbox" role="switch" aria-checked={on} checked={on} aria-busy={waiting} aria-label={`${name} on for the app`} data-testid={`plugin-switch-${id}`}
