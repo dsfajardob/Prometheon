@@ -16,7 +16,7 @@ import {
   CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, RefreshCw, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
-import { FolderCommitsCell, defaultGitDeliveryClient, useProjectIdentity } from '../home/CommitIdentityChip';
+import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -44,7 +44,7 @@ export interface FoldersTabProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly apiClient?: Spec002ApiClient | undefined;
-  /** Reads who Git commits as in each folder; the daemon's own client when left out. */
+  /** Reads who Git commits as in each folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
 }
 
@@ -114,8 +114,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     apiClient,
     identityClient,
   } = props;
-  const [defaultIdentityClient] = useState<GitDeliveryApiClient>(defaultGitDeliveryClient);
-  const identity = useProjectIdentity(identityClient ?? defaultIdentityClient, project.id);
+  const identity = useProjectIdentity(identityClient, project.id);
 
   const subdirSourceKey = `${project.id}\u0000${project.asset_output_subdir}`;
   const [subdirOverride, setSubdirOverride] = useState<{

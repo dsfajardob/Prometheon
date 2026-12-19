@@ -2,7 +2,7 @@ import type {
   FolderIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview, MissingGitIdentity, ProjectId,
 } from '@prometheon/contracts';
 import {
-  Spec002ApiError, expectArray, expectBoolean, expectRecord, expectString, expectStringArray, fetchJson, isRecord,
+  Spec002ApiError, expectArray, expectBoolean, expectNullableString, expectRecord, expectString, expectStringArray, fetchJson, isRecord,
   normalizeBaseUrl,
 } from './wireHelpers';
 
@@ -27,11 +27,10 @@ function parseReading(value: unknown, field: string): GitIdentityReading | null 
   if (value === null || value === undefined) return null;
   const rec = expectRecord(value, field);
   const identity = expectRecord(rec['identity'], `${field}.identity`);
-  const origin = rec['origin'];
   return {
     identity: { name: expectString(identity['name'], `${field}.name`), email: expectString(identity['email'], `${field}.email`) },
     source: parseGitIdentitySource(rec['source'], `${field}.source`),
-    origin: typeof origin === 'string' ? origin : null,
+    origin: expectNullableString(rec['origin'], `${field}.origin`),
   };
 }
 

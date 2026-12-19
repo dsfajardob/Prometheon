@@ -2,17 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { FolderIdentity, GitIdentitySource, IdentityOverview, LinkedFolder, ProjectId, SessionId } from '@prometheon/contracts';
 import {
-  GLOBAL_IDENTITY_COMMANDS, createGitDeliveryApiClient, describeIdentitySource, differingFolders, folderIdentityState,
-  formatGitIdentity,
+  GLOBAL_IDENTITY_COMMANDS, describeIdentitySource, differingFolders, folderIdentityState, formatGitIdentity, useSessionStore,
 } from '@prometheon/domain';
-import type { GitDeliveryApiClient, GitIdentityBlocker, Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, GitIdentityBlocker } from '@prometheon/domain';
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent } from '@prometheon/ui';
 import { AlertTriangle, GitCommitHorizontal, RefreshCw } from 'lucide-react';
-import { resolveApiBaseUrl } from '../origin';
-
-export function defaultGitDeliveryClient(): GitDeliveryApiClient {
-  return createGitDeliveryApiClient(resolveApiBaseUrl());
-}
 
 /** Commands shown as selectable text with a Copy button; the app never runs them. */
 export function CopyCommands(props: { readonly commands: readonly string[]; readonly testId: string }): ReactElement {
@@ -54,7 +48,7 @@ async function fetchOverviews(client: GitDeliveryApiClient, ids: readonly Projec
 }
 
 /** Home: the global reading plus each project's, as the daemon last read them (never reads Git). */
-export function useIdentityOverviews(client: GitDeliveryApiClient, projectIds: readonly ProjectId[]): Overviews & {
+export function useIdentityOverviews(client: GitDeliveryApiClient | undefined, projectIds: readonly ProjectId[]): Overviews & {
   readonly checking: boolean;
   readonly checkAgain: () => void;
 } {
@@ -62,6 +56,7 @@ export function useIdentityOverviews(client: GitDeliveryApiClient, projectIds: r
   const [checking, setChecking] = useState(false);
   const key = projectIds.join('\u0000');
   useEffect(() => {
+    if (client === undefined) return undefined;
     let cancelled = false;
     void fetchOverviews(client, key.length === 0 ? [] : key.split('\u0000'), false)
       .then((o) => { if (!cancelled) setOverviews(o); })
@@ -69,6 +64,7 @@ export function useIdentityOverviews(client: GitDeliveryApiClient, projectIds: r
     return (): void => { cancelled = true; };
   }, [client, key]);
   const checkAgain = (): void => {
+    if (client === undefined) return;
     setChecking(true);
     void fetchOverviews(client, projectIds, true).then(setOverviews).catch((): void => undefined).finally((): void => { setChecking(false); });
   };
@@ -99,13 +95,14 @@ export function CommitIdentityChip(props: {
   readonly onCheckAgain: () => void;
 }): ReactElement | null {
   const { global, anyFolderDiffers, checking, onCheckAgain } = props;
+  const [open, setOpen] = useState(false);
   if (global === null) return null;
   const reading = global.global ?? null;
   const missing = reading === null && !global.stale;
   const warn = missing || anyFolderDiffers;
   const label = reading !== null ? `${reading.identity.name} · ${reading.identity.email}` : missing ? 'No Git identity' : 'Not checked yet';
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
         <PopoverTrigger
           variant="ghost"
@@ -117,7 +114,7 @@ export function CommitIdentityChip(props: {
           <span className="font-medium">Commits</span>
           <span data-testid="home-commit-identity-label" className="truncate">{label}</span>
         </PopoverTrigger>
-        <TooltipContent>{reading !== null ? `From ${describeIdentitySource(reading)}` : missing ? 'Git has no name and email' : 'Not read yet'}</TooltipContent>
+        {open ? null : <TooltipContent>{reading !== null ? `From ${describeIdentitySource(reading)}` : missing ? 'Git has no name and email' : 'Not read yet'}</TooltipContent>}
       </Tooltip>
       <PopoverContent align="end" className="w-96 space-y-2 text-xs" testId="home-commit-identity-popover">
         {reading !== null ? (
@@ -150,11 +147,17 @@ export function ProjectIdentityNote(props: { readonly projectId: ProjectId; read
         <li key={f.folder_id} className="flex min-w-0 items-center gap-1">
           <AlertTriangle className="size-3 shrink-0 text-status-warning" aria-hidden="true" />
           <span className="truncate">{`${folderName(f.path)} commits as ${f.reading != null ? formatGitIdentity(f.reading) : 'no one (no Git identity)'}`}</span>
+          {f.stale ? <StaleMark /> : null}
         </li>
       ))}
       {more > 0 ? <li data-testid={`project-identity-more-${props.projectId}`} className="tabular-nums">{`and ${String(more)} more`}</li> : null}
     </ul>
   );
+}
+
+/** A reading older than a minute: shown as it was, never read again by looking. */
+function StaleMark(): ReactElement {
+  return <span data-testid="identity-stale-mark" className="shrink-0 text-muted-foreground" title="Not checked in the last minute">· checked earlier</span>;
 }
 
 function folderName(path: string): string {
@@ -180,6 +183,7 @@ export function FolderCommitsCell(props: { readonly folder: LinkedFolder; readon
           <p className="truncate text-foreground" title={reading.identity.name}>{reading.identity.name}</p>
           <p className="truncate text-muted-foreground" title={reading.identity.email}>{reading.identity.email}</p>
           <p className="truncate text-muted-foreground" title={describeIdentitySource(reading)}>{`${reading.source} config`}</p>
+          {identity?.stale === true ? <p><StaleMark /></p> : null}
           {state === 'differs' ? <Badge tone="warning" testId={`linked-folder-commits-differs-${folder.id}`}>≠ Differs from global</Badge> : null}
         </>
       )}
@@ -192,24 +196,10 @@ const SOURCE_WORDS: Record<GitIdentitySource, string> = {
 };
 
 /** Session notices that Git commits as someone else in a folder than when the session started. */
-export function IdentityChangedNotice(props: {
-  readonly client: Pick<Spec003ApiClient, 'connectSessionEvents'> | null | undefined;
-  readonly sessionId: SessionId;
-  readonly folders: readonly LinkedFolder[];
-}): ReactElement | null {
-  const { client, sessionId, folders } = props;
-  const [seen, setSeen] = useState<{ readonly sessionId: SessionId; readonly changes: Readonly<Record<string, GitIdentitySource>> } | null>(null);
-  useEffect(() => {
-    if (client?.connectSessionEvents === undefined) return undefined;
-    return client.connectSessionEvents(sessionId, {
-      onEvent: (frame): void => {
-        const change = frame.identityChanged;
-        if (change === undefined) return;
-        setSeen((prev) => ({ sessionId, changes: { ...(prev?.sessionId === sessionId ? prev.changes : {}), [change.folderId]: change.source } }));
-      },
-    });
-  }, [client, sessionId]);
-  const entries = seen !== null && seen.sessionId === sessionId ? Object.entries(seen.changes) : [];
+export function IdentityChangedNotice(props: { readonly sessionId: SessionId; readonly folders: readonly LinkedFolder[] }): ReactElement | null {
+  const { sessionId, folders } = props;
+  const changes = useSessionStore((s) => s.identityChanges[sessionId]);
+  const entries = Object.entries(changes ?? {});
   if (entries.length === 0) return null;
   return (
     <div role="status" data-testid="session-identity-changed-notice" className="mx-4 mt-1 space-y-0.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">

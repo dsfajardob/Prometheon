@@ -67,7 +67,7 @@ import {
 import { resolveApiBaseUrl } from '../origin';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
-import { CommitIdentityChip, ProjectIdentityNote, defaultGitDeliveryClient, useIdentityOverviews } from './CommitIdentityChip';
+import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import {
   buildInputClassName,
   extractSubmissionError,
@@ -118,7 +118,7 @@ export interface HomeOverviewPageProps {
   readonly templates?: readonly FlowGraph[] | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
-  /** Reads the commit identity; the daemon's own client when left out. */
+  /** Reads the commit identity; without one nothing is read and no chip shows. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly onOpenBuilder?: (() => void) | undefined;
   readonly onUseTemplate?:
@@ -294,9 +294,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onTemplateInstantiated,
   } = props;
 
-  const [defaultIdentityClient] = useState<GitDeliveryApiClient>(defaultGitDeliveryClient);
   const identityProjectIds = useMemo(() => projects.filter((p) => p.available !== false).map((p) => p.id), [projects]);
-  const identity = useIdentityOverviews(identityClient ?? defaultIdentityClient, identityProjectIds);
+  const identity = useIdentityOverviews(identityClient, identityProjectIds);
 
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
   const [builderPrompt, setBuilderPrompt] = useState<string>('');

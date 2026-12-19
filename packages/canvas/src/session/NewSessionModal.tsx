@@ -74,7 +74,7 @@ import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
-import { IdentityBlockerList, defaultGitDeliveryClient, useProjectIdentity } from '../home/CommitIdentityChip';
+import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -95,7 +95,7 @@ export interface NewSessionModalProps {
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
-  /** Reads who Git merges as per folder; the daemon's own client when a daemon client is given. */
+  /** Reads who Git merges as per folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
@@ -260,7 +260,6 @@ function NewSessionModalBody(
     onClose,
     onCreated,
   } = props;
-  const [defaultIdentityClient] = useState<GitDeliveryApiClient | undefined>(() => (spec003Client !== undefined ? defaultGitDeliveryClient() : undefined));
 
   const resolvedFlows = useMemo<readonly FlowGraph[]>(
     () => flows ?? getOfflineBundledFlows(spec003Client),
@@ -544,7 +543,7 @@ function NewSessionModalBody(
     (p) => p.id === projectId && p.available !== false,
   );
   const hasChosenProject = chosenProject !== undefined;
-  const folderIdentity = useProjectIdentity(identityClient ?? defaultIdentityClient, chosenProject?.id ?? null);
+  const folderIdentity = useProjectIdentity(identityClient, chosenProject?.id ?? null);
 
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
@@ -757,7 +756,7 @@ function NewSessionModalBody(
     };
   });
   // A code flow cannot start while a writable Git folder has no identity (never asked of other flows).
-  const missingIdentity = blockersFromPreflight(preflight?.missing_git_identity);
+  const missingIdentity = blockersFromPreflight(preflight?.missing_git_identity?.filter((m) => checkedFolderIds.has(m.folder_id)));
   const recheckIdentity = (): void => {
     folderIdentity.checkAgain();
     const current = launchReqRef.current;
