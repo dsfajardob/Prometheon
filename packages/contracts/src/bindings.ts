@@ -237,6 +237,8 @@ export type AgentOverride = {
 	 */
 	env_names?: string[] | null,
 	enabled?: boolean | null,
+	/**  Plugins this layer turns on or off, or whose settings it changes, by plugin id. */
+	plugins?: { [key in string]: PluginOverride } | null,
 };
 
 /**  Complete payload for rendering an agent performance card. */
@@ -1324,6 +1326,17 @@ export type EdgeInteraction = "OutputHandoff" | "Conversation" | "NextRound";
 
 export type EdgeKind = "Forward" | "LoopBack";
 
+/**  A plugin with every layer applied, for one run or screen. */
+export type EffectivePlugin = {
+	plugin_id: string,
+	enabled: boolean,
+	/**  The layer that decided `enabled`; `None` when no layer set it (off). */
+	deciding_layer?: PluginLayer | null,
+	settings: { [key in string]: Value },
+	/**  Permission settings forced to their safe value (consult and trial runs). */
+	forced_safe_keys: string[],
+};
+
 /**  The preferences in force for the user, or for one project. */
 export type EffectivePreferences = {
 	/**  Every preference filled, the app default where no layer sets it. */
@@ -2378,6 +2391,19 @@ export type InstallLibrarySourceRequest = {
 	selected_item_ids: LibraryItemId[],
 };
 
+/**  One installed plugin, kept in `{FLOW_DATA_DIR}/library-sources.json`. */
+export type InstalledPluginRecord = {
+	plugin_id: string,
+	source_id: LibrarySourceId,
+	version: string,
+	pin: PluginPin,
+	approval: PluginApproval,
+	/**  Turned on for the whole app. Installed plugins are off until a layer turns them on. */
+	app_enabled: boolean,
+	/**  The pin before the last update, kept for rollback. */
+	previous_pin?: PluginPin | null,
+};
+
 export type InstantiateTemplateRequest = {
 	name?: string | null,
 };
@@ -2585,6 +2611,7 @@ export type LibrarySourcesConfigFile = {
 	sources: LibrarySourceRecord[],
 	local_mcp_servers: LocalMcpServerConfig[],
 	plugin_settings: { [key in string]: Value },
+	installed_plugins?: InstalledPluginRecord[] | null,
 };
 
 export type LibrarySupportLevel = "Native" | "PromptFallback" | "None";
@@ -2998,18 +3025,125 @@ export type PlanQuotaWindow = {
 	reset_note: string,
 };
 
+/**  A tool the user runs from a surface by an explicit click. */
+export type PluginActionDef = {
+	id: string,
+	label: string,
+	/**  The plugin's MCP tool the action calls. */
+	tool: string,
+	description?: string | null,
+	/**  Bound of one call (30 s when missing, 600 s at most). */
+	timeout_seconds?: number | null,
+};
+
+/**  Whether the user approved what the plugin may do. */
+export type PluginApproval = 
+/**  Installed or updated, and waiting for the user to approve the trust review. */
+{ status: "pending" } | { status: "approved"; review: PluginTrustReview; approved_at_utc_ms: number };
+
 export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
+
+export type PluginCompatibility = { status: "compatible" } | { status: "incompatible"; reason: PluginIncompatibility };
+
+/**
+ *  A tool the host may call at run start to pin context into a prompt, for agents or steps that
+ *  chose it.
+ */
+export type PluginContextProviderDef = {
+	id: string,
+	label: string,
+	tool: string,
+	max_tokens?: number | null,
+};
+
+/**  What a plugin adds to the host while it is on. */
+export type PluginContributions = {
+	surfaces?: PluginSurfaceDef[],
+	actions?: PluginActionDef[],
+	context_providers?: PluginContextProviderDef[],
+	/**  JSON files under the plugin's data folder the host may read for surfaces. */
+	data_globs?: string[],
+	/**
+	 *  Definition files (relative to the plugin folder) layered between the shipped
+	 *  definitions and the user's while the plugin is on.
+	 */
+	agents?: string[],
+	flows?: string[],
+	session_templates?: string[],
+};
+
+export type PluginGraphEdge = {
+	from: string,
+	to: string,
+	label?: string | null,
+};
+
+export type PluginGraphNode = {
+	id: string,
+	label: string,
+};
+
+/**  The range of host plugin API versions a plugin supports, both ends included. */
+export type PluginHostApiRange = {
+	min: number,
+	max: number,
+};
+
+/**  Why a plugin cannot be turned on in this host. */
+export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | { reason: "unknown_host_module"; host_module: string };
 
 export type PluginInspectorTraceDef = {
 	label: string,
 	relative_glob: string,
 };
 
+/**  Why the host called a plugin tool. The host calls a plugin only in these cases. */
+export type PluginInvocationKind = "action" | "context_provider" | "tool_relay";
+
+export type PluginKeyValue = {
+	label: string,
+	value: string,
+};
+
+/**  Where a plugin can be turned on or off, from the least to the most specific. */
+export type PluginLayer = "app" | "project" | "agent" | "flow_node" | "session";
+
 export type PluginMcpServerDef = {
 	command: string,
 	args: string[],
 	transport: string,
 };
+
+/**  One layer's change to one plugin. A field left out is inherited from the layer below. */
+export type PluginOverride = {
+	enabled?: boolean | null,
+	settings?: { [key in string]: Value } | null,
+};
+
+/**  What a plugin declares it does, shown to the user as a trust review before install. */
+export type PluginPermissions = {
+	/**  Commands the plugin runs (program names, not command lines with user text). */
+	runs?: string[],
+	/**  Names of environment variables it reads. Names only. */
+	reads_env?: string[],
+	/**  Where it writes: its own data folder, or named workspace folders (relative paths). */
+	writes?: string[],
+	network_hosts?: string[],
+	/**  Host grants it uses, such as `brain_write`. */
+	uses_grants?: string[],
+	/**  It starts CLI runs, which spend the user's CLI subscription quota. */
+	spends_quota?: boolean,
+};
+
+/**  Where the installed files of a plugin are pinned. */
+export type PluginPin = 
+/**  A Git plugin at this commit. */
+{ kind: "commit"; commit: string } | 
+/**  A local folder plugin by the BLAKE3 hash of its files. */
+{ kind: "content_hash"; hash: Blake3Hash };
+
+/**  The nine fixed session views, for a `SessionViewSection` surface. */
+export type PluginSessionView = "summary" | "turn" | "board" | "plan" | "graph" | "usage" | "assets" | "timeline" | "replay";
 
 export type PluginSettingField = {
 	key: string,
@@ -3019,9 +3153,95 @@ export type PluginSettingField = {
 	min?: number | null,
 	max?: number | null,
 	description?: string | null,
+	/**  Allowed values of an `Enum` field. */
+	options?: string[] | null,
+	/**  Where the setting can be changed; every scope when missing. */
+	scopes?: PluginSettingScope[] | null,
+	/**
+	 *  A permission setting: `default_value` is its safe value, which it starts at and is
+	 *  forced to on consult and trial runs.
+	 */
+	permission?: boolean | null,
 };
 
-export type PluginSettingFieldType = "string" | "integer" | "boolean";
+export type PluginSettingFieldType = "string" | "integer" | "boolean" | "number" | "enum";
+
+/**  Where a plugin setting can be changed. */
+export type PluginSettingScope = "app" | "project" | "agent";
+
+/**  Where the host places a declared surface. */
+export type PluginSlot = "app_page" | "project_section" | "session_view_section" | "inspector_panel" | "agent_section";
+
+/**  A plugin's state as the plugin list shows it. */
+export type PluginState = "needs_approval" | "incompatible" | "off" | "on";
+
+/**
+ *  A screen the host draws from data the plugin writes as JSON in its data folder. No plugin
+ *  UI code is ever loaded.
+ */
+export type PluginSurfaceDef = {
+	id: string,
+	title: string,
+	slot: PluginSlot,
+	view: PluginViewKind,
+	/**  File relative to the plugin's data folder, matched by one of `data_globs`. */
+	data_file: string,
+	/**  The session view the section goes in; only for `SessionViewSection`. */
+	session_view?: PluginSessionView | null,
+	/**  Actions (by `PluginActionDef::id`) offered on this surface. */
+	actions?: string[],
+};
+
+export type PluginToolOutcome = { outcome: "ok"; output: Value } | { outcome: "failed"; message: string } | { outcome: "timed_out" } | { outcome: "output_too_large" };
+
+/**  The recorded result of one bounded host-to-plugin call. */
+export type PluginToolResult = {
+	plugin_id: string,
+	tool: string,
+	invocation: PluginInvocationKind,
+	duration_ms: number,
+} & PluginToolOutcome;
+
+export type PluginTraceStep = {
+	label: string,
+	detail?: string | null,
+	at_utc_ms?: number | null,
+};
+
+/**
+ *  How a new trust review differs from the approved one. `widens` is true when anything was
+ *  added, which needs a new approval.
+ */
+export type PluginTrustDiff = {
+	added: PluginTrustReview,
+	removed: PluginTrustReview,
+	widens: boolean,
+};
+
+/**  What the plugin may do according to its manifest and its scanned files. */
+export type PluginTrustReview = {
+	runs: string[],
+	/**  Environment variable names. Names only. */
+	reads_env: string[],
+	writes: string[],
+	network_hosts: string[],
+	uses_grants: string[],
+	spends_quota: boolean,
+	/**  Script files found in the plugin folder (relative paths). */
+	script_files: string[],
+};
+
+export type PluginViewCard = {
+	title: string,
+	body?: string | null,
+	badges?: string[],
+};
+
+/**  Typed data a surface's file holds, drawn by the host. */
+export type PluginViewData = { kind: "table"; columns: string[]; rows: Value[][] } | { kind: "key_value"; entries: PluginKeyValue[] } | { kind: "cards"; cards: PluginViewCard[] } | { kind: "text"; text: string } | { kind: "diff"; before: string; after: string; path?: string | null } | { kind: "trace"; steps: PluginTraceStep[] } | { kind: "graph"; nodes: PluginGraphNode[]; edges: PluginGraphEdge[] };
+
+/**  The kind of view a surface draws; its data file holds a `PluginViewData` of that kind. */
+export type PluginViewKind = "table" | "key_value" | "cards" | "text" | "diff" | "trace" | "graph";
 
 export type PortDataType = "Text" | "Json" | "Asset" | "Workspace" | "Any";
 
@@ -3243,6 +3463,13 @@ export type PrometheonPluginManifest = {
 	mcp_server?: PluginMcpServerDef | null,
 	skill_file?: string | null,
 	inspector_trace?: PluginInspectorTraceDef | null,
+	host_api?: PluginHostApiRange | null,
+	permissions?: PluginPermissions | null,
+	contributes?: PluginContributions | null,
+	/**  First-party only: a feature compiled into the daemon. */
+	host_module?: string | null,
+	/**  First-party only: a screen module compiled into the app. */
+	ui_module?: string | null,
 };
 
 export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";

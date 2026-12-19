@@ -83,6 +83,7 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         context_mode: patch.context_mode.or(base.context_mode),
         env_names: pick!(env_names),
         enabled: patch.enabled.or(base.enabled),
+        plugins: pick!(plugins),
     }
 }
 
@@ -109,6 +110,7 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         context_mode,
         env_names,
         enabled,
+        plugins,
     } = ov;
     provider.is_none()
         && model.is_none()
@@ -129,6 +131,7 @@ pub const fn is_empty_override(ov: &AgentOverride) -> bool {
         && context_mode.is_none()
         && env_names.is_none()
         && enabled.is_none()
+        && plugins.is_none()
 }
 
 fn row_to_override(row: &SqliteRow) -> Result<ProjectAgentOverrideRow, DaemonError> {

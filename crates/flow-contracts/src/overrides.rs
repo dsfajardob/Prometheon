@@ -14,7 +14,7 @@ use specta::Type;
 
 use crate::{
     AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FallbackList, FlowId, HarnessId,
-    InvocationBudgets, LibraryItemId, NodeId, OutputContract, ToolPermissions,
+    InvocationBudgets, LibraryItemId, NodeId, OutputContract, PluginOverride, ToolPermissions,
 };
 
 /// Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -91,6 +91,9 @@ pub struct AgentOverride {
     pub env_names: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Plugins this layer turns on or off, or whose settings it changes, by plugin id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<String, PluginOverride>>,
 }
 
 /// The layer each setting of a resolved agent came from. One field per setting an

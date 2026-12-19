@@ -81,6 +81,7 @@ use crate::catalog::{
 };
 use crate::invocations::*;
 use crate::library::*;
+use crate::plugins::*;
 use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
@@ -518,6 +519,37 @@ pub fn collect_types() -> Types {
         .register::<InstallLibrarySourceRequest>()
         .register::<UpdateLibrarySourceRequest>()
         .register::<LibraryUpdateDiff>()
+        // PLUGMAN-01: Plugin platform (manifest v2, trust, compatibility, enablement)
+        .register::<PluginHostApiRange>()
+        .register::<PluginPermissions>()
+        .register::<PluginActionDef>()
+        .register::<PluginContextProviderDef>()
+        .register::<PluginSlot>()
+        .register::<PluginSessionView>()
+        .register::<PluginViewKind>()
+        .register::<PluginSurfaceDef>()
+        .register::<PluginContributions>()
+        .register::<PluginKeyValue>()
+        .register::<PluginViewCard>()
+        .register::<PluginTraceStep>()
+        .register::<PluginGraphNode>()
+        .register::<PluginGraphEdge>()
+        .register::<PluginViewData>()
+        .register::<PluginPin>()
+        .register::<PluginTrustReview>()
+        .register::<PluginTrustDiff>()
+        .register::<PluginApproval>()
+        .register::<InstalledPluginRecord>()
+        .register::<PluginIncompatibility>()
+        .register::<PluginCompatibility>()
+        .register::<PluginState>()
+        .register::<PluginLayer>()
+        .register::<PluginSettingScope>()
+        .register::<PluginOverride>()
+        .register::<EffectivePlugin>()
+        .register::<PluginInvocationKind>()
+        .register::<PluginToolOutcome>()
+        .register::<PluginToolResult>()
         // Custom Program Agents & Invocation Telemetry
         .register::<CustomAgentContractInput>()
         .register::<CustomAgentContractOutput>()

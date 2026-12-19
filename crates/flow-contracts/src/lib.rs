@@ -15,6 +15,7 @@ pub mod harness;
 pub mod invocations;
 pub mod library;
 pub mod overrides;
+pub mod plugins;
 pub mod preferences;
 pub mod projects_agents;
 pub mod session_runtime;
@@ -65,6 +66,15 @@ pub use overrides::{
     ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
     ProjectSettingsFile, ResolvedAgent, ResolvedAgentSettings, SettingOrigins,
     UpsertProjectAgentOverridesRequest,
+};
+pub use plugins::{
+    EffectivePlugin, InstalledPluginRecord, PLUGIN_HOST_API_VERSION, PluginActionDef,
+    PluginApproval, PluginCompatibility, PluginContextProviderDef, PluginContributions,
+    PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginIncompatibility,
+    PluginInvocationKind, PluginKeyValue, PluginLayer, PluginOverride, PluginPermissions,
+    PluginPin, PluginSessionView, PluginSettingScope, PluginSlot, PluginState, PluginSurfaceDef,
+    PluginToolOutcome, PluginToolResult, PluginTraceStep, PluginTrustDiff, PluginTrustReview,
+    PluginViewCard, PluginViewData, PluginViewKind,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,

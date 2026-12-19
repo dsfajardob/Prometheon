@@ -1,6 +1,9 @@
 //! Library & open plugin contracts (HC2 zero-credential, HC8 workspace-scoped runtime data).
 
-use crate::{HarnessId, impl_branded_id};
+use crate::{
+    HarnessId, InstalledPluginRecord, PluginContributions, PluginHostApiRange, PluginPermissions,
+    PluginSettingScope, impl_branded_id,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{collections::BTreeMap, fmt};
@@ -57,6 +60,8 @@ pub enum PluginSettingFieldType {
     String,
     Integer,
     Boolean,
+    Number,
+    Enum,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginSettingField {
@@ -73,6 +78,16 @@ pub struct PluginSettingField {
     pub max: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Allowed values of an `Enum` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    /// Where the setting can be changed; every scope when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<PluginSettingScope>>,
+    /// A permission setting: `default_value` is its safe value, which it starts at and is
+    /// forced to on consult and trial runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginMcpServerDef {
@@ -107,6 +122,19 @@ pub struct PrometheonPluginManifest {
     pub skill_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspector_trace: Option<PluginInspectorTraceDef>,
+    // Schema v2 (every field optional, so a v1 manifest stays valid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_api: Option<PluginHostApiRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PluginPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contributes: Option<PluginContributions>,
+    /// First-party only: a feature compiled into the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_module: Option<String>,
+    /// First-party only: a screen module compiled into the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_module: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LocalMcpServerConfig {
@@ -140,6 +168,8 @@ pub struct LibrarySourcesConfigFile {
     pub sources: Vec<LibrarySourceRecord>,
     pub local_mcp_servers: Vec<LocalMcpServerConfig>,
     pub plugin_settings: BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_plugins: Option<Vec<InstalledPluginRecord>>,
 }
 impl Default for LibrarySourcesConfigFile {
     fn default() -> Self {
@@ -148,6 +178,7 @@ impl Default for LibrarySourcesConfigFile {
             sources: Vec::new(),
             local_mcp_servers: Vec::new(),
             plugin_settings: BTreeMap::new(),
+            installed_plugins: None,
         }
     }
 }
