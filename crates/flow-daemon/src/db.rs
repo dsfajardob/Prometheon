@@ -72,10 +72,11 @@ const MIGRATION_EPC023_BUILDER_CLI: &str = include_str!("../migrations/epc023_bu
 const MIGRATION_EPC009_CARD_CODE_HIGH: &str =
     include_str!("../migrations/epc009_card_code_high.sql");
 const MIGRATION_EPC009_GIT_DELIVERY: &str = include_str!("../migrations/epc009_git_delivery.sql");
+const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_first_version.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 28;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 29;
 
 /// Returns the current wall-clock timestamp in Unix epoch milliseconds.
 #[must_use]
@@ -1151,6 +1152,7 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC023_BUILDER_CLI).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_CARD_CODE_HIGH).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_GIT_DELIVERY).await?;
+    apply_additive_migration(pool, MIGRATION_EPC009_FIRST_VERSION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

@@ -152,6 +152,68 @@ impl GitDeliveryDriver {
             squashed || merged
         }))
     }
+
+    /// How many commits the app branch `card_branch` holds that none of the branches `bases`
+    /// (those that exist) holds, or `None` when the card branch does not exist. A card
+    /// squashed into the first base counts only the commits after the head that squash
+    /// recorded. Reads only.
+    ///
+    /// # Errors
+    /// When a name is not a branch (the card's: not an app branch) or Git cannot read.
+    pub async fn card_commits(
+        &self,
+        repo: &Path,
+        card_branch: &str,
+        bases: &[&str],
+    ) -> ContractResult<Option<u32>> {
+        let Some(card_head) = ref_head(repo, &app_branch_ref(card_branch)?).await? else {
+            return Ok(None);
+        };
+        let mut not = Vec::new();
+        for base in bases {
+            if let Some(head) = ref_head(repo, &validate_branch_ref(base)?).await? {
+                not.push(head);
+            }
+        }
+        if let Some(first) = not.first()
+            && let Some(squashed) = squashed_card_head(repo, first, card_branch.trim()).await?
+        {
+            not.push(squashed);
+        }
+        let args = ["rev-list", "--count", card_head.as_str(), "--not"].into_iter();
+        let count = git(repo, args.chain(not.iter().map(String::as_str))).await?;
+        let count = count.trim().parse::<u32>();
+        Ok(Some(count.map_err(|e| ContractError::Git(e.to_string()))?))
+    }
+
+    /// Deletes the app branch `branch` with a compare-and-swap on the head it has now (never
+    /// through a symbolic ref, never while a checkout has it open). A branch that is gone is
+    /// left as it is.
+    ///
+    /// # Errors
+    /// When `branch` is not an app branch, is symbolic or open, or moved meanwhile.
+    pub async fn delete_card_branch(&self, repo: &Path, branch: &str) -> ContractResult<()> {
+        let full = app_branch_ref(branch)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        refuse_symbolic(repo, &full).await?;
+        let Some(head) = ref_head(repo, &full).await? else {
+            return Ok(());
+        };
+        let open = worktree_branches(repo).await?;
+        if let Some(why) = busy(repo, &full, &open).await? {
+            return Err(ContractError::InvalidInput(why));
+        }
+        let delete = [
+            "update-ref",
+            "--no-deref",
+            "-d",
+            full.as_str(),
+            head.as_str(),
+        ];
+        git(repo, delete).await?;
+        Ok(())
+    }
 }
 
 /// `refs/heads/<branch>` of a branch the app owns, or an error for any other name.

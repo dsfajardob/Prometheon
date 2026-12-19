@@ -40,6 +40,7 @@ use flow_engine::{
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
             fix_cards_to_select, restore_reopen, select_fix_card,
         },
+        first_version::{FirstVersionFacts, record_first_version},
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
@@ -1941,7 +1942,25 @@ impl Driver {
             identity_source,
             taken_back: None,
         };
-        self.store.db().save_delivery(&record).await
+        let db = self.store.db();
+        db.save_delivery(&record).await?;
+        // Sessions have no parent session yet: every session is a top-level one.
+        let first = record_first_version(FirstVersionFacts {
+            recorded_at_utc_ms: session.first_version_at_utc_ms,
+            top_level: true,
+            done_cards_delivered: u32::try_from(record.cards.iter().flatten().count())
+                .unwrap_or(u32::MAX),
+            delivered_at_utc_ms: at,
+        });
+        // Set only while unset, so a replayed or recovered delivery never records it again.
+        if let Some(at) = first
+            && db.set_first_version(&self.sid, at).await?
+        {
+            let delivery_id = delivery_id.clone();
+            self.event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Keeps again, from the log, every delivery that moved a target branch and has no record
@@ -3925,8 +3944,12 @@ async fn tidy_folder(
     } else {
         branches_in_use(&session.id, &open)
     };
+    // An unfinished card the user keeps keeps its branch.
+    let kept =
+        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
+    let cards = session.cards.iter().filter(|c| !kept(c));
     let names = std::iter::once(folder.session_branch.clone())
-        .chain(session.cards.iter().filter_map(|c| c.branch_name.clone()));
+        .chain(cards.filter_map(|c| c.branch_name.clone()));
     let names: Vec<String> = names.filter(|n| !in_use.contains(n)).collect();
     let deleted = delivery
         .tidy_branches(&folder.repo, &folder.target, &names)

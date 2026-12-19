@@ -23,20 +23,20 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardWorktree,
     CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
-    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
-    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    CreateSessionRequest, CreateSessionTurnInput, DeliveryDriver as _, EventStore,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
+    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
+    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
+    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
+    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution,
+    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths,
+    YoloConfig, card_branch_name, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -44,6 +44,7 @@ use flow_engine::{
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        first_version::guard_card_delete,
         gates::EngineGate,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
@@ -54,6 +55,7 @@ use flow_engine::{
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
     validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
 };
+use flow_git_cas::GitDeliveryDriver;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
@@ -1681,13 +1683,15 @@ async fn get_session(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let sid = &session_id;
+    let state = &state;
     let found = (state.workspaces)
         .search(&state.db, false, |entry, store| async move {
             let project = Some((&entry.id, entry.name.as_str()));
             let Some(session) = store.db().get_session(sid, project).await? else {
                 return Ok(None);
             };
-            Ok(Some(with_stopped_by(&store, session).await?))
+            let session = with_stopped_by(&store, session).await?;
+            Ok(Some(with_card_git(state, &store, session).await))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1706,6 +1710,94 @@ async fn with_stopped_by(
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
     Ok(session)
+}
+
+/// A Git folder of the session where its cards have branches: the repository and the branches
+/// a card's commits count against (the session branch, then the target it was launched with).
+struct CardRepo {
+    folder_id: String,
+    repo: PathBuf,
+    bases: Vec<String>,
+}
+
+/// The session's writable Git folders that have a binding.
+async fn card_repos(
+    store: &WorkspaceStore,
+    session: &Session,
+) -> Result<Vec<CardRepo>, DaemonError> {
+    let folders = crate::session_driver::session_folders(store, session).await?;
+    let git = folders
+        .into_iter()
+        .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+    Ok(git
+        .filter_map(|f| {
+            let binding =
+                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == f.id)?;
+            let bases = [&binding.session_branch, &binding.target_branch];
+            let bases = bases.into_iter().flatten().cloned().collect();
+            Some(CardRepo {
+                folder_id: f.id,
+                repo: f.path,
+                bases,
+            })
+        })
+        .collect())
+}
+
+/// The card's own branch: the one it recorded, when it is the name the app gives it.
+fn own_card_branch(sid: &SessionId, card: &SessionCard) -> Option<String> {
+    let name = card_branch_name(sid, &card.code)?;
+    (card.branch_name.as_deref() == Some(name.as_str())).then_some(name)
+}
+
+/// Whether the card's branch exists in any of `repos`, and its commits that are in none of
+/// their bases, summed over them. Reads only.
+async fn card_git(
+    delivery: &GitDeliveryDriver,
+    repos: &[CardRepo],
+    sid: &SessionId,
+    card: &SessionCard,
+) -> flow_contracts::ContractResult<(bool, u32)> {
+    let Some(branch) = own_card_branch(sid, card) else {
+        return Ok((false, 0));
+    };
+    let (mut found, mut commits) = (false, 0_u32);
+    for r in repos {
+        let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+        if let Some(n) = delivery.card_commits(&r.repo, &branch, &bases).await? {
+            found = true;
+            commits = commits.saturating_add(n);
+        }
+    }
+    Ok((found, commits))
+}
+
+/// The session with each card's Git state read from Git: no branch when it is gone, and its
+/// commits not yet in the session's branches. A card Git cannot read keeps what is stored.
+async fn with_card_git(state: &AppState, store: &WorkspaceStore, mut session: Session) -> Session {
+    if session.cards.iter().all(|c| c.branch_name.is_none()) {
+        return session;
+    }
+    let repos = match card_repos(store, &session).await {
+        Ok(repos) => repos,
+        Err(err) => {
+            tracing::debug!(session = %session.id, "card branches not read: {err}");
+            return session;
+        }
+    };
+    let (delivery, sid) = (state.run_manager.delivery_driver(), session.id.clone());
+    for card in &mut session.cards {
+        match card_git(&delivery, &repos, &sid, card).await {
+            Ok((found, commits)) => {
+                if !found {
+                    card.branch_name = None;
+                }
+                card.commits_count = commits;
+            }
+            Err(err) => tracing::debug!(card = %card.code, "card branch not read: {err}"),
+        }
+    }
+    session
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
@@ -2774,6 +2866,9 @@ async fn update_session_card(
         if let Some(size) = req.size {
             card.size = size;
         }
+        if let Some(keep) = req.keep_unfinished_branch {
+            card.keep_unfinished_branch = keep.then_some(true);
+        }
         card.updated_at_utc_ms = now;
     }
 
@@ -2797,9 +2892,20 @@ async fn update_session_card(
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct DeleteCardQuery {
+    /// The user confirmed that the card's commits not yet in the session may be lost.
+    #[serde(default)]
+    confirm_delete_commits: bool,
+}
+
+/// Deletes the card with its own worktree and its own branch in every Git folder of the
+/// session. Refused (409) while a step runs it, and while its branch holds commits not yet in
+/// the session unless the user confirmed losing them.
 async fn delete_session_card(
     State(state): State<AppState>,
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
+    Query(query): Query<DeleteCardQuery>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
@@ -2813,7 +2919,50 @@ async fn delete_session_card(
         )));
     };
 
-    session.cards.remove(card_idx);
+    let checkpoints = store.db().list_checkpoints(&session_id).await?;
+    if (checkpoints.iter())
+        .any(|cp| cp.card_id.as_ref() == Some(&card_id) && cp.state == CardExecutionState::Running)
+    {
+        let why = format!("Card '{card_id}' is running in a step; stop it before deleting it");
+        let field = field_err("card_id", "card_running", why.clone());
+        return Err(Spec002ApiError::conflict(why, vec![field]));
+    }
+    let card = session.cards.remove(card_idx);
+    let repos = card_repos(&store, &session).await?;
+    let delivery = state.run_manager.delivery_driver();
+    let git_err = |e: flow_contracts::ContractError| Spec002ApiError::from(DaemonError::from(e));
+    let (_, commits) = (card_git(&delivery, &repos, &session_id, &card).await).map_err(git_err)?;
+    if let Err(refusal) = guard_card_delete(commits, query.confirm_delete_commits) {
+        let why = refusal.to_string();
+        let field = field_err(
+            "confirm_delete_commits",
+            "commits_would_be_lost",
+            why.clone(),
+        );
+        return Err(Spec002ApiError::conflict(why, vec![field]));
+    }
+    if let Some(branch) = own_card_branch(&session_id, &card) {
+        for r in &repos {
+            let path = store
+                .paths()
+                .card_worktree(&session_id, &r.folder_id, &card.id);
+            if let Some(path) = path
+                && tokio::fs::try_exists(path.join(".git"))
+                    .await
+                    .unwrap_or(false)
+            {
+                let worktree = CardWorktree {
+                    path,
+                    branch: branch.clone(),
+                };
+                let removed = delivery.remove_card_worktree(&r.repo, &worktree).await;
+                removed.map_err(git_err)?;
+            }
+            let deleted = delivery.delete_card_branch(&r.repo, &branch).await;
+            deleted.map_err(git_err)?;
+        }
+    }
+
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
