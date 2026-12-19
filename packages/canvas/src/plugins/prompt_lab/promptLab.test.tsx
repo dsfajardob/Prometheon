@@ -140,7 +140,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
     fireEvent.click(screen.getByTestId('lab-mark-good-c1-v1'));
     await waitFor(() => { expect(screen.getByTestId('lab-mark-good-c1-v1').getAttribute('aria-pressed')).toBe('true'); });
     expect(client.putMark).toHaveBeenCalledWith('exp1', expect.objectContaining({ cell: ref(V1), mark: 'good' }));
-    expect(text('lab-verdict')).toContain('The judge\'s verdict a1: Shorter is better');
+    expect(text('lab-verdict')).toContain('The judge\'s verdict Writer: Shorter is better');
     expect(text('lab-verdict')).toContain('Shorter · clarity: 4 / 5 clear');
   });
 
@@ -151,6 +151,8 @@ describe('Prompt Lab workbench (1440x900)', () => {
     expect(text('lab-progress')).toContain('0 of 2 runs done');
     expect(screen.queryByTestId('lab-run')).toBeNull();
     expect(screen.getByTestId<HTMLTextAreaElement>('lab-draft').disabled).toBe(true);
+    expect(screen.getByTestId<HTMLSelectElement>('lab-experiment').disabled).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>('lab-create').disabled).toBe(true);
     emit({ kind: 'cell_changed', cell: { cell: ref(BASE), status: { kind: 'succeeded' }, duration_ms: 900 } });
     expect(text('lab-progress')).toContain('1 of 2 runs done');
     emit({ kind: 'paused', experiment_id: 'exp1', reason: 'quota' });
@@ -160,6 +162,38 @@ describe('Prompt Lab workbench (1440x900)', () => {
     emit({ kind: 'finished', experiment_id: 'exp1', status: 'Cancelled', stopped: { kind: 'user_stopped' } });
     close();
     await waitFor(() => { expect(client.getExperiment).toHaveBeenCalledTimes(2); });
+  });
+
+  it('shows the new figures with a note when the start finds the preflight changed', async () => {
+    const changed = Object.assign(new Error('The experiment changed since this preflight'), {
+      status: 409, fields: [{ field: 'confirmed_preflight_hash', code: 'preflight_changed', message: 'changed' }],
+    });
+    const fresh = preflight({ runs_per_plan: [{ harness_id: 'claude', runs: 2 }], judge_runs: 0, preflight_hash: 'h2' });
+    const start = vi.fn().mockRejectedValueOnce(changed).mockResolvedValue({ experiment_id: 'exp1' });
+    const { client } = fake({ start, preflight: vi.fn().mockResolvedValueOnce(preflight()).mockResolvedValue(fresh) });
+    await openLab(client);
+    fireEvent.click(screen.getByTestId('lab-run'));
+    await screen.findByTestId('lab-preflight');
+    expect(screen.queryByTestId('lab-preflight-changed')).toBeNull();
+    fireEvent.click(screen.getByTestId('lab-confirm'));
+    expect(await screen.findByTestId('lab-preflight-changed')).toBeTruthy();
+    expect(text('lab-preflight-runs')).toBe('2 runs: 2 prompt runs and 0 judge runs');
+    expect(text('lab-preflight')).toContain('claude · 2 runs');
+    expect(text('lab-preflight')).not.toContain('plan not reported');
+    expect(screen.queryByTestId('lab-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('lab-confirm'));
+    await waitFor(() => { expect(start).toHaveBeenLastCalledWith('exp1', { confirmed_preflight_hash: 'h2' }); });
+  });
+
+  it('hides a cell\'s loaded output once the cell runs again', async () => {
+    const cell = { cell: ref(BASE), status: { kind: 'succeeded' }, run_id: 'r1' } as const;
+    const { client, emit } = fake({ getExperiment: vi.fn(() => Promise.resolve(view({ running: true, cells: [cell], verdicts: [] }))) });
+    await openLab(client);
+    fireEvent.click(screen.getByTestId('lab-output-c1-current'));
+    expect(await screen.findByText('hello output')).toBeTruthy();
+    emit({ kind: 'cell_changed', cell: { ...cell, status: { kind: 'running' }, run_id: 'r9' } });
+    expect(screen.queryByText('hello output')).toBeNull();
+    expect(text('lab-output-c1-current')).toBe('Output');
   });
 
   it('is registered for the manifest\'s ui_module and page surface, its client injected by the registry', async () => {
