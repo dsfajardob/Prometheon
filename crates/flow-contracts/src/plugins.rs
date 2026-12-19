@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, Blake3Hash, FlowId, LibrarySourceId, PluginSettingField, PrometheonPluginManifest,
-    impl_branded_id,
+    AgentId, Blake3Hash, FlowId, LibrarySourceId, PluginCapabilityKind, PluginSettingField,
+    PrometheonPluginManifest, impl_branded_id,
 };
 
 /// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
@@ -258,7 +258,8 @@ pub enum PluginPin {
     ContentHash { hash: Blake3Hash },
 }
 
-/// What the plugin may do according to its manifest and its scanned files.
+/// What the plugin may do according to its manifest and its scanned files. `runs` holds full
+/// command lines (the MCP server's command with its args).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginTrustReview {
     pub runs: Vec<String>,
@@ -268,16 +269,33 @@ pub struct PluginTrustReview {
     pub network_hosts: Vec<String>,
     pub uses_grants: Vec<String>,
     pub spends_quota: bool,
-    /// Script files found in the plugin folder (relative paths).
+    /// Script and binary files found in the plugin folder (relative paths).
     pub script_files: Vec<String>,
     /// Permission settings with their safe value: `label` is the setting key, `value` its
     /// `default_value` as JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_settings: Vec<PluginKeyValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_module: Option<PluginHostModuleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_module: Option<String>,
+    /// Each action and context provider as `<kind>:<id>-><tool>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// Contributed agent, flow and session template files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definition_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_globs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<PluginCapabilityKind>,
 }
 
 /// How a new trust review differs from the approved one. `widens` is true when anything was
-/// added, which needs a new approval.
+/// added or changed, or a permission setting lost its flag, which needs a new approval; a
+/// removal alone is neutral.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginTrustDiff {
     pub added: PluginTrustReview,

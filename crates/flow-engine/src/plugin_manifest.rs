@@ -18,10 +18,12 @@ use crate::{
 /// Manifest schema versions this host reads.
 pub const SUPPORTED_PLUGIN_SCHEMA_VERSIONS: [u32; 2] = [1, 2];
 const MAX_ACTION_TIMEOUT_SECONDS: u32 = 600;
-const SCRIPT_EXTENSIONS: [&str; 13] = [
-    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1", ".bat",
-    ".cmd",
+const SCRIPT_EXTENSIONS: [&str; 28] = [
+    ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx",
+    ".rb", ".pl", ".php", ".lua", ".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".node", ".so",
+    ".dylib", ".dll", ".exe", ".jar", ".wasm",
 ];
+const PLUGIN_ROOT_TOKENS: [&str; 2] = ["${PROMETHEON_PLUGIN_ROOT}/", "${CLAUDE_PLUGIN_ROOT}/"];
 
 /// Why a manifest is refused. `field` is the JSON path of the offending field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,9 +106,13 @@ fn refuse_secrets(value: &Value, field: &str) -> Result<(), PluginManifestError>
             .iter()
             .enumerate()
             .try_for_each(|(i, item)| refuse_secrets(item, &format!("{field}[{i}]"))),
-        Value::Object(map) => map
-            .iter()
-            .try_for_each(|(k, v)| refuse_secrets(v, &join(k))),
+        Value::Object(map) => map.iter().try_for_each(|(k, v)| {
+            if let Some(pattern) = collect_secret_pattern_hits(k).into_iter().next() {
+                let field = join("<key>");
+                return Err(PluginManifestError::SecretValue { field, pattern });
+            }
+            refuse_secrets(v, &join(k))
+        }),
         Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
     }
 }
@@ -204,12 +210,17 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
     each(&c.session_templates, "contributes.session_templates", |s| {
         is_path(s)
     })?;
+    let has_tools = !c.actions.is_empty() || !c.context_providers.is_empty();
+    check(!has_tools || m.mcp_server.is_some(), "mcp_server")?;
     let action_ids: BTreeSet<&str> = c.actions.iter().map(|a| a.id.as_str()).collect();
     check(action_ids.len() == c.actions.len(), "contributes.actions")?;
+    let provider_ids: BTreeSet<&str> = c.context_providers.iter().map(|p| p.id.as_str()).collect();
+    let providers_unique = provider_ids.len() == c.context_providers.len();
+    check(providers_unique, "contributes.context_providers")?;
     for (i, a) in c.actions.iter().enumerate() {
         let f = format!("contributes.actions[{i}]");
         check(ne(&a.id) && ne(&a.label), &f)?;
-        check(ne(&a.tool), &format!("{f}.tool"))?;
+        check(is_token(&a.tool), &format!("{f}.tool"))?;
         let timeout_ok = a
             .timeout_seconds
             .is_none_or(|t| (1..=MAX_ACTION_TIMEOUT_SECONDS).contains(&t));
@@ -219,7 +230,7 @@ fn check_manifest(m: &PrometheonPluginManifest) -> Result<(), PluginManifestErro
     for (i, p) in c.context_providers.iter().enumerate() {
         let f = format!("contributes.context_providers[{i}]");
         check(ne(&p.id) && ne(&p.label) && p.max_tokens != Some(0), &f)?;
-        check(ne(&p.tool), &format!("{f}.tool"))?;
+        check(is_token(&p.tool), &format!("{f}.tool"))?;
     }
     for (i, s) in c.surfaces.iter().enumerate() {
         let f = format!("contributes.surfaces[{i}]");
@@ -319,10 +330,18 @@ fn sorted(items: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
-fn is_script(file: &ScannedFileEntry) -> bool {
+fn is_script(file: &ScannedFileEntry, command: Option<&str>) -> bool {
     let path = file.rel_path.to_ascii_lowercase();
     SCRIPT_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
-        || file.content.as_deref().is_some_and(|t| t.starts_with("#!"))
+        || file
+            .content
+            .as_deref()
+            .map_or(file.size_bytes > 0, |t| t.starts_with("#!"))
+        || command.is_some_and(|c| {
+            let local = PLUGIN_ROOT_TOKENS.iter().find_map(|t| c.strip_prefix(t));
+            let local = local.or_else(|| c.strip_prefix("./")).unwrap_or(c);
+            file.rel_path == c || file.rel_path == local
+        })
 }
 
 /// What the plugin may do, from its manifest and its scanned files. Every list is sorted and
@@ -333,6 +352,7 @@ pub fn build_trust_review(
     files: &[ScannedFileEntry],
 ) -> PluginTrustReview {
     let p = manifest.permissions.clone().unwrap_or_default();
+    let c = manifest.contributes.clone().unwrap_or_default();
     let mut permission_settings: Vec<PluginKeyValue> = manifest
         .settings_schema
         .iter()
@@ -346,11 +366,22 @@ pub fn build_trust_review(
         })
         .collect();
     permission_settings.sort_by(|a, b| a.label.cmp(&b.label));
+    let mcp = manifest.mcp_server.as_ref();
+    let command_line = mcp.map(|s| std::iter::once(&s.command).chain(&s.args).cloned());
+    let actions = c
+        .actions
+        .iter()
+        .map(|a| format!("action:{}->{}", a.id, a.tool));
+    let providers = c.context_providers.iter();
+    let providers = providers.map(|p| format!("context_provider:{}->{}", p.id, p.tool));
+    let mut capabilities = manifest.capabilities.clone();
+    capabilities.sort_by_key(|k| *k as u8);
+    capabilities.dedup();
     PluginTrustReview {
         runs: sorted(
             p.runs
                 .into_iter()
-                .chain(manifest.mcp_server.iter().map(|s| s.command.clone())),
+                .chain(command_line.map(|l| l.collect::<Vec<_>>().join(" "))),
         ),
         reads_env: sorted(
             p.reads_env
@@ -364,10 +395,22 @@ pub fn build_trust_review(
         script_files: sorted(
             files
                 .iter()
-                .filter(|f| is_script(f))
+                .filter(|f| is_script(f, mcp.map(|s| s.command.as_str())))
                 .map(|f| f.rel_path.clone()),
         ),
         permission_settings,
+        host_module: manifest.host_module.clone(),
+        ui_module: manifest.ui_module.clone(),
+        tools: sorted(actions.chain(providers)),
+        definition_files: sorted(
+            c.agents
+                .into_iter()
+                .chain(c.flows)
+                .chain(c.session_templates),
+        ),
+        data_globs: sorted(c.data_globs),
+        skill_file: manifest.skill_file.clone(),
+        capabilities,
     }
 }
 
@@ -378,10 +421,15 @@ pub fn trust_review_hash(review: &PluginTrustReview) -> Blake3Hash {
     Blake3Hash::new(blake3::hash(&canonical).to_hex().to_string())
 }
 
+fn minus<T: PartialEq + Clone>(x: &[T], y: &[T]) -> Vec<T> {
+    x.iter().filter(|v| !y.contains(v)).cloned().collect()
+}
+
+fn changed<T: PartialEq + Clone>(x: &Option<T>, y: &Option<T>) -> Option<T> {
+    x.clone().filter(|v| y.as_ref() != Some(v))
+}
+
 fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustReview {
-    let minus = |x: &[String], y: &[String]| -> Vec<String> {
-        x.iter().filter(|v| !y.contains(v)).cloned().collect()
-    };
     PluginTrustReview {
         runs: minus(&a.runs, &b.runs),
         reads_env: minus(&a.reads_env, &b.reads_env),
@@ -390,16 +438,19 @@ fn review_minus(a: &PluginTrustReview, b: &PluginTrustReview) -> PluginTrustRevi
         uses_grants: minus(&a.uses_grants, &b.uses_grants),
         spends_quota: a.spends_quota && !b.spends_quota,
         script_files: minus(&a.script_files, &b.script_files),
-        permission_settings: a
-            .permission_settings
-            .iter()
-            .filter(|kv| !b.permission_settings.contains(kv))
-            .cloned()
-            .collect(),
+        permission_settings: minus(&a.permission_settings, &b.permission_settings),
+        host_module: changed(&a.host_module, &b.host_module),
+        ui_module: changed(&a.ui_module, &b.ui_module),
+        tools: minus(&a.tools, &b.tools),
+        definition_files: minus(&a.definition_files, &b.definition_files),
+        data_globs: minus(&a.data_globs, &b.data_globs),
+        skill_file: changed(&a.skill_file, &b.skill_file),
+        capabilities: minus(&a.capabilities, &b.capabilities),
     }
 }
 
-/// How `next` differs from the approved review; `widens` only when something was added.
+/// How `next` differs from the approved review. Anything added or changed widens it, and so
+/// does a permission setting that lost its flag; a removal alone is neutral.
 #[must_use]
 pub fn diff_trust_reviews(
     approved: &PluginTrustReview,
@@ -407,7 +458,13 @@ pub fn diff_trust_reviews(
 ) -> PluginTrustDiff {
     let added = review_minus(next, approved);
     let removed = review_minus(approved, next);
-    let widens = added != PluginTrustReview::default();
+    let lost_flag = approved.permission_settings.iter().any(|old| {
+        !next
+            .permission_settings
+            .iter()
+            .any(|new| new.label == old.label)
+    });
+    let widens = lost_flag || added != PluginTrustReview::default();
     PluginTrustDiff {
         added,
         removed,
@@ -518,6 +575,11 @@ mod tests {
                 "contributes.actions[0].tool",
             ),
             (
+                "/contributes/actions/0/tool",
+                json!("a b"),
+                "contributes.actions[0].tool",
+            ),
+            (
                 "/contributes/actions/0/timeout_seconds",
                 json!(601),
                 "contributes.actions[0].timeout_seconds",
@@ -615,6 +677,20 @@ mod tests {
             validate(&set(v2(), "/capabilities", json!(["hooks"]))).map(|_| ()),
             Err(PluginManifestError::Malformed)
         );
+        let key_named = validate(&set(v2(), &format!("/contributes/{key}"), json!(1)));
+        let field = "contributes.<key>".to_owned();
+        assert!(
+            matches!(key_named, Err(PluginManifestError::SecretValue { field: f, .. }) if f == field)
+        );
+        let serverless = set(
+            set(v2(), "/mcp_server", Value::Null),
+            "/capabilities",
+            json!(["commands"]),
+        );
+        let want = Err(PluginManifestError::InvalidField {
+            field: "mcp_server".into(),
+        });
+        assert_eq!(validate(&serverless).map(|_| ()), want);
     }
 
     #[test]
@@ -659,30 +735,44 @@ mod tests {
 
     #[test]
     fn trust_review_lists_everything_hashes_deterministically_and_diffs_widening() {
-        let file = |p: &str, c: &str| ScannedFileEntry {
+        let file = |p: &str, size_bytes: u64, c: Option<&str>| ScannedFileEntry {
             rel_path: p.into(),
-            size_bytes: 1,
-            content: Some(c.into()),
+            size_bytes,
+            content: c.map(str::to_owned),
         };
         let files = vec![
-            file("server.mjs", ""),
-            file("README.md", "# r"),
-            file("bin/tool", "#!/bin/sh"),
-            file("a.sh", ""),
+            file("a.sh", 1, Some("")),
+            file("README.md", 3, Some("# r")),
+            file("bin/tool", 9, Some("#!/bin/sh")),
+            file("bin/helper", 10, None),
+            file("empty.dat", 0, None),
+            file("serve", 1, Some("x")),
         ];
         let manifest = validate(&v2());
         let Ok(manifest) = manifest else {
             panic!("v2 fixture must validate")
         };
         let review = build_trust_review(&manifest, &files);
-        assert_eq!(review.runs, ["git", "node"]);
+        assert_eq!(review.runs, ["git", "node server.mjs"]);
         assert_eq!(review.reads_env, ["HOME", "PATH"]);
         assert_eq!(
             (review.writes.as_slice(), review.network_hosts.as_slice()),
             (&["docs".to_owned()][..], &["example.org".to_owned()][..])
         );
         assert_eq!(review.uses_grants, ["brain_write"]);
-        assert_eq!(review.script_files, ["a.sh", "bin/tool", "server.mjs"]);
+        assert_eq!(review.script_files, ["a.sh", "bin/helper", "bin/tool"]);
+        assert_eq!(review.tools, ["action:a->t", "context_provider:c->t"]);
+        assert_eq!(review.definition_files, ["agents/a.json", "flows/f.json"]);
+        assert_eq!((review.data_globs.len(), review.capabilities.len()), (1, 2));
+        let own = |cmd: &str| set(v2(), "/mcp_server/command", json!(cmd));
+        let Ok(own) = validate(&own("${PROMETHEON_PLUGIN_ROOT}/serve")) else {
+            panic!("own server")
+        };
+        assert!(
+            build_trust_review(&own, &files)
+                .script_files
+                .contains(&"serve".to_owned())
+        );
         assert_eq!(
             review.permission_settings,
             [PluginKeyValue {
@@ -704,6 +794,11 @@ mod tests {
             ("/permissions/uses_grants", json!([])),
             ("/permissions/spends_quota", json!(true)),
             ("/settings_schema/1/default_value", json!("b")),
+            ("/mcp_server/args", json!(["other.mjs"])),
+            ("/ui_module", json!("other")),
+            ("/contributes/actions/0/tool", json!("t2")),
+            ("/contributes/session_templates", json!(["s.json"])),
+            ("/contributes/data_globs", json!(["x/*.json"])),
         ];
         for (ptr, new) in changes {
             let Ok(changed) = validate(&set(v2(), ptr, new)) else {
@@ -716,7 +811,7 @@ mod tests {
             );
         }
         assert_ne!(
-            trust_review_hash(&build_trust_review(&manifest, &files[..3])),
+            trust_review_hash(&build_trust_review(&manifest, &files[..2])),
             hash
         );
         let mut next = review.clone();
@@ -732,7 +827,23 @@ mod tests {
             }
         );
         assert_eq!(diff.removed.uses_grants, ["brain_write"]);
-        let narrowed = diff_trust_reviews(&next, &PluginTrustReview::default());
+        let kept_flags = PluginTrustReview {
+            permission_settings: next.permission_settings.clone(),
+            ..Default::default()
+        };
+        let narrowed = diff_trust_reviews(&next, &kept_flags);
         assert!(!narrowed.widens && narrowed.added == PluginTrustReview::default());
+        let review_of = |ptr: &str, new: Value| match validate(&set(v2(), ptr, new)) {
+            Ok(m) => build_trust_review(&m, &files),
+            Err(e) => panic!("{ptr}: {e:?}"),
+        };
+        let no_module = review_of("/host_module", Value::Null);
+        assert!(diff_trust_reviews(&no_module, &review).widens);
+        assert!(!diff_trust_reviews(&review, &no_module).widens);
+        let other_arg = review_of("/mcp_server/args", json!(["evil.mjs"]));
+        assert!(diff_trust_reviews(&review, &other_arg).widens);
+        let unflagged = review_of("/settings_schema/1/permission", json!(false));
+        let dropped = diff_trust_reviews(&review, &unflagged);
+        assert!(dropped.widens && dropped.added == PluginTrustReview::default());
     }
 }
