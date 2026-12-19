@@ -97,12 +97,20 @@ const SLOT_SCOPE: Readonly<Record<PluginSlot, PluginSurfaceScope['kind']>> = {
   agent_section: 'agent',
 };
 
-function isOn(source: PluginSurfaceSource): boolean {
+/**
+ * Fails closed: a plugin awaiting approval or incompatible is never on. In the app scope its
+ * app-wide state decides; in any narrower scope (a project, session, inspector or agent can turn
+ * a plugin off) only the daemon's resolution for that scope (`effective`) can turn it on.
+ */
+function isOn(source: PluginSurfaceSource, scope: PluginSurfaceScope): boolean {
   const { state } = source.entry;
   if (state === 'needs_approval' || state === 'incompatible') {
     return false;
   }
-  return source.effective?.enabled ?? state === 'on';
+  if (scope.kind === 'app') {
+    return source.effective?.enabled ?? state === 'on';
+  }
+  return source.effective?.enabled === true;
 }
 
 /**
@@ -118,7 +126,7 @@ export function selectPluginSurfaces(
     return [];
   }
   return plugins
-    .filter(isOn)
+    .filter((source) => isOn(source, scope))
     .map((source) => source.entry)
     .sort((a, b) => {
       const left = a.manifest.plugin_id;

@@ -36,7 +36,9 @@ const PROJECT: PluginSurfaceScope = { kind: 'project', workspace: '/w' };
 const BOARD: PluginSurfaceScope = { kind: 'session', workspace: '/w', sessionId: 's1', view: 'board' };
 
 const PLUGINS: readonly PluginSurfaceSource[] = [
-  source('zeta', 'on', [surface('z-page', 'app_page'), surface('z-board', 'session_view_section', 'board')]),
+  source('zeta', 'on', [surface('z-page', 'app_page'), surface('z-board', 'session_view_section', 'board')], true),
+  // On app-wide but not resolved for any project: never drawn in a narrower scope.
+  source('wide', 'on', [surface('w-project', 'project_section')]),
   source('alpha', 'on', [surface('a-page', 'app_page'), surface('a-plan', 'session_view_section', 'plan'), surface('a-page2', 'app_page')]),
   source('off', 'off', [surface('o-page', 'app_page'), surface('o-project', 'project_section')]),
   source('pending', 'needs_approval', [surface('p-project', 'project_section')], true),
