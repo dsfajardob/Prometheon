@@ -346,14 +346,15 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 
 /// A daemon whose Hermes runs `arms` (shell `case` arms on its arguments; anything else prints
 /// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
-/// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). With `target`, the workspace folder's
-/// binding names that branch.
+/// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). `extra`
+/// fields go into the session's request, except `target` (the branch the workspace folder's
+/// binding names) and `settings` (the project's, set first).
 async fn cards_session(
     root: &Path,
     ws: &Path,
     arms: &str,
     builders: &[&str],
-    target: Option<&str>,
+    extra: Value,
 ) -> TestResult<(RunningDaemon, Session, Project, Arc<WorkspaceStore>)> {
     use std::os::unix::fs::PermissionsExt;
     let cli = root.join("hermes");
@@ -409,8 +410,19 @@ async fn cards_session(
     )?;
     let folder = &project.linked_folders.first().ok_or("no folder")?.id;
     let mut req = json!({"project_id": project.id, "flow_id": "flw_cards", "title": "c", "brief": "Goal", "yolo_enabled": false, "turns": []});
-    if let Some(target) = target {
-        req["folder_bindings"] = json!([{"folder_id": folder, "target_branch": target}]);
+    for (field, value) in extra.as_object().into_iter().flatten() {
+        match field.as_str() {
+            "target" => {
+                req["folder_bindings"] = json!([{"folder_id": folder, "target_branch": value}]);
+            }
+            "settings" => {
+                let uri = format!("/api/projects/{}", project.id);
+                let patch = json!({ "settings": value });
+                let (status, body) = send(&d, Method::PATCH, &uri, Some(patch)).await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+            _ => req[field] = value.clone(),
+        }
     }
     let (status, body) = send(&d, Method::POST, "/api/sessions", Some(req)).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -442,12 +454,15 @@ async fn cards_ended(
 
 /// The user's checkout sits on `feature`, one commit past `main`, with work in progress; the
 /// session targets `main`. A Cards step makes K-1 and K-2; a per-card step runs both at once,
-/// each writing `shared.txt`. K-1's work lands on its own branch and worktree; K-2's branch is
+/// each writing `shared.txt`. K-1's work lands on its own branch, then in the session branch; K-2's branch is
 /// moved by someone else while it runs, so its compare-and-swap loses: the card fails and the
 /// branch stays where it was moved. No app branch holds the `feature` commit, and the user's
 /// HEAD, branch, index, edits and files never change.
 #[tokio::test]
 async fn parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout() -> TestResult {
+    if !isolated_git("parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout")? {
+        return Ok(());
+    }
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = root.join("ws");
@@ -477,7 +492,8 @@ async fn parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout(
 
     let arms =
         "*First*) echo one > shared.txt; sleep 2 ;; *Second*) echo two > shared.txt; sleep 2 ;;";
-    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], Some("main")).await?;
+    let (d, s, project, store) =
+        cards_session(&root, &ws, arms, &["build"], json!({"target": "main"})).await?;
     let (k1, k2) = (
         card_branch_name(&s.id, "K-1"),
         card_branch_name(&s.id, "K-2"),
@@ -526,24 +542,23 @@ async fn parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout(
             .paths()
             .card_worktree(&s.id, folder, &card.id)
             .ok_or("no path")?;
-        assert_eq!(
-            git(&wt, &["symbolic-ref", "--short", "HEAD"])?,
-            *name,
-            "{code}"
-        );
-        git(&ws, &["merge-base", "--is-ancestor", &session_branch, name])?;
         if let Some(text) = holds {
+            // Finished: merged into the session branch, its worktree gone, its branch kept.
             assert_eq!(
                 git(&ws, &["show", &format!("{name}:shared.txt")])?,
                 text,
                 "{code}"
             );
-            assert_eq!(
-                std::fs::read_to_string(wt.join("shared.txt"))?,
-                format!("{text}\n")
-            );
-            assert_eq!(git(&wt, &["status", "--porcelain"])?, "", "{code}");
+            git(&ws, &["merge-base", "--is-ancestor", name, &session_branch])?;
+            assert!(!wt.exists(), "{code}");
         } else {
+            assert_eq!(
+                git(&wt, &["symbolic-ref", "--short", "HEAD"])?,
+                *name,
+                "{code}"
+            );
+            let merged = git(&ws, &["merge-base", "--is-ancestor", name, &session_branch]);
+            assert!(merged.is_err(), "{code} was merged");
             let error = cp.error.clone().unwrap_or_default();
             assert!(error.contains("moved while the run worked"), "{error}");
             assert_eq!(git(&ws, &["rev-parse", name.as_str()])?, moved, "{code}");
@@ -562,6 +577,9 @@ async fn parallel_cards_work_on_their_own_branches_and_never_touch_the_checkout(
 /// gets both, in one commit whose parents are both snapshots.
 #[tokio::test]
 async fn a_card_keeps_the_work_of_every_agent_of_its_step() -> TestResult {
+    if !isolated_git("a_card_keeps_the_work_of_every_agent_of_its_step")? {
+        return Ok(());
+    }
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = root.join("ws");
@@ -575,7 +593,7 @@ async fn a_card_keeps_the_work_of_every_agent_of_its_step() -> TestResult {
     }
     git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
     let arms = r#"*First*|*Second*) echo x > "$FLOW_NODE_ID.txt" ;;"#;
-    let (d, s, _, store) = cards_session(&root, &ws, arms, &["b_one", "b_two"], None).await?;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["b_one", "b_two"], json!({})).await?;
     let (per_card, _) = cards_ended(&d, &s, &store).await?;
     for code in ["K-1", "K-2"] {
         assert!(
@@ -614,7 +632,7 @@ async fn cards_in_a_folder_without_git_take_turns() -> TestResult {
         b = root.join("busy").display(),
         l = log.display()
     );
-    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], None).await?;
+    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], json!({})).await?;
     let (per_card, _) = cards_ended(&d, &s, &store).await?;
     assert!(
         per_card
@@ -654,7 +672,7 @@ async fn shared_file_cards(
     git(&ws, &["commit", "-q", "-m", "base"])?;
     let arms =
         r#"*First*|*Second*) echo "$FLOW_NODE_ID" > shared.txt; echo "$FLOW_NODE_ID done" ;;"#;
-    let (d, s, _, store) = cards_session(&root, &ws, arms, builders, None).await?;
+    let (d, s, _, store) = cards_session(&root, &ws, arms, builders, json!({})).await?;
     let (per_card, _) = cards_ended(&d, &s, &store).await?;
     Ok((tmp, ws, d, s, per_card))
 }
@@ -663,6 +681,9 @@ async fn shared_file_cards(
 /// on the card branch.
 #[tokio::test]
 async fn chained_agents_writing_one_file_leave_the_later_ones_work() -> TestResult {
+    if !isolated_git("chained_agents_writing_one_file_leave_the_later_ones_work")? {
+        return Ok(());
+    }
     let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two<b_one"]).await?;
     assert!(
         per_card
@@ -682,6 +703,9 @@ async fn chained_agents_writing_one_file_leave_the_later_ones_work() -> TestResu
 /// branch stays where it was.
 #[tokio::test]
 async fn parallel_agents_writing_one_file_fail_the_card() -> TestResult {
+    if !isolated_git("parallel_agents_writing_one_file_fail_the_card")? {
+        return Ok(());
+    }
     let (_tmp, ws, d, s, per_card) = shared_file_cards(&["b_one", "b_two"]).await?;
     let session_head = git(&ws, &["rev-parse", &session_branch_name(&s.id)])?;
     for cp in &per_card {
@@ -694,5 +718,179 @@ async fn parallel_agents_writing_one_file_fail_the_card() -> TestResult {
         assert_eq!(git(&ws, &["rev-parse", &name])?, session_head, "{code}");
     }
     d.shutdown().await;
+    Ok(())
+}
+
+/// Runs the test `name` again in a child process whose Git reads no global or system config and
+/// no identity from the environment, with HOME elsewhere; `true` inside that child.
+fn isolated_git(name: &str) -> TestResult<bool> {
+    if std::env::var_os("PROMETHEON_TEST_ISOLATED_GIT").is_some() {
+        return Ok(true);
+    }
+    let home = TempDir::new()?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .args([name, "--exact", "--test-threads=1"])
+        .env("PROMETHEON_TEST_ISOLATED_GIT", "1")
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null());
+    for key in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ] {
+        child.env_remove(key);
+    }
+    let out = child.output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(false)
+}
+
+/// A repository on `main` with the test identity, one commit holding `shared.txt`, and the
+/// user's work in progress (an edit, a staged file, an untracked one).
+fn user_repo(root: &Path) -> TestResult<PathBuf> {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&ws, args)?;
+    }
+    std::fs::write(ws.join("shared.txt"), "base\n")?;
+    git(&ws, &["add", "shared.txt"])?;
+    git(&ws, &["commit", "-q", "-m", "base"])?;
+    std::fs::write(ws.join("shared.txt"), "base\nmine\n")?;
+    std::fs::write(ws.join("staged.txt"), "staged\n")?;
+    git(&ws, &["add", "staged.txt"])?;
+    std::fs::write(ws.join("notes.txt"), "notes\n")?;
+    Ok(ws)
+}
+
+/// Each finished card is merged into the session branch with the daemon's message, as the
+/// repository's own identity (author and committer): `--no-ff` keeping the card's commits, or
+/// squashed into one commit. Its worktree goes, its branch stays, and the user's checkout is
+/// byte-identical.
+#[tokio::test]
+async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes() -> TestResult {
+    if !isolated_git("finished_cards_merge_into_the_session_branch_in_both_attribution_modes")? {
+        return Ok(());
+    }
+    let me = "T <t@example.invalid>";
+    // (mode, subjects on the session branch's first-parent line, parents of each)
+    let cases = [
+        ("KeepAgentName", ["Merge K-1: One", "Merge K-2: Two"], 2),
+        ("UseGitConfig", ["K-1: One", "K-2: Two"], 1),
+    ];
+    for (mode, subjects, parents) in cases {
+        let tmp = TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = user_repo(&root)?;
+        let base = git(&ws, &["rev-parse", "HEAD"])?;
+        let before = checkout_state(&ws)?;
+        let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+        let extra = json!({ "commit_author_mode": mode });
+        let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+        let (per_card, session) = cards_ended(&d, &s, &store).await?;
+        assert!(
+            (per_card.iter()).all(|c| c.state == CardExecutionState::Succeeded),
+            "{mode}: {per_card:?}"
+        );
+        let range = format!("{base}..{}", session_branch_name(&s.id));
+        let format = "--format=%s|%an <%ae>|%cn <%ce>|%P";
+        let log = git(&ws, &["log", "--first-parent", format, &range])?;
+        // The Cards step's own work is on the session branch too.
+        let mut merges: Vec<(String, usize)> = (log.lines())
+            .filter(|line| line.contains("K-"))
+            .map(|line| {
+                let parts: Vec<&str> = line.split('|').collect();
+                assert_eq!(parts.get(1..3), Some(&[me, me][..]), "{mode}: {line}");
+                let subject = parts.first().copied().unwrap_or_default().to_owned();
+                (subject, parts.get(3).map_or(0, |p| p.split(' ').count()))
+            })
+            .collect();
+        merges.sort();
+        let want: Vec<(String, usize)> = subjects.map(|s| (s.to_owned(), parents)).into();
+        assert_eq!(merges, want, "{mode}");
+        let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+        for card in &session.cards {
+            let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
+            git(&ws, &["rev-parse", "--verify", &name])?;
+            let wt = store.paths().card_worktree(&s.id, folder, &card.id);
+            assert!(!wt.ok_or("no path")?.exists(), "{mode}: {}", card.code);
+        }
+        assert_eq!(checkout_state(&ws)?, before, "{mode}");
+        d.shutdown().await;
+    }
+    Ok(())
+}
+
+/// A card that adds a file the project's clean-code patterns forbid, or whose work conflicts
+/// with a card merged before it, is not merged: the session branch never holds its work, and
+/// its turn names the rejected or conflicting file.
+#[tokio::test]
+async fn a_rejected_or_conflicting_card_leaves_the_session_branch_as_it_was() -> TestResult {
+    if !isolated_git("a_rejected_or_conflicting_card_leaves_the_session_branch_as_it_was")? {
+        return Ok(());
+    }
+    // (what the cards write, the file the refused card's turn names)
+    let cases = [
+        (
+            r#"*"Card K-1:"*) echo n > agent-notes.md ;; *"Card K-2:"*) echo two > two.txt ;;"#,
+            "agent-notes.md",
+        ),
+        (
+            r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#,
+            "shared.txt",
+        ),
+    ];
+    for (arms, file) in cases {
+        let tmp = TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = user_repo(&root)?;
+        let before = checkout_state(&ws)?;
+        let extra = json!({ "settings": { "clean_code_patterns": ["*notes*.md"] } });
+        let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+        let (per_card, session) = cards_ended(&d, &s, &store).await?;
+        let session_branch = session_branch_name(&s.id);
+        let failed: Vec<_> = (per_card.iter())
+            .filter(|c| c.state == CardExecutionState::Failed)
+            .filter_map(|c| {
+                session
+                    .cards
+                    .iter()
+                    .find(|k| Some(&k.id) == c.card_id.as_ref())
+            })
+            .collect();
+        let [card] = failed[..] else {
+            return Err(format!("{file}: {per_card:?}").into());
+        };
+        let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
+        let merged = git(
+            &ws,
+            &["merge-base", "--is-ancestor", &name, &session_branch],
+        );
+        assert!(merged.is_err(), "{file}: {} was merged", card.code);
+        let theirs = git(&ws, &["show", &format!("{name}:{file}")])?;
+        let held = git(&ws, &["show", &format!("{session_branch}:{file}")]).ok();
+        assert_ne!(held, Some(theirs), "{file}");
+        let note = format!("{} was not merged into {session_branch}: {file}", card.code);
+        let noted =
+            (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text.starts_with(&note)));
+        assert!(noted, "{file}: {:?}", session.turns);
+        assert_eq!(checkout_state(&ws)?, before, "{file}");
+        d.shutdown().await;
+    }
     Ok(())
 }
