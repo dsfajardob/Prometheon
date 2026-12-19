@@ -42,7 +42,9 @@ use crate::{
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::{fetch_pinned_source, shallow_clone_git},
-    plugin_definitions::{Contributed, check_contributed, live_ids, read_contributed, reindex},
+    plugin_definitions::{
+        Contributed, check_contributed, check_contributed_in, live_ids, read_contributed, reindex,
+    },
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_routes::open_project_store_for_write,
@@ -222,7 +224,7 @@ fn read_manifest(
 /// a nested `.git` or over a cap is refused before a byte is read and without walking it in full.
 /// Only the root `.git` is skipped (its index changes with ordinary Git use); its files are
 /// pinned by the commit instead.
-fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
+pub(crate) fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
     let io = |e: std::io::Error| ("unreadable", format!("The package cannot be read: {e}"));
     let too_large = |what: String| {
         (
@@ -418,20 +420,66 @@ pub(crate) fn package_content_hash(dir: &Path) -> Option<Blake3Hash> {
 }
 
 /// [`inspect`] with the contributed definition files read.
-async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
-    tokio::task::spawn_blocking(move || {
-        let mut p = inspect(&dir)?;
-        p.contributed = read_contributed(&dir, &p.manifest).map_err(|(field, reason)| {
-            let id = p.manifest.plugin_id.clone();
-            unfit(None, &id, &field, "invalid_definition", reason)
-        })?;
-        Ok(p)
-    })
-    .await
-    .map_err(|e| DaemonError::Internal(e.to_string()).into())
+fn inspect_package(dir: &Path) -> Inspected {
+    let mut p = inspect(dir)?;
+    p.contributed = read_contributed(dir, &p.manifest).map_err(|(field, reason)| {
+        let id = p.manifest.plugin_id.clone();
+        unfit(None, &id, &field, "invalid_definition", reason)
+    })?;
+    Ok(p)
 }
 
-struct TempDir(PathBuf);
+async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
+    tokio::task::spawn_blocking(move || inspect_package(&dir))
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()).into())
+}
+
+/// A local plugin folder as preview and install see it.
+pub(crate) struct CheckedPackage {
+    pub manifest: PrometheonPluginManifest,
+    pub compatibility: PluginCompatibility,
+    pub review: PluginTrustReview,
+    pub review_hash: Blake3Hash,
+}
+
+/// The checks preview and install make on the local folder `dir`, without a running app: the
+/// package read, scanned and reviewed, then its contributed definitions checked against the
+/// shipped ones and those under `data_dir`. Reads only; runs nothing. `Err` names the field.
+pub(crate) fn check_package(
+    dir: &Path,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+) -> Result<CheckedPackage, FieldValidationError> {
+    let p = inspect_package(dir).map_err(|u| FieldValidationError {
+        field: u.field,
+        code: u.code.to_owned(),
+        message: u.reason,
+    })?;
+    match check_contributed_in(data_dir, registry, &p.manifest.plugin_id, &p.contributed) {
+        Ok(()) => {}
+        Err(DaemonError::FieldValidation(mut fields)) if !fields.is_empty() => {
+            return Err(fields.swap_remove(0));
+        }
+        Err(e) => {
+            let (field, code) = ("source".to_owned(), "unreadable".to_owned());
+            let message = e.to_string();
+            return Err(FieldValidationError {
+                field,
+                code,
+                message,
+            });
+        }
+    }
+    Ok(CheckedPackage {
+        manifest: p.manifest,
+        compatibility: p.compatibility,
+        review: p.review,
+        review_hash: p.review_hash,
+    })
+}
+
+pub(crate) struct TempDir(pub PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

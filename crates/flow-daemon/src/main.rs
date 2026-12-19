@@ -10,7 +10,11 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig, emergency_stop::request_stop, start_daemon, triggers_routes::request_trigger_run,
+    DaemonConfig,
+    emergency_stop::request_stop,
+    plugin_check::{CheckFailure, run_plugin_check},
+    start_daemon,
+    triggers_routes::request_trigger_run,
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -70,10 +74,52 @@ enum Command {
         #[arg(long)]
         input: Option<String>,
     },
+    /// Plugin authoring tools; they start no daemon.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// Check a plugin folder offline as install would: compatibility and the trust review.
+    /// Exits 1 naming the refused field, 2 on bad usage.
+    Check {
+        /// The plugin folder (holding prometheon-plugin.json).
+        folder: PathBuf,
+        /// Also start its server in a temporary workspace: initialize, tools/list and each
+        /// declared action once, under the host's limits.
+        #[arg(long)]
+        smoke: bool,
+    },
+}
+
+/// `plugin check`: binds no port and never reads `--data-dir`.
+async fn plugin_check(command: &PluginCommand) -> ExitCode {
+    let PluginCommand::Check { folder, smoke } = command;
+    match run_plugin_check(folder, *smoke).await {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(CheckFailure::Refused(report)) => {
+            eprintln!("{report}");
+            ExitCode::from(1)
+        }
+        Err(CheckFailure::Usage(reason)) => {
+            eprintln!("{reason}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(Command::Plugin { command }) = &cli.command {
+        return plugin_check(command).await;
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new("flow_daemon=info,flow_engine=info,flow_git_cas=info,flow_harnesses=info,tower_http=info")
     });
@@ -83,7 +129,6 @@ async fn main() -> ExitCode {
         .with(fmt::layer())
         .init();
 
-    let cli = Cli::parse();
     let request = match cli.command {
         Some(Command::Stop) => Some(request_stop(&cli.data_dir).await),
         Some(Command::TriggerRun { id, key, input }) => {
@@ -93,7 +138,7 @@ async fn main() -> ExitCode {
             };
             Some(request_trigger_run(&cli.data_dir, &id, &req).await)
         }
-        None => None,
+        Some(Command::Plugin { .. }) | None => None,
     };
     if let Some(answer) = request {
         return match answer {

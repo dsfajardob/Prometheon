@@ -1,0 +1,399 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! `flow-daemon plugin check <folder> [--smoke]` (PLUGSDK-01): the offline check of a plugin
+//! folder. It runs the checks preview and install make (`plugins_routes::check_package`) and
+//! prints the compatibility and the trust review. It binds no port and keeps everything in a
+//! temporary folder: the app data folder it checks against is an empty one, never the user's.
+//!
+//! `--smoke` copies the plugin and makes a temporary workspace, then asks the server for
+//! `initialize` and `tools/list` and runs each declared action once with its default arguments,
+//! through the bounded runner and limits the plugin host uses (timeout, output cap, process
+//! group, the host's one environment builder). It fails when a limit is hit, or when any file
+//! outside `<workspace>/.prometheon/plugins/<id>/` was created, changed or removed.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use flow_contracts::*;
+use flow_engine::{
+    InstalledPluginInput, PluginLayerInputs, library_inject::PLUGIN_ACTION_INVOCATION_KIND,
+    resolve_effective_plugins,
+};
+use flow_harnesses::{
+    MAX_PLUGIN_OUTPUT_BYTES, PluginCallLimits, PluginServerSpec, list_plugin_tools, run_plugin_tool,
+};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    definitions::build_harness_registry,
+    plugin_context::{PluginCaller, server_env},
+    plugins_routes::{CheckedPackage, TempDir, check_package, list_files},
+};
+
+/// The most entries the before and after snapshots of the temporary folder hold.
+const MAX_SNAPSHOT_ENTRIES: usize = 20_000;
+
+/// Why the check did not pass.
+#[derive(Debug)]
+pub enum CheckFailure {
+    /// The command was used wrongly (exit 2).
+    Usage(String),
+    /// The plugin is refused or its smoke check failed (exit 1); the report says why.
+    Refused(String),
+}
+
+/// Checks the plugin in `folder`; `Ok` is the report of a plugin that passed.
+pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, CheckFailure> {
+    let usage = |m: String| CheckFailure::Usage(m);
+    let dir = std::fs::canonicalize(folder)
+        .map_err(|e| usage(format!("{} cannot be opened: {e}", folder.display())))?;
+    if !dir.is_dir() {
+        return Err(usage(format!("{} is not a folder", folder.display())));
+    }
+    let temp = make_temp().map_err(|e| usage(format!("no temporary folder: {e}")))?;
+    let app_data = temp.0.join("app-data");
+    std::fs::create_dir_all(&app_data).map_err(|e| usage(format!("no temporary folder: {e}")))?;
+    let registry = build_harness_registry(None);
+    let mut report = Vec::new();
+    let refuse = |mut report: Vec<String>, line: String| {
+        report.push(line);
+        CheckFailure::Refused(report.join("\n"))
+    };
+    let p = match check_package(&dir, &app_data, registry.as_ref()) {
+        Ok(p) => p,
+        Err(f) => {
+            let line = format!("Refused: {} ({}): {}", f.field, f.code, f.message);
+            return Err(refuse(report, line));
+        }
+    };
+    let m = &p.manifest;
+    report.push(format!("{} ({}) {}", m.name, m.plugin_id, m.version));
+    if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
+        report.push(format!("Not compatible: {}", incompatible_sentence(reason)));
+        let line = format!("Refused: {}", incompatible_field(reason));
+        return Err(refuse(report, line));
+    }
+    report.push(format!(
+        "Compatible with this app (plugin interface {PLUGIN_HOST_API_VERSION})."
+    ));
+    report.push("What it can do:".to_owned());
+    report.extend(
+        review_sentences(&p.review)
+            .into_iter()
+            .map(|s| format!("  {s}")),
+    );
+    if smoke {
+        match run_smoke(&dir, &p, &temp.0).await {
+            Ok(lines) => report.extend(lines),
+            Err(line) => return Err(refuse(report, format!("Smoke check failed: {line}"))),
+        }
+    }
+    Ok(report.join("\n"))
+}
+
+fn make_temp() -> std::io::Result<TempDir> {
+    let id = uuid::Uuid::new_v4();
+    let path = std::env::temp_dir().join(format!("prometheon-plugin-check-{id}"));
+    std::fs::create_dir_all(&path)?;
+    Ok(TempDir(std::fs::canonicalize(path)?))
+}
+
+/// The UI's sentence for why a plugin does not fit (`incompatibleSentence`).
+fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
+    match reason {
+        PluginIncompatibility::UnsupportedSchemaVersion { schema_version } => {
+            format!("It uses manifest version {schema_version}, which this app does not read.")
+        }
+        PluginIncompatibility::HostApiOutOfRange { min, max, host } => {
+            format!("It needs app interface {min} to {max}; this app has {host}.")
+        }
+        PluginIncompatibility::UnknownHostModule { host_module } => {
+            format!("It needs the built-in module {host_module}, which this app does not have.")
+        }
+        PluginIncompatibility::UnknownCapability { capability } => {
+            format!("It asks for {capability}, which this app does not know.")
+        }
+        PluginIncompatibility::PackageUnreadable { detail } => {
+            format!("Its files cannot be read: {detail}")
+        }
+        PluginIncompatibility::HostModuleTaken {
+            host_module,
+            plugin_id,
+        } => format!("The plugin {plugin_id} already uses the built-in module {host_module}."),
+    }
+}
+
+fn incompatible_field(reason: &PluginIncompatibility) -> &'static str {
+    match reason {
+        PluginIncompatibility::UnsupportedSchemaVersion { .. } => "manifest.schema_version",
+        PluginIncompatibility::HostApiOutOfRange { .. } => "manifest.host_api",
+        PluginIncompatibility::UnknownHostModule { .. }
+        | PluginIncompatibility::HostModuleTaken { .. } => "manifest.host_module",
+        PluginIncompatibility::UnknownCapability { capability }
+            if capability.starts_with("slot:") =>
+        {
+            "manifest.contributes.surfaces"
+        }
+        PluginIncompatibility::UnknownCapability { .. } => "manifest.capabilities",
+        PluginIncompatibility::PackageUnreadable { .. } => "source",
+    }
+}
+
+/// The trust review as the UI's plain sentences (`PluginTrustReview.tsx`), each with its values.
+fn review_sentences(r: &PluginTrustReview) -> Vec<String> {
+    let word = |c: &PluginCapabilityKind| match c {
+        PluginCapabilityKind::McpTools => "tools for agents",
+        PluginCapabilityKind::Skill => "a skill",
+        PluginCapabilityKind::Commands => "commands",
+        PluginCapabilityKind::InspectorTrace => "traces in the inspector",
+    };
+    let one = |v: &Option<String>| v.iter().cloned().collect::<Vec<_>>();
+    let settings = r.permission_settings.iter();
+    let rows: [(&str, Vec<String>); 14] = [
+        ("It runs these commands:", r.runs.clone()),
+        (
+            "Its folder holds these scripts and programs:",
+            r.script_files.clone(),
+        ),
+        (
+            "It uses this module built into the app:",
+            one(&r.host_module.as_ref().map(ToString::to_string)),
+        ),
+        (
+            "It shows screens built into the app from:",
+            one(&r.ui_module),
+        ),
+        (
+            "It offers:",
+            r.capabilities.iter().map(|c| word(c).to_owned()).collect(),
+        ),
+        (
+            "Its actions and context providers call these tools:",
+            r.tools.clone(),
+        ),
+        (
+            "It adds these agents, flows and session templates:",
+            r.definition_files.clone(),
+        ),
+        ("It adds a skill from:", one(&r.skill_file)),
+        ("It reads these data files:", r.data_globs.clone()),
+        (
+            "It reads these environment variables (names only, never their values):",
+            r.reads_env.clone(),
+        ),
+        ("It writes to:", r.writes.clone()),
+        ("It says it contacts these hosts:", r.network_hosts.clone()),
+        ("It uses these app grants:", r.uses_grants.clone()),
+        (
+            "These permission settings start at their safe value:",
+            settings
+                .map(|p| format!("{} = {}", p.label, p.value))
+                .collect(),
+        ),
+    ];
+    let mut out: Vec<String> = (rows.into_iter())
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(s, v)| format!("{s} {}", v.join(", ")))
+        .collect();
+    out.push(if r.spends_quota {
+        "It starts CLI runs, which spend your CLI quota.".to_owned()
+    } else {
+        "It does not spend your CLI quota.".to_owned()
+    });
+    out
+}
+
+/// The plugin's settings as the resolver gives them to an action with no layer set.
+fn default_settings(p: &CheckedPackage) -> Option<EffectivePlugin> {
+    let id = PluginId::new(p.manifest.plugin_id.as_str());
+    let record = InstalledPluginRecord {
+        plugin_id: id,
+        source_id: LibrarySourceId::new("src_plugin_check"),
+        version: p.manifest.version.clone(),
+        pin: PluginPin::ContentHash {
+            hash: p.review_hash.clone(),
+        },
+        approval: PluginApproval::Approved {
+            review: p.review.clone(),
+            review_hash: p.review_hash.clone(),
+            approved_at_utc_ms: 0,
+        },
+        app_enabled: true,
+        previous_pin: None,
+        manifest: None,
+        content_hash: None,
+    };
+    let input = InstalledPluginInput {
+        record: &record,
+        manifest: &p.manifest,
+        compatibility: &p.compatibility,
+        review_hash: &p.review_hash,
+        pin_matches: true,
+    };
+    let (app, project) = (BTreeMap::new(), ProjectSettingsFile::default());
+    let layers = PluginLayerInputs {
+        app_settings: &app,
+        project: &project,
+        agent_file: None,
+        agent: None,
+        flow_node: None,
+        session: None,
+    };
+    resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, true)
+        .into_iter()
+        .next()
+}
+
+/// Why a bounded call did not answer, or `None` when it did.
+fn not_answered(outcome: &PluginToolOutcome) -> Option<String> {
+    match outcome {
+        PluginToolOutcome::Ok { .. } => None,
+        PluginToolOutcome::Failed { message } => Some(format!("it failed: {message}")),
+        PluginToolOutcome::TimedOut => Some("it hit the time limit".to_owned()),
+        PluginToolOutcome::Cancelled => Some("it was cancelled".to_owned()),
+        PluginToolOutcome::OutputTooLarge => Some(format!(
+            "it hit the output limit ({MAX_PLUGIN_OUTPUT_BYTES} bytes)"
+        )),
+    }
+}
+
+async fn run_smoke(src: &Path, p: &CheckedPackage, temp: &Path) -> Result<Vec<String>, String> {
+    let m = &p.manifest;
+    let Some(server) = m.mcp_server.clone() else {
+        return Ok(vec![
+            "Smoke check: it has no MCP server to start.".to_owned(),
+        ]);
+    };
+    let (root, workspace) = (temp.join("plugin"), temp.join("workspace"));
+    let io = |e: std::io::Error| e.to_string();
+    for (rel, path) in list_files(src).map_err(|(_, reason)| reason)? {
+        let to = root.join(&rel);
+        std::fs::create_dir_all(to.parent().unwrap_or(&root)).map_err(io)?;
+        std::fs::copy(&path, &to).map_err(io)?;
+    }
+    let paths = WorkspacePaths::of(&workspace);
+    let data = (paths.plugin_data_dir(&m.plugin_id)).ok_or("the plugin id is not a folder name")?;
+    std::fs::create_dir_all(&data).map_err(io)?;
+    let plugin = default_settings(p).ok_or("its settings cannot be resolved")?;
+    let who = PluginCaller {
+        run_id: None,
+        node_id: None,
+        agent_id: None,
+        session: None,
+        kind: PluginRunKind::Work,
+    };
+    let roots = (root.as_path(), workspace.as_path(), workspace.as_path());
+    let spec = PluginServerSpec {
+        plugin_id: plugin.plugin_id.clone(),
+        server,
+        plugin_root: root.clone(),
+        env: server_env(m, &plugin, roots, who, PLUGIN_ACTION_INVOCATION_KIND),
+    };
+    let before = snapshot(temp, &data)?;
+    let mut lines = Vec::new();
+    let calls = smoke_calls(&spec, m, &mut lines).await;
+    let after = snapshot(temp, &data)?;
+    let outside = (before.iter().filter(|(k, v)| after.get(*k) != Some(*v)))
+        .chain(after.iter().filter(|(k, _)| !before.contains_key(*k)))
+        .map(|(k, _)| k.as_str())
+        .next();
+    if let Some(rel) = outside {
+        return Err(format!("it wrote outside its data folder: {rel}"));
+    }
+    calls?;
+    Ok(lines)
+}
+
+/// `initialize` and `tools/list`, then each declared action once with its default arguments.
+async fn smoke_calls(
+    spec: &PluginServerSpec,
+    m: &PrometheonPluginManifest,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let listed = list_plugin_tools(spec, &PluginCallLimits::default()).await;
+    if let Some(why) = not_answered(&listed) {
+        return Err(format!("initialize and tools/list: {why}"));
+    }
+    let content = match listed {
+        PluginToolOutcome::Ok { content, .. } => content,
+        PluginToolOutcome::Failed { .. }
+        | PluginToolOutcome::TimedOut
+        | PluginToolOutcome::Cancelled
+        | PluginToolOutcome::OutputTooLarge => Value::Null,
+    };
+    let tools: Vec<&str> = (content.as_array().into_iter().flatten())
+        .filter_map(|t| t.get("name")?.as_str())
+        .collect();
+    lines.push(format!(
+        "Smoke check: it lists these tools: {}",
+        tools.join(", ")
+    ));
+    let c = m.contributes.clone().unwrap_or_default();
+    let named =
+        (c.actions.iter().map(|a| &a.tool)).chain(c.context_providers.iter().map(|p| &p.tool));
+    if let Some(missing) = named.into_iter().find(|t| !tools.contains(&t.as_str())) {
+        return Err(format!(
+            "it does not list the tool {missing} its manifest names"
+        ));
+    }
+    for a in &c.actions {
+        let args: serde_json::Map<String, Value> = (a.arguments.iter())
+            .filter_map(|f| Some((f.key.clone(), f.default_value.clone()?)))
+            .collect();
+        let limits = PluginCallLimits::from_seconds(a.timeout_seconds, CancellationToken::new());
+        let reason = PluginCallReason::Action;
+        let result = run_plugin_tool(spec, &a.tool, Value::Object(args), reason, &limits).await;
+        if let Some(why) = not_answered(&result.outcome) {
+            return Err(format!("action {}: {why}", a.id));
+        }
+        let error = matches!(result.outcome, PluginToolOutcome::Ok { is_error: true, .. });
+        let said = if error {
+            "answered with an error"
+        } else {
+            "answered"
+        };
+        lines.push(format!("Smoke check: action {} {said}.", a.id));
+    }
+    Ok(())
+}
+
+/// Every entry under `root` outside `skip`, with its kind and the hash of a file's bytes.
+fn snapshot(root: &Path, skip: &Path) -> Result<BTreeMap<String, String>, String> {
+    let (mut out, mut stack) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let path: PathBuf = entry.map_err(|e| e.to_string())?.path();
+            if path.starts_with(skip) {
+                continue;
+            }
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            let state = if meta.is_dir() {
+                stack.push(path);
+                "folder".to_owned()
+            } else if meta.is_file() {
+                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+                blake3::hash(&bytes).to_hex().to_string()
+            } else {
+                let target = std::fs::read_link(&path).unwrap_or_default();
+                format!("link {}", target.display())
+            };
+            out.insert(rel, state);
+            if out.len() > MAX_SNAPSHOT_ENTRIES {
+                return Err(format!(
+                    "over {MAX_SNAPSHOT_ENTRIES} files in the temporary folder"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
