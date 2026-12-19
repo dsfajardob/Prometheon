@@ -14,8 +14,9 @@ on branch `lane-b`. Read `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` f
 
 ## Line A now
 - **EPC-007** (epic/EPC-007-specification-and-planning): CHECKED, PLAN, OWNER on the epic.
-  feature/EPC-007-ESTIMATE: ESTIMATE-01, 05 merged; ESTIMATE-02 last run (measured cache split,
-  `UsdMissing` on `CardEstimate`, saturating math, optional session in pre-run). Next: ESTIMATE-03
+  feature/EPC-007-ESTIMATE: ESTIMATE-01, 02, 05 merged (`UsdMissing` on `CardEstimate`: no price
+  vs usage missing). ESTIMATE-04 must label session totals partial (or hide them) whenever
+  `unestimated_card_ids` is not empty: they are then 0 tokens / $0. Next: ESTIMATE-03
   (persist, live recompute, APIs; reads `estimate_defaults` through the harness descriptor),
   ESTIMATE-04 (UI; also wire the TS price lookup keyed by harness id + model id into
   HomeOverviewPage, WorkspacePages, UsageView), then SIZE 1-3, TEAM 1-8; then the epic into `dev`.
