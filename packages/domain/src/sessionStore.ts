@@ -27,6 +27,7 @@ import type {
   SessionId,
   SessionPreflightResponse,
   SessionTurn,
+  SpecCheckAttempt,
   SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
@@ -45,7 +46,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
+import type { SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
@@ -210,6 +211,12 @@ export interface GateNotice {
   readonly text: string;
 }
 
+/** The failed check a turn waits on for a person, or null when it waits on none. */
+export function failedSpecCheck(turn: SessionTurn | undefined): SpecCheckAttempt | null {
+  const last = turn?.spec_checks?.at(-1);
+  return turn?.status === 'WaitingForYou' && last !== undefined && !last.passed ? last : null;
+}
+
 export type AttentionResolutionDecision =
   | 'approve'
   | 'retry'
@@ -301,6 +308,13 @@ export interface SessionStoreState extends SessionStoreData {
   readonly retryTurn: (
     sessionId: SessionId,
     turnId: TurnId,
+    client?: Spec003ApiClient,
+  ) => Promise<boolean>;
+  /** Answers a turn's failed spec check on the daemon and keeps the session it answers with. */
+  readonly answerSpecCheck: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    answer: SpecCheckAnswer,
     client?: Spec003ApiClient,
   ) => Promise<boolean>;
   /** Pauses, stops now, resumes, cancels or finishes the session; without a daemon it changes here. */
@@ -1518,6 +1532,28 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       try {
         await activeClient.retrySessionTurn(sessionId, turnId);
         const fresh = await activeClient.getSession(sessionId);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        return true;
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+        return false;
+      }
+    },
+
+    async answerSpecCheck(
+      sessionId: SessionId,
+      turnId: TurnId,
+      answer: SpecCheckAnswer,
+      client?: Spec003ApiClient,
+    ): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.answerSpecCheck === undefined) {
+        set({ errorMessage: 'Answering a check needs the Prometheon daemon.' });
+        return false;
+      }
+      set({ errorMessage: null });
+      try {
+        const fresh = await activeClient.answerSpecCheck(sessionId, turnId, answer);
         set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
         return true;
       } catch (err: unknown) {
