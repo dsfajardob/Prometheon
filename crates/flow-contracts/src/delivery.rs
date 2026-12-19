@@ -196,6 +196,10 @@ pub struct MergeCardRequest {
     /// The agent's display name, used when `author_mode` keeps it on the commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// The session head the caller checked this merge against: the merge is refused, and
+    /// nothing moves, when the session branch is anywhere else now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_session_head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
