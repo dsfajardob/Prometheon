@@ -888,10 +888,20 @@ async fn take_back_reverts_target_and_session_once_for_a_squash_or_a_merge() -> 
             return Err(format!("{target}: not taken back").into());
         };
         // One new commit on top of each branch, as the repository's identity, each back at the
-        // tree before the delivery; the open checkout of `main` follows its branch.
+        // tree before the delivery; the open checkout of `main` follows its branch. Unless the
+        // delivery was a squash, both take one shared base as their second parent: the code
+        // before the delivery, as a child of the delivered session commit.
         let session_revert = fx.head(&fx.session).await?;
         let previous_tree = format!("{}^{{tree}}", req.record.previous_head);
         let previous_tree = git(&fx.repo, &["rev-parse", &previous_tree]).await?;
+        let base = if squashed {
+            String::new()
+        } else {
+            let base = git(&fx.repo, &["rev-parse", &format!("{revert_commit}^2")]).await?;
+            let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T", &base]).await?;
+            assert_eq!(shown, format!("{session_head}|{base_tree}"), "{target}");
+            format!(" {base}")
+        };
         for (commit, parent, tree) in [
             (&revert_commit, &target_head, &previous_tree),
             (&session_revert, &session_head, &base_tree),
@@ -899,7 +909,7 @@ async fn take_back_reverts_target_and_session_once_for_a_squash_or_a_merge() -> 
             let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T|%an|%cn", commit]).await?;
             assert_eq!(
                 shown,
-                format!("{parent}|{tree}|Repo Owner|Repo Owner"),
+                format!("{parent}{base}|{tree}|Repo Owner|Repo Owner"),
                 "{target}"
             );
         }
@@ -942,11 +952,257 @@ async fn a_retried_take_back_reverts_the_session_branch_it_missed() -> TestResul
     assert_eq!(fx.driver.take_back(&req).await?, already);
     let fixed = fx.head(&fx.session).await?;
     let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T", &fixed]).await?;
-    assert_eq!(shown, format!("{session_head}|{base_tree}"));
+    let base = git(&fx.repo, &["rev-parse", &format!("{target}^2")]).await?;
+    assert_eq!(shown, format!("{session_head} {base}|{base_tree}"));
     assert_eq!(fx.driver.take_back(&req).await?, already);
     assert_eq!(fx.head(&fx.session).await?, fixed);
     assert_eq!(fx.head("main").await?, target);
     Ok(())
+}
+
+/// EPC009-FIX: after a take-back, the cards redo the same lines and the session delivers
+/// again. The redone work reaches the target, so does session work that was never delivered,
+/// the user's own commit made on the target after the first delivery stays as it is, and the
+/// delivered work that was not redone stays removed: after a fast-forward, a merge and a squash.
+#[tokio::test]
+async fn a_redelivery_after_a_take_back_brings_the_redone_work_and_keeps_the_users() -> TestResult {
+    if !in_isolated_home(
+        "a_redelivery_after_a_take_back_brings_the_redone_work_and_keeps_the_users",
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    use flow_contracts::TakeBackOutcome;
+    let cases = [
+        ("main", CommitAuthorMode::KeepAgentName),
+        ("release", CommitAuthorMode::KeepAgentName),
+        ("release", CommitAuthorMode::UseGitConfig),
+    ];
+    for (target, mode) in cases {
+        let fx = Fixture::new().await?;
+        if target == "release" {
+            fx.commit_on("release", &[("c.txt", "c\n")], "release fix")
+                .await?;
+        }
+        let req = fx.delivered_as(target, mode).await?;
+        let session = fx.session.clone();
+        // A card done after the delivery, not delivered; the user's own commit on the target.
+        fx.commit_on(&session, &[("d.txt", "undelivered\n")], "card two")
+            .await?;
+        fx.commit_on(target, &[("u.txt", "user\n")], "user work")
+            .await?;
+        let user_commit = fx.head(target).await?;
+        let TakeBackOutcome::TakenBack { .. } = fx.driver.take_back(&req).await? else {
+            return Err(format!("{target} {mode:?}: not taken back").into());
+        };
+        let redone = [("a.txt", "one\n2\n3\n"), ("b.txt", "b\n")];
+        fx.commit_on(&session, &redone, "card one again").await?;
+        let DeliveryOutcome::Delivered {
+            previous_head,
+            delivered_head,
+        } = fx.deliver_as(target, mode).await?
+        else {
+            return Err(format!("{target} {mode:?}: not delivered again").into());
+        };
+        assert_ne!(previous_head, delivered_head, "{target} {mode:?}");
+        let mut expected = vec![
+            ("a.txt", "one\n2\n3\n"),
+            ("b.txt", "b\n"),
+            ("d.txt", "undelivered\n"),
+            ("u.txt", "user\n"),
+        ];
+        if target == "release" {
+            expected.push(("c.txt", "c\n"));
+        }
+        for (path, text) in expected {
+            let shown = git(&fx.repo, &["show", &format!("{target}:{path}")]).await?;
+            assert_eq!(format!("{shown}\n"), text, "{target} {mode:?} {path}");
+        }
+        let ls = git(&fx.repo, &["ls-tree", "--name-only", target]).await?;
+        assert!(!ls.lines().any(|p| p == "build.log"), "{target} {mode:?}");
+        git(
+            &fx.repo,
+            &["merge-base", "--is-ancestor", &user_commit, target],
+        )
+        .await?;
+        let diff = ["diff", "--name-only", &user_commit, target, "--", "u.txt"];
+        assert_eq!(git(&fx.repo, &diff).await?, "", "{target} {mode:?}");
+    }
+    Ok(())
+}
+
+/// EPC009-FIX: a session branch a tidy-up deleted gets no revert; the target is taken back
+/// alone, with one parent.
+#[tokio::test]
+async fn a_take_back_without_the_session_branch_reverts_the_target_alone() -> TestResult {
+    if !in_isolated_home("a_take_back_without_the_session_branch_reverts_the_target_alone").await? {
+        return Ok(());
+    }
+    use flow_contracts::TakeBackOutcome;
+    let fx = Fixture::new().await?;
+    let base_tree = git(&fx.repo, &["rev-parse", "main^{tree}"]).await?;
+    let req = fx.delivered("main").await?;
+    let delivered = fx.head("main").await?;
+    git(&fx.repo, &["branch", "-q", "-D", &fx.session]).await?;
+    let preview = fx.driver.preview_take_back(&req).await?;
+    assert_eq!(preview.blocked, None);
+    let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
+        return Err("not taken back".into());
+    };
+    let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T", &revert_commit]).await?;
+    assert_eq!(shown, format!("{delivered}|{base_tree}"));
+    assert_eq!(fx.head("main").await?, revert_commit);
+    let already = TakeBackOutcome::AlreadyTakenBack { revert_commit };
+    assert_eq!(fx.driver.take_back(&req).await?, already);
+    Ok(())
+}
+
+/// EPC009-FIX: putting a second card back asks for the first delivery's session revert again.
+/// However many commits the session branch has gained since (here more than 200), the revert
+/// it holds is found and no second one is written: the work redone since stays. After a
+/// fast-forward (the shared base tells) and after a squash (its trailer tells).
+#[tokio::test]
+async fn a_session_revert_is_written_once_however_long_the_session_branch_grows() -> TestResult {
+    if !in_isolated_home("a_session_revert_is_written_once_however_long_the_session_branch_grows")
+        .await?
+    {
+        return Ok(());
+    }
+    use flow_contracts::{TakeBackOutcome, TakenBackMark};
+    let cases = [
+        ("main", CommitAuthorMode::KeepAgentName),
+        ("release", CommitAuthorMode::UseGitConfig),
+    ];
+    for (target, mode) in cases {
+        let fx = Fixture::new().await?;
+        if target == "release" {
+            fx.commit_on("release", &[("c.txt", "c\n")], "release fix")
+                .await?;
+        }
+        let mut req = fx.delivered_as(target, mode).await?;
+        let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
+            return Err(format!("{target} {mode:?}: not taken back").into());
+        };
+        req.record.taken_back = Some(TakenBackMark {
+            revert_commit: revert_commit.clone(),
+            taken_back_at_utc_ms: 2,
+        });
+        let session = fx.session.clone();
+        let redone = [("a.txt", "one\n2\n3\n"), ("b.txt", "b\n")];
+        fx.commit_on(&session, &redone, "card one again").await?;
+        let start = fx.head(&session).await?;
+        let mut head = start.clone();
+        for n in 0..210 {
+            let tree = format!("{head}^{{tree}}");
+            let message = format!("later work {n}");
+            let args = [
+                "commit-tree",
+                tree.as_str(),
+                "-p",
+                head.as_str(),
+                "-m",
+                &message,
+            ];
+            head = git(&fx.repo, &args).await?;
+        }
+        let full = format!("refs/heads/{session}");
+        git(&fx.repo, &["update-ref", &full, &head, &start]).await?;
+
+        let already = TakeBackOutcome::AlreadyTakenBack { revert_commit };
+        assert_eq!(
+            fx.driver.take_back(&req).await?,
+            already,
+            "{target} {mode:?}"
+        );
+        assert_eq!(fx.head(&session).await?, head, "{target} {mode:?}");
+        let shown = git(&fx.repo, &["show", &format!("{session}:a.txt")]).await?;
+        assert_eq!(shown, "one\n2\n3", "{target} {mode:?}");
+    }
+    Ok(())
+}
+
+/// EPC009-FIX: the target was brought into the session, and the user merged an older session
+/// commit into `main` by hand, so the delivery's previous head and session commit have two
+/// merge bases. The shared base holds the merge of both, and a redelivery after the take-back
+/// brings the redone work while the user's work stays.
+#[tokio::test]
+async fn a_take_back_after_the_target_was_brought_in_bases_on_every_merge_base() -> TestResult {
+    if !in_isolated_home("a_take_back_after_the_target_was_brought_in_bases_on_every_merge_base")
+        .await?
+    {
+        return Ok(());
+    }
+    use flow_contracts::TakeBackOutcome;
+    let fx = Fixture::new().await?;
+    let session = fx.session.clone();
+    let first = fx.head(&session).await?;
+    commit(&fx.repo, &[("c.txt", "c\n")], "user work").await?;
+    let brought = fx
+        .driver
+        .bring_target_in(&fx.repo, &fx.session_branch(), "Bring main in")
+        .await?;
+    assert!(
+        matches!(brought, MergeOutcome::Merged { .. }),
+        "{brought:?}"
+    );
+    let merged_in = fx.head(&session).await?;
+    git(
+        &fx.repo,
+        &["merge", "-q", "--no-ff", "-m", "user merge", &first],
+    )
+    .await?;
+    fx.commit_on(&session, &[("d.txt", "d\n")], "card two")
+        .await?;
+    let req = fx.delivered("main").await?;
+    let (previous, delivered) = (&req.record.previous_head, &req.record.delivered_head);
+    let brought_commit = git(&fx.repo, &["rev-parse", &format!("{delivered}^2")]).await?;
+    let bases = git(
+        &fx.repo,
+        &["merge-base", "--all", previous, &brought_commit],
+    )
+    .await?;
+    assert_eq!(bases.lines().count(), 2, "{bases}");
+
+    let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
+        return Err("not taken back".into());
+    };
+    let base = git(&fx.repo, &["rev-parse", &format!("{revert_commit}^2")]).await?;
+    let shown = git(&fx.repo, &["log", "-1", "--format=%P|%T", &base]).await?;
+    let tree = git(&fx.repo, &["rev-parse", &format!("{merged_in}^{{tree}}")]).await?;
+    assert_eq!(shown, format!("{brought_commit}|{tree}"));
+    assert!(
+        git(&fx.repo, &["ls-tree", "--name-only", "main"])
+            .await?
+            .lines()
+            .all(|p| p != "d.txt")
+    );
+
+    fx.commit_on(&session, &[("d.txt", "d\n")], "card two again")
+        .await?;
+    let DeliveryOutcome::Delivered { .. } = fx.deliver("main").await? else {
+        return Err("not delivered again".into());
+    };
+    for (path, text) in [
+        ("d.txt", "d"),
+        ("c.txt", "c"),
+        ("a.txt", "one\n2\n3"),
+        ("b.txt", "b"),
+    ] {
+        let shown = git(&fx.repo, &["show", &format!("main:{path}")]).await?;
+        assert_eq!(shown, text, "{path}");
+    }
+    Ok(())
+}
+
+impl Fixture {
+    /// Commits `files` on `branch`, then opens `main` again.
+    async fn commit_on(&self, branch: &str, files: &[(&str, &str)], message: &str) -> TestResult {
+        git(&self.repo, &["switch", "-q", branch]).await?;
+        commit(&self.repo, files, message).await?;
+        git(&self.repo, &["switch", "-q", "main"]).await?;
+        Ok(())
+    }
 }
 
 #[tokio::test]

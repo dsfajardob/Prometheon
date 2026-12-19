@@ -38,6 +38,8 @@ import {
   createGitDeliveryApiClient,
   createSpec002ApiClient,
   createStarterAgents,
+  parseProjectSettings,
+  serializeUpdateProjectRequest,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -1696,6 +1698,31 @@ describe('Target delivery settings (DELIVERY-06)', () => {
     expect(screen.getByTestId('branch-selector-not-git').textContent).toContain('Not a Git repository');
     expect(screen.queryByTestId('branch-selector-trigger')).toBeNull();
     expect(forbiddenClasses()).toEqual([]);
+  });
+
+  it('sends the documents sync switch to the daemon and keeps it on through a later timing save (EPC009-FIX)', async () => {
+    // What goes over the wire and what comes back are read and written as the API client does.
+    const sent: UpdateProjectRequest[] = [];
+    function SyncHarness(): ReactElement {
+      const [project, setProject] = useState<Project>(() => makeProject({ settings: { tidy_up: false } }));
+      const update = async (req: UpdateProjectRequest): Promise<Project> => {
+        const wire = serializeUpdateProjectRequest(req);
+        sent.push(wire);
+        const echoed: unknown = JSON.parse(JSON.stringify(wire.settings ?? {}));
+        const next = { ...project, settings: parseProjectSettings(echoed, 'settings') };
+        setProject(next);
+        return Promise.resolve(next);
+      };
+      return <FoldersTab project={project} onUpdateFolders={update} />;
+    }
+    render(<SyncHarness />);
+    fireEvent.click(screen.getByTestId('folders-documents-sync-toggle'));
+    await waitFor(() => { expect(sent.at(-1)?.settings?.documents_of_record).toBe(true); });
+    await waitFor(() => { expect(screen.getByTestId('folders-documents-sync-toggle').getAttribute('aria-checked')).toBe('true'); });
+    fireEvent.change(screen.getByTestId('folders-delivery-timing-select'), { target: { value: 'Manual' } });
+    await waitFor(() => { expect(sent).toHaveLength(2); });
+    expect(sent[1]?.settings).toMatchObject({ delivery_policy: 'Manual', documents_of_record: true });
+    expect(screen.getByTestId('folders-documents-sync-toggle').getAttribute('aria-checked')).toBe('true');
   });
 
   it('overrides the target branch and timing of a launch in the collapsed "Where the work goes" block', async () => {

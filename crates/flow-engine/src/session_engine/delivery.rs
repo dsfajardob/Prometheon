@@ -268,11 +268,46 @@ pub fn bring_target_in(
     Ok((state, step))
 }
 
+/// Whether the session has a round left for cards put back on the Backlog: they run only in a
+/// round within its limit, never in one added for them (bounded cycles).
+#[must_use]
+pub fn round_left(state: &SessionState) -> bool {
+    state.round < state.max_rounds.get()
+}
+
+/// The pure transition when cards put back on the Backlog after a take-back reopen a completed
+/// session: the next round, one it has left, is started and they run in it; the round limit is
+/// never raised. The user chose them by putting them back, so that round waits for no
+/// selection gate. `turn_id` of the answer is the first per-card turn (else the first turn),
+/// where the reopening is noted; `None` when the session has no turn or no round left
+/// ([`round_left`]).
+pub fn reopen_for_requeued(
+    state: SessionState,
+) -> Result<Option<(SessionState, Reopen)>, ApplyError> {
+    let turn = (state.turns.iter().find(|t| t.per_card())).or_else(|| state.turns.first());
+    let Some(turn_id) = turn.map(|t| t.turn_id.clone()) else {
+        return Ok(None);
+    };
+    if !round_left(&state) {
+        return Ok(None);
+    }
+    let round = state.round.saturating_add(1);
+    let mut state = apply(state, &EngineEvent::RoundStarted { round })?;
+    state.reopened = None;
+    let reopen = Reopen {
+        turn_id,
+        round,
+        max_rounds: state.max_rounds,
+    };
+    Ok(Some((state, reopen)))
+}
+
 /// What the reopenings of `log` leave a rebuilt session with. Its round limit is the highest
 /// of the stored one and every `SessionReopened` (a raise of the stored snapshot that was
 /// missed loses no round). It is still reopened when a `SessionReopened` came after its last
 /// `SessionFinished`: in the round after the one the log had then. Call it once the log's
-/// gates are replayed, so the selection turn is found as [`bring_target_in`] found it.
+/// gates are replayed, so the selection turn is found as [`bring_target_in`] found it. A
+/// reopening for requeued cards ([`reopen_for_requeued`]) waits for no gate.
 #[must_use]
 pub fn restore_reopen(mut state: SessionState, log: &[SessionEvent]) -> SessionState {
     let mut round = 0;
@@ -282,9 +317,14 @@ pub fn restore_reopen(mut state: SessionState, log: &[SessionEvent]) -> SessionS
             round = round.max(*r);
         } else if let SessionEvent::SessionFinished { .. } = event {
             reopened = None;
-        } else if let SessionEvent::SessionReopened { max_rounds, .. } = event {
+        } else if let SessionEvent::SessionReopened {
+            max_rounds,
+            requeued_cards,
+            ..
+        } = event
+        {
             state.max_rounds = state.max_rounds.max(*max_rounds);
-            reopened = Some(round.saturating_add(1));
+            reopened = requeued_cards.is_none().then(|| round.saturating_add(1));
         }
     }
     if let Some(round) = reopened {
@@ -738,6 +778,98 @@ mod tests {
         Ok(())
     }
 
+    /// EPC009-FIX: a card put back on the Backlog of a completed session runs in a round it has
+    /// left, with no selection gate first, live and when rebuilt from the log; the round limit
+    /// is never raised, and with no round left nothing is reopened.
+    #[test]
+    fn a_requeued_card_reopens_a_completed_session_and_runs_without_a_gate() -> Res<()> {
+        let plan = vec![
+            turn(
+                "plan",
+                1,
+                json!({ "output_kind": "Cards", "gate": { "kind": "select_items" } }),
+            )?,
+            turn("build", 2, json!({ "step_mode": "per_card_loop" }))?,
+        ];
+        let mut s = sess(plan, &[card("a", &[])])?;
+        s = pass(s, &key("plan", None, 1)?)?;
+        let first = [
+            opened("g1", "plan", GateKind::SelectItems)?,
+            EngineEvent::GateDecided {
+                gate_id: GateId::new("g1"),
+                version: NonZeroU32::MIN,
+                decision: GateDecision::Select {
+                    item_ids: vec!["crd_a".to_owned()],
+                },
+            },
+            EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_plan"),
+            },
+        ];
+        s = run(s, &first)?;
+        s = pass(s, &key("build", Some("a"), 1)?)?;
+        let done = [
+            EngineEvent::CardMoved {
+                card_id: CardId::new("crd_a"),
+                to: BoardColumn::Done,
+            },
+            EngineEvent::TurnCompleted {
+                turn_id: TurnId::new("trn_build"),
+            },
+        ];
+        s = run(s, &done)?;
+        assert_eq!(decide(&s), vec![EngineCommand::FinishSession]);
+        let back = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_a"),
+            to: BoardColumn::Backlog,
+        };
+        let mut s = run(s, &[back])?;
+        assert_eq!((s.round, s.max_rounds.get()), (1, 1));
+        assert!(!round_left(&s));
+        assert!(
+            reopen_for_requeued(s.clone())
+                .map_err(|e| format!("{e:?}"))?
+                .is_none()
+        );
+        s.max_rounds = NonZeroU32::new(2).ok_or("2")?;
+        let (s, reopen) = reopen_for_requeued(s)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("no turn")?;
+        assert_eq!((s.round, s.max_rounds.get()), (2, 2));
+        assert_eq!((reopen.round, reopen.max_rounds.get()), (2, 2));
+        assert_eq!(reopen.turn_id, TurnId::new("trn_build"));
+        let runs_a = |cmds: &[EngineCommand]| {
+            cmds.iter().any(|c| matches!(c, EngineCommand::StartTurn { key, round: 2, .. } if key.card_id == Some(CardId::new("crd_a"))))
+        };
+        let next = decide(&s);
+        assert!(runs_a(&next), "{next:?}");
+        assert!(
+            !next
+                .iter()
+                .any(|c| matches!(c, EngineCommand::OpenGate { .. })),
+            "{next:?}"
+        );
+        // Rebuilt from the log: that reopening waits for no gate either.
+        let log = [
+            SessionEvent::RoundStarted { round: 1 },
+            SessionEvent::SessionFinished {
+                status: SessionStatus::Completed,
+            },
+            SessionEvent::SessionReopened {
+                session_id: SessionId::new("ses_1"),
+                max_rounds: reopen.max_rounds,
+                reason: String::new(),
+                requeued_cards: Some(vec![CardId::new("crd_a")]),
+            },
+        ];
+        let rebuilt = restore_reopen(s.clone(), &log);
+        assert_eq!(
+            (rebuilt.reopened.clone(), rebuilt.max_rounds.get()),
+            (None, 2)
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_rebuilt_reopened_session_waits_for_the_same_gate() -> Res<()> {
         let plan = vec![
@@ -756,6 +888,7 @@ mod tests {
             session_id: SessionId::new("ses_1"),
             max_rounds: NonZeroU32::new(2).ok_or("2")?,
             reason: String::new(),
+            requeued_cards: None,
         };
         let finished = SessionEvent::SessionFinished {
             status: SessionStatus::Completed,
@@ -803,6 +936,7 @@ mod tests {
                 session_id: SessionId::new("ses_1"),
                 max_rounds: NonZeroU32::new(2).ok_or("2")?,
                 reason: String::new(),
+                requeued_cards: None,
             },
             SessionEvent::RoundStarted { round: 2 },
             finished,

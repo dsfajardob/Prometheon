@@ -1761,5 +1761,20 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     await waitFor(() => { expect(screen.queryByTestId('board-filter-taken-back')).toBeNull(); });
     const last = spy.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1);
     expect(JSON.parse(typeof last?.[1]?.body === 'string' ? last[1].body : 'null')).toEqual({});
+
+    // EPC009-FIX: a tidied-away session branch is said in one sentence; a session that ended
+    // any way but Completed offers no Back to Backlog at all.
+    cleanup();
+    useSessionStore.getState().setSessions([session]);
+    answer = () => refusal('session_branch_gone', 'The session branch prometheon/session-1 was tidied away');
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('board-backlog-K-1'));
+    expect((await screen.findByTestId('board-backlog-error-crd_a')).textContent).toContain('The session branch was tidied away.');
+    cleanup();
+    useSessionStore.getState().setSessions([{ ...session, status: 'Stopped' }]);
+    render(<Live />);
+    expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-backlog-K-1')).toBeNull();
+    expect(screen.queryByTestId('board-backlog-all')).toBeNull();
   });
 });

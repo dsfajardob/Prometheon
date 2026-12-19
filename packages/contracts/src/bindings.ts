@@ -4036,12 +4036,13 @@ settings: FlowSettings } |
  */
 { type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | 
 /**
- *  A `Completed` session goes on again, with `max_rounds` (one more round than before)
- *  for the reason given: a conflict brought in from a target branch. Logged before the
- *  session's status changes; a rebuild treats the session as ended only when a
- *  `SessionFinished` follows it.
+ *  A `Completed` session goes on again, with `max_rounds` as its limit, for the reason
+ *  given: a conflict brought in from a target branch (one more round than before), or
+ *  cards put back on the Backlog after a take-back (`requeued_cards`: a round it had left,
+ *  the limit unchanged, runs them and waits for no selection gate). Logged before the session's status changes; a rebuild treats the
+ *  session as ended only when a `SessionFinished` follows it.
  */
-{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string; requeued_cards?: CardId[] | null } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**
  *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
  *  gate. `reason` says what it waits for.

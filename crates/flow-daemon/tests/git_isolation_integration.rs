@@ -1953,6 +1953,7 @@ async fn a_reopening_cut_short_still_opens_the_gate_after_a_finish_by_the_user()
         session_id: s.id.clone(),
         max_rounds: NonZeroU32::new(2).ok_or("2")?,
         reason: "Round 2 added to fix the conflict brought in from main".to_owned(),
+        requeued_cards: None,
     };
     let event = flow_contracts::NewEvent::session(s.id.clone(), None, reopened);
     store.db().event_store().append(event).await?;

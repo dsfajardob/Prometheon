@@ -290,7 +290,19 @@ const BACK_TO_BACKLOG_SENTENCES = {
   uncommitted_changes: 'The card folder has uncommitted changes.',
   card_branch_moved: 'The card branch changed since it was read. Reload the session and try again.',
   card_branch_in_use: 'The card branch is open in another checkout. Close it there, then try again.',
+  session_ended: 'This session has ended. Start a new session to redo these cards.',
+  no_round_left: 'This session has used all its rounds. Start a new session to redo these cards.',
+  session_branch_gone: 'The session branch was tidied away. Start a new session to redo these cards.',
+  session_not_reverted: 'The session branch still holds the work that was taken back, so the cards cannot start again from it.',
 } as const;
+
+/**
+ * Whether a session in round `currentRound` of `maxRounds` has a round left for cards sent back
+ * to the Backlog: they never run past its limit. `null` (the limit is not known): the daemon answers.
+ */
+export function hasRoundLeft(currentRound: number, maxRounds: number | null): boolean {
+  return maxRounds === null || currentRound < maxRounds;
+}
 
 export type TakeBackRefusalCode = keyof typeof TAKE_BACK_SENTENCES;
 export type BackToBacklogRefusalCode = keyof typeof BACK_TO_BACKLOG_SENTENCES;
