@@ -254,6 +254,7 @@ async fn fixture() -> TestResult<Fixture> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
         },
         detector,
     )

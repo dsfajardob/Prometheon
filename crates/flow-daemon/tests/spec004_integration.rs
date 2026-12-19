@@ -91,6 +91,7 @@ async fn start_spec004_daemon(
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
         },
         Arc::new(ConfigurableProviderDetector { bin_dir }),
     )
@@ -449,6 +450,7 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
     })
     .await?;
 

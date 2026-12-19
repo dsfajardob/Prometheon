@@ -51,6 +51,7 @@ async fn boot(data: &Path, detector: Arc<dyn CliProviderDetector>) -> TestResult
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        plugin_clone_dir: data.join("clones"),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(config, detector).await?)
@@ -242,7 +243,7 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
     let commit = git(&work, &["rev-parse", "HEAD"])?;
     git(tmp.path(), &["clone", "--bare", "work", "plugin.git"])?;
     let clones = || -> usize {
-        let names = std::fs::read_dir(std::env::temp_dir())
+        let names = std::fs::read_dir(data.path().join("clones"))
             .into_iter()
             .flatten()
             .flatten();
@@ -293,17 +294,25 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
         state_of(&listed, "fixture-git"),
         Some((PluginState::Off, None))
     );
+    // A local folder's code edit that leaves the review as it was needs no approval (AC3).
     std::fs::write(notes.join("server.mjs"), "// changed after the install\n")?;
+    let unchanged = state_of(&list(&d).await?, "fixture-notes");
+    assert_eq!(unchanged, Some((PluginState::Off, None)));
+    fixture_copy(&notes, "fixture-notes", |m| {
+        m["env_names"] = json!(["HOME"])
+    })?;
     std::fs::remove_dir_all(&gone)?;
     fixture_copy(&v3_later, "fixture-v3-later", |m| {
         m["schema_version"] = json!(3)
     })?;
     let listed = list(&d).await?;
+    let widened = "what the plugin may do changed since approved".to_owned();
+    let changed = Some((PluginState::NeedsApproval, Some(widened)));
+    assert_eq!(state_of(&listed, "fixture-notes"), changed);
     let changed = Some((
         PluginState::NeedsApproval,
         Some("files changed since approved".to_owned()),
     ));
-    assert_eq!(state_of(&listed, "fixture-notes"), changed);
     assert!(matches!(
         state_of(&listed, "fixture-gone"),
         Some((PluginState::Incompatible, Some(_)))
@@ -317,7 +326,7 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
     let reason = serde_json::to_value(&v3_entry.compatibility)?;
     assert_eq!(reason["reason"]["reason"], "unsupported_schema_version");
 
-    // AC5: the data dir gained only the registry.
+    // AC5: the data dir gained only the registry (the clone folder is left empty).
     let added: Vec<_> = files_under(data.path())
         .difference(&before)
         .cloned()
@@ -480,7 +489,11 @@ async fn an_installed_plugin_named_in_enabled_plugins_is_not_injected_by_the_leg
     std::fs::write(plugin.join("SKILL.md"), "PLUGIN-SKILL-MARKER v1\n")?;
     let (_, shown) = preview(&d, &source).await?;
     assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
-    std::fs::write(plugin.join("SKILL.md"), "PLUGIN-SKILL-MARKER v2\n")?;
+    fixture_copy(&plugin, "fixture-notes", |m| {
+        m["capabilities"] = json!(["mcp_tools", "skill"]);
+        m["skill_file"] = json!("SKILL.md");
+        m["env_names"] = json!(["HOME"]);
+    })?;
     let listed = list(&d).await?;
     assert_eq!(
         listed.installed.first().map(|e| e.state),
@@ -586,6 +599,17 @@ async fn an_unreadable_package_is_refused_and_never_listed_compatible() -> TestR
         "{body}"
     );
 
+    // An MCP server started from the package's own (unpinned) .git folder is refused.
+    let into_git = fixture_copy(&tmp.path().join("into-git"), "fixture-into-git", |m| {
+        m["mcp_server"]["args"] = json!([".git/hooks/run.mjs"]);
+    })?;
+    let (status, body) = preview(&d, &into_git).await?;
+    assert_eq!(
+        (status, unreadable(&body).as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "package_unreadable"),
+        "{body}"
+    );
+
     // A FIFO is refused promptly instead of blocking the read.
     let fifo = tmp.path().join("fifo");
     let source = fixture_copy(&fifo, "fixture-fifo", |_| {})?;
@@ -641,7 +665,6 @@ async fn the_legacy_source_routes_refuse_an_installed_plugins_source() -> TestRe
             Some(json!({ "apply": true })),
         ),
         (Method::DELETE, uri.to_owned(), None),
-        (Method::POST, format!("{uri}/install"), Some(reinstall)),
     ] {
         let (status, body) = call(&d, m, &path, body).await?;
         assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
@@ -650,7 +673,180 @@ async fn the_legacy_source_routes_refuse_an_installed_plugins_source() -> TestRe
             "this source belongs to an installed plugin; manage it from Plugins"
         );
     }
+    // The src_plugin_ prefix is reserved for installed plugins.
+    let path = format!("{uri}/install");
+    let (status, body) = call(&d, Method::POST, &path, Some(reinstall)).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["code"], "reserved_id");
     assert_eq!(std::fs::read_to_string(&registry)?, before);
+    d.shutdown().await;
+    Ok(())
+}
+
+async fn update(d: &RunningDaemon, body: Value) -> TestResult<(StatusCode, Value)> {
+    call(
+        d,
+        Method::POST,
+        "/api/plugins/fixture-life/update",
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
+    let (data, tmp) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path(), Arc::new(NoClis)).await?;
+    let dir = tmp.path().join("life");
+    let source = fixture_copy(&dir, "fixture-life", |_| {})?;
+    let (_, shown) = preview(&d, &source).await?;
+    assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
+    let registry = data.path().join("library-sources.json");
+    let v1 = std::fs::read_to_string(&registry)?;
+
+    // AC1: a widened version is previewed with its diff, and nothing changes.
+    fixture_copy(&dir, "fixture-life", |m| {
+        m["version"] = json!("2.0.0");
+        m["env_names"] = json!(["HOME"]);
+    })?;
+    let (status, diff) = update(&d, json!({ "apply": false })).await?;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(
+        (&diff["from_version"], &diff["to_version"]),
+        (&json!("1.0.0"), &json!("2.0.0"))
+    );
+    assert_eq!(
+        (&diff["from_pin"], &diff["diff"]["widens"]),
+        (&shown["pin"], &json!(true))
+    );
+    assert_eq!(diff["diff"]["added"]["reads_env"], json!(["HOME"]));
+    assert_eq!(std::fs::read_to_string(&registry)?, v1);
+    // AC3: it needs approval meanwhile.
+    let needs = state_of(&list(&d).await?, "fixture-life").map(|s| s.0);
+    assert_eq!(needs, Some(PluginState::NeedsApproval));
+
+    // AC2: applying it needs the new review's hash; an incompatible version is refused.
+    for (body, code) in [
+        (json!({ "apply": true }), "not_approved"),
+        (
+            json!({ "apply": true, "approved_review_hash": "stale" }),
+            "review_changed",
+        ),
+    ] {
+        let (status, body) = update(&d, body).await?;
+        assert_eq!(
+            (status, refusal(&body)),
+            (StatusCode::CONFLICT, code),
+            "{body}"
+        );
+    }
+    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"] });
+    let (status, applied) = update(&d, approve).await?;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(
+        (&applied["state"], &applied["record"]["version"]),
+        (&json!("off"), &json!("2.0.0"))
+    );
+    assert_eq!(applied["record"]["previous_pin"], shown["pin"]);
+    fixture_copy(&dir, "fixture-life", |m| m["schema_version"] = json!(3))?;
+    let (status, body) = update(&d, json!({ "apply": true })).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "incompatible")
+    );
+
+    // Roll back: refused while the folder does not hold the earlier files, then back to them.
+    let rollback = "/api/plugins/fixture-life/rollback";
+    let (status, body) = call(&d, Method::POST, rollback, None).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "review_changed")
+    );
+    fixture_copy(&dir, "fixture-life", |_| {})?;
+    let (status, back) = call(&d, Method::POST, rollback, None).await?;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(
+        (&back["record"]["pin"], &back["record"]["version"]),
+        (&shown["pin"], &json!("1.0.0"))
+    );
+    assert_eq!(back["record"]["previous_pin"], applied["record"]["pin"]);
+
+    // AC4: data usage per workspace; a flow attaching the plugin blocks the uninstall.
+    let ws = std::fs::canonicalize(tmp.path())?.join("ws");
+    let data_dir = ws.join(".prometheon/plugins/fixture-life");
+    std::fs::create_dir_all(&data_dir)?;
+    let project = json!({ "name": "Data", "description": "", "root_path": ws });
+    assert_eq!(
+        call(&d, Method::POST, "/api/projects", Some(project))
+            .await?
+            .0,
+        StatusCode::CREATED
+    );
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, "the user's own file")?;
+    std::fs::write(data_dir.join("index.bin"), [7u8; 10])?;
+    std::os::unix::fs::symlink(&outside, data_dir.join("link"))?;
+    let settings = ws.join(".prometheon/settings.json");
+    let ps = json!({ "plugins": { "fixture-life": { "enabled": true }, "other": { "enabled": false } },
+                     "plugin_settings": { "fixture-life": {} } });
+    std::fs::write(&settings, ps.to_string())?;
+    let (status, usage) = call(
+        &d,
+        Method::GET,
+        "/api/plugins/fixture-life/data-usage",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let link_len = std::fs::symlink_metadata(data_dir.join("link"))?.len();
+    assert_eq!(usage, json!([{ "workspace": ws, "bytes": 10 + link_len }]));
+    let mut flow = one_agent_flow(AgentId::from("agt_any"));
+    if let Some(NodeKind::Agent { overrides, .. }) = flow.nodes.get_mut(1).map(|n| &mut n.kind) {
+        *overrides = Some(serde_json::from_value(
+            json!({ "plugins": { "fixture-life": {} } }),
+        )?);
+    }
+    let (status, body) = call(
+        &d,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(&flow)?),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let uninstall = "/api/plugins/fixture-life?delete_data=true";
+    let (status, body) = call(&d, Method::DELETE, uninstall, None).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "in_use"),
+        "{body}"
+    );
+    assert_eq!(
+        body["plugin_refusal"]["flows"],
+        json!(["flw_plugin_legacy"])
+    );
+    let flow_uri = "/api/flows/flw_plugin_legacy";
+    assert!(
+        call(&d, Method::DELETE, flow_uri, None)
+            .await?
+            .0
+            .is_success()
+    );
+
+    // Uninstalled with its data: only the data folder goes, never what a symlink points to.
+    assert_eq!(
+        call(&d, Method::DELETE, uninstall, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!data_dir.exists() && ws.join(".prometheon/plugins").is_dir());
+    assert_eq!(std::fs::read_to_string(&outside)?, "the user's own file");
+    let ps: Value = serde_json::from_str(&std::fs::read_to_string(&settings)?)?;
+    assert_eq!(
+        (&ps["plugins"], &ps["plugin_settings"]),
+        (&json!({ "other": { "enabled": false } }), &Value::Null)
+    );
+    let registry = std::fs::read_to_string(&registry)?;
+    assert!(!registry.contains("fixture-life"), "{registry}");
     d.shutdown().await;
     Ok(())
 }

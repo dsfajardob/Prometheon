@@ -579,6 +579,9 @@ pub struct PluginUpdatePreview {
     pub to_pin: PluginPin,
     pub diff: PluginTrustDiff,
     pub compatibility: PluginCompatibility,
+    /// The new version's review hash: applying an update that widens the review needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_hash: Option<Blake3Hash>,
 }
 
 /// How much data a plugin keeps in one workspace, shown before it is deleted.

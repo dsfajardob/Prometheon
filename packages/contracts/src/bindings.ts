@@ -3380,6 +3380,8 @@ export type PluginUpdatePreview = {
 	to_pin: PluginPin,
 	diff: PluginTrustDiff,
 	compatibility: PluginCompatibility,
+	/**  The new version's review hash: applying an update that widens the review needs it. */
+	review_hash?: Blake3Hash | null,
 };
 
 export type PluginViewCard = {
