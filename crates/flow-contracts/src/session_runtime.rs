@@ -1094,6 +1094,12 @@ pub enum SessionCommand {
     TidyBranches {
         folder_id: String,
     },
+    /// Commit the session's changed documents of record onto its own branch, when the project
+    /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
+    CommitDocuments {
+        turn_id: TurnId,
+        title: String,
+    },
     /// Hand a question to whoever must answer it.
     RouteQuestion {
         question_id: QuestionId,

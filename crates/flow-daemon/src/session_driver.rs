@@ -23,9 +23,9 @@ use flow_contracts::{
     OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
     SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    StepGateDef, StructuredCardDraft, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord,
-    TurnStatus, YoloConfig, card_branch_name, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name,
+    StepGateDef, StepId, StructuredCardDraft, TimelineSpanKind, TokenUsage, TurnId,
+    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate},
     session_short_hash,
 };
@@ -66,6 +66,7 @@ use crate::{
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
+    session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
@@ -96,6 +97,8 @@ pub(crate) enum Answer {
     Delivered(FolderDeliveryResult),
     BroughtIn(MergeOutcome),
     Tidied(Vec<String>),
+    /// The documents were committed, or the failure was said on the turn.
+    Committed,
 }
 
 /// One delivery command a route handed to a session's driver, with where its answer goes.
@@ -1799,6 +1802,9 @@ impl Driver {
             Ok(Answer::Tidied(
                 tidy_folder(self.store.db(), &delivery, &session, &folder).await?,
             ))
+        } else if let SessionCommand::CommitDocuments { turn_id, title } = command {
+            self.commit_documents_out(&turn_id, &title).await;
+            Ok(Answer::Committed)
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
@@ -2196,6 +2202,7 @@ impl Driver {
     /// attempt at once with the reason.
     async fn start_run(&mut self, key: UnitKey, repair: Option<String>) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
+        self.documents_in(&key.turn_id).await;
         let session = self.store.db().get_session(&self.sid, None).await?;
         let (brief, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
@@ -2703,6 +2710,7 @@ impl Driver {
             });
         })
         .await?;
+        self.documents_out(&key, &label).await;
         self.event(checked, None).await
     }
 
@@ -2775,7 +2783,8 @@ impl Driver {
             return Ok(Vec::new());
         };
         let delivery = self.runs.delivery_driver();
-        let (refused, mut notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        let (refused, mut notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        self.documents_back(&commits).await;
         let mut found = Vec::new();
         for (m, refusal) in refused {
             if let Refusal::Agent(findings) = refusal {
@@ -2808,7 +2817,8 @@ impl Driver {
             return Ok(None);
         };
         let delivery = self.runs.delivery_driver();
-        let (refused, notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        let (refused, notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        self.documents_back(&commits).await;
         let why = (refused.iter())
             .map(|(m, refusal)| {
                 format!(
@@ -3428,6 +3438,229 @@ impl Driver {
         })
         .await
     }
+}
+
+/// Documents of record (DOCUMENTS-04): a failure is logged and said on the turn, and never stops
+/// the session or fails a turn.
+impl Driver {
+    /// The output contracts of the flow's agents, only those of `step` when given.
+    async fn agent_contracts(&self, step: Option<&StepId>) -> Result<Vec<OutputContract>, String> {
+        let root = &self.store.paths().workspace_root;
+        let agents = self.runs.agent_contracts(root).await;
+        let agents = agents.map_err(|e| format!("The agents could not be read: {e:?}"))?;
+        let mut contracts = Vec::new();
+        for node in &self.graph.nodes {
+            let node_step = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+            if step.is_some_and(|s| node_step != Some(s)) {
+                continue;
+            }
+            if let NodeKind::Agent {
+                agent_id: Some(id), ..
+            }
+            | NodeKind::Harness {
+                agent_id: Some(id), ..
+            } = &node.kind
+            {
+                contracts.extend(agents.get(id).cloned());
+            }
+        }
+        Ok(contracts)
+    }
+
+    /// The document sync when the project turns it on (the flow's agents' declared documents
+    /// and the spec's), the session's storage and the session.
+    async fn document_sync(
+        &self,
+    ) -> Result<Option<(DocumentSync, SessionStorage, Session)>, String> {
+        let db = self.store.db();
+        let project = db.get_workspace_project().await.map_err(said)?;
+        let settings = project.and_then(|p| p.settings).unwrap_or_default();
+        let settings = settings.documents().map_err(said)?;
+        if !settings.sync_documents_to_repo {
+            return Ok(None);
+        }
+        let session = self.session().await.map_err(said)?;
+        let folders = load_probed_project_folders(&self.store, session.project_id.as_ref(), 0);
+        let folders = folders.await.map_err(|e| e.0.detail)?;
+        let mut contracts = self.agent_contracts(None).await?;
+        if let Some((spec, pid)) = session.spec_id.as_ref().zip(session.project_id.as_ref()) {
+            let docs = db.spec_session_documents(spec, pid, session.spec_version);
+            let expected_files = docs
+                .await
+                .map_err(said)?
+                .into_iter()
+                .map(|d| d.path)
+                .collect();
+            contracts.push(OutputContract::Text { expected_files });
+        }
+        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+        let sync = DocumentSync {
+            settings,
+            folders,
+            contracts,
+        };
+        Ok(Some((sync, storage, session)))
+    }
+
+    /// Logs a sync failure and says it on `turn_id` (else the active turn), as best it can.
+    async fn sync_failed(&self, turn_id: Option<&TurnId>, why: &str) {
+        let text = format!("The documents were not synced: {why}");
+        let Some(turn_id) = turn_id else {
+            return self.note(text).await;
+        };
+        tracing::warn!(session = %self.sid, "{text}");
+        let item = |at| make_turn_activity_item(text.clone(), at);
+        if let Err(err) = (self.edit_turn(turn_id, |t, at| t.activity.push(item(at)))).await {
+            tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
+        }
+    }
+
+    /// Logs a sync event; one that failed is also said on the turn.
+    async fn synced(&self, turn_id: Option<&TurnId>, event: SessionEvent) -> Result<(), String> {
+        if let SessionEvent::DocumentsSynced {
+            error: Some(why), ..
+        } = &event
+        {
+            self.sync_failed(turn_id, why).await;
+        }
+        self.event(event, None).await.map_err(said)
+    }
+
+    /// Before the session's first step: the declared documents it does not hold yet.
+    async fn documents_in(&self, turn_id: &TurnId) {
+        if !self.state.completed.is_empty() {
+            return;
+        }
+        let copied = async {
+            let Some((sync, storage, _)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            match sync.documents_in(&storage).await {
+                Some(event) => self.synced(Some(turn_id), event).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(why) = copied.await {
+            self.sync_failed(Some(turn_id), &why).await;
+        }
+    }
+
+    /// After a unit passed: the documents its step's agents declare go into the session (a
+    /// step that declares none, as a code or QA step, writes none), then onto its branch.
+    async fn documents_out(&self, key: &UnitKey, title: &str) {
+        let captured = async {
+            let step = self.step(&key.turn_id).map_err(said)?;
+            let declared = documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+            let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+            let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
+            let kept = capture_unit_documents(&self.store, &storage, unit, &declared);
+            kept.await.map_err(said)
+        };
+        match captured.await {
+            Ok(true) => self.commit_documents_out(&key.turn_id, title).await,
+            Ok(false) => {}
+            Err(why) => self.sync_failed(Some(&key.turn_id), &why).await,
+        }
+    }
+
+    /// With the project's sync on, commits the session's changed documents of record onto the
+    /// session's own branch, never a user branch.
+    async fn commit_documents_out(&self, turn_id: &TurnId, title: &str) {
+        let committed = async {
+            let Some((sync, storage, session)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            let bindings = session.folder_bindings.unwrap_or_default();
+            let (delivery, message) = (self.runs.delivery_driver(), format!("Documents: {title}"));
+            let at = (&self.sid, bindings.as_slice());
+            match sync.documents_out(&storage, &delivery, at, &message).await {
+                Some(event) => self.synced(Some(turn_id), event).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(why) = committed.await {
+            self.sync_failed(Some(turn_id), &why).await;
+        }
+    }
+
+    /// After cards merged: the documents they changed come back (into the spec, if any).
+    async fn documents_back(&self, commits: &[(PathBuf, String)]) {
+        if commits.is_empty() {
+            return;
+        }
+        let back = async {
+            let Some((sync, storage, session)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            let db = self.store.db();
+            let spec = session.spec_id.as_ref().zip(session.project_id.as_ref());
+            for (repo, commit) in commits {
+                let Some((event, changed)) = sync.documents_back(&storage, repo, commit).await
+                else {
+                    continue;
+                };
+                self.synced(None, event).await?;
+                let Some((spec, pid)) = spec else {
+                    continue;
+                };
+                let revised = db.revise_spec_documents(spec, pid, &changed, self.sid.as_str());
+                if let Some(version) = revised.await.map_err(said)? {
+                    let pinned = self.edit(|s| s.spec_version = Some(version)).await;
+                    pinned.map_err(said)?;
+                }
+            }
+            Ok::<_, String>(())
+        };
+        if let Err(why) = back.await {
+            self.sync_failed(None, &why).await;
+        }
+    }
+}
+
+fn said(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+/// Puts a unit's `Document` artifacts at the `declared` paths into the session's documents;
+/// `true` when any.
+async fn capture_unit_documents(
+    store: &WorkspaceStore,
+    storage: &SessionStorage,
+    (sid, turn_id, card_id): (&SessionId, &TurnId, Option<&CardId>),
+    declared: &[String],
+) -> Result<bool, DaemonError> {
+    use flow_contracts::AssetStore as _;
+    use tokio::io::AsyncReadExt as _;
+    if declared.is_empty() {
+        return Ok(false);
+    }
+    let db = store.db();
+    let filter = ArtifactFilter {
+        session_id: Some(sid.clone()),
+        turn_id: Some(turn_id.clone()),
+        card_id: card_id.cloned(),
+        artifact_type: Some(flow_contracts::ArtifactType::Document),
+        ..ArtifactFilter::default()
+    };
+    let latest: BTreeMap<String, String> = (db.list_artifacts(&filter).await?.into_iter())
+        .filter(|a| declared.contains(&a.relative_path))
+        .map(|a| (a.relative_path, a.id))
+        .collect();
+    for id in latest.values() {
+        let Some(found) = db.get_artifact(id).await? else {
+            continue;
+        };
+        let (mut bytes, hash) = (found.content_text.into_bytes(), &found.record.blake3_hash);
+        if found.offloaded {
+            let mut file = store.asset_store().open_read(hash).await?;
+            bytes.clear();
+            let read = file.read_to_end(&mut bytes).await;
+            read.map_err(|e| DaemonError::Internal(e.to_string()))?;
+        }
+        let kept = storage.write_doc(&found.record.relative_path, &bytes).await;
+        kept.map_err(DaemonError::Unprocessable)?;
+    }
+    Ok(!latest.is_empty())
 }
 
 const EDIT_TRIES: usize = 16;
@@ -4181,11 +4414,13 @@ impl Refusal {
 /// there and leaves the rest unmerged; it is never forced. Only once every merge is in are the
 /// cards' worktrees removed; their branches stay. Returns the refused cards with why, and notes
 /// on worktrees kept.
+type Commits = Vec<(PathBuf, String)>;
+
 async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
     merges: &'a [CardMerge],
     patterns: &[String],
-) -> (Vec<(&'a CardMerge, Refusal)>, Vec<String>) {
+) -> (Vec<(&'a CardMerge, Refusal)>, Vec<String>, Commits) {
     let (mut refused, mut todo) = (Vec::new(), Vec::new());
     let mut probed: HashMap<PathBuf, String> = HashMap::new();
     // Each repository's session head as the checks saw it: every merge must start from there
@@ -4199,9 +4434,10 @@ async fn merge_all_or_none<'a>(
         }
     }
     if !refused.is_empty() {
-        return (refused, Vec::new());
+        return (refused, Vec::new(), Vec::new());
     }
     let mut merged: Vec<&CardMerge> = Vec::new();
+    let mut commits = Vec::new();
     for m in todo {
         let (code, title) = (&m.code, &m.title);
         let message = match m.mode {
@@ -4219,6 +4455,7 @@ async fn merge_all_or_none<'a>(
         };
         let failed = match delivery.merge_card(&req).await {
             Ok(MergeOutcome::Merged { commit }) => {
+                commits.push((m.repo.clone(), commit.clone()));
                 heads.insert(m.repo.clone(), commit);
                 merged.push(m);
                 continue;
@@ -4245,7 +4482,7 @@ async fn merge_all_or_none<'a>(
                 )
             })
             .collect();
-        return (vec![(m, failed)], notes);
+        return (vec![(m, failed)], notes, commits);
     }
     let mut notes = Vec::new();
     for m in merges {
@@ -4255,7 +4492,7 @@ async fn merge_all_or_none<'a>(
             notes.push(format!("{} kept its worktree {wt}: {why}", m.code));
         }
     }
-    (Vec::new(), notes)
+    (Vec::new(), notes, commits)
 }
 
 /// Checks, under the repository's lock, that a card can be merged without merging it: the
@@ -4664,6 +4901,55 @@ mod slot_tests {
 }
 
 #[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    /// A step whose agents declare no document (a code or QA step) writes none into the
+    /// session, even through `save_artifact`; a Text step writes only what it declares.
+    #[tokio::test]
+    async fn only_declared_documents_reach_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?;
+        let stores = crate::workspace_stores::WorkspaceStores::new();
+        let (store, _run) = stores.open_for_run(&ws, RunId::from("run_cap")).await?;
+        let (sid, turn) = (SessionId::new("ses_cap"), TurnId::new("trn_cap"));
+        for path in ["spec.md", "other.md"] {
+            let record = flow_contracts::ArtifactRecord {
+                id: format!("art_{}", path.len()),
+                session_id: sid.clone(),
+                turn_id: turn.clone(),
+                card_id: None,
+                chat_id: None,
+                invocation_id: None,
+                producer: "node".to_owned(),
+                iteration: 0,
+                name: path.to_owned(),
+                relative_path: path.to_owned(),
+                artifact_type: flow_contracts::ArtifactType::Document,
+                mime: "text/markdown".to_owned(),
+                blake3_hash: flow_contracts::Blake3Hash::new(String::new()),
+                size_bytes: 0,
+                created_at_utc_ms: 1,
+            };
+            let assets = &store.paths().assets;
+            store
+                .db()
+                .store_text_with_64k_offload(assets, record, path)
+                .await?;
+        }
+        let storage = SessionStorage::of(store.paths(), &sid)?;
+        let unit = (&sid, &turn, None);
+        assert!(!capture_unit_documents(&store, &storage, unit, &[]).await?);
+        assert!(storage.read_docs().await?.is_empty());
+        let declared = ["spec.md".to_owned()];
+        assert!(capture_unit_documents(&store, &storage, unit, &declared).await?);
+        let docs = storage.read_docs().await?;
+        assert_eq!(docs.keys().collect::<Vec<_>>(), ["spec.md"]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod merge_tests {
     use std::path::Path;
 
@@ -4774,7 +5060,7 @@ mod merge_tests {
             let merges = [merge("A"), merge("B")];
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let patterns = ["*notes*.md".to_owned()];
-            let (refused, _) = merge_all_or_none(&driver, &merges, &patterns).await;
+            let (refused, _, _) = merge_all_or_none(&driver, &merges, &patterns).await;
             let refused: Vec<_> = (refused.iter())
                 .map(|(m, refusal)| {
                     let paths = match refusal {

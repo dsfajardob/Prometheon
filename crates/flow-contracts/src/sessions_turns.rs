@@ -478,6 +478,9 @@ pub struct CopySessionDocsRequest {
     /// that would replace any file writes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overwrite: Option<bool>,
+    /// The existing files the user confirmed replacing: exactly those, or 409 and no write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_overwrite: Option<Vec<String>>,
 }
 
 /// A copy is all or nothing; the copied files are left uncommitted for the user.
@@ -1352,6 +1355,7 @@ mod tests {
 
         let req = CopySessionDocsRequest {
             overwrite: None,
+            confirm_overwrite: None,
             folder_id: "fld_01TEST".to_owned(),
             relative_paths: Some(vec!["plan.md".to_owned()]),
             target_subdir: Some("docs/session".to_owned()),

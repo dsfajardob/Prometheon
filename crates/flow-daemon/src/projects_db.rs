@@ -17,7 +17,7 @@ use flow_contracts::{
     ProjectSpecSummary, ProjectSpecVersion, Session, SpecDocument, SpecId,
     generate_spec_version_id, now_utc_ms,
 };
-use flow_engine::DEFAULT_SPEC_DOC_PATH;
+use flow_engine::{DEFAULT_SPEC_DOC_PATH, map_spec_documents_for_session};
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
 
@@ -1198,6 +1198,59 @@ impl WorkspaceDb {
             },
             versions,
         }))
+    }
+
+    /// The documents of `spec_id`'s `version` (else its latest) as a session holds them; none
+    /// when the spec or the version is missing.
+    pub async fn spec_session_documents(
+        &self,
+        spec_id: &SpecId,
+        project_id: &ProjectId,
+        version: Option<u32>,
+    ) -> Result<Vec<SpecDocument>, ProjectsDbError> {
+        let detail = self.get_project_spec_detail(spec_id, project_id).await?;
+        let versions = detail.map(|d| d.versions).unwrap_or_default();
+        let found = match version {
+            Some(v) => versions.into_iter().find(|found| found.version == v),
+            None => versions.into_iter().last(),
+        };
+        let Some(found) = found else {
+            return Ok(Vec::new());
+        };
+        let path = DEFAULT_SPEC_DOC_PATH.to_owned();
+        let content = found.markdown_body;
+        let body = found
+            .documents
+            .unwrap_or_else(|| vec![SpecDocument { path, content }]);
+        Ok(map_spec_documents_for_session(&body))
+    }
+
+    /// Adds a spec version with the documents a card merge `changed`; `None` when unchanged.
+    pub async fn revise_spec_documents(
+        &self,
+        spec_id: &SpecId,
+        project_id: &ProjectId,
+        changed: &[(String, Option<Vec<u8>>)],
+        author_label: &str,
+    ) -> Result<Option<u32>, ProjectsDbError> {
+        let before = self
+            .spec_session_documents(spec_id, project_id, None)
+            .await?;
+        let mut docs = before.clone();
+        for doc in &mut docs {
+            if let Some((_, Some(bytes))) = changed.iter().find(|(path, _)| path == &doc.path) {
+                doc.content = String::from_utf8_lossy(bytes).into_owned();
+            }
+        }
+        let Some(first) = docs.first().filter(|_| docs != before) else {
+            return Ok(None);
+        };
+        let main = docs.iter().find(|d| d.path == DEFAULT_SPEC_DOC_PATH);
+        let content = (main.unwrap_or(first).content.clone(), Some(docs.clone()));
+        let content = Some((content.0, content.1, author_label.to_owned()));
+        let now = flow_contracts::now_utc_ms();
+        let updated = self.update_project_spec(spec_id, project_id, None, None, content, now);
+        Ok(updated.await?.map(|d| d.spec.current_version))
     }
 
     /// Queries linked sessions for `spec_id` strictly read-only from `WorkspaceDb`.

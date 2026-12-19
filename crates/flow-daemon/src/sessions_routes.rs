@@ -19,6 +19,7 @@ use axum::{
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
+    SessionCommand,
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
@@ -59,15 +60,15 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     agent_configs::preconfigured_agent_profiles,
     definitions::{
-        atomic_write_bytes, definition_sort_key, ensure_no_secret, load_session_definition_entries,
-        parse_json_defs, scan_json_defs,
+        definition_sort_key, ensure_no_secret, load_session_definition_entries, parse_json_defs,
+        scan_json_defs,
     },
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
         list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
         read_disabled_nodes_for_flow,
     },
-    folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
+    folder_probe::probe_existing_folder,
     gates_routes::GateRouteError,
     git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
@@ -77,6 +78,7 @@ use crate::{
     },
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
+    session_storage::SessionStorage,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -300,26 +302,32 @@ async fn materialize_session_spec_docs(
     previous_docs: Option<&[SpecDocument]>,
     next_docs: &[SpecDocument],
 ) -> Result<(), Spec002ApiError> {
-    let session_dir = session_dir_in_workspace(paths, session_id)?;
+    // Written into the session's storage, never through a link (DOCUMENTS-04).
+    let storage = SessionStorage::of(paths, session_id).map_err(Spec002ApiError::bad_request)?;
+    let failed = |why| Spec002ApiError::internal(format!("Session spec docs not kept: {why}"));
     let mapped_next = map_spec_documents_for_session(next_docs);
+    if mapped_next.is_empty() {
+        return Err(failed("spec must contain at least one document".to_owned()));
+    }
     if let Some(prev) = previous_docs {
         let keep: HashSet<String> = mapped_next
             .iter()
             .map(|d| normalize_spec_doc_path(&d.path))
             .collect();
-        let docs_dir = session_dir.join("docs");
         for old in map_spec_documents_for_session(prev) {
             let rel = normalize_spec_doc_path(&old.path);
-            if !keep.contains(&rel) && is_safe_relative_path(&rel) {
-                let _ = tokio::fs::remove_file(docs_dir.join(&rel)).await;
+            if !keep.contains(&rel) {
+                storage.remove_doc(&rel).await.map_err(failed)?;
             }
         }
     }
-    atomic_write_spec_documents_to_folder(&session_dir, &mapped_next)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to materialize session spec docs: {err}"))
-        })?;
+    for doc in &mapped_next {
+        let rel = normalize_spec_doc_path(&doc.path);
+        storage
+            .write_doc(&rel, doc.content.as_bytes())
+            .await
+            .map_err(failed)?;
+    }
     Ok(())
 }
 
@@ -447,7 +455,7 @@ async fn list_sessions_across_workspaces(
     Ok(sessions)
 }
 
-async fn find_session_store(
+pub(crate) async fn find_session_store(
     state: &AppState,
     session_id: &SessionId,
     for_write: bool,
@@ -3772,61 +3780,37 @@ fn turn_output_doc_rel_path(output: &TurnOutputRecord, turn_order: u32, idx: usi
     }
 }
 
-async fn collect_session_docs(
-    store: &WorkspaceStore,
+/// What a session can copy to the project by path: documents, cards and done turns' reports.
+pub(crate) async fn collect_session_docs(
+    paths: &WorkspacePaths,
     session: &Session,
-) -> Result<BTreeMap<String, Vec<u8>>, Spec002ApiError> {
+) -> Result<BTreeMap<String, (flow_contracts::SessionDocumentItem, Vec<u8>)>, Spec002ApiError> {
+    use flow_contracts::SessionDocumentKind::{Card, Report, Spec};
+    let storage = SessionStorage::of(paths, &session.id).map_err(Spec002ApiError::bad_request)?;
+    let held = storage.read_docs().await;
+    let held = held.map_err(|why| unprocessable_field("documents", "unreadable", why))?;
     let mut docs = BTreeMap::new();
-    if is_single_normal_segment(session.id.as_str()) {
-        let docs_dir = store
-            .paths()
-            .root
-            .join("sessions")
-            .join(session.id.as_str())
-            .join("docs");
-        if tokio::fs::symlink_metadata(&docs_dir)
-            .await
-            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        {
-            let mut stack = vec![(docs_dir, String::new())];
-            while let Some((dir, prefix)) = stack.pop() {
-                let mut entries = tokio::fs::read_dir(&dir).await.map_err(|err| {
-                    Spec002ApiError::internal(format!("Failed to read session docs: {err}"))
-                })?;
-                while let Some(entry) = entries.next_entry().await.map_err(|err| {
-                    Spec002ApiError::internal(format!("Failed to read session docs entry: {err}"))
-                })? {
-                    let path = entry.path();
-                    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
-                        continue;
-                    };
-                    if meta.file_type().is_symlink() {
-                        continue;
-                    }
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let rel = if prefix.is_empty() {
-                        name
-                    } else {
-                        format!("{prefix}/{name}")
-                    };
-                    if meta.is_dir() {
-                        stack.push((path, rel));
-                    } else if meta.is_file()
-                        && let Some(safe_rel) = normalize_safe_rel_path(&rel)
-                    {
-                        let bytes = tokio::fs::read(&path).await.map_err(|err| {
-                            Spec002ApiError::internal(format!(
-                                "Failed to read session doc '{}': {err}",
-                                path.display()
-                            ))
-                        })?;
-                        docs.insert(safe_rel, bytes);
-                    }
-                }
-            }
+    let mut add = |relative_path: String, kind, title, bytes| {
+        let item = flow_contracts::SessionDocumentItem {
+            relative_path: relative_path.clone(),
+            kind,
+            title,
+        };
+        docs.entry(relative_path).or_insert((item, bytes));
+    };
+    for (rel, bytes) in held {
+        if let Some(rel) = normalize_safe_rel_path(&rel) {
+            let title = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+            add(rel, Spec, title, bytes);
         }
     }
-
+    for card in &session.cards {
+        let title = format!("{}: {}", card.code, card.title);
+        if let Some(rel) = normalize_safe_rel_path(&format!("cards/{}.md", card.code)) {
+            let body = format!("# {title}\n\n{}\n", card.brief.trim_end());
+            add(rel, Card, title, body.into_bytes());
+        }
+    }
     for turn in &session.turns {
         if turn.status != TurnStatus::Done {
             continue;
@@ -3850,7 +3834,8 @@ async fn collect_session_docs(
                     output.summary.trim_end()
                 )
             };
-            docs.entry(rel_path).or_insert_with(|| body.into_bytes());
+            let title = output.label.trim().to_owned();
+            add(rel_path, Report, title, body.into_bytes());
         }
     }
 
@@ -3861,7 +3846,7 @@ async fn copy_session_to_project(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CopySessionDocsRequest>,
-) -> Result<Json<CopySessionDocsResponse>, Spec002ApiError> {
+) -> Result<(StatusCode, Json<CopySessionDocsResponse>), Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let linked_folders = load_probed_project_folders(
@@ -3936,49 +3921,31 @@ async fn copy_session_to_project(
         })
         .transpose()?;
 
-    let docs = collect_session_docs(&store, &session).await?;
-    let dest_root = if subdir == "." {
-        folder.path.clone()
-    } else {
-        folder.path.join(&subdir)
+    let docs = collect_session_docs(store.paths(), &session).await?;
+    let files: Vec<(String, Vec<u8>)> = (docs.into_iter())
+        .filter(|(rel, _)| requested_filter.as_ref().is_none_or(|f| f.contains(rel)))
+        .map(|(rel, (_, bytes))| match subdir.as_str() {
+            "." => (rel, bytes),
+            dir => (format!("{dir}/{rel}"), bytes),
+        })
+        .collect();
+    let storage = SessionStorage::of(store.paths(), &session_id);
+    let storage = storage.map_err(Spec002ApiError::bad_request)?;
+    let confirmed = req.confirm_overwrite.unwrap_or_default();
+    let copy = storage.copy_to_folder(&folder.path, &files, &confirmed);
+    let refused = |why| unprocessable_field("folder_id", "copy_refused", why);
+    let copied = copy.await.map_err(refused)?;
+    let (status, written_paths, existing_paths) = match copied {
+        Ok(written) => (StatusCode::OK, written, None),
+        Err(existing) => (StatusCode::CONFLICT, Vec::new(), Some(existing)),
     };
-    let mut written_paths = Vec::new();
-    for (rel_path, bytes) in docs {
-        if requested_filter
-            .as_ref()
-            .is_some_and(|f| !f.contains(&rel_path))
-        {
-            continue;
-        }
-        let dest_file = dest_root.join(&rel_path);
-        atomic_write_bytes(&dest_file, &bytes)
-            .await
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::PermissionDenied {
-                    unprocessable_field(
-                        "folder_id",
-                        "folder_not_writable",
-                        format!("Cannot write '{}': {err}", dest_file.display()),
-                    )
-                } else {
-                    Spec002ApiError::internal(format!(
-                        "Failed to write session doc '{}': {err}",
-                        dest_file.display()
-                    ))
-                }
-            })?;
-        written_paths.push(if subdir == "." {
-            rel_path
-        } else {
-            format!("{subdir}/{rel_path}")
-        });
-    }
-
-    Ok(Json(CopySessionDocsResponse {
-        existing_paths: None,
-        folder_id: folder.id.clone(),
+    let folder_id = folder.id.clone();
+    let response = CopySessionDocsResponse {
+        folder_id,
         written_paths,
-    }))
+        existing_paths,
+    };
+    Ok((status, Json(response)))
 }
 
 // ─── SESSION SPEC REVISION ──────────────────────────────────────────────────
@@ -3989,7 +3956,7 @@ async fn apply_spec_revision_version(
     detail: &ProjectSpecDetail,
     req: &ReviseSessionSpecRequest,
     now: i64,
-) -> Result<u32, Spec002ApiError> {
+) -> Result<(u32, bool), Spec002ApiError> {
     let project_id = session.project_id.as_ref().ok_or_else(|| {
         unprocessable_field(
             "project_id",
@@ -4054,11 +4021,12 @@ async fn apply_spec_revision_version(
         (current_ver, None)
     };
 
+    let rewritten = rematerialize.is_some();
     if let Some(docs_to_write) = rematerialize {
         materialize_session_spec_docs(store.paths(), &session.id, Some(&old_docs), &docs_to_write)
             .await?;
     }
-    Ok(next_ver)
+    Ok((next_ver, rewritten))
 }
 
 async fn revise_session_spec(
@@ -4114,7 +4082,7 @@ async fn revise_session_spec(
     }
 
     let now = now_utc_ms();
-    let next_spec_version =
+    let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
     session.spec_version = Some(next_spec_version);
 
@@ -4184,6 +4152,20 @@ async fn revise_session_spec(
         .update_session(&session, read)
         .await?
         .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    // With the project's sync on, the driver commits the new documents onto the session's own
+    // branch; a failure is said on the turn and never refuses the revision.
+    if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
+        let title = format!("Spec v{next_spec_version}");
+        let command = SessionCommand::CommitDocuments { turn_id, title };
+        let runs = Arc::clone(&state.run_manager);
+        let asked = (state.session_drivers).ask(
+            Arc::clone(&store),
+            runs,
+            session_id.clone(),
+            vec![command],
+        );
+        let _ = asked.await;
+    }
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {

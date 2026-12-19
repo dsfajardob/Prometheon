@@ -20,7 +20,7 @@ use axum::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, DeliverResponse, DeliveryId, DeliveryRecord, MergeOutcome, ProjectId,
-    SessionCommand, SessionId, generate_prefixed_ulid,
+    SessionCommand, SessionDocumentItem, SessionId, WorkspacePaths, generate_prefixed_ulid,
 };
 
 use crate::{
@@ -28,7 +28,10 @@ use crate::{
     folder_probe::list_branches_readonly,
     routes::AppState,
     session_driver::{Answer, bring_target_refusal, session_folders},
-    sessions_routes::{find_session_store_for_write, load_probed_project_folders},
+    sessions_routes::{
+        collect_session_docs, find_session_store, find_session_store_for_write,
+        load_probed_project_folders,
+    },
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
 
@@ -41,6 +44,7 @@ pub fn delivery_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/folders/{folder_id}/tidy", post(tidy))
         .route("/sessions/{id}/deliveries", get(list_deliveries))
+        .route("/sessions/{id}/documents", get(list_documents))
         .route(
             "/projects/{id}/folders/{folder_id}/branches",
             get(list_branches),
@@ -108,7 +112,9 @@ async fn bring_target(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::BroughtIn(outcome)) => Ok(Json(outcome)),
-        Some(Answer::Delivered(_) | Answer::Tidied(_)) | None => Err(unexpected()),
+        Some(Answer::Delivered(_) | Answer::Tidied(_) | Answer::Committed) | None => {
+            Err(unexpected())
+        }
     }
 }
 
@@ -123,7 +129,9 @@ async fn tidy(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::Tidied(deleted)) => Ok(Json(deleted)),
-        Some(Answer::Delivered(_) | Answer::BroughtIn(_)) | None => Err(unexpected()),
+        Some(Answer::Delivered(_) | Answer::BroughtIn(_) | Answer::Committed) | None => {
+            Err(unexpected())
+        }
     }
 }
 
@@ -184,4 +192,16 @@ async fn list_branches(
             .filter(|b| !b.starts_with(APP_BRANCH_PREFIX))
             .collect(),
     ))
+}
+
+/// The session's documents, cards and reports that can be copied to the project. Read-only.
+async fn list_documents(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Vec<SessionDocumentItem>>, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let found = find_session_store(&state, &sid, false).await?;
+    let (entry, session) = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let docs = collect_session_docs(&WorkspacePaths::of(&entry.root_path), &session).await?;
+    Ok(Json(docs.into_values().map(|(item, _)| item).collect()))
 }

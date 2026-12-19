@@ -31,7 +31,7 @@ use flow_engine::{
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_with_skills,
+    compose_system_prompt_for_output,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -76,6 +76,7 @@ use crate::{
     },
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
+    session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
@@ -1158,6 +1159,18 @@ impl RunManager {
         Ok(agents.into_iter().filter_map(cli).collect())
     }
 
+    /// The output contract of each agent a run in `workspace_root` can bind.
+    pub(crate) async fn agent_contracts(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
+        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        Ok(agents
+            .into_iter()
+            .map(|p| (p.id, p.output_contract))
+            .collect())
+    }
+
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
@@ -1657,6 +1670,16 @@ impl RunManager {
                 }
             }
         }
+        // A session step reads its session's documents from a fresh copy (as stored and as the
+        // system resolves it), removed when the run ends; whatever it writes there is dropped.
+        let run_docs = match &session {
+            Some(bridge) => run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await,
+            None => None,
+        };
+        if let Some(docs) = &run_docs {
+            let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
+            read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
@@ -1827,6 +1850,7 @@ impl RunManager {
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
+            let _run_docs = run_docs;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2638,11 +2662,12 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let composed_for_node = match project {
-            Some(proj) => Some(compose_system_prompt_with_skills(
+            Some(proj) => Some(compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 &skills_and_rules,
+                resolved.output_contract.kind(),
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
@@ -2675,11 +2700,12 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_with_skills(
+            compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
+                resolved.output_contract.kind(),
             )
             .rendered
         } else {
