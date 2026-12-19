@@ -18,7 +18,7 @@ pub mod worktree;
 pub use cas::{FsAssetStore, validate_blake3_hash};
 pub use delivery::{GitDeliveryDriver, GitOut, ensure_card_checkout, git_raw_below};
 pub use documents::{extract_changed_documents, probe_documents};
-pub use identity::{IdentityEnv, read_global_identity_in, read_identity_in};
+pub use identity::IdentityEnv;
 pub use leases::{
     WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
     lease_id_for, list_all_leases, list_expired_leases, list_leases_for_run, now_unix_ms,

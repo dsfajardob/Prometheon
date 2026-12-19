@@ -15,23 +15,31 @@ use crate::delivery::git_raw_env;
 
 const IDENTITY_KEYS: &str = r"^(user|committer)\.(name|email)$";
 
-/// Variables that would put something other than the global config into the global reading.
-const NOT_GLOBAL_ENV: [&str; 6] = [
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
+/// The variables through which the daemon's environment would put an identity (or a date) of
+/// its own into a commit. Every commit the app makes and every identity reading removes them,
+/// so the reading and the commit agree: the identity is Git's config alone.
+pub(crate) const IDENTITY_ENV_KEYS: [&str; 7] = [
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+    "EMAIL",
 ];
+
+/// Variables that would put configuration from outside the global config into the global
+/// reading (and into a sandbox).
+const NOT_GLOBAL_ENV: [&str; 2] = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
 
 /// Variables for a git process: `Some` sets one, `None` removes it.
 pub(crate) type Env<'a> = [(&'a str, Option<&'a OsStr>)];
 
-/// Where an identity read takes its Git configuration from.
+/// Where the app's identity reads and commits take their Git configuration from. Neither ever
+/// takes an identity from the daemon's environment ([`IDENTITY_ENV_KEYS`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum IdentityEnv {
-    /// The daemon's own environment, as the user's commits see it.
+    /// The daemon's own `HOME` and global and system config, as the user's commits see them.
     #[default]
     Process,
     /// A sandbox (tests): `global_config` is the global config, its folder is `HOME` and
@@ -41,54 +49,39 @@ pub enum IdentityEnv {
 }
 
 impl IdentityEnv {
-    /// The variables a git process gets for this read.
+    /// The variables of every git process that reads the identity or commits with it:
+    /// [`IDENTITY_ENV_KEYS`] removed, then the sandbox's configuration.
     pub(crate) fn vars(&self) -> Vec<(&str, Option<&OsStr>)> {
+        let mut vars: Vec<(&str, Option<&OsStr>)> =
+            IDENTITY_ENV_KEYS.iter().map(|key| (*key, None)).collect();
         let Self::Sandbox { global_config } = self else {
-            return Vec::new();
+            return vars;
         };
         let home = global_config.parent().unwrap_or(global_config).as_os_str();
-        let mut vars = vec![
+        vars.extend([
             ("HOME", Some(home)),
             ("XDG_CONFIG_HOME", Some(home)),
             ("GIT_CONFIG_GLOBAL", Some(global_config.as_os_str())),
             ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
-        ];
+        ]);
         vars.extend(NOT_GLOBAL_ENV.iter().map(|key| (*key, None)));
         vars
     }
 }
 
-/// The identity Git commits with in `repo`, the daemon's environment included.
-pub(crate) async fn read_identity(repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-    probe(repo, false, &[]).await
-}
-
-/// The identity of the user's global config alone.
-pub(crate) async fn read_global_identity() -> ContractResult<Option<GitIdentityReading>> {
-    probe(&std::env::temp_dir(), true, &[]).await
-}
-
-/// [`read_identity`] with the configuration `env` names.
-pub async fn read_identity_in(
+/// The identity Git commits with in `repo`, with the configuration `env` names.
+pub(crate) async fn read_identity_in(
     repo: &Path,
     env: &IdentityEnv,
 ) -> ContractResult<Option<GitIdentityReading>> {
     probe(repo, false, &env.vars()).await
 }
 
-/// [`read_global_identity`] with the configuration `env` names.
-pub async fn read_global_identity_in(
+/// The identity of the global config alone, with the configuration `env` names.
+pub(crate) async fn read_global_identity_in(
     env: &IdentityEnv,
 ) -> ContractResult<Option<GitIdentityReading>> {
     probe(&std::env::temp_dir(), true, &env.vars()).await
-}
-
-/// Whether the git process gets `key`: the last override names it, else the daemon has it.
-fn env_set(envs: &Env<'_>, key: &str) -> bool {
-    match envs.iter().rev().find(|(name, _)| *name == key) {
-        Some((_, value)) => value.is_some(),
-        None => std::env::var_os(key).is_some(),
-    }
 }
 
 /// `git var <var>` output, or `None` when Git has no such identity (status 128).
@@ -106,6 +99,8 @@ async fn ident(cwd: &Path, var: &str, envs: &Env<'_>) -> ContractResult<Option<S
     }
 }
 
+/// Reads the identity with `overrides`; [`IDENTITY_ENV_KEYS`] are removed last, whatever the
+/// overrides say, as every commit of the app removes them.
 async fn probe(
     cwd: &Path,
     global: bool,
@@ -119,6 +114,7 @@ async fn probe(
         args.extend(["--global", "--includes"]);
     }
     envs.extend_from_slice(overrides);
+    envs.extend(IDENTITY_ENV_KEYS.iter().map(|key| (*key, None)));
     let committer = ident(cwd, "GIT_COMMITTER_IDENT", &envs).await?;
     let author = ident(cwd, "GIT_AUTHOR_IDENT", &envs).await?;
     args.extend([
@@ -141,12 +137,11 @@ async fn probe(
             )));
         }
     };
-    let committer_env =
-        env_set(&envs, "GIT_COMMITTER_NAME") || env_set(&envs, "GIT_COMMITTER_EMAIL");
+    // No identity comes from the environment: its variables were removed above.
     Ok(resolve_git_identity(
         committer.as_deref(),
         author.as_deref(),
-        committer_env,
+        false,
         &parse_config_listing(&listing),
     ))
 }
@@ -166,6 +161,7 @@ mod tests {
         root: PathBuf,
         home: PathBuf,
         gitconfig: PathBuf,
+        env: IdentityEnv,
     }
 
     /// A path as written into a `.gitconfig` value (`/` separators on every platform).
@@ -184,21 +180,17 @@ mod tests {
             std::fs::create_dir_all(&home).unwrap();
             Self {
                 _dir: dir,
+                env: IdentityEnv::Sandbox {
+                    global_config: home.join(".gitconfig"),
+                },
                 gitconfig: home.join(".gitconfig"),
                 root,
                 home,
             }
         }
 
-        fn envs(&self) -> Vec<(&'static str, Option<&OsStr>)> {
-            let mut envs = vec![
-                ("HOME", Some(self.home.as_os_str())),
-                ("XDG_CONFIG_HOME", Some(self.home.as_os_str())),
-                ("GIT_CONFIG_GLOBAL", Some(self.gitconfig.as_os_str())),
-                ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
-            ];
-            envs.extend(NOT_GLOBAL_ENV.iter().map(|key| (*key, None)));
-            envs
+        fn envs(&self) -> Vec<(&str, Option<&OsStr>)> {
+            self.env.vars()
         }
 
         fn git(&self, cwd: &Path, args: &[&str]) {
@@ -275,7 +267,7 @@ mod tests {
             &Path,
             Vec<(&str, Option<&OsStr>)>,
             Option<GitIdentityReading>,
-        ); 7] = [
+        ); 6] = [
             (
                 &plain,
                 vec![],
@@ -308,20 +300,14 @@ mod tests {
                     local_origin.clone(),
                 ),
             ),
+            // Identity variables are ignored, as every commit of the app removes them.
             (
                 &local,
-                vec![("GIT_COMMITTER_NAME", Some(env_name))],
-                reading(
-                    "Env Ada",
-                    "local@example.invalid",
-                    GitIdentitySource::Environment,
-                    None,
-                ),
-            ),
-            // The author variables never change the committer.
-            (
-                &local,
-                vec![("GIT_AUTHOR_NAME", Some(env_name))],
+                vec![
+                    ("GIT_COMMITTER_NAME", Some(env_name)),
+                    ("GIT_AUTHOR_NAME", Some(env_name)),
+                    ("EMAIL", Some(OsStr::new("env@example.invalid"))),
+                ],
                 reading(
                     "Local Ada",
                     "local@example.invalid",

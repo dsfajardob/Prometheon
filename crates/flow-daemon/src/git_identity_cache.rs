@@ -13,11 +13,11 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    ContractError, ContractResult, FolderAccessMode, GitIdentity, GitIdentityReading, LinkedFolder,
-    MissingGitIdentity, SessionId, session_runtime::SessionEvent,
+    ContractError, ContractResult, DeliveryDriver, FolderAccessMode, GitIdentity,
+    GitIdentityReading, LinkedFolder, MissingGitIdentity, SessionId, session_runtime::SessionEvent,
 };
 use flow_engine::{differs_from_global, missing_git_identity};
-use flow_git_cas::{IdentityEnv, read_global_identity_in, read_identity_in};
+use flow_git_cas::GitDeliveryDriver;
 use tokio::time::Instant;
 
 /// How long a reading counts as current.
@@ -32,30 +32,20 @@ pub trait IdentityProbe: Send + Sync {
     async fn folder(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>>;
 }
 
-/// Reads with the `git` CLI. With `global_config` set (`DaemonConfig::git_config_global`), every
-/// read uses that file as the global config, its folder as `HOME`, and no system config.
+/// Reads through the daemon's delivery driver (`RunManager::delivery_driver`), so a reading is
+/// what that driver's commits are made as.
 pub struct GitProbe {
-    pub global_config: Option<PathBuf>,
-}
-
-impl GitProbe {
-    fn env(&self) -> IdentityEnv {
-        self.global_config
-            .clone()
-            .map_or(IdentityEnv::Process, |global_config| IdentityEnv::Sandbox {
-                global_config,
-            })
-    }
+    pub driver: GitDeliveryDriver,
 }
 
 #[async_trait]
 impl IdentityProbe for GitProbe {
     async fn global(&self) -> ContractResult<Option<GitIdentityReading>> {
-        read_global_identity_in(&self.env()).await
+        self.driver.global_identity().await
     }
 
     async fn folder(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-        read_identity_in(repo, &self.env()).await
+        self.driver.identity(repo).await
     }
 }
 

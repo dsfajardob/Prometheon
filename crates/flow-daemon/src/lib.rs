@@ -117,8 +117,9 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
-    /// When set, every Git identity read uses this file as the global Git config, its folder
-    /// as `HOME` and no system config: tests point it at a sandbox, never the user's identity.
+    /// When set, every Git identity read and every commit of the delivery driver uses this file
+    /// as the global Git config, its folder as `HOME` and no system config: tests point it at a
+    /// sandbox, never the user's identity.
     pub git_config_global: Option<PathBuf>,
 }
 
@@ -295,14 +296,27 @@ async fn start_daemon_inner(
     let concurrency = Arc::new(concurrency_pool::GlobalConcurrencyPool::new(
         concurrency_pool::load_concurrency_settings(&config.data_dir).await,
     ));
-    let run_manager = Arc::new(RunManager::new(
-        Arc::clone(&concurrency),
-        db.clone(),
-        Arc::clone(&workspaces),
-        invocation_runner,
-        Arc::clone(&harness_registry),
-        detection_cache.clone(),
-    ));
+    let identity_env = config
+        .git_config_global
+        .clone()
+        .map_or(flow_git_cas::IdentityEnv::Process, |global_config| {
+            flow_git_cas::IdentityEnv::Sandbox { global_config }
+        });
+    let run_manager = Arc::new(
+        RunManager::new(
+            Arc::clone(&concurrency),
+            db.clone(),
+            Arc::clone(&workspaces),
+            invocation_runner,
+            Arc::clone(&harness_registry),
+            detection_cache.clone(),
+        )
+        .with_identity_env(identity_env),
+    );
+    // Reads through the runs' delivery driver, so a reading is what its commits are made as.
+    let identity_probe = git_identity_cache::GitProbe {
+        driver: run_manager.delivery_driver(),
+    };
 
     // Before any request: what a stopped daemon left running is kept as cut runs and its
     // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
@@ -346,12 +360,7 @@ async fn start_daemon_inner(
         settings_writes: Arc::default(),
         triggers: Arc::default(),
         // Read before the first request, so it finds the global identity.
-        git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(
-            git_identity_cache::GitProbe {
-                global_config: config.git_config_global.clone(),
-            },
-        ))
-        .await,
+        git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

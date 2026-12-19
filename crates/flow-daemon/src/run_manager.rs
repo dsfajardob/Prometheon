@@ -40,7 +40,9 @@ use flow_engine::{
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
-use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
+use flow_git_cas::{
+    GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
+};
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
@@ -837,6 +839,9 @@ pub struct RunManager {
     stopping: Arc<AtomicBool>,
     /// One place per workspace that is not a Git repository: its runs share the folder.
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
+    /// The Git configuration every identity read and every commit of the delivery drivers
+    /// uses (`DaemonConfig::git_config_global`).
+    identity_env: IdentityEnv,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1045,7 +1050,23 @@ impl RunManager {
             registry: Arc::new(RwLock::new(RunRegistry::default())),
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same manager whose delivery drivers read and commit with `env`.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
+    }
+
+    /// The Git delivery driver: the workspaces' shared repository locks, and the one Git
+    /// configuration (see [`Self::with_identity_env`]) for its identity reads and commits. The
+    /// one place the daemon makes such a driver.
+    #[must_use]
+    pub fn delivery_driver(&self) -> GitDeliveryDriver {
+        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env.clone())
     }
 
     /// The per-repository locks the workspaces' Git drivers share.

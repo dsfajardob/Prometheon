@@ -26,10 +26,10 @@ use axum::{
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
     CreateAgentProfileRequest, EdgeKind, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
-    FlowId, FlowNode, HarnessDetection, HarnessId, InvocationBudgets, LoginState, NodeId, NodeKind,
-    NodePosition, OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session,
-    SessionCheckpoint, ToolPermissions, card_branch_name, default_ports_for_kind, ports,
-    session_branch_name,
+    FlowId, FlowNode, GitIdentitySource, HarnessDetection, HarnessId, IdentityOverview,
+    InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
+    RunDetailsResponse, RunStatus, Session, SessionCheckpoint, ToolPermissions, card_branch_name,
+    default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
@@ -40,6 +40,8 @@ use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
+
+mod support;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -243,7 +245,7 @@ async fn read_only_folders_reach_claude_as_deny_rules_and_never_codex() -> TestR
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
-        git_config_global: None,
+        git_config_global: support::test_git_config(),
     };
     let daemon = start_daemon_with_detector(config, detector).await?;
     let project = json!({ "name": "Ro", "description": "", "root_path": ws });
@@ -352,7 +354,9 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
 /// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). `extra`
 /// fields go into the session's request, except `target` (the branch the workspace folder's
-/// binding names), `settings` (the project's, set first) and `folders` (more writable folders).
+/// binding names), `settings` (the project's, set first), `folders` (more writable folders) and
+/// `no_global_identity` (the daemon's sandbox global config holds no identity; else it holds
+/// [`support::TEST_GIT_CONFIG`]'s).
 async fn cards_session(
     root: &Path,
     ws: &Path,
@@ -371,9 +375,18 @@ async fn cards_session(
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
     };
     write_cli("")?;
+    let git_config_global = if extra.get("no_global_identity").is_some() {
+        let file = root.join("git-home").join(".gitconfig");
+        std::fs::create_dir_all(root.join("git-home"))?;
+        std::fs::write(&file, "")?;
+        Some(file)
+    } else {
+        support::test_git_config()
+    };
     let config = DaemonConfig {
         data_dir: root.join("data"),
         port: 0,
+        git_config_global,
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli.clone()))).await?;
@@ -439,6 +452,7 @@ async fn cards_session(
                 }
                 write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
+            "no_global_identity" => {}
             _ => req[field] = value.clone(),
         }
     }
@@ -742,6 +756,11 @@ async fn parallel_agents_writing_one_file_fail_the_card() -> TestResult {
 /// Runs the test `name` again in a child process whose Git reads no global or system config and
 /// no identity from the environment, with HOME elsewhere; `true` inside that child.
 fn isolated_git(name: &str) -> TestResult<bool> {
+    isolated_git_with(name, &[])
+}
+
+/// [`isolated_git`] with the variables `set` in the child's environment (never in this one's).
+fn isolated_git_with(name: &str, set: &[(&str, &str)]) -> TestResult<bool> {
     if std::env::var_os("PROMETHEON_TEST_ISOLATED_GIT").is_some() {
         return Ok(true);
     }
@@ -764,6 +783,7 @@ fn isolated_git(name: &str) -> TestResult<bool> {
     ] {
         child.env_remove(key);
     }
+    child.envs(set.iter().copied());
     let out = child.output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
@@ -859,6 +879,79 @@ async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes(
     Ok(())
 }
 
+/// The daemon's environment never says who the app commits as: with identity variables of its
+/// own (B) and a sandbox global config holding A, the identity reading says A and a squashed
+/// card merge is authored and committed by A.
+#[tokio::test]
+async fn identity_variables_of_the_daemon_neither_read_nor_commit() -> TestResult {
+    let b = [
+        ("GIT_AUTHOR_NAME", "B"),
+        ("GIT_AUTHOR_EMAIL", "b@x"),
+        ("GIT_COMMITTER_NAME", "B"),
+        ("GIT_COMMITTER_EMAIL", "b@x"),
+        ("EMAIL", "b@x"),
+    ];
+    if !isolated_git_with(
+        "identity_variables_of_the_daemon_neither_read_nor_commit",
+        &b,
+    )? {
+        return Ok(());
+    }
+    let (name, email) = ("Prometheon Test", "test@prometheon.invalid");
+    let a = format!("{name} <{email}>");
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    // No identity of its own: Git's identity there is the global config's.
+    let ws = user_repo(&root, false)?;
+    let base = git(&ws, &["rev-parse", "HEAD"])?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "commit_author_mode": "UseGitConfig" });
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+
+    let uri = format!("/api/git/identity/read?project_id={}", project.id);
+    let (status, view) = send(&d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let view: IdentityOverview = serde_json::from_value(view)?;
+    let folder = view.folders.first().and_then(|f| f.reading.clone());
+    for reading in [view.global, folder] {
+        let reading = reading.ok_or("no identity read")?;
+        let got = (
+            reading.identity.name.as_str(),
+            reading.identity.email.as_str(),
+        );
+        assert_eq!(got, (name, email), "{reading:?}");
+        assert_eq!(reading.source, GitIdentitySource::Global, "{reading:?}");
+    }
+
+    let (per_card, _) = cards_ended(&d, &s, &store).await?;
+    assert!(
+        (per_card.iter()).all(|c| c.state == CardExecutionState::Succeeded),
+        "{per_card:?}"
+    );
+    let range = format!("{base}..{}", session_branch_name(&s.id));
+    let log = git(
+        &ws,
+        &[
+            "log",
+            "--first-parent",
+            "--format=%s|%an <%ae>|%cn <%ce>",
+            &range,
+        ],
+    )?;
+    let merges: Vec<&str> = log.lines().filter(|line| line.contains("K-")).collect();
+    assert_eq!(merges.len(), 2, "{log}");
+    for line in merges {
+        let parts: Vec<&str> = line.split('|').collect();
+        assert_eq!(
+            parts.get(1..3),
+            Some(&[a.as_str(), a.as_str()][..]),
+            "{line}"
+        );
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
 /// A card is not merged, anywhere, when it adds a file the project's clean-code patterns
 /// forbid, its work conflicts with a card merged before it, the repository has no identity, or
 /// the session branch of another folder is checked out: no session branch holds its work, it
@@ -921,6 +1014,9 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
         let mut extra = json!({ "settings": { "clean_code_patterns": ["*notes*.md"] } });
         if case == "second folder busy" {
             extra["folders"] = json!([other]);
+        }
+        if case.contains("identity") {
+            extra["no_global_identity"] = json!(true);
         }
         let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
         let session_branch = session_branch_name(&s.id);
