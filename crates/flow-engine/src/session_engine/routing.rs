@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
-    NodePosition, PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
-    RouteTarget, SessionCard, StepId, default_ports_for_kind, ports,
+    NodePosition, PortDataType, PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole,
+    RoundTeamSummary, RouteTarget, SessionCard, StepId, default_ports_for_kind, ports,
 };
 use serde_json::{Value, json};
 
@@ -330,9 +330,10 @@ pub fn compute_round_team(
 ///   goes on, unchanged, only along the routes this card takes (into its owners, and into any
 ///   node on those routes that is no agent);
 /// - every hand-off that came from an agent taken out, or along a route the card does not take,
-///   now comes from one input holding `Skip`, so the node it fed is skipped when all it gets is
-///   `Skip` (it never runs with nothing), and a checker of several owners gets `Skip` from
-///   another card's owner.
+///   now comes from an input holding `Skip` whose output has the type of the port it feeds (one
+///   input per type), so the node it fed is skipped when all it gets is `Skip` (it never runs
+///   with nothing), and a checker of several owners gets `Skip` from another card's owner;
+/// - an edge into a router that is passed over keeps its condition on the edges that replace it.
 ///
 /// Disabled nodes are passed over as [`bypass_disabled_nodes`] does.
 #[must_use]
@@ -361,39 +362,62 @@ pub fn card_run_graph(graph: &FlowGraph, step_id: &StepId, card: &SessionCard) -
         .filter(|e| off.contains(&e.source_node) || cut.contains(&e.id))
         .cloned()
         .collect();
+    // The conditions on the edges into each passed router, kept for the edges replacing them.
+    let into_passed: Vec<(String, Option<String>, Option<bool>)> = (graph.edges.iter())
+        .filter(|e| passed.contains(&e.target_node) && handoff(e))
+        .map(|e| (format!("{}~", e.id), e.when.clone(), e.is_default))
+        .collect();
     let mut out = reduce_graph(graph, &off);
     out.edges.retain(|e| !cut.contains(&e.id));
     for edge in (out.edges.iter_mut()).filter(|e| passed.contains(&e.source_node)) {
         // The route was already chosen for this card.
         (edge.when, edge.is_default) = (None, None);
     }
-    if !skipped.is_empty() {
-        let skip = NodeId::from(format!("card_skip__{}", step_id.as_str()));
-        for edge in skipped {
-            out.edges.push(FlowEdge {
-                id: format!("{}~skip", edge.id),
-                source_node: skip.clone(),
-                source_port: PortId::from(ports::INPUT_OUT),
-                when: None,
-                is_default: None,
-                ..edge
+    let port_type = |e: &FlowEdge| {
+        (graph.nodes.iter())
+            .find(|n| n.id == e.target_node)
+            .and_then(|n| n.inputs.iter().find(|p| p.id == e.target_port))
+            .map_or(PortDataType::Any, |p| p.data_type)
+    };
+    let mut skips: Vec<PortDataType> = Vec::new();
+    for edge in skipped {
+        let ty = port_type(&edge);
+        let skip = NodeId::from(format!("card_skip__{}__{ty:?}", step_id.as_str()));
+        if !skips.contains(&ty) {
+            skips.push(ty);
+            let kind = NodeKind::Input {
+                value: FlowValue::Skip,
+            };
+            let (inputs, mut outputs) = default_ports_for_kind(&kind);
+            for port in &mut outputs {
+                port.data_type = ty;
+            }
+            out.nodes.push(FlowNode {
+                id: skip.clone(),
+                label: "Not this card".to_owned(),
+                position: NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
             });
         }
-        let kind = NodeKind::Input {
-            value: FlowValue::Skip,
-        };
-        let (inputs, outputs) = default_ports_for_kind(&kind);
-        out.nodes.push(FlowNode {
-            id: skip,
-            label: "Not this card".to_owned(),
-            position: NodePosition::default(),
-            kind,
-            inputs,
-            outputs,
-            ui_meta: None,
+        out.edges.push(FlowEdge {
+            id: format!("{}~skip", edge.id),
+            source_node: skip,
+            source_port: PortId::from(ports::INPUT_OUT),
+            when: None,
+            is_default: None,
+            ..edge
         });
     }
-    bypass_disabled_nodes(&out, &passed)
+    let mut run = bypass_disabled_nodes(&out, &passed);
+    for (prefix, when, is_default) in into_passed {
+        for edge in (run.edges.iter_mut()).filter(|e| e.id.starts_with(&prefix)) {
+            (edge.when, edge.is_default) = (when.clone(), is_default);
+        }
+    }
+    run
 }
 
 /// The team kept for a round once `live` was worked out at a per-card dispatch. `live` counts
@@ -895,7 +919,7 @@ mod tests {
             ids.sort_unstable();
             ids
         };
-        let skip = "card_skip__build";
+        let skip = "card_skip__build__Any";
         let skip_kind = |g: &FlowGraph| {
             (g.nodes.iter())
                 .find(|n| n.id.as_str() == skip)
@@ -911,13 +935,13 @@ mod tests {
             (
                 card(Some("web"), "fld_web"),
                 ["pm", "qa", "web_dev", "writer", "editor", skip],
-                ["card_skip__build", "card_skip__build", "web_dev"],
+                [skip, skip, "web_dev"],
                 "web_dev",
             ),
             (
                 card(Some("ops"), "fld_web"),
                 ["docs", "pm", "qa", "writer", "editor", skip],
-                ["card_skip__build", "card_skip__build", "docs"],
+                [skip, skip, "docs"],
                 "docs",
             ),
         ];
@@ -986,6 +1010,44 @@ mod tests {
         checked.edges.push(edge("web_dev", "result", "lint"));
         let run = card_run_graph(&checked, &build, &card(Some("ops"), "fld_web"));
         assert_eq!(feeds(&run, "lint"), [skip]);
+        // A `Skip` hand-off into a typed port comes from an input of that type, so the slice
+        // still type-checks (`workspace` into `qa`), and a condition on the edge into a passed
+        // router stays on the edges that replace it.
+        let mut typed = graph(true);
+        for n in typed.nodes.iter_mut().filter(|n| n.id.as_str() == "qa") {
+            n.inputs = vec![flow_contracts::PortSpec {
+                id: PortId::from("in"),
+                label: "Work".to_owned(),
+                data_type: PortDataType::Workspace,
+                required: false,
+                is_loop_feedback: false,
+            }];
+        }
+        for e in typed
+            .edges
+            .iter_mut()
+            .filter(|e| e.target_node.as_str() == "rt")
+        {
+            e.when = Some("ready == true".to_owned());
+        }
+        let run = card_run_graph(&typed, &build, &card(Some("web"), "fld_web"));
+        let into_qa: Vec<_> = (run.edges.iter())
+            .filter(|e| e.target_node.as_str() == "qa" && e.source_node.as_str() != "web_dev")
+            .collect();
+        assert!(!into_qa.is_empty());
+        for e in into_qa {
+            let source = run.nodes.iter().find(|n| n.id == e.source_node);
+            let out = source.and_then(|n| n.outputs.iter().find(|p| p.id == e.source_port));
+            assert_eq!(out.map(|p| p.data_type), Some(PortDataType::Workspace));
+        }
+        let into_owner = run
+            .edges
+            .iter()
+            .find(|e| e.target_node.as_str() == "web_dev");
+        assert_eq!(
+            into_owner.and_then(|e| e.when.as_deref()),
+            Some("ready == true")
+        );
         // A step with no entry router and every agent on the card's team runs as it is.
         let factory = factory(true);
         let run = card_run_graph(&factory, &StepId::from("impl"), &card(None, "fld"));
