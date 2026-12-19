@@ -588,9 +588,14 @@ async fn an_unreadable_package_is_refused_and_never_listed_compatible() -> TestR
     );
 
     // An MCP server started from the package's own (unpinned) .git folder is refused.
-    for (n, arg) in [".git/hooks/run.mjs", ".GIT/hooks/x.mjs", ".git./x"]
-        .iter()
-        .enumerate()
+    for (n, arg) in [
+        ".git/hooks/run.mjs",
+        ".GIT/hooks/x.mjs",
+        ".git./x",
+        "GIT~1/hooks/x.mjs",
+    ]
+    .iter()
+    .enumerate()
     {
         let dir = tmp.path().join(format!("into-git-{n}"));
         let into_git = fixture_copy(&dir, "fixture-into-git", |m| {
@@ -692,7 +697,15 @@ async fn update(d: &RunningDaemon, body: Value) -> TestResult<(StatusCode, Value
 #[tokio::test]
 async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
     let (data, tmp) = (TempDir::new()?, TempDir::new()?);
-    let d = boot(data.path(), Arc::new(NoClis)).await?;
+    // A fake claude (never run) so a project agent can be created for the in-use check.
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin)?;
+    recording_claude(&bin, &tmp.path().join("unused.rec"))?;
+    let detector = HostCliProviderDetector::with_options(
+        Some(vec![bin.clone()]),
+        Duration::from_millis(1_500),
+    );
+    let d = boot(data.path(), Arc::new(detector)).await?;
     let dir = tmp.path().join("life");
     let source = fixture_copy(&dir, "fixture-life", |_| {})?;
     let (_, shown) = preview(&d, &source).await?;
@@ -804,12 +817,12 @@ async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
     let data_dir = ws.join(".prometheon/plugins/fixture-life");
     std::fs::create_dir_all(&data_dir)?;
     let project = json!({ "name": "Data", "description": "", "root_path": ws });
-    assert_eq!(
-        call(&d, Method::POST, "/api/projects", Some(project))
-            .await?
-            .0,
-        StatusCode::CREATED
-    );
+    let (status, project) = call(&d, Method::POST, "/api/projects", Some(project)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let project_id = project["id"]
+        .as_str()
+        .ok_or("project has no id")?
+        .to_owned();
     let outside = tmp.path().join("outside.txt");
     std::fs::write(&outside, "the user's own file")?;
     std::fs::write(data_dir.join("index.bin"), [7u8; 10])?;
@@ -862,6 +875,67 @@ async fn update_roll_back_and_uninstall_with_data_cleanup() -> TestResult {
             .0
             .is_success()
     );
+
+    // A project agent that attaches the plugin, bound into a project flow: both block it.
+    let ui_meta = serde_json::to_value(flow_contracts::AgentUiMetadata {
+        plugins: Some(serde_json::from_value(json!({ "fixture-life": {} }))?),
+        ..flow_contracts::AgentUiMetadata::default()
+    })?;
+    let agent = json!({ "project_id": project_id, "name": "Helper", "role": "Helper", "avatar_cas_hash": null,
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6",
+            "effort": null, "system_prompt": "You help.", "main_prompt": "Do the task.",
+            "tools": { "read": true, "edit": false, "shell": false, "web": false, "library_item_ids": [] } },
+        "output_contract": { "kind": "any" },
+        "budgets": { "timeout_secs": 30, "max_turns": null, "max_consults": null },
+        "ui_meta": ui_meta });
+    let (status, agent) = call(&d, Method::POST, "/api/agents", Some(agent)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id = agent["id"].as_str().ok_or("agent has no id")?.to_owned();
+    let binding = json!({ "slot_assignments": { "worker": agent_id } });
+    let binding_uri = format!("/api/projects/{project_id}/flows/flw_single_agent");
+    let (status, body) = call(&d, Method::PUT, &binding_uri, Some(binding)).await?;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = call(&d, Method::DELETE, uninstall, None).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "in_use"),
+        "{body}"
+    );
+    assert_eq!(
+        body["plugin_refusal"]["agents"],
+        json!([agent_id]),
+        "{body}"
+    );
+    let flows = body["plugin_refusal"]["flows"]
+        .as_array()
+        .ok_or("no flows")?;
+    assert!(flows.contains(&json!("flw_single_agent")), "{body}");
+    let unbind = json!({ "slot_assignments": {} });
+    let (status, body) = call(&d, Method::PUT, &binding_uri, Some(unbind)).await?;
+    assert!(status.is_success(), "{status} {body}");
+    let agent_uri = format!("/api/agents/{agent_id}");
+    let (status, body) = call(&d, Method::DELETE, &agent_uri, None).await?;
+    assert!(status.is_success(), "{status} {body}");
+
+    // A known project whose store cannot be read: refused, nothing removed, never skipped.
+    let gone = std::fs::canonicalize(tmp.path())?.join("gone");
+    std::fs::create_dir_all(&gone)?;
+    let other = json!({ "name": "Gone", "description": "", "root_path": gone });
+    let (status, other) = call(&d, Method::POST, "/api/projects", Some(other)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    std::fs::remove_dir_all(&gone)?;
+    let before = std::fs::read_to_string(&registry)?;
+    let (status, body) = call(&d, Method::DELETE, uninstall, None).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains(&gone.display().to_string()),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&registry)?, before);
+    assert!(data_dir.join("index.bin").exists());
+    let other_uri = format!("/api/projects/{}", other["id"].as_str().ok_or("no id")?);
+    let (status, body) = call(&d, Method::DELETE, &other_uri, None).await?;
+    assert!(status.is_success(), "{status} {body}");
 
     // Uninstalled with its data: only the data folder goes, never what a symlink points to.
     assert_eq!(

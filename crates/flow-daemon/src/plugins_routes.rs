@@ -379,7 +379,14 @@ fn inspect(dir: &Path) -> Inspected {
     // The root `.git` is not pinned, so the server may not be started from it.
     let mut words =
         (manifest.mcp_server.iter()).flat_map(|m| std::iter::once(&m.command).chain(&m.args));
-    let into_git = |s: &str| s.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git");
+    // `.git` in any spelling Git or the file system accepts, and Windows 8.3 short names
+    // (`GIT~1`), which can name it too.
+    let into_git = |s: &str| {
+        s.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
+            || s.as_bytes()
+                .windows(2)
+                .any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+    };
     if words.any(|w| w.split(['/', '\\', ':', '=']).any(into_git)) {
         let reason = "The plugin's MCP server points into its .git folder.".to_owned();
         return refuse("manifest.mcp_server", "git_path_refused", reason);
@@ -1492,7 +1499,10 @@ async fn uninstall_plugin(
             let paths = WorkspacePaths::of(root);
             let copy = paths.library_source_dir(&source_id);
             let data = paths.plugin_data_dir(&pid).filter(|_| delete_data);
-            for dir in copy.into_iter().chain(data) {
+            // Only folders that exist are checked and removed: a workspace with nothing to
+            // delete never blocks the uninstall.
+            let exists = |dir: &PathBuf| std::fs::symlink_metadata(dir).is_ok();
+            for dir in copy.into_iter().chain(data).filter(exists) {
                 if !own_folder(&paths, &dir) {
                     let detail = "A workspace's .prometheon folder or one inside it is a symlink: nothing is deleted.";
                     return Err(refused(StatusCode::CONFLICT, detail, PluginRefusal::DataPathRefused));
