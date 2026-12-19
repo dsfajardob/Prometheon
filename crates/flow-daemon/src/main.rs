@@ -101,7 +101,8 @@ async fn plugin_check(command: &PluginCommand) -> ExitCode {
     let PluginCommand::Check { folder, smoke } = command;
     let checked = tokio::select! {
         checked = run_plugin_check(folder, *smoke) => checked,
-        _ = tokio::signal::ctrl_c() => return ExitCode::from(130),
+        // Only a real Ctrl-C ends the check; a handler that cannot be installed lets it run on.
+        Ok(()) = tokio::signal::ctrl_c() => return ExitCode::from(130),
     };
     match checked {
         Ok(report) => {
