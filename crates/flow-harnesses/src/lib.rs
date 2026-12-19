@@ -52,7 +52,7 @@ pub use platform::{
 };
 pub use plugin_tool_runner::{
     DEFAULT_PLUGIN_CALL_TIMEOUT, MAX_PLUGIN_CALL_TIMEOUT, MAX_PLUGIN_OUTPUT_BYTES,
-    PluginCallLimits, PluginServerSpec, run_plugin_tool,
+    PluginCallLimits, PluginServerSpec, list_plugin_tools, run_plugin_tool,
 };
 pub use provider_detect::{
     DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_TIMEOUT_MS, HostCliProviderDetector, extract_version_line,

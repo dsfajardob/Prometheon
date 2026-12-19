@@ -194,7 +194,18 @@ pub(crate) fn check_contributed(
     own: &str,
     files: &[Contributed],
 ) -> Result<(), DaemonError> {
-    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    check_contributed_in(&st.data_dir, st.harness_registry.as_ref(), own, files)
+}
+
+/// [`check_contributed`] against the app data folder `data_dir` and `registry` (the offline
+/// plugin check passes an empty temporary folder).
+pub(crate) fn check_contributed_in(
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+    own: &str,
+    files: &[Contributed],
+) -> Result<(), DaemonError> {
+    let cfg = LibraryConfigStore::new(data_dir).load()?;
     let mut seen = BTreeSet::new();
     for c in files {
         let field = format!("{}.{}", c.kind.field(), c.rel);
@@ -205,12 +216,12 @@ pub(crate) fn check_contributed(
                 message,
             }])
         };
-        let id = validate(c, st.harness_registry.as_ref())
+        let id = validate(c, registry)
             .map_err(|m| refuse("invalid_definition", format!("'{}' is refused: {m}", c.rel)))?;
         let shipped = || (c.kind.shipped().iter()).any(|(n, _)| json_stem(n) == Some(&id));
         let user = || {
             let file = format!("{id}.json");
-            (c.kind.user_dirs().iter()).any(|d| st.data_dir.join(d).join(&file).exists())
+            (c.kind.user_dirs().iter()).any(|d| data_dir.join(d).join(&file).exists())
         };
         let defines = |r: &&InstalledPluginRecord| {
             contributions(r.manifest.as_ref())
