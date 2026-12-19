@@ -20,6 +20,7 @@ import type {
 } from '@prometheon/contracts';
 import { gateGoOnLabel } from '@prometheon/contracts';
 import {
+  buildRunPriceLookup,
   computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
@@ -31,6 +32,7 @@ import {
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
+  useAgentRosterStore,
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -382,9 +384,15 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
       .slice(0, 3);
   }, [continueSessions, resumableSessions]);
 
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
   const overview = useMemo(
-    () => computeLast30DaysOverview(sessions),
-    [sessions],
+    () =>
+      computeLast30DaysOverview(
+        sessions,
+        undefined,
+        buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
+      ),
+    [sessions, harnesses, agents],
   );
 
   const sortedProjects = useMemo<readonly Project[]>(

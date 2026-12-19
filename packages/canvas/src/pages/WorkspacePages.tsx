@@ -32,6 +32,7 @@ import type {
   UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
 import {
+  buildRunPriceLookup,
   computeLast30DaysOverview,
   computeSessionUsage,
   describeSessionStand,
@@ -561,7 +562,10 @@ function DashboardPage(props: {
   readonly onOpenFlows: () => void;
 }): ReactElement {
   const sessions = useSessionStore((state) => state.sessions);
-  const overview = computeLast30DaysOverview(sessions);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const agents = useAgentRosterStore((state) => state.agents);
+  const priceOf = buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents);
+  const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
   const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
 
   return (
@@ -637,7 +641,7 @@ function DashboardPage(props: {
                 </thead>
                 <tbody>
                   {sessions.map((session) => {
-                    const usage = computeSessionUsage(session);
+                    const usage = computeSessionUsage(session, priceOf);
                     const doneTurns = session.turns.filter(
                       (turn) =>
                         turn.status === 'Done' || turn.status === 'Skipped',
