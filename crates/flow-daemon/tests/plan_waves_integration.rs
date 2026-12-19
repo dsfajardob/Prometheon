@@ -24,11 +24,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionPlanResponse, SessionStatus, TurnStatus,
+    HarnessId, LoginState, Session, SessionId, SessionPlanResponse, SessionStatus, TurnStatus,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
-    start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    agent_configs::persist_global_agent_profile_file_first, start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
@@ -116,7 +116,7 @@ async fn boot(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
     let cards =
         r#"[{"code":"K-1","title":"One","brief":"x"},{"code":"K-2","title":"Two","brief":"y"}]"#;
     let script = format!(
-        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) if [ -f \"$d/reject\" ]; then echo 'rejected: vague'; else echo approved; fi ;;\n\
          *WRITE_SPEC*) n=0; while [ ! -f \"$d/go\" ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done; printf '# Spec\\n' > spec.md; echo written ;;\n\
          *MAKE_CARDS*) echo x >> \"$d/plan.log\"; printf '%s\\n' '{cards}' ;;\n*) echo x >> \"$d/build.log\"; echo built ;;\nesac\n",
         dirs.2.path().display()
@@ -218,11 +218,17 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
 -> TestResult {
     let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let (d, project) = boot(&dirs).await?;
-    let req = json!({"project_id": project, "title": "r", "brief": "b", "yolo_enabled": false, "turns": []});
-    let sid = ok(&d, Method::POST, "/api/sessions", req).await?["id"]
-        .as_str()
-        .ok_or("no id")?
-        .to_owned();
+    let cards_turn = json!({"title": "plan", "round": 1, "requires": "", "human_gate": false, "loop_label": null, "agent_names": [],
+        "output_spec": {"requirement": "Required", "expected_kind": "Cards", "description": ""}});
+    let req = json!({"project_id": project, "title": "r", "brief": "b", "yolo_enabled": false, "turns": [cards_turn]});
+    let s = ok(&d, Method::POST, "/api/sessions", req).await?;
+    let (sid, tid) = (
+        s["id"].as_str().ok_or("no id")?,
+        s["turns"][0]["id"].as_str().ok_or("no turn")?,
+    );
+    let sid = sid.to_owned();
+    let sync = format!("/api/sessions/{sid}/turns/{tid}/sync-cards");
+    let draft = |code: &str, dep: &str| json!({"code": code, "title": code, "brief": "", "tags": [], "depends_on_codes": [dep], "size": "M"});
     add_card(&d, &sid, "A", "Done", &[]).await?;
     let b = add_card(&d, &sid, "B", "Backlog", &["A"]).await?;
     let c = add_card(&d, &sid, "C", "Backlog", &["B"]).await?;
@@ -256,6 +262,20 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
             json!({"depends_on_codes": ["Z"]}),
             "unknown_card",
             "Z",
+        ),
+        (
+            Method::POST,
+            format!("/api/sessions/{sid}/cards"),
+            json!({"code": "D", "title": "D", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": ["Z"]}),
+            "unknown_card",
+            "Z",
+        ),
+        (
+            Method::POST,
+            sync.clone(),
+            json!({"author_name": "PM", "cards": [draft("X", "Y"), draft("Y", "X")]}),
+            "dependency_cycle",
+            "X -> Y -> X",
         ),
     ];
     for (method, uri, body, code, named) in cases {
@@ -304,6 +324,58 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
         "A is Done, C no longer waits for B"
     );
     assert_eq!(plan.edges.len(), 2);
+    // A dependency removed from a linked group answers like a PATCH would.
+    let group = |code: &str, deps: &[&str]| json!({"code": code, "title": code, "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": deps, "group_id": "grp"});
+    ok(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        group("G1", &[]),
+    )
+    .await?;
+    let s = ok(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        group("G2", &["G1"]),
+    )
+    .await?;
+    let g2 = s["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["code"] == "G2");
+    let g2 = g2.and_then(|c| c["id"].as_str()).ok_or("no G2")?;
+    let (status, env) = send(&d, Method::DELETE, &format!("{}/G1", deps(g2)), Value::Null).await?;
+    assert_eq!(
+        (status, env["fields"][0]["code"].as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("multiple_group_roots")
+        )
+    );
+    // A session that already holds a cycle still takes an edit that leaves dependencies alone.
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut held = store
+        .db()
+        .get_session(&SessionId::new(sid.as_str()), None)
+        .await?
+        .ok_or("no session")?;
+    for card in &mut held.cards {
+        match card.code.as_str() {
+            "B" => card.depends_on_codes = vec!["C".to_owned()],
+            "C" => card.depends_on_codes = vec!["B".to_owned()],
+            _ => {}
+        }
+    }
+    store
+        .db()
+        .update_session(&held, held.updated_at_utc_ms)
+        .await?
+        .ok_or("not written")?;
+    ok(&d, Method::PATCH, &card(&b), json!({"title": "B2"})).await?;
     d.shutdown().await;
     Ok(())
 }
@@ -337,6 +409,22 @@ async fn user_cards_skip_the_cards_agent_and_yolo_stops_when_only_later_cards_ar
         ),
         (TurnStatus::Skipped, 0, 2)
     );
+    // A spec the checker keeps rejecting never reaches the build: the session waits for you.
+    std::fs::write(state.join("reject"), "")?;
+    let rejected = ok(&d, Method::POST, "/api/sessions", launch(json!("user"))).await?;
+    let rejected = rejected["id"].as_str().ok_or("no id")?;
+    add_card(&d, rejected, "A", "Backlog", &[]).await?;
+    let s = wait_for(&d, rejected, |s| s.status == SessionStatus::NeedsYou).await?;
+    let spec = s
+        .turns
+        .iter()
+        .find(|t| t.title == "spec")
+        .ok_or("no spec turn")?;
+    assert_eq!(
+        (spec.status, lines(state, "build.log")),
+        (TurnStatus::WaitingForYou, 2)
+    );
+    std::fs::remove_file(state.join("reject"))?;
     // Agents write the cards; the user puts both off for later, then turns YOLO on.
     let sid = ok(&d, Method::POST, "/api/sessions", launch(Value::Null)).await?["id"]
         .as_str()
