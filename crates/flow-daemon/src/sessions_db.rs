@@ -1238,6 +1238,9 @@ pub fn check_answer_gate(turn_id: &TurnId) -> GateId {
 /// What a turn says when a person let its output go on without a passing check.
 pub const WENT_ON_UNCHECKED: &str = "Went on without a passing check";
 
+/// What a turn says when a person asked to run a check that could not run once more.
+pub const RETRY_THE_CHECK: &str = "Retry the check";
+
 /// The turn waits for a person because its last check failed with no retry left and nobody
 /// let it go on since: a "go on anyway" given in an earlier round does not answer a later one.
 fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt> {

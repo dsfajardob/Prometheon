@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { OutputFinding, SessionId, SessionTurn, SpecCheckAttempt, TurnId } from '@prometheon/contracts';
-import { failedSpecCheck, useSessionStore } from '@prometheon/domain';
+import { checkNotRun, specCheckWaits, useSessionStore } from '@prometheon/domain';
 import type { SpecCheckAnswer } from '@prometheon/domain';
 import { RotateCcw } from 'lucide-react';
 import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
@@ -91,11 +91,13 @@ function FindingGroups(props: { readonly findings: readonly OutputFinding[]; rea
   );
 }
 
-function CheckAttempt(props: { readonly check: SpecCheckAttempt }): ReactElement {
+/** One check, numbered by its place in the turn's list: attempt numbers start again after a
+ * revise, and a turn keeps its checks across rounds. */
+function CheckAttempt(props: { readonly check: SpecCheckAttempt; readonly position: number }): ReactElement {
   const { check } = props;
   const blocking = check.findings.filter((f) => f.severity === 'error');
   const followUps = check.findings.filter((f) => f.severity === 'warning');
-  const n = String(check.attempt);
+  const n = String(props.position);
   return (
     <li data-testid={`spec-check-${n}`} className="space-y-2 px-3.5 py-2.5">
       <p className="flex items-center gap-2">
@@ -119,17 +121,24 @@ function CheckAttempt(props: { readonly check: SpecCheckAttempt }): ReactElement
 export function SpecChecksPanel(props: { readonly turn: SessionTurn }): ReactElement | null {
   const { turn } = props;
   const checks = turn.spec_checks ?? [];
-  if (checks.length === 0) return null;
-  const waiting = failedSpecCheck(turn) !== null;
+  const waiting = specCheckWaits(turn);
+  if (checks.length === 0 && !waiting) return null;
+  const notRun = checkNotRun(turn);
   return (
     <section data-testid="spec-checks-panel" aria-label="Check the spec" className="space-y-2 text-xs">
-      <SectionHeading title="Check the spec" count={checks.length} />
-      <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-        {checks.map((check) => <CheckAttempt key={check.attempt} check={check} />)}
-      </ul>
+      <SectionHeading title="Check the spec" count={checks.length > 0 ? checks.length : undefined} />
+      {checks.length > 0 ? (
+        <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+          {checks.map((check, i) => <CheckAttempt key={`${String(i)}:${String(check.checked_at_utc_ms)}`} check={check} position={i + 1} />)}
+        </ul>
+      ) : null}
       {waiting ? (
         <div className="space-y-1.5">
-          <p className="text-muted-foreground">The check failed and has no retry left. Retry sends the findings back to the step.</p>
+          <p className="text-muted-foreground">
+            {notRun
+              ? 'The check could not run. Retry runs the check again.'
+              : 'The check failed and has no retry left. Retry sends the findings back to the step.'}
+          </p>
           <SpecCheckActions sessionId={turn.session_id} turnId={turn.id} testId="spec-check" variant="primary" />
         </div>
       ) : null}

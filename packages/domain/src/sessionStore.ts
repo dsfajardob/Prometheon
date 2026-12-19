@@ -211,10 +211,41 @@ export interface GateNotice {
   readonly text: string;
 }
 
-/** The failed check a turn waits on for a person, or null when it waits on none. */
+/** What the daemon says on a turn when a person let its output go on without a passing check
+ * (`WENT_ON_UNCHECKED` in `crates/flow-daemon/src/sessions_db.rs`). */
+const WENT_ON_UNCHECKED = 'Went on without a passing check';
+/** How the daemon's sentence for a check that could not run begins (`CHECK_NOT_RUN` in
+ * `crates/flow-engine/src/session_engine/spec_check.rs`). */
+const CHECK_NOT_RUN = 'The check could not run: ';
+/** What the turn says after a person answered a held check (`RETRY_THE_CHECK` and the revise
+ * line in `crates/flow-daemon/src/sessions_routes.rs`). */
+const RETRY_THE_CHECK = 'Retry the check';
+const REVISE_ASKED = 'Revise asked for: ';
+
+/** The failed check a turn waits on for a person, or null when it waits on none. A failed check
+ * the person let go on after it (in an earlier round, say) no longer waits, as the daemon's
+ * Needs you reads it (`check_failed`). */
 export function failedSpecCheck(turn: SessionTurn | undefined): SpecCheckAttempt | null {
   const last = turn?.spec_checks?.at(-1);
-  return turn?.status === 'WaitingForYou' && last !== undefined && !last.passed ? last : null;
+  if (turn?.status !== 'WaitingForYou' || last === undefined || last.passed) return null;
+  const wentOn = turn.activity.some((a) => a.text === WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
+  return wentOn ? null : last;
+}
+
+/** Whether a check that could not run holds the turn for a person: since its last check, the
+ * last thing the turn said about its check is that it could not run (no answer came after). */
+export function checkNotRun(turn: SessionTurn | undefined): boolean {
+  if (turn?.status !== 'WaitingForYou') return false;
+  const lastCheckAt = turn.spec_checks?.at(-1)?.checked_at_utc_ms ?? Number.NEGATIVE_INFINITY;
+  const said = turn.activity
+    .filter((a) => a.text.startsWith(CHECK_NOT_RUN) || a.text === WENT_ON_UNCHECKED || a.text === RETRY_THE_CHECK || a.text.startsWith(REVISE_ASKED))
+    .at(-1);
+  return said !== undefined && said.text.startsWith(CHECK_NOT_RUN) && said.timestamp_utc_ms >= lastCheckAt;
+}
+
+/** Whether the turn waits on a person's answer to its check: a failed check or one that could not run. */
+export function specCheckWaits(turn: SessionTurn | undefined): boolean {
+  return failedSpecCheck(turn) !== null || checkNotRun(turn);
 }
 
 export type AttentionResolutionDecision =

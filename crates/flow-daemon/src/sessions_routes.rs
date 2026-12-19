@@ -85,8 +85,8 @@ use crate::{
     },
     session_storage::SessionStorage,
     sessions_db::{
-        WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates, build_session_turn,
-        check_answer_gate, compute_session_status, derive_attention_items,
+        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
+        build_session_turn, check_answer_gate, compute_session_status, derive_attention_items,
         find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
         next_card_code,
     },
@@ -2440,7 +2440,7 @@ async fn retry_with_comment(
 }
 
 /// Revises the step with a fresh set of retries; without a comment its writers get the last
-/// check's findings.
+/// check's findings, unless the check could not run: then only the checker runs again.
 async fn revise_checked_step(
     State(state): State<AppState>,
     AxumPath((id, turn_id)): AxumPath<(String, String)>,
@@ -2449,6 +2449,7 @@ async fn revise_checked_step(
     let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
     let comment = body.and_then(|Json(b)| b?.comment());
     let (_, session) = find_session_store_for_write(&state, &sid).await?;
+    let bare = comment.is_none();
     let comment = match comment {
         Some(comment) => comment,
         None => {
@@ -2457,7 +2458,7 @@ async fn revise_checked_step(
             last.map(findings_note).unwrap_or_default()
         }
     };
-    answer_check(&state, &sid, &turn_id, Some(comment)).await
+    answer_check_as(&state, &sid, &turn_id, Some(comment), bare).await
 }
 
 /// Answers the escalation of a turn whose step check failed with no retry left: "go on anyway"
@@ -2470,6 +2471,19 @@ async fn answer_check(
     sid: &SessionId,
     turn_id: &TurnId,
     revise: Option<String>,
+) -> CheckAnswered {
+    answer_check_as(state, sid, turn_id, revise, false).await
+}
+
+/// [`answer_check`]; `bare` is a revise without the person's comment, which after a check that
+/// could not run retries the check alone: the answer is stored with no next attempt, so no
+/// writer runs again and the driver runs the checker once more.
+async fn answer_check_as(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+    bare: bool,
 ) -> CheckAnswered {
     let (store, session) = find_session_store_for_write(state, sid).await?;
     let db = store.db();
@@ -2485,6 +2499,7 @@ async fn answer_check(
         .filter(|_| turn.status == TurnStatus::WaitingForYou)
         .ok_or_else(waits)?;
     let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
+    let retry_check = bare && revise.is_some() && stored.not_run_waits();
     let event = match revise {
         Some(comment) => CheckEvent::ReviseStep { comment },
         None => CheckEvent::GoOnAnyway,
@@ -2502,6 +2517,13 @@ async fn answer_check(
             GateDecision::Approve,
             Vec::new(),
             WENT_ON_UNCHECKED.to_owned(),
+        ),
+        CheckEffect::Revise { .. } if retry_check => (
+            GateDecision::SendBack {
+                note: RETRY_THE_CHECK.to_owned(),
+            },
+            Vec::new(),
+            RETRY_THE_CHECK.to_owned(),
         ),
         CheckEffect::Revise { comment } => {
             let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
@@ -2554,7 +2576,7 @@ async fn answer_check(
         }
         let now = now_utc_ms();
         if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
-            let to = if go_on {
+            let to = if go_on || retry_check {
                 TurnStatus::Running
             } else {
                 TurnStatus::Pending
