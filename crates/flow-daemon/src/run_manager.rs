@@ -16,10 +16,11 @@ use flow_contracts::{
     FlowTemplateId, FlowValue, HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId,
     HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe,
     LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
-    PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    OutputContract, OutputKind, OverrideLayer, PluginRunKind, Project, ProjectFlowBinding,
+    ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink,
+    RunId, RunStatus, StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet,
+    TrialRunView, ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver,
+    is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -27,8 +28,8 @@ use flow_contracts::{
 };
 use flow_engine::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, LOCAL_MODEL_PREFIX,
-    LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
-    bind_flow_graph,
+    LibraryInjectionItem, PluginRunContext, ValidationContext, assemble_library_injection,
+    bind_flow_config, bind_flow_graph,
     branch_gate::QueueWaits,
     compose_system_prompt_with_skills,
     coordinator::{
@@ -2125,7 +2126,6 @@ fn load_source_items(
     src: &LibrarySourceRecord,
     dir: &Path,
     ps: &ProjectSettingsFile,
-    global_settings: &BTreeMap<String, serde_json::Value>,
 ) -> Vec<LibraryInjectionItem> {
     let Ok((files, _)) = walk_library_files(dir, src.subpath.as_deref()) else {
         return Vec::new();
@@ -2150,7 +2150,7 @@ fn load_source_items(
             } else {
                 scan_root.join(parent)
             };
-            let (mut content, mut mcp_def, mut settings) = (None, None, None);
+            let (mut content, mut mcp_def) = (None, None);
             match item.kind {
                 LibraryItemKind::Plugin => {
                     if let Some(m) = item.plugin_manifest.as_mut() {
@@ -2183,16 +2183,6 @@ fn load_source_items(
                             };
                             fmap.get(rel.as_str()).map(|s| (*s).to_owned())
                         });
-                        let mut merged = serde_json::Map::new();
-                        for map in [global_settings.get(pid), ps.plugin_settings.get(pid)]
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v.as_object())
-                        {
-                            merged.extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
-                        }
-                        settings =
-                            (!merged.is_empty()).then_some(serde_json::Value::Object(merged));
                     }
                 }
                 LibraryItemKind::Skill | LibraryItemKind::Command | LibraryItemKind::Rule => {
@@ -2210,7 +2200,6 @@ fn load_source_items(
                 resolved_content: content,
                 resolved_root_dir: Some(item_dir),
                 mcp_def,
-                plugin_settings: settings,
             })
         })
         .collect()
@@ -2422,7 +2411,7 @@ async fn apply_workspace_library_injection(
             store
                 .discover_builtin_plugin_sources()
                 .into_iter()
-                .flat_map(|(s, d)| load_source_items(&s, &d, &ps, &cfg.plugin_settings)),
+                .flat_map(|(s, d)| load_source_items(&s, &d, &ps)),
         );
         for src in &cfg.sources {
             let dir = match src.kind {
@@ -2435,7 +2424,7 @@ async fn apply_workspace_library_injection(
                 LibrarySourceKind::LocalMcp => None,
             };
             if let Some(d) = dir {
-                catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
+                catalog.extend(load_source_items(src, &d, &ps));
             }
         }
         catalog.extend(
@@ -2541,8 +2530,17 @@ async fn apply_workspace_library_injection(
             &caps,
             workspace,
             run_id,
-            &node.id,
-            false,
+            // PLUGON-02 passes the resolver's plugins and the OS baseline here; until then no
+            // plugin is effective, so none is injected (fail closed).
+            &PluginRunContext {
+                node_id: &node.id,
+                agent_id: Some(aid),
+                session_id: None,
+                turn_id: None,
+                kind: PluginRunKind::Work,
+                plugins: &[],
+                baseline_env_names: &[],
+            },
         );
         let sys = if let Some(ref rp) = run_project {
             let exec_skills: &[(&str, &str)] = if caps.system_prompt {
