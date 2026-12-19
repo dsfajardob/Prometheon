@@ -243,6 +243,49 @@ pub struct SelectCardsRequest {
     pub card_ids: Vec<CardId>,
 }
 
+/// One dependency between two cards of a session, by card code: `card_code` waits for
+/// `prerequisite_code` (an entry of the card's `depends_on_codes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardDependencyEdge {
+    pub prerequisite_code: String,
+    pub card_code: String,
+}
+
+/// Cards that may run together: every prerequisite of a card in wave `number` is Done or in
+/// an earlier wave. Waves count from 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanWave {
+    pub number: NonZeroU32,
+    pub card_codes: Vec<String>,
+}
+
+/// A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
+/// never stored. Done cards and cards put off for later are in no wave. Every rule the Plan view
+/// shows is decided here, so the UI repeats none of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionPlanResponse {
+    pub session_id: SessionId,
+    pub waves: Vec<PlanWave>,
+    pub edges: Vec<CardDependencyEdge>,
+    /// The longest chain of dependent cards still to do, first prerequisite first (the engine's
+    /// longest chain; one name on the wire).
+    pub critical_path_codes: Vec<String>,
+    /// How many cards may run at once: the per-card step's `max_parallel_cards`, else the
+    /// session's default. `None` when no step runs one card at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_cards: Option<NonZeroU32>,
+    /// Cards put off for later (`SessionCard::later`), in no wave.
+    pub later_codes: Vec<String>,
+    /// Cards still to do that wait, directly or through other cards, on a Blocked card.
+    pub waiting_on_blocked_codes: Vec<String>,
+}
+
+/// Makes a card wait for another card of its session; refused when it would close a cycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AddCardDependencyRequest {
+    pub prerequisite_code: String,
+}
+
 /// Where a session holds before work starts: a node of its flow graph, or one card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "target", rename_all = "snake_case")]
@@ -1521,6 +1564,30 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_dtos_read_their_wire_form_and_waves_count_from_one() -> Result<(), serde_json::Error> {
+        let plan = r#"{"session_id":"ses_1","waves":[{"number":1,"card_codes":["A-1"]},{"number":2,"card_codes":["A-2"]}],"edges":[{"prerequisite_code":"A-1","card_code":"A-2"}],"critical_path_codes":["A-1","A-2"],"max_parallel_cards":2,"later_codes":["A-3"],"waiting_on_blocked_codes":["A-2"]}"#;
+        let uncapped = r#"{"session_id":"ses_1","waves":[],"edges":[],"critical_path_codes":[],"later_codes":[],"waiting_on_blocked_codes":[]}"#;
+        // (wire form, whether it reads): a wave numbered 0 is refused; no cap writes no key.
+        for (json, reads) in [
+            (plan, true),
+            (uncapped, true),
+            (
+                r#"{"session_id":"ses_1","waves":[{"number":0,"card_codes":[]}],"edges":[],"critical_path_codes":[],"later_codes":[],"waiting_on_blocked_codes":[]}"#,
+                false,
+            ),
+        ] {
+            let parsed = serde_json::from_str::<SessionPlanResponse>(json);
+            assert_eq!(parsed.is_ok(), reads, "{json}");
+            if let Ok(parsed) = parsed {
+                assert_eq!(serde_json::to_string(&parsed)?, json);
+            }
+        }
+        let req: AddCardDependencyRequest = serde_json::from_str(r#"{"prerequisite_code":"A-1"}"#)?;
+        assert_eq!(req.prerequisite_code, "A-1");
+        Ok(())
+    }
 
     #[test]
     fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>

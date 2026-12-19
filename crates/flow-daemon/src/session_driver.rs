@@ -4789,6 +4789,8 @@ async fn add_fix_card(
             stopped_by: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
         });
         Ok(true)
     })
