@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -202,13 +204,13 @@ async fn start_test_daemon_with_origins(
         resolved_path: PathBuf::from(fake_harness_bin()?),
     });
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir,
             allowed_origins,
-        },
+        }),
         detector,
     )
     .await?;

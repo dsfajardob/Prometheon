@@ -14,6 +14,8 @@
 //! starting model work until it clears, and a paused session's review gate waits for the
 //! resume before YOLO decides it.
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -139,7 +141,8 @@ async fn boot_with(
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     for (id, prompt) in [("agt_ok", "Go"), ("agt_cards", "MAKE_CARDS")] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,

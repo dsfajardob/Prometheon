@@ -13,6 +13,8 @@
 //! the ceiling starts the next day; only this computer runs a trigger; the emergency stop's
 //! hold outlives a restart; a session becomes a trigger without what was its own.
 
+mod support;
+
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -94,7 +96,7 @@ async fn boot(data: &Path) -> TestResult<RunningDaemon> {
         port: 0,
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(NoClis)).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?)
 }
 
 /// A trigger of `project` with this kind, ceiling and overlap; `flow` launches a flow.

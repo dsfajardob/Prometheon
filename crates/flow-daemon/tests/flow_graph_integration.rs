@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::Path,
@@ -55,11 +57,11 @@ impl CliProviderDetector for NoopDetector {
 
 async fn boot_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(NoopDetector),
     )
     .await?;

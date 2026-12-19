@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -433,13 +435,13 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
 
     // Boot daemon; verify start_daemon_with_detector automatically discovers disk flows and agents!
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
-        },
+        }),
         Arc::new(StubDetector { bin_dir }),
     )
     .await?;
@@ -577,13 +579,13 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let repo_dir = tmp.path().join("repo");
     tokio::fs::create_dir_all(&repo_dir).await?;
 
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir,
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
-    })
+    }))
     .await?;
 
     // 1. Flow import with edge touching node-end -> 422 containing InvalidEndConnection.
@@ -848,13 +850,13 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
 #[tokio::test]
 async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation() -> TestResult {
     let tmp = TempDir::new()?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: tmp.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
-    })
+    }))
     .await?;
 
     // 1. GET /api/session-templates returns accurate has_cards_contract flags.

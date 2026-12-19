@@ -81,6 +81,10 @@ pub struct AppSettings {
     /// The confirmations the user turned off (only those of actions with an undo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<ConfirmationPreferences>,
+    /// The execution disclaimer version the user accepted on this computer. Written only by
+    /// `POST /api/disclaimer/accept`; no settings write, import or export changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclaimer_acceptance: Option<crate::DisclaimerAcceptance>,
 }
 
 /// How many cards a per-card turn runs at once when neither its step nor the settings say.

@@ -462,7 +462,10 @@ async fn resume_each(state: &AppState, by: Actor, listed: &[Stopped]) {
 /// session an emergency stop paused, wait for the person.
 pub async fn auto_resume_at_boot(state: &AppState) {
     let app = app_policy(&state.data_dir).await;
+    // Without the current disclaimer accepted nothing resumes: the sessions stay paused, listed.
+    let accepted = crate::disclaimer::is_accepted(Some(&state.data_dir)).await;
     let auto: Vec<_> = (list_stopped(state).await.into_iter())
+        .filter(|_| accepted)
         .filter(|s| s.notice.pause_reason == PauseReason::Restart)
         .filter(|s| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume)
         .collect();
@@ -554,10 +557,13 @@ async fn get_banner(State(state): State<AppState>) -> Json<RecoveryBannerSummary
 
 /// Resumes every listed session as the person's resume would, and answers 202 with what the
 /// banner still lists.
-async fn resume_all(State(state): State<AppState>) -> (StatusCode, Json<RecoveryBannerSummary>) {
+async fn resume_all(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<RecoveryBannerSummary>), Spec002ApiError> {
+    crate::disclaimer::require_accepted(&state).await?;
     resume_each(&state, Actor::User, &list_stopped(&state).await).await;
     let left = banner(&state).await;
-    (StatusCode::ACCEPTED, Json(left))
+    Ok((StatusCode::ACCEPTED, Json(left)))
 }
 
 /// Hides the strip: the listed notices are resolved, and no session status changes.

@@ -89,3 +89,18 @@ pub enum DisclaimerStatus {
         current_version: NonZeroU32,
     },
 }
+
+/// `GET /api/disclaimer`: the text in force, whether it is accepted, and the stored acceptance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DisclaimerView {
+    pub disclaimer: DisclaimerDefinitionFile,
+    pub status: DisclaimerStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<DisclaimerAcceptance>,
+}
+
+/// `POST /api/disclaimer/accept`: the version the user read; any other version is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AcceptDisclaimerRequest {
+    pub text_version: NonZeroU32,
+}
