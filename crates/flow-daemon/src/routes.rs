@@ -633,8 +633,13 @@ pub fn build_router(
         router = router.fallback_service(spa_service);
     }
 
+    // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored).
+    let cors_policy = origin_policy.clone();
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
+        .allow_origin(AllowOrigin::predicate(move |_origin, parts| {
+            evaluate_request_headers(&parts.method, &parts.uri, &parts.headers, &cors_policy)
+                == OriginDecision::Allow
+        }))
         .allow_methods([
             Method::GET,
             Method::HEAD,

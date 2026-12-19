@@ -58,6 +58,7 @@ pub mod recovery;
 pub mod routes;
 pub mod run_manager;
 pub mod secret_scan;
+pub mod security;
 pub mod session_driver;
 pub mod session_ws_routes;
 pub mod sessions_db;
@@ -221,6 +222,8 @@ async fn start_daemon_inner(
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
+    // Refused before the data directory, the lock or any socket is touched.
+    let bind_ip = security::loopback_bind_ip(&config.host)?;
     tokio::fs::create_dir_all(&config.data_dir).await?;
 
     let lock_dir = config.data_dir.clone();
@@ -246,15 +249,8 @@ async fn start_daemon_inner(
         Arc::clone(&harness_registry),
     ));
 
-    let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+    let listener = TcpListener::bind((bind_ip, config.port)).await?;
     let addr = listener.local_addr()?;
-    if !addr.ip().is_loopback() {
-        tracing::warn!(
-            host = %config.host,
-            addr = %addr,
-            "flow-daemon is listening on a non-loopback address; an Origin check is not authentication"
-        );
-    }
 
     let shutdown_token = CancellationToken::new();
     let detection_cache =
