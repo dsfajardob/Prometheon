@@ -318,6 +318,10 @@ pub enum LabRunEvent {
     VerdictRecorded {
         verdict: JudgeVerdict,
     },
+    /// `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
+    /// when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
+    /// No other pair is sent. A pause (a limit hold or a quota wait) is not an end and sends no
+    /// `Finished`.
     Finished {
         experiment_id: LabExperimentId,
         status: RunStatus,

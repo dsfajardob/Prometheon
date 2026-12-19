@@ -2936,7 +2936,14 @@ export type LabPreflight = {
 };
 
 /**  Pushed while an experiment runs. */
-export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | { kind: "finished"; experiment_id: LabExperimentId; status: RunStatus; 
+export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
+/**
+ *  `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
+ *  when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
+ *  No other pair is sent. A pause (a limit hold or a quota wait) is not an end and sends no
+ *  `Finished`.
+ */
+{ kind: "finished"; experiment_id: LabExperimentId; status: RunStatus; 
 /**  Why it ended before its last run; `None` when every run ran. */
 stopped?: LabStopReason | null };
 
