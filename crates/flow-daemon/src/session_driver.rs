@@ -1887,7 +1887,7 @@ impl Driver {
             }
         };
         // A compare-and-swap that leaves the session's status as stored, then `CardGitUpdated`.
-        if let Err(err) = announce_card_git(self.store.db(), &self.sid, &read).await {
+        if let Err(err) = announce_card_git(self.store.db(), &self.sid, &read, None).await {
             tracing::warn!(session = %self.sid, error = %err, "card branches not stored");
         }
     }

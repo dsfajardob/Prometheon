@@ -139,7 +139,8 @@ pub(crate) fn present_card_git(mut session: Session) -> Session {
     session
 }
 
-/// Stores `read` on the session `sid` ([`store_card_git`]) and, when a value changed, logs
+/// Stores `read` on the session `sid` ([`store_card_git`]; with `read_at`, only while the
+/// session is still the version Git was read against) and, when a value changed, logs
 /// `CardGitUpdated` for those cards (committed before it is broadcast), so a screen showing
 /// the session reads it again.
 ///
@@ -149,8 +150,9 @@ pub(crate) async fn announce_card_git(
     db: &WorkspaceDb,
     sid: &SessionId,
     read: &CardGit,
+    read_at: Option<i64>,
 ) -> Result<(), DaemonError> {
-    let card_ids = store_card_git(db, sid, read).await?;
+    let card_ids = store_card_git(db, sid, read, read_at).await?;
     if card_ids.is_empty() {
         return Ok(());
     }
@@ -162,22 +164,29 @@ pub(crate) async fn announce_card_git(
 
 /// [`apply_card_git`] on the stored session `sid`, written with a compare-and-swap on its
 /// version: its status and everything else stay as stored. Returns the cards it changed.
+/// With `read_at` (the session version Git was read against) it is written only while the
+/// session is still that version, once: whoever wrote since holds the fresher state.
 async fn store_card_git(
     db: &WorkspaceDb,
     sid: &SessionId,
     read: &CardGit,
+    read_at: Option<i64>,
 ) -> Result<Vec<CardId>, DaemonError> {
     for _ in 0..WRITE_TRIES {
         let Some(mut session) = db.get_session(sid, None).await? else {
             return Ok(Vec::new());
         };
         let version = session.updated_at_utc_ms;
+        if read_at.is_some_and(|at| at != version) {
+            return Ok(Vec::new());
+        }
         let changed = apply_card_git(&mut session, read);
         if changed.is_empty() {
             return Ok(changed);
         }
         session.updated_at_utc_ms = now_utc_ms();
         match db.update_session(&session, version).await {
+            Err(DaemonError::Conflict { .. }) if read_at.is_some() => return Ok(Vec::new()),
             Err(DaemonError::Conflict { .. }) => {}
             written => return written.map(|_| changed),
         }
@@ -228,14 +237,15 @@ async fn refresh_all(
     let mut cache = CardCommitsCache::new();
     for entry in known {
         let root = &entry.root_path;
-        let reading = read_workspace(workspaces, delivery, root, &mut cache);
-        let changes = match tokio::time::timeout(BOOT_WORKSPACE_LIMIT, reading).await {
-            Ok(changes) => changes,
-            Err(_) => {
-                tracing::warn!(workspace = %root.display(), "card branches not read at start: time is up");
-                continue;
-            }
-        };
+        // What was read before the time ran out is still stored.
+        let mut changes = Vec::new();
+        let reading = read_workspace(workspaces, delivery, root, &mut cache, &mut changes);
+        if tokio::time::timeout(BOOT_WORKSPACE_LIMIT, reading)
+            .await
+            .is_err()
+        {
+            tracing::warn!(workspace = %root.display(), "card branches not all read at start: time is up");
+        }
         if changes.is_empty() {
             continue;
         }
@@ -247,8 +257,8 @@ async fn refresh_all(
                 continue;
             }
         };
-        for (sid, read) in &changes {
-            if let Err(err) = announce_card_git(store.db(), sid, read).await {
+        for (sid, read_at, read) in &changes {
+            if let Err(err) = announce_card_git(store.db(), sid, read, Some(*read_at)).await {
                 tracing::warn!(session = %sid, error = %err, "card branches not stored");
             }
         }
@@ -256,34 +266,35 @@ async fn refresh_all(
 }
 
 /// The sessions of the workspace at `root` whose stored card Git state Git no longer matches,
-/// with what Git says, read through its read-only store.
+/// with the session version it was read against and what Git says, read through its
+/// read-only store, pushed onto `changes` one session at a time.
 async fn read_workspace(
     workspaces: &WorkspaceStores,
     delivery: &GitDeliveryDriver,
     root: &Path,
     cache: &mut CardCommitsCache,
-) -> Vec<(SessionId, CardGit)> {
+    changes: &mut Vec<(SessionId, i64, CardGit)>,
+) {
     let Ok(WorkspaceLookup::Open(store)) = workspaces.lookup(root).await else {
-        return Vec::new();
+        return;
     };
     let Ok(sessions) = store.db().list_sessions(None).await else {
-        return Vec::new();
+        return;
     };
     // A session whose recorded branches are all gone already is not read again.
     let live = |s: &Session| {
         (s.cards.iter()).any(|c| c.branch_name.is_some() && c.branch_gone != Some(true))
     };
-    let mut changes = Vec::new();
     for mut session in sessions.into_iter().filter(live) {
+        let read_at = session.updated_at_utc_ms;
         match read_card_git(&store, delivery, &session, cache).await {
             Ok(Some(read)) if !apply_card_git(&mut session, &read).is_empty() => {
-                changes.push((session.id, read));
+                changes.push((session.id, read_at, read));
             }
             Ok(_) => {}
             Err(err) => tracing::debug!(session = %session.id, "card branches not read: {err}"),
         }
     }
-    changes
 }
 
 #[cfg(test)]
@@ -360,8 +371,12 @@ mod tests {
         let sid = SessionId::new("ses");
         let read = CardGit(vec![(CardId::new("a"), "x".to_owned(), Some(2))]);
         for _ in 0..2 {
-            announce_card_git(&db, &sid, &read).await?;
+            announce_card_git(&db, &sid, &read, None).await?;
         }
+        // A reading taken against an older version of the session is not stored: whoever
+        // wrote since holds the fresher state.
+        let stale = CardGit(vec![(CardId::new("a"), "x".to_owned(), Some(9))]);
+        announce_card_git(&db, &sid, &stale, Some(1)).await?;
         let stored = db.get_session(&sid, None).await?.ok_or("no session")?;
         assert_eq!(stored.status, flow_contracts::SessionStatus::Completed);
         assert_eq!(stored.cards.first().map(|c| c.commits_count), Some(2));
