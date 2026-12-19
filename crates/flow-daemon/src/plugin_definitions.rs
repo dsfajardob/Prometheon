@@ -17,15 +17,16 @@
 //! contribute: a Git plugin's files exist only as copies inside projects.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
 };
 
 use flow_contracts::{
-    AgentConfigFile, AgentId, FieldValidationError, FlowId, HarnessRegistry, InstalledPluginRecord,
-    LibrarySourceKind, PluginContributions, PluginId, PluginState, PrometheonPluginManifest,
-    SessionTemplateConfigFile, is_safe_relative_path,
+    AgentConfigFile, AgentId, AgentProfile, FieldValidationError, FlowId, HarnessRegistry,
+    InstalledPluginRecord, LibrarySourceKind, LibrarySourcesConfigFile, PluginContributions,
+    PluginId, PluginState, PrometheonPluginManifest, SessionTemplateConfigFile,
+    is_safe_relative_path,
 };
 use serde_json::Value;
 
@@ -186,9 +187,10 @@ fn validate(c: &Contributed, registry: &dyn HarnessRegistry) -> Result<String, S
     Ok(id)
 }
 
-/// Validates plugin `own`'s contributed files at preview, install and update: 422 naming the
-/// file of an invalid definition, or of an id a shipped definition, the user's own file or
-/// another installed plugin already defines (with that owner).
+/// Validates plugin `own`'s contributed files at preview, install, update and roll back: 422
+/// naming the file of an invalid definition, or of an id (or an agent name, trimmed and case
+/// ignored) a shipped definition, the user's own file or another installed plugin already
+/// defines (with that owner).
 pub(crate) fn check_contributed(
     st: &AppState,
     own: &str,
@@ -207,6 +209,8 @@ pub(crate) fn check_contributed_in(
 ) -> Result<(), DaemonError> {
     let cfg = LibraryConfigStore::new(data_dir).load()?;
     let mut seen = BTreeSet::new();
+    let mut taken = None;
+    let mut own_names: Vec<(String, String)> = Vec::new();
     for c in files {
         let field = format!("{}.{}", c.kind.field(), c.rel);
         let refuse = |code: &str, message: String| {
@@ -247,8 +251,90 @@ pub(crate) fn check_contributed_in(
             let message = format!("The id '{id}' is already defined by {owner}.");
             return Err(refuse("definition_collision", message));
         }
+        // Agent names are unique too: the index keeps one agent per name.
+        let Some((_, name, key)) = (c.kind == DefKind::Agents)
+            .then(|| agent_name(&c.raw))
+            .flatten()
+        else {
+            continue;
+        };
+        let names = taken.get_or_insert_with(|| taken_agent_names(data_dir, &cfg, own));
+        let holder = (names.iter())
+            .find(|(k, other_id, _)| *k == key && *other_id != id)
+            .map(|(_, other_id, owner)| format!("the agent '{other_id}' ({owner})"))
+            .or_else(|| (own_names.iter().find(|(k, _)| *k == key)).map(|(_, f)| f.clone()));
+        if let Some(holder) = holder {
+            let message = format!("The name '{name}' is already used by {holder}.");
+            return Err(refuse("definition_collision", message));
+        }
+        own_names.push((key, format!("another file of this plugin ('{}')", c.rel)));
     }
     Ok(())
+}
+
+/// The id, the name and the name as compared (trimmed, case ignored) of the agent file `raw`.
+fn agent_name(raw: &str) -> Option<(String, String, String)> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let name = v.get("name")?.as_str()?.trim().to_owned();
+    let key = name.to_lowercase();
+    Some((v.get("agent_id")?.as_str()?.to_owned(), name, key))
+}
+
+/// Every agent name a contributed agent of plugin `own` may not take, as `(compared name, id,
+/// owner)`: the shipped agents, the user's own files and every other installed plugin's
+/// contributed agents, on or off.
+fn taken_agent_names(
+    data_dir: &Path,
+    cfg: &LibrarySourcesConfigFile,
+    own: &str,
+) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut add = |raw: &str, owner: &str| {
+        if let Some((id, _, key)) = agent_name(raw) {
+            out.push((key, id, owner.to_owned()));
+        }
+    };
+    for (_, raw) in DefKind::Agents.shipped() {
+        add(&raw, "a shipped definition");
+    }
+    let user = std::fs::read_dir(data_dir.join("agents"))
+        .into_iter()
+        .flatten();
+    for path in user.flatten().map(|e| e.path()) {
+        let is_json = path
+            .file_name()
+            .and_then(|n| json_stem(n.to_str()?))
+            .is_some();
+        if let Some(raw) = is_json
+            .then(|| std::fs::read_to_string(&path).ok())
+            .flatten()
+        {
+            add(&raw, "your own definition");
+        }
+    }
+    for r in (cfg.installed_plugins.iter().flatten()).filter(|r| r.plugin_id.as_str() != own) {
+        let (Some(dir), Some(m)) = (package_dir(cfg, r), r.manifest.as_ref()) else {
+            continue;
+        };
+        let owner = format!("the plugin '{}'", r.plugin_id);
+        for c in
+            (read_contributed(&dir, m).into_iter().flatten()).filter(|c| c.kind == DefKind::Agents)
+        {
+            add(&c.raw, &owner);
+        }
+    }
+    out
+}
+
+/// The package folder of `r` on this machine: a local or bundled plugin's (a Git plugin's files
+/// exist only as copies inside projects).
+fn package_dir(cfg: &LibrarySourcesConfigFile, r: &InstalledPluginRecord) -> Option<PathBuf> {
+    match cfg.sources.iter().find(|s| s.id == r.source_id) {
+        Some(s) if matches!(s.kind, LibrarySourceKind::LocalFolder) => Some(s.location.clone()),
+        Some(s) if matches!(s.kind, LibrarySourceKind::BuiltinPlugin) => Some(s.location.clone()),
+        Some(_) | None => None,
+    }
+    .map(PathBuf::from)
 }
 
 /// `raw` with every host grant and YOLO switch at its safe value.
@@ -280,27 +366,9 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
 /// approved for its files as they are now and on at app level whose package is on this machine
 /// (a local or bundled folder). Plugins that are off are not read at all.
 pub(crate) fn layer(data_dir: &Path, kind: DefKind) -> Vec<(String, String)> {
-    let Ok(cfg) = LibraryConfigStore::new(data_dir).load() else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for r in (cfg.installed_plugins.iter().flatten()).filter(|r| r.app_enabled) {
-        if contributions(r.manifest.as_ref()).is_none_or(|c| kind.files(c).is_empty()) {
-            continue;
-        }
-        let dir = match cfg.sources.iter().find(|s| s.id == r.source_id) {
-            Some(s) if matches!(s.kind, LibrarySourceKind::LocalFolder) => &s.location,
-            Some(s) if matches!(s.kind, LibrarySourceKind::BuiltinPlugin) => &s.location,
-            Some(_) | None => continue,
-        };
-        let id = r.plugin_id.as_str();
-        let Some(e) = listed_in(&cfg, &[], false, id) else {
-            continue;
-        };
-        if e.state != PluginState::On || e.manifest.plugin_id != id {
-            continue;
-        }
-        let Ok(files) = read_contributed(&PathBuf::from(dir), &e.manifest) else {
+    for (id, dir, manifest) in active(data_dir, kind) {
+        let Ok(files) = read_contributed(&dir, &manifest) else {
             continue;
         };
         for c in files.into_iter().filter(|c| c.kind == kind) {
@@ -309,6 +377,82 @@ pub(crate) fn layer(data_dir: &Path, kind: DefKind) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The plugins whose contributions of `kind` [`layer`] reads: installed, on at app level, listed
+/// On (approved for their files as they are now) and on this machine, with their package folder
+/// and manifest as listed.
+fn active(data_dir: &Path, kind: DefKind) -> Vec<(PluginId, PathBuf, PrometheonPluginManifest)> {
+    let Ok(cfg) = LibraryConfigStore::new(data_dir).load() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for r in (cfg.installed_plugins.iter().flatten()).filter(|r| r.app_enabled) {
+        if contributions(r.manifest.as_ref()).is_none_or(|c| kind.files(c).is_empty()) {
+            continue;
+        }
+        let Some(dir) = package_dir(&cfg, r) else {
+            continue;
+        };
+        let id = r.plugin_id.as_str();
+        match listed_in(&cfg, &[], false, id) {
+            Some(e) if e.state == PluginState::On && e.manifest.plugin_id == id => {
+                out.push((r.plugin_id.clone(), dir, e.manifest));
+            }
+            Some(_) | None => {}
+        }
+    }
+    out
+}
+
+/// Leaves out of `agents` those a plugin contributed that [`layer`] no longer reads (the plugin
+/// is turned off, or its files changed and need approval), whatever the index still holds. Reads
+/// the plugin list only when an agent came from a plugin; never reindexes.
+pub(crate) async fn hide_inactive_agents(data_dir: &Path, agents: &mut Vec<AgentProfile>) {
+    let inactive = inactive_agent_ids(data_dir, agents).await;
+    agents.retain(|a| !inactive.contains_key(&a.id));
+}
+
+/// The agents of `agents` a plugin contributed that [`layer`] no longer reads, with that plugin.
+pub(crate) async fn inactive_agent_ids(
+    data_dir: &Path,
+    agents: &[AgentProfile],
+) -> BTreeMap<AgentId, PluginId> {
+    let from_plugin = |a: &AgentProfile| a.ui_meta.as_ref()?.source_plugin_id.clone();
+    let contributed: Vec<(AgentId, PluginId)> = (agents.iter())
+        .filter_map(|a| Some((a.id.clone(), from_plugin(a)?)))
+        .collect();
+    if contributed.is_empty() {
+        return BTreeMap::new();
+    }
+    let dir = data_dir.to_path_buf();
+    let read = tokio::task::spawn_blocking(move || active(&dir, DefKind::Agents));
+    let on: BTreeSet<PluginId> = (read.await.unwrap_or_default().into_iter())
+        .map(|(id, _, _)| id)
+        .collect();
+    (contributed.into_iter())
+        .filter(|(_, p)| !on.contains(p))
+        .collect()
+}
+
+/// The session templates besides plugin `own`'s: the user's `session-templates` files and those
+/// other plugins on at app level contribute (a template that cannot be read is left out).
+pub(crate) fn session_templates_besides(
+    data_dir: &Path,
+    own: &PluginId,
+) -> Vec<SessionTemplateConfigFile> {
+    let kind = DefKind::SessionTemplates;
+    let contributed = (layer(data_dir, kind).into_iter())
+        .filter(|(label, _)| source_plugin_id(label).as_ref() != Some(own))
+        .map(|(_, raw)| raw);
+    let user = std::fs::read_dir(data_dir.join(kind.user_dirs()[0]));
+    let user = (user.into_iter().flatten().flatten()).map(|e| e.path());
+    let user = user
+        .filter(|p| p.file_name().and_then(|n| json_stem(n.to_str()?)).is_some())
+        .filter_map(|p| std::fs::read_to_string(p).ok());
+    (contributed.chain(user))
+        .filter_map(|raw| serde_json::from_str(&raw).ok())
+        .collect()
 }
 
 /// The plugin a source label of [`layer`] names.

@@ -30,7 +30,8 @@ export function pluginErrorSentence(err: unknown): string {
   const refusal = err instanceof PluginsApiError ? err.refusal : null;
   if (refusal?.code === 'run_in_progress') return 'A run is using it; try again when it ends.';
   if (refusal?.code === 'in_use') {
-    const users = [...refusal.agents.map((a) => `agent ${a}`), ...refusal.flows.map((f) => `flow ${f}`)];
+    const templates = (refusal.session_templates ?? []).map((t) => `session template ${t}`);
+    const users = [...refusal.agents.map((a) => `agent ${a}`), ...refusal.flows.map((f) => `flow ${f}`), ...templates];
     if (users.length > 0) return `It is in use by ${users.join(', ')}; remove it there first.`;
   }
   return messageOf(err);

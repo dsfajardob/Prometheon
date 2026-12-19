@@ -44,6 +44,7 @@ use crate::{
     library_fetch::{fetch_pinned_source, shallow_clone_git},
     plugin_definitions::{
         Contributed, check_contributed, check_contributed_in, live_ids, read_contributed, reindex,
+        session_templates_besides,
     },
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
@@ -1863,13 +1864,15 @@ struct PluginUsers {
     named: BTreeSet<AgentId>,
     flows: Vec<FlowId>,
     sessions: Vec<PluginSessionUse>,
+    session_templates: Vec<String>,
 }
 
 /// The flows, flow templates and project flow bindings that name one of `defined` (the plugin's
-/// contributed agents) and the unfinished sessions that name one of them or of `own_flows` (its
-/// contributed flows); with `attach` also the agents whose file attaches the plugin and the flows
-/// whose nodes attach it or use those agents. Reads only: workspace stores are opened read-only,
-/// and one that cannot be read answers 409 `project_unavailable` (a check never skips one).
+/// contributed agents), the project flow bindings to one of `own_flows` (its contributed flows),
+/// the session templates (the user's and other plugins') and unfinished sessions that name one
+/// of either; with `attach` also the agents whose file attaches the plugin and the flows whose
+/// nodes attach it or use those agents. Reads only: workspace stores are opened read-only, and
+/// one that cannot be read answers 409 `project_unavailable` (a check never skips one).
 async fn plugin_users(
     st: &AppState,
     id: &str,
@@ -1961,7 +1964,9 @@ async fn plugin_users(
         .collect();
     for b in bindings {
         // Every slot is looked at, so each contributed agent named is noted.
-        let mut hit = false;
+        let mut hit = own_flows
+            .iter()
+            .any(|f| f.as_str() == b.flow_template_id.as_str());
         for a in b.slot_assignments.values() {
             hit |= uses_agent(a);
         }
@@ -1969,9 +1974,27 @@ async fn plugin_users(
             flows.push(FlowId::new(b.flow_template_id.as_str()));
         }
     }
+    let (data_dir, own) = (st.data_dir.clone(), pid.clone());
+    let read = tokio::task::spawn_blocking(move || session_templates_besides(&data_dir, &own));
+    let session_templates = read
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()))?;
+    let mut templates = Vec::new();
+    for t in session_templates {
+        let mut hit = t.flow_id.as_ref().is_some_and(|f| own_flows.contains(f));
+        for a in t.turns.iter().flat_map(|turn| &turn.agent_ids) {
+            hit |= uses_agent(a);
+        }
+        if hit {
+            templates.push(t.template_id);
+        }
+    }
+    templates.sort();
+    templates.dedup();
     flows.sort();
     flows.dedup();
     u.flows = flows;
+    u.session_templates = templates;
     Ok(u)
 }
 
@@ -1990,7 +2013,11 @@ pub(crate) async fn ensure_unused(
         return Ok(());
     }
     let u = plugin_users(st, id, &defined, &own_flows, attach).await?;
-    if u.attached.is_empty() && u.flows.is_empty() && u.sessions.is_empty() {
+    if u.attached.is_empty()
+        && u.flows.is_empty()
+        && u.sessions.is_empty()
+        && u.session_templates.is_empty()
+    {
         return Ok(());
     }
     let mut agents = u.attached;
@@ -2000,6 +2027,8 @@ pub(crate) async fn ensure_unused(
     let mut names: Vec<String> = agents.iter().map(ToString::to_string).collect();
     names.extend(u.flows.iter().map(ToString::to_string));
     names.extend(u.sessions.iter().map(|s| format!("session '{}'", s.title)));
+    let templates = u.session_templates;
+    names.extend(templates.iter().map(|t| format!("session template '{t}'")));
     let detail = format!(
         "Still in use by {}. Take the plugin off them first.",
         names.join(", ")
@@ -2009,6 +2038,7 @@ pub(crate) async fn ensure_unused(
         agents,
         flows: u.flows,
         sessions: (!u.sessions.is_empty()).then(|| Box::new(u.sessions)),
+        session_templates: (!templates.is_empty()).then(|| Box::new(templates)),
     });
     Err(err)
 }

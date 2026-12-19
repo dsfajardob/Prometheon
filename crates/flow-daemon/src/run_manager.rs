@@ -1241,6 +1241,10 @@ impl RunManager {
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
             .collect();
+        let inactive = match data_dir {
+            Some(dir) => crate::plugin_definitions::inactive_agent_ids(dir, &agents_list).await,
+            None => BTreeMap::new(),
+        };
         let detections = self.detection_cache.get().await;
 
         let node_overrides: BTreeMap<NodeId, AgentOverride> = match &launch {
@@ -1412,6 +1416,32 @@ impl RunManager {
                 bound
             }
         };
+
+        // An agent of a plugin that is not on any more (or whose files changed) does not run.
+        let off_plugin_fields: Vec<FieldValidationError> = (flow.nodes.iter())
+            .filter_map(|node| {
+                let NodeKind::Harness {
+                    agent_id: Some(aid),
+                    ..
+                } = &node.kind
+                else {
+                    return None;
+                };
+                inactive.get(aid).map(|plugin| FieldValidationError {
+                    field: format!("nodes.{}", node.id),
+                    code: "plugin_not_on".to_owned(),
+                    message: format!(
+                        "The agent '{aid}' comes from the plugin '{plugin}', which is not on. Turn the plugin on or choose another agent."
+                    ),
+                })
+            })
+            .collect();
+        if !off_plugin_fields.is_empty() {
+            return Err(StartRunError::Spec002(Spec002ApiError::unprocessable(
+                off_plugin_fields[0].message.clone(),
+                off_plugin_fields,
+            )));
+        }
 
         for node in &mut flow.nodes {
             if let NodeKind::Input {

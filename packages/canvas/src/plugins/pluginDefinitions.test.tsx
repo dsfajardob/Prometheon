@@ -73,17 +73,19 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
     expect(screen.getByTestId('delete-flow-template-flw_kit')).toBeTruthy();
   });
 
-  it('marks a contributed session template in New session, the name falling back to the plugin id', async () => {
+  it('marks a contributed session template in New session by source_plugin_id, the name falling back to the plugin id; a turned-off plugin\'s is hidden', async () => {
+    usePluginsStore.setState({ installed: [plugin('plg_kit', 'Kit Plugin', 'on'), plugin('plg_off', 'Off Plugin', 'off')] });
     const base: SessionTemplateDocument = bundled(getOfflineBundledSessionTemplates(undefined));
-    const docs: SessionTemplateDocument[] = [
-      { ...base, template_id: 'tpl_kit', file_path: 'plugin:plg_kit/sessions/tpl_kit.json', config: { ...base.config, template_id: 'tpl_kit', name: 'Kit session' } },
-      { ...base, template_id: 'tpl_other', file_path: 'plugin:plg_unlisted/s/tpl_other.json', config: { ...base.config, template_id: 'tpl_other', name: 'Other' } },
-    ];
+    const doc = (id: string, pluginId: string): SessionTemplateDocument =>
+      ({ ...base, template_id: id, file_path: `x/${id}.json`, source_plugin_id: pluginId, config: { ...base.config, template_id: id, name: id, sort_index: 0 } });
+    const docs = [doc('tpl_kit', 'plg_kit'), doc('tpl_other', 'plg_unlisted'), doc('tpl_off', 'plg_off')];
     vi.stubGlobal('fetch', (url: string): Promise<Response> => Promise.resolve(new Response(url.endsWith('/api/session-templates') ? JSON.stringify(docs) : '[]')));
     render(<NewSessionModal isOpen projects={[]} agents={[]} flows={[]} spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')} onClose={vi.fn()} onCreated={vi.fn()} />);
     await waitFor(() => { expect(screen.getByTestId('new-session-template-source').textContent).toBe('From Kit Plugin'); });
     fireEvent.change(screen.getByTestId('new-session-template-select'), { target: { value: 'tpl_other' } });
     expect(screen.getByTestId('new-session-template-source').textContent).toBe('From plg_unlisted');
+    const offered = [...screen.getByTestId<HTMLSelectElement>('new-session-template-select').options].map((o) => o.value);
+    expect(offered).toEqual(['tpl_kit', 'tpl_other', 'custom']);
   });
 
   it('marks a contributed flow template picked in New session, and a user flow shows no mark', () => {
