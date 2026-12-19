@@ -7,11 +7,12 @@ use std::{
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
     ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot,
-    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
-    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId,
-    NodeKind, OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding,
-    ProjectSettings, PromptPartOrigin, RagStrategyInfo, SlotReadiness, ValidationError, ports,
+    FieldValidationError, FlowAgentBindingDef, FlowConfigFile, FlowEngineBackend, FlowGraph,
+    FlowNode, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId,
+    FlowValue, FolderAccessMode, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
+    HarnessRegistry, NodeId, NodeKind, OutputContract, OutputKind, OverrideLayer, Project,
+    ProjectFlowBinding, ProjectSettings, PromptPartOrigin, RagStrategyInfo, SlotReadiness, StepId,
+    ValidationError, documents_of_record_paths, ports,
 };
 
 use crate::{
@@ -1310,6 +1311,25 @@ pub fn flow_outputs_code(
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => false,
         })
+}
+
+/// The documents of record a step's own agents declare now (`OutputContract::Text` files),
+/// which a passing step check may lock. `agents` are the known agents; one not found declares
+/// none.
+#[must_use]
+pub fn step_documents_of_record(
+    bindings: &[FlowAgentBindingDef],
+    step_id: &StepId,
+    agents: &[AgentProfile],
+) -> Vec<String> {
+    documents_of_record_paths(
+        bindings
+            .iter()
+            .filter(|binding| binding.turn_id.as_ref() == Some(step_id))
+            .filter_map(|binding| binding.agent_id.as_ref())
+            .filter_map(|id| agents.iter().find(|agent| &agent.id == id))
+            .map(|agent| &agent.output_contract),
+    )
 }
 
 /// Validates whether a session may run without scoped project folders.
@@ -2994,5 +3014,45 @@ mod tests {
                 .iter()
                 .all(|s| s.available && s.unavailable_reason.is_none())
         );
+    }
+
+    #[test]
+    fn step_documents_of_record_reads_only_the_steps_own_agents() -> Result<(), serde_json::Error> {
+        let text = |files: &[&str]| OutputContract::Text {
+            expected_files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let agents = [
+            sample_agent(
+                "agt_spec",
+                "Spec",
+                "ClaudeCode",
+                "m",
+                None,
+                text(&["docs/spec.md"]),
+            ),
+            sample_agent(
+                "agt_notes",
+                "Notes",
+                "ClaudeCode",
+                "m",
+                None,
+                text(&["notes.md"]),
+            ),
+        ];
+        let binding = |agent: &str, step: &str| {
+            serde_json::from_value::<FlowAgentBindingDef>(serde_json::json!({"node_id": agent,
+                "label": agent, "agent_id": agent, "turn_id": step,
+                "position": {"x": 0.0, "y": 0.0}}))
+        };
+        let bindings = [
+            binding("agt_spec", "spec")?,
+            binding("agt_notes", "build")?,
+            binding("agt_missing", "spec")?,
+        ];
+        assert_eq!(
+            step_documents_of_record(&bindings, &StepId::from("spec"), &agents),
+            vec!["docs/spec.md".to_owned()]
+        );
+        Ok(())
     }
 }
