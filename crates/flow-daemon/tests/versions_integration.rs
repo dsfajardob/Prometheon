@@ -178,6 +178,7 @@ fn agent_update_req(name: &str, system_prompt: &str, model: &str) -> UpdateAgent
         budgets: default_budgets(),
         ui_meta: None,
         loop_guard: None,
+        origin: None,
     }
 }
 

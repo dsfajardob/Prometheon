@@ -19,6 +19,7 @@ pub mod overrides;
 pub mod plugins;
 pub mod preferences;
 pub mod projects_agents;
+pub mod prompt_lab;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -118,6 +119,7 @@ pub use projects_agents::{
     UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
+pub use prompt_lab::*;
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
     ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
@@ -169,7 +171,8 @@ pub use triggers::{
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
-    RecentlyDeletedItem, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind,
+    RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
+    VersionedEntityKind,
 };
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,

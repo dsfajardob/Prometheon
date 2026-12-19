@@ -579,6 +579,7 @@ async fn local_folder_and_git_repo_lifecycle_with_template_update_and_409_delete
         budgets: bound_agent.budgets,
         ui_meta: bound_agent.ui_meta,
         loop_guard: None,
+        origin: None,
     };
     let (st, _): (_, AgentProfile) = send_json(
         &daemon,
@@ -681,6 +682,7 @@ async fn agent_validation_rejects_unknown_library_item_ids_and_local_mcp_rejects
             budgets: ok_agent.budgets,
             ui_meta: ok_agent.ui_meta,
             loop_guard: None,
+            origin: None,
         })?),
     )
     .await?;

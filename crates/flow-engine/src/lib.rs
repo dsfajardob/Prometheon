@@ -36,6 +36,7 @@ pub mod flow_validation;
 pub mod folder_rules;
 pub mod git_identity;
 pub mod invocation_rules;
+pub mod lab_scoring;
 pub mod library_inject;
 pub mod library_scan;
 pub mod local_models;
@@ -48,6 +49,8 @@ pub mod plugin_manifest;
 pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod prompt_history;
+pub mod prompt_lab;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
@@ -141,6 +144,10 @@ pub use git_identity::{
     GitConfigEntry, differs_from_global, identity_commands, identity_source, missing_git_identity,
     parse_config_listing, parse_ident, resolve_git_identity,
 };
+pub use lab_scoring::{
+    MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criteria, score_experiment,
+    validate_rubric,
+};
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, assemble_library_injection,
 };
@@ -180,6 +187,11 @@ pub use project_rules::{
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
+};
+pub use prompt_lab::{
+    BlindJudgePrompt, LabPlanStep, LabPreflightInput, LabRefusal, baseline_agent,
+    build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
+    resolve_variant_agent, unblind_judge_verdict,
 };
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
