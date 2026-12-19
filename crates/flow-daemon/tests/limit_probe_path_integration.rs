@@ -82,9 +82,8 @@ async fn try_now_runs_only_the_detected_cli_and_nothing_when_it_is_not_detected(
         &detected.join("claude"),
         &tmp.path().join("detected-claude-ran"),
     )?;
-    let path = std::env::join_paths(std::iter::once(on_path).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))?;
+    // Never the real PATH: only the shadowing fake and the system folders the fakes' shell needs.
+    let path = std::env::join_paths([on_path, PathBuf::from("/usr/bin"), PathBuf::from("/bin")])?;
     let out = std::process::Command::new(std::env::current_exe()?)
         .args([
             "--exact",
@@ -109,6 +108,12 @@ async fn child() -> TestResult {
     let dir = PathBuf::from(std::env::var_os(DIR_ENV).ok_or("missing dir")?);
     let (path_marker, detected_marker) =
         (dir.join("path-claude-ran"), dir.join("detected-claude-ran"));
+
+    // Fails closed: a bare `claude` on this PATH is the shadowing fake, never a real CLI.
+    let on_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("claude"))
+        .find(|candidate| candidate.is_file());
+    assert_eq!(on_path, Some(dir.join("on-path").join("claude")));
 
     // Detected at its own path: Try now runs that fake, clears the hold, and never the one on PATH.
     let holds = try_now(Detected(Some(dir.join("detected").join("claude")))).await?;

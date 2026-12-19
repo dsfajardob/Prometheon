@@ -312,7 +312,7 @@ pub(crate) async fn run_builder_turn(
     // The CLI runs from where detection found it, never by its bare name from `PATH`.
     let Some(program) = st.detection_cache.binary(&cli.harness_id).await else {
         let msg = format!(
-            "{} is not installed on this computer.",
+            "{} is not installed on this computer. Install it, then refresh CLIs in Settings.",
             backend.display_name()
         );
         return Err(Spec002ApiError::unprocessable(msg, Vec::new()));

@@ -10,6 +10,8 @@
 //! lets a judge wait, resumes or restarts a held run, retries a consult once, and starts nothing
 //! on a held CLI (a flow node gets the quota break), and skips a fallback whose CLI is missing.
 
+mod support;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -211,7 +213,7 @@ async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake", "alt", "alt2"])),
     };
     Ok(Fx {
         start: git(&ws, &["rev-parse", "HEAD"])?,

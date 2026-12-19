@@ -7,6 +7,8 @@
 
 //! The invocation runner over scripted fake adapters: never a real CLI, never a real server.
 
+mod support;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -225,7 +227,7 @@ async fn fixture(steps: &[Step]) -> TestResult<Fx> {
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake"])),
     };
     Ok(Fx {
         ws: ws.path().to_path_buf(),
@@ -494,16 +496,18 @@ impl CliProviderDetector for FakeAt {
 #[tokio::test]
 async fn an_invocation_runs_its_cli_from_the_detected_path_or_not_at_all() -> TestResult {
     let detected = PathBuf::from("/nonexistent/prometheon-test/fake");
-    for (found, kind) in [
-        (Some(detected.clone()), InvocationKind::Consult),
-        (None, InvocationKind::Consult),
-        (Some(detected.clone()), InvocationKind::Work),
+    // (detection: none at all, or what it found; kind)
+    for (detection, kind) in [
+        (Some(Some(detected.clone())), InvocationKind::Consult),
+        (Some(None), InvocationKind::Consult),
+        (Some(Some(detected.clone())), InvocationKind::Work),
+        (None, InvocationKind::Work),
     ] {
         let mut fx = fixture(&[Step::Write]).await?;
         let stop = CancellationToken::new();
-        let cache =
-            HarnessDetectionCache::spawn_warmup(Arc::new(FakeAt(found.clone())), stop.clone());
-        fx.runner.detection = Some(cache);
+        fx.runner.detection = detection.clone().map(|found| {
+            HarnessDetectionCache::spawn_warmup(Arc::new(FakeAt(found)), stop.clone())
+        });
         let result = run(
             &fx,
             plan(&fx, "inv_where", kind, budgets(60, None))?,
@@ -517,9 +521,10 @@ async fn an_invocation_runs_its_cli_from_the_detected_path_or_not_at_all() -> Te
             .lock()
             .map(|p| p.clone())
             .unwrap_or_default();
-        match found {
+        match detection.flatten() {
             // Never the bare binary name, which the OS would look up on the daemon's PATH.
             Some(path) => assert_eq!(programs, [path.to_string_lossy()], "{kind:?}"),
+            // Not detected, or no detection at all: nothing runs.
             None => {
                 assert!(
                     programs.is_empty(),

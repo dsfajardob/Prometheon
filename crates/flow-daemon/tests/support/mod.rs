@@ -6,8 +6,45 @@
 
 use std::{path::PathBuf, sync::Arc, sync::OnceLock, time::Duration};
 
-use flow_daemon::{DaemonConfig, DaemonError, RunningDaemon, start_daemon_with_detector};
+use async_trait::async_trait;
+use flow_contracts::{CliProviderDetector, HarnessDetection, HarnessId, LoginState};
+use flow_daemon::{
+    DaemonConfig, DaemonError, HarnessDetectionCache, RunningDaemon, start_daemon_with_detector,
+};
 use flow_harnesses::HostCliProviderDetector;
+use tokio_util::sync::CancellationToken;
+
+/// Every harness in `.0` installed at `/nonexistent/prometheon-test/<id>`, its sign-in unknown.
+struct Nowhere(Vec<String>);
+
+#[async_trait]
+impl CliProviderDetector for Nowhere {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        (self.0.iter())
+            .map(|id| HarnessDetection {
+                harness_id: HarnessId::new(id.as_str()),
+                installed: true,
+                version: None,
+                resolved_path: Some(format!("/nonexistent/prometheon-test/{id}").into()),
+                login: LoginState::Unknown,
+                checked_versions: None,
+                checked_version_notice: None,
+            })
+            .collect()
+    }
+}
+
+/// A detection cache for an `InvocationRunner` over a scripted adapter: `ids` are installed at
+/// absolute paths that do not exist, so a command line always names a detected path and nothing
+/// real could start even if an adapter tried.
+#[allow(
+    dead_code,
+    reason = "only the tests that build their own InvocationRunner use it"
+)]
+pub fn nowhere_detection(ids: &[&str]) -> HarnessDetectionCache {
+    let ids = ids.iter().map(|id| (*id).to_owned()).collect();
+    HarnessDetectionCache::spawn_warmup(Arc::new(Nowhere(ids)), CancellationToken::new())
+}
 
 /// [`flow_daemon::start_daemon`] with the host detector searching no folder: every CLI is
 /// listed as not installed, none is looked up on the test process's `PATH` or started, and so
