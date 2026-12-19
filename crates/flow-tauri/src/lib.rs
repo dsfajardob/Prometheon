@@ -255,24 +255,37 @@ pub fn lock_refusal_message(err: &DaemonError, now_unix_secs: u64) -> Option<Loc
         started_at_utc_ms,
     } = err
     {
-        let name = Path::new(executable)
-            .file_name()
-            .map_or_else(|| executable.clone(), |n| n.to_string_lossy().into_owned());
-        let started = u64::try_from(*started_at_utc_ms / 1000).unwrap_or(0);
-        let holder = match (*pid, started) {
-            (0, _) => "Another process (details unavailable)".to_owned(),
-            (pid, 0) => format!("{name} ({origin}, PID {pid})"),
-            (pid, since) => format!(
-                "{name} ({origin}, PID {pid}), {}",
-                format_started_ago(since, now_unix_secs)
-            ),
+        let name = executable.as_deref().and_then(|exe| {
+            Path::new(exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+        let since = started_at_utc_ms
+            .and_then(|ms| u64::try_from(ms / 1000).ok())
+            .filter(|secs| *secs > 0)
+            .map(|secs| format_started_ago(secs, now_unix_secs));
+        let holder = match *pid {
+            None => "Another process (details unavailable)".to_owned(),
+            Some(pid) => {
+                let (label, kind) = match (name, *origin) {
+                    (Some(name), kind) => (name, kind),
+                    (None, Some(origin)) => (format!("Prometheon {origin}"), None),
+                    (None, None) => ("Unknown process".to_owned(), None),
+                };
+                let inside =
+                    kind.map_or_else(|| format!("PID {pid}"), |k| format!("{k}, PID {pid}"));
+                since.map_or_else(
+                    || format!("{label} ({inside})"),
+                    |since| format!("{label} ({inside}), {since}"),
+                )
+            }
         };
         return Some(LockRefusalMessage {
             title: "Prometheon is already running".to_owned(),
             summary: "Another Prometheon is using this data folder's database, so this window can't open."
                 .to_owned(),
             holder,
-            data_dir: db_path.display().to_string(),
+            data_dir: db_path.parent().unwrap_or(db_path).display().to_string(),
             guidance: "Switch to the open Prometheon window, or quit it and try again.".to_owned(),
         });
     }
@@ -832,25 +845,49 @@ mod tests {
             assert_eq!(lock_refusal_message(&err, now), None);
         }
 
-        for (pid, started_at_utc_ms, expected_holder) in [
+        let exe = "/Applications/Prometheon.app/Contents/MacOS/prometheon";
+        let hour_ago = Some(i64::try_from((now - 3_600) * 1000)?);
+        for (pid, executable, origin, started_at_utc_ms, expected_holder) in [
             (
-                42,
-                (now - 3_600) * 1000,
+                Some(42),
+                Some(exe),
+                Some(LockOrigin::Tauri),
+                hour_ago,
                 "prometheon (desktop app, PID 42), started 1 hour ago",
             ),
-            (42, 0, "prometheon (desktop app, PID 42)"),
-            (0, 0, "Another process (details unavailable)"),
+            (
+                Some(42),
+                Some(exe),
+                Some(LockOrigin::Daemon),
+                None,
+                "prometheon (daemon, PID 42)",
+            ),
+            (
+                Some(42),
+                None,
+                Some(LockOrigin::Daemon),
+                hour_ago,
+                "Prometheon daemon (PID 42), started 1 hour ago",
+            ),
+            (Some(42), None, None, None, "Unknown process (PID 42)"),
+            (
+                None,
+                None,
+                None,
+                None,
+                "Another process (details unavailable)",
+            ),
         ] {
             let err = DaemonError::DataDirLocked {
                 db_path: dir.join("state.db"),
                 pid,
-                executable: "/Applications/Prometheon.app/Contents/MacOS/prometheon".to_owned(),
-                origin: LockOrigin::Tauri.to_string(),
-                started_at_utc_ms: i64::try_from(started_at_utc_ms)?,
+                executable: executable.map(str::to_owned),
+                origin,
+                started_at_utc_ms,
             };
             let notice = lock_refusal_message(&err, now).ok_or("expected refusal notice")?;
             assert_eq!(notice.holder, expected_holder);
-            assert_eq!(notice.data_dir, dir.join("state.db").display().to_string());
+            assert_eq!(notice.data_dir, dir.display().to_string());
         }
         Ok(())
     }

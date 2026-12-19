@@ -69,12 +69,20 @@ async fn state_db_lock_refuses_every_alias_untouched_and_releases_cleanly() -> T
     let alias_db = tmp.path().join("alias-db");
     std::fs::create_dir_all(&alias_db)?;
     std::os::unix::fs::symlink(&db, alias_db.join("state.db"))?;
+    let dangling = tmp.path().join("dangling");
+    std::fs::create_dir_all(&dangling)?;
+    let missing = real.join("missing.db");
+    std::os::unix::fs::symlink(&missing, dangling.join("state.db"))?;
+    let hard = tmp.path().join("hard");
+    std::fs::create_dir_all(&hard)?;
+    std::fs::write(tmp.path().join("other.db"), b"x")?;
+    std::fs::hard_link(tmp.path().join("other.db"), hard.join("state.db"))?;
 
     let held = acquire_state_db_lock(&real, LockOrigin::Daemon)?;
     let payload = owner(&real)?;
     let me = (
         std::process::id(),
-        std::env::current_exe()?.display().to_string(),
+        Some(std::env::current_exe()?.display().to_string()),
     );
     assert_eq!((payload.pid, payload.executable), me);
     assert!(payload.origin == LockOrigin::Daemon && payload.started_at_utc_ms > 0);
@@ -85,10 +93,13 @@ async fn state_db_lock_refuses_every_alias_untouched_and_releases_cleanly() -> T
     }
 
     let before = snapshot(&db)?;
-    for (case, dir) in [
-        ("direct", &real),
-        ("symlinked data dir", &alias_dir),
-        ("symlinked state.db", &alias_db),
+    // `locked`: refused by the holder; otherwise refused because the lock could not be keyed safely.
+    for (case, dir, locked) in [
+        ("direct", &real, true),
+        ("symlinked data dir", &alias_dir, true),
+        ("symlinked state.db", &alias_db, true),
+        ("dangling symlinked state.db", &dangling, false),
+        ("hard-linked state.db", &hard, false),
     ] {
         match start(dir).await {
             Err(DaemonError::DataDirLocked {
@@ -96,13 +107,13 @@ async fn state_db_lock_refuses_every_alias_untouched_and_releases_cleanly() -> T
                 origin,
                 db_path,
                 ..
-            }) => {
-                assert_eq!(
-                    (pid, origin.as_str()),
-                    (std::process::id(), "daemon"),
-                    "{case}"
-                );
+            }) if locked => {
+                let want = (Some(std::process::id()), Some(LockOrigin::Daemon));
+                assert_eq!((pid, origin), want, "{case}");
                 assert_eq!(db_path, db.canonicalize()?, "{case}");
+            }
+            Err(DaemonError::Unprocessable(why)) if !locked => {
+                assert!(why.contains("state.db"), "{case}: {why}")
             }
             Err(other) => return Err(format!("{case}: expected DataDirLocked, got {other}").into()),
             Ok(daemon) => {
@@ -116,8 +127,12 @@ async fn state_db_lock_refuses_every_alias_untouched_and_releases_cleanly() -> T
         before,
         "a refused start must leave state.db untouched"
     );
+    assert!(
+        !missing.exists(),
+        "a dangling link is never followed into a new store"
+    );
 
-    held.release();
+    held.guard.release();
     drop(acquire_state_db_lock(&alias_db, LockOrigin::Tauri)?);
 
     let fresh = tmp.path().join("fresh");
@@ -147,7 +162,18 @@ fn cli_names_the_holder_and_exits_without_creating_state_db() -> TestResult {
         "{said}"
     );
     assert!(!data_dir.join("state.db").exists());
+    assert_eq!(flow_daemon::lock::format_utc_ms(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
     Ok(())
+}
+
+/// Kills and reaps the child on every exit path of the test, the timeout included.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// Child half of the crashed-owner test: holds the lock until it is killed.
@@ -164,25 +190,29 @@ fn state_db_holder_child() -> TestResult {
 #[test]
 fn crashed_owner_lock_is_released_by_the_os() -> TestResult {
     let tmp = TempDir::new()?;
-    let mut child = Command::new(std::env::current_exe()?)
-        .args(["state_db_holder_child", "--exact", "--test-threads=1"])
-        .env(HOLDER_ENV, tmp.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()?;
+    let mut child = KillOnDrop(
+        Command::new(std::env::current_exe()?)
+            .args(["state_db_holder_child", "--exact", "--test-threads=1"])
+            .env(HOLDER_ENV, tmp.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    let child_pid = child.0.id();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while owner(tmp.path()).map(|o| o.pid).ok() != Some(child.id()) {
+    while owner(tmp.path()).map(|o| o.pid).ok() != Some(child_pid) {
         if Instant::now() > deadline {
-            child.kill()?;
             return Err("the child never took the lock".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     let refused = acquire_state_db_lock(tmp.path(), LockOrigin::Daemon);
-    assert!(matches!(refused, Err(DaemonError::DataDirLocked { pid, .. }) if pid == child.id()));
+    assert!(
+        matches!(refused, Err(DaemonError::DataDirLocked { pid, .. }) if pid == Some(child_pid))
+    );
 
-    child.kill()?; // SIGKILL: the child never releases anything itself
-    child.wait()?;
+    child.0.kill()?; // SIGKILL: the child never releases anything itself
+    child.0.wait()?;
     let _taken = acquire_state_db_lock(tmp.path(), LockOrigin::Daemon)?;
     assert_eq!(
         owner(tmp.path())?.pid,

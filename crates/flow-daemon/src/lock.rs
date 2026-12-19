@@ -270,32 +270,132 @@ impl fmt::Display for LockOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateDbOwner {
     pub pid: u32,
-    pub executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
     pub origin: LockOrigin,
     pub started_at_utc_ms: i64,
 }
 
-/// The lock file and payload file of the canonical `state.db` of `data_dir`: both sit next to the
-/// file the SQLite index really is, so aliased, symlinked data folders or a symlinked `state.db`
-/// resolve to the same lock.
-fn state_db_lock_paths(data_dir: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+/// `YYYY-MM-DD HH:MM:SS UTC` for a UTC millisecond timestamp (civil-from-days, proleptic
+/// Gregorian), so a lock conflict reads as a date and not as raw milliseconds.
+#[must_use]
+pub fn format_utc_ms(utc_ms: i64) -> String {
+    let (days, secs) = (
+        utc_ms.div_euclid(86_400_000),
+        utc_ms.rem_euclid(86_400_000) / 1000,
+    );
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// The one-line refusal for [`DaemonError::DataDirLocked`]: names the holder when its record was
+/// readable and its process alive, and says "another process" otherwise.
+#[must_use]
+pub fn format_state_db_locked(
+    db_path: &Path,
+    pid: Option<u32>,
+    executable: Option<&str>,
+    origin: Option<LockOrigin>,
+    started_at_utc_ms: Option<i64>,
+) -> String {
+    let mut holder = match (origin, pid) {
+        (Some(origin), Some(pid)) => format!("the Prometheon {origin} with PID {pid}"),
+        (None, Some(pid)) => format!("the process with PID {pid}"),
+        (Some(_) | None, None) => "another process".to_owned(),
+    };
+    let details: Vec<String> = [
+        executable.map(str::to_owned),
+        started_at_utc_ms.map(|ms| format!("started {}", format_utc_ms(ms))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if pid.is_some() && !details.is_empty() {
+        holder = format!("{holder} ({})", details.join(", "));
+    }
+    format!(
+        "{} is in use by {holder}; quit it or start with a different --data-dir",
+        db_path.display()
+    )
+}
+
+/// The lock taken by [`acquire_state_db_lock`] and the canonical data folder it was taken for:
+/// open the store through `data_dir`, never through the path the caller passed.
+#[derive(Debug)]
+pub struct StateDbLock {
+    pub data_dir: PathBuf,
+    pub guard: DirectoryLock,
+}
+
+/// The canonical data folder, the canonical `state.db`, its lock file and its payload file. Both
+/// files sit next to the file the SQLite index really is, so an aliased or symlinked data folder,
+/// or a symlinked `state.db`, resolves to the same lock. A `state.db` that is a dangling symlink or
+/// (on Unix) a hard link is refused: either could let two locks guard one SQLite file.
+fn state_db_lock_paths(data_dir: &Path) -> Result<[PathBuf; 4], DaemonError> {
     let dir = fs::canonicalize(data_dir)?;
-    let db = fs::canonicalize(dir.join(STATE_DB_FILE)).unwrap_or_else(|_| dir.join(STATE_DB_FILE));
+    let alias = dir.join(STATE_DB_FILE);
+    let db = match fs::symlink_metadata(&alias) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => alias,
+        Err(err) => return Err(err.into()),
+        Ok(meta) => match fs::canonicalize(&alias) {
+            Ok(db) => db,
+            Err(err) if meta.file_type().is_symlink() && err.kind() == io::ErrorKind::NotFound => {
+                return Err(DaemonError::Unprocessable(format!(
+                    "{} is a symlink to a file that does not exist; remove it or point it at an existing state.db",
+                    alias.display()
+                )));
+            }
+            Err(err) => return Err(err.into()),
+        },
+    };
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(&db) {
+        refuse_hard_link(&db, &meta)?;
+    }
     let mut lock = db.clone().into_os_string();
     lock.push(".lock");
     let mut owner = lock.clone();
     owner.push(".owner");
-    Ok((db, PathBuf::from(lock), PathBuf::from(owner)))
+    Ok([dir, db, PathBuf::from(lock), PathBuf::from(owner)])
 }
 
-/// Opens a lock-owned file 0600 and never through a symlink.
-fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
+#[cfg(unix)]
+fn refuse_hard_link(path: &Path, meta: &fs::Metadata) -> Result<(), DaemonError> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.nlink() > 1 {
+        return Err(DaemonError::Unprocessable(format!(
+            "{} has {} hard links; Prometheon locks one path per database, so remove the other links",
+            path.display(),
+            meta.nlink()
+        )));
+    }
+    Ok(())
+}
+
+/// Opens a lock-owned file 0600 and never through a symlink in its last component; `fresh`
+/// creates it and refuses one that exists. On Unix a file with another hard link is refused
+/// before its mode is changed.
+fn open_private(path: &Path, fresh: bool) -> Result<File, DaemonError> {
     let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(truncate);
+    options.read(true).write(true);
+    if fresh {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(false);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -312,6 +412,7 @@ fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        refuse_hard_link(path, &file.metadata()?)?;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     Ok(file)
@@ -320,14 +421,20 @@ fn open_private(path: &Path, truncate: bool) -> io::Result<File> {
 /// Takes the single-writer OS lock on the canonical `state.db` of `data_dir` (an existing folder)
 /// before anything connects to, migrates, backs up or prunes it, and records the holder.
 ///
-/// Refuses with [`DaemonError::DataDirLocked`] naming the holder while another process (or another
-/// handle in this one) holds it. A holder that died lost the lock with its process, so its stale
-/// payload is overwritten. Released when the returned guard is released or dropped.
+/// Refuses with [`DaemonError::DataDirLocked`] while another process (or another handle in this
+/// one) holds it, naming the holder when its payload names a live process. A holder that died lost
+/// the lock with its process, so its stale payload is replaced (temp file plus rename). Released
+/// when the returned guard is released or dropped.
+///
+/// Limits: `O_NOFOLLOW` guards only the last component of each lock path; a folder above it that
+/// is swapped for a symlink between canonicalizing and opening is not detected. Hard links are
+/// refused on Unix only, and a `state.db` replaced by another link after the lock is taken is not
+/// detected. The lock is advisory: it stops other Prometheon processes, not other programs.
 pub fn acquire_state_db_lock(
     data_dir: &Path,
     origin: LockOrigin,
-) -> Result<DirectoryLock, DaemonError> {
-    let (db_path, lock_path, owner_path) = state_db_lock_paths(data_dir)?;
+) -> Result<StateDbLock, DaemonError> {
+    let [dir, db_path, lock_path, owner_path] = state_db_lock_paths(data_dir)?;
     let lock_file = open_private(&lock_path, false)?;
     match lock_file.try_lock() {
         Ok(()) => {}
@@ -339,17 +446,23 @@ pub fn acquire_state_db_lock(
                 fs::read_to_string(&owner_path)
                     .ok()
                     .and_then(|raw| serde_json::from_str::<StateDbOwner>(&raw).ok())
+                    .filter(|h| is_process_alive(h.pid))
             });
-            return Err(DaemonError::DataDirLocked {
-                db_path,
-                pid: holder.as_ref().map_or(0, |h| h.pid),
-                executable: holder
-                    .as_ref()
-                    .map_or_else(|| "unknown".to_owned(), |h| h.executable.clone()),
-                origin: holder
-                    .as_ref()
-                    .map_or_else(|| "unknown".to_owned(), |h| h.origin.to_string()),
-                started_at_utc_ms: holder.map_or(0, |h| h.started_at_utc_ms),
+            return Err(match holder {
+                Some(h) => DaemonError::DataDirLocked {
+                    db_path,
+                    pid: Some(h.pid),
+                    executable: h.executable,
+                    origin: Some(h.origin),
+                    started_at_utc_ms: Some(h.started_at_utc_ms),
+                },
+                None => DaemonError::DataDirLocked {
+                    db_path,
+                    pid: None,
+                    executable: None,
+                    origin: None,
+                    started_at_utc_ms: None,
+                },
             });
         }
         Err(TryLockError::Error(source)) => return Err(source.into()),
@@ -357,15 +470,29 @@ pub fn acquire_state_db_lock(
     let owner = StateDbOwner {
         pid: std::process::id(),
         executable: std::env::current_exe()
-            .map_or_else(|_| "unknown".to_owned(), |p| p.display().to_string()),
+            .ok()
+            .map(|p| p.display().to_string()),
         origin,
         started_at_utc_ms: flow_contracts::now_utc_ms(),
     };
-    let mut payload = open_private(&owner_path, true)?;
+    let mut tmp = owner_path.clone().into_os_string();
+    tmp.push(format!(".{}.tmp", owner.pid));
+    let tmp = PathBuf::from(tmp);
+    if let Err(err) = fs::remove_file(&tmp)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err.into());
+    }
+    let mut payload = open_private(&tmp, true)?;
     io::Write::write_all(&mut payload, &serde_json::to_vec(&owner)?)?;
     payload.sync_all()?;
-    Ok(DirectoryLock {
-        owner_path,
-        lock_file: Mutex::new(Some(lock_file)),
+    drop(payload);
+    fs::rename(&tmp, &owner_path)?;
+    Ok(StateDbLock {
+        data_dir: dir,
+        guard: DirectoryLock {
+            owner_path,
+            lock_file: Mutex::new(Some(lock_file)),
+        },
     })
 }

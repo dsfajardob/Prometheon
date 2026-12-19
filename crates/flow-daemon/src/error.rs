@@ -33,17 +33,17 @@ pub enum DaemonError {
     #[error(transparent)]
     Locked(#[from] DirLockError),
     /// Another process holds the OS lock on this data folder's canonical `state.db`; nothing in
-    /// the folder was opened or changed. `pid` 0 means the holder's record could not be read.
-    #[error(
-        "{db_path} is in use by the Prometheon {origin} with PID {pid} ({executable}, started at {started_at_utc_ms} UTC ms); quit it or start with a different --data-dir",
-        db_path = .db_path.display()
-    )]
+    /// the folder was opened or changed. The holder fields are `None` when its record could not be
+    /// read or names a process that is no longer alive.
+    #[error("{}", crate::lock::format_state_db_locked(
+        .db_path, *.pid, .executable.as_deref(), *.origin, *.started_at_utc_ms
+    ))]
     DataDirLocked {
         db_path: std::path::PathBuf,
-        pid: u32,
-        executable: String,
-        origin: String,
-        started_at_utc_ms: i64,
+        pid: Option<u32>,
+        executable: Option<String>,
+        origin: Option<crate::lock::LockOrigin>,
+        started_at_utc_ms: Option<i64>,
     },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
