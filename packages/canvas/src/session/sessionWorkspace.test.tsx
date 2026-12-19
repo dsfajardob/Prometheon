@@ -1443,7 +1443,7 @@ describe('Summary: first version and the cards an ended session left', () => {
   });
 
   it.each([
-    ['Running', false], ['Paused', false], ['Failed', false], ['Completed', true], ['Stopped', true], ['Cancelled', true],
+    ['Running', false], ['Paused', false], ['Failed', true], ['Completed', true], ['Stopped', true], ['Cancelled', true],
   ] as const)('shows Keep and Delete for unfinished cards only once the session ended (%s)', (status, shown) => {
     render(<SummaryView session={base({ status })} {...props} visibleViewIds={['summary']} />);
     expect(screen.queryByTestId('summary-keep-card-U-1') !== null).toBe(shown);

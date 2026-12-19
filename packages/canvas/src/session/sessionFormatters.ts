@@ -267,13 +267,13 @@ export function isSessionEnded(status: SessionStatus): boolean {
     case 'Stopped':
     case 'StoppedAtLimit':
     case 'Cancelled':
+    case 'Failed':
       return true;
     case 'Running':
     case 'NeedsYou':
     case 'BlockedNeedsYou':
     case 'Pausing':
     case 'Paused':
-    case 'Failed':
       return false;
     default:
       return status satisfies never;
