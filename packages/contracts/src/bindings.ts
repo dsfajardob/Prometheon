@@ -325,7 +325,12 @@ export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_a
  *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
  *  where its plugin is on, not through a grant.
  */
-"host_module_tool";
+"host_module_tool" | 
+/**
+ *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
+ *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
+ */
+"plugin_tool";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -4926,6 +4931,8 @@ export type ToolCallRecord = {
 	duration_ms: number,
 	/**  `<module>/<tool>` when `tool` is `host_module_tool`. */
 	module_tool?: string | null,
+	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
+	plugin_tool?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */

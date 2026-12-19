@@ -125,7 +125,8 @@ fn tool_def(tool: AgentToolName) -> Value {
         | AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
-        | AgentToolName::HostModuleTool => ("Not served by this daemon yet.", json!({}), json!([])),
+        | AgentToolName::HostModuleTool
+        | AgentToolName::PluginTool => ("Not served by this daemon yet.", json!({}), json!([])),
     };
     json!({
         "name": tool_to_str(tool),
@@ -196,6 +197,11 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .unwrap_or_else(|| json!({}));
             let service = &state.tool_service;
             let result = match serde_json::from_value::<AgentToolName>(json!(name)) {
+                // The helper's plugin form: a tool of a plugin that is on for this node.
+                Ok(AgentToolName::PluginTool) => {
+                    let (ws, data) = (&state.workspaces, &state.data_dir);
+                    service.call_plugin(ws, data, ticket, args).await
+                }
                 Ok(tool) => service.call(&state.workspaces, ticket, tool, args).await,
                 // Not a built-in tool: a host module tool offered to this node, if any.
                 Err(_) => match service

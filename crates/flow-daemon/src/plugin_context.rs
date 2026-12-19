@@ -24,9 +24,10 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, EffectivePlugin, LibrarySourceKind, LibrarySourcesConfigFile, NodeId,
-    PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason, PluginContextProviderDef, PluginRunKind,
-    PluginState, PluginToolOutcome, ProjectSettingsFile, WorkspacePaths,
+    AgentId, EffectivePlugin, InstalledPluginRecord, LibrarySourceKind, LibrarySourcesConfigFile,
+    NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason, PluginContextProviderDef,
+    PluginRunKind, PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest,
+    RunId, WorkspacePaths,
 };
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, prompt_composer::cut_plugin_context,
@@ -242,45 +243,23 @@ async fn run_provider(
     cancel: &CancellationToken,
 ) -> CallResult {
     let fail = |notice: &'static str| (notice, notice.to_owned());
-    let server =
-        (input.manifest.mcp_server.clone()).ok_or_else(|| fail("the plugin has no server"))?;
-    let src = (cfg.sources.iter())
-        .find(|s| s.id == input.record.source_id)
-        .ok_or_else(|| fail("the plugin's source is gone"))?;
-    let plugin_root = match src.kind {
-        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-            Some(PathBuf::from(&src.location))
-        }
-        LibrarySourceKind::GitHub => workspace.library_source_dir(&src.id),
-        LibrarySourceKind::LocalMcp => None,
-    };
-    let plugin_root = plugin_root.ok_or_else(|| fail("the plugin's files are gone"))?;
-    // The files must still be the approved ones right before the provider starts.
-    let dir = plugin_root.clone();
-    let hash = tokio::task::spawn_blocking(move || package_content_hash(&dir));
-    let hash = hash.await.ok().flatten();
-    if hash.is_none() || hash.as_ref() != input.record.content_hash.as_ref() {
-        return Err(changed());
-    }
     let budget = def.max_tokens.unwrap_or(PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS);
-    let settings_json = serde_json::to_string(&plugin.settings)
-        .map_err(|_| fail("the plugin's settings cannot be written"))?;
-    let spec = PluginServerSpec {
-        plugin_id: plugin.plugin_id.clone(),
-        server,
-        plugin_root,
-        workspace_root: workspace.workspace_root.clone(),
-        settings_json,
+    let target = PluginCallTarget {
+        cfg,
+        record: input.record,
+        manifest: input.manifest,
+        plugin,
+        workspace,
+        server_root: None,
         run_id: None,
-        env_names: input.manifest.env_names.clone(),
     };
     let args =
         json!({ "query": query, "token_budget": budget, "workspace": workspace.workspace_root });
     let reason = PluginCallReason::ContextProvider;
     let limits = PluginCallLimits::from_seconds(None, cancel.clone());
-    match run_plugin_tool(&spec, &def.tool, args, reason, &limits)
+    match call_plugin_tool(&target, &def.tool, args, reason, &limits)
         .await
-        .outcome
+        .map_err(fail)?
     {
         PluginToolOutcome::Ok {
             content,
@@ -307,6 +286,69 @@ async fn run_provider(
         PluginToolOutcome::Cancelled => Err(fail("it was cancelled")),
         PluginToolOutcome::OutputTooLarge => Err(fail("its output was too large")),
     }
+}
+
+/// An installed plugin effective for one call, and the workspace it runs for.
+pub(crate) struct PluginCallTarget<'a> {
+    pub cfg: &'a LibrarySourcesConfigFile,
+    pub record: &'a InstalledPluginRecord,
+    pub manifest: &'a PrometheonPluginManifest,
+    pub plugin: &'a EffectivePlugin,
+    /// The project: its data folder is the plugin's, and the plugin's source copy lives there.
+    pub workspace: &'a WorkspacePaths,
+    /// The folder the server works on when it is not the project (a node's Git worktree).
+    pub server_root: Option<&'a Path>,
+    pub run_id: Option<&'a RunId>,
+}
+
+/// The host's one call of a plugin tool (context providers and the agent helper alike): the
+/// server of the approved source, its files hashed again against the approved hash right before
+/// it starts, the settings the plugin is effective with, bounded by `limits`. `Err` is a short
+/// reason, and then no process started.
+pub(crate) async fn call_plugin_tool(
+    target: &PluginCallTarget<'_>,
+    tool: &str,
+    args: Value,
+    reason: PluginCallReason,
+    limits: &PluginCallLimits,
+) -> Result<PluginToolOutcome, &'static str> {
+    let (manifest, workspace) = (target.manifest, target.workspace);
+    let server = (manifest.mcp_server.clone()).ok_or("the plugin has no server")?;
+    let src = (target.cfg.sources.iter())
+        .find(|s| s.id == target.record.source_id)
+        .ok_or("the plugin's source is gone")?;
+    let plugin_root = match src.kind {
+        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
+            Some(PathBuf::from(&src.location))
+        }
+        LibrarySourceKind::GitHub => workspace.library_source_dir(&src.id),
+        LibrarySourceKind::LocalMcp => None,
+    };
+    let plugin_root = plugin_root.ok_or("the plugin's files are gone")?;
+    // The files must still be the approved ones right before the server starts.
+    let dir = plugin_root.clone();
+    let hash = tokio::task::spawn_blocking(move || package_content_hash(&dir));
+    let hash = hash.await.ok().flatten();
+    if hash.is_none() || hash.as_ref() != target.record.content_hash.as_ref() {
+        return Err(changed().0);
+    }
+    let settings_json = serde_json::to_string(&target.plugin.settings)
+        .map_err(|_| "the plugin's settings cannot be written")?;
+    let spec = PluginServerSpec {
+        plugin_id: target.plugin.plugin_id.clone(),
+        server,
+        plugin_root,
+        workspace_root: (target.server_root)
+            .unwrap_or(&workspace.workspace_root)
+            .to_path_buf(),
+        plugin_data_root: Some(workspace.workspace_root.clone()),
+        settings_json,
+        run_id: target.run_id.cloned(),
+        env_names: manifest.env_names.clone(),
+    };
+    Ok(run_plugin_tool(&spec, tool, args, reason, limits)
+        .await
+        .outcome)
 }
 
 /// The text items of an MCP tool result's content, one after the other.

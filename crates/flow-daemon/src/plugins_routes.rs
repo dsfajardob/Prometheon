@@ -691,6 +691,20 @@ pub(crate) fn installed_entries(
         .collect()
 }
 
+/// One installed plugin, from its approved source, as [`installed_entries`] lists it for one
+/// workspace: only its own package is read and hashed.
+pub(crate) fn installed_entry_for(
+    cfg: &LibrarySourcesConfigFile,
+    workspace_root: &Path,
+    plugin_id: &PluginId,
+    source_id: &LibrarySourceId,
+) -> Option<PluginListEntry> {
+    let roots = [workspace_root.to_path_buf()];
+    let record = (cfg.installed_plugins.iter().flatten())
+        .find(|r| &r.plugin_id == plugin_id && &r.source_id == source_id)?;
+    Some(installed_entry(record.clone(), cfg, &roots, true))
+}
+
 /// Whether a legacy entry (a source's `enabled_item_ids`, a project's `enabled_plugins` naming the
 /// plugin or its library item) had turned this bundled plugin on. Such an entry alone never turns
 /// it on: it is kept until the user approves the plugin.

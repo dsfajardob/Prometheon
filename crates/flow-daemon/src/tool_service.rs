@@ -25,27 +25,33 @@ use std::{
 use flow_contracts::{
     AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
     AssetStore, Blake3Hash, CardId, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence,
-    RunId, RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord,
-    ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
+    PluginCallReason, PluginRunKind, PluginState, PluginToolOutcome, RunId, RunTicket,
+    SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
+    WORKSPACE_DIR_NAME, WorkspacePaths, is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload, session_runtime::InvocationKind,
 };
 use flow_engine::{
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
+    library_inject::{RunPlugin, is_safe_plugin_tool_id},
     output_checks::validate_submission,
 };
 use flow_git_cas::FsAssetStore;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::Row;
 
 use flow_contracts::traits::HostModuleScope;
-use flow_harnesses::DEFAULT_PLUGIN_CALL_TIMEOUT;
+use flow_harnesses::{DEFAULT_PLUGIN_CALL_TIMEOUT, PluginCallLimits};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
     error::DaemonError,
+    library_db::LibraryConfigStore,
+    plugin_context::{PluginCallTarget, call_plugin_tool},
     plugin_modules::run_kind,
+    plugins_routes::installed_entry_for,
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
 
@@ -77,6 +83,10 @@ pub struct ToolContext {
 
 struct TicketEntry {
     ctx: Arc<ToolContext>,
+    /// Cancelled when the ticket is revoked or expires: ends the plugin calls still running.
+    cancel: CancellationToken,
+    /// At most [`PLUGIN_CALLS_PER_TICKET`] plugin calls of one ticket run at a time.
+    plugin_calls: Arc<tokio::sync::Semaphore>,
     expires_at: Instant,
     submit_attempts: u32,
     submitted: Option<SubmitOutputPayload>,
@@ -120,6 +130,80 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolReply> {
 /// How a host module tool's calls are stored in `tool_calls.tool`: the prefix, then
 /// `<module>/<tool>`.
 const MODULE_TOOL_PREFIX: &str = "host_module_tool:";
+/// How many plugin tool calls of one ticket run at the same time; the others wait their turn.
+const PLUGIN_CALLS_PER_TICKET: usize = 2;
+/// How a plugin tool's calls through the helper are stored in `tool_calls.tool`: the prefix,
+/// then `<plugin>/<tool>`.
+const PLUGIN_TOOL_PREFIX: &str = "plugin_tool:";
+
+/// The arguments of `plugin_tool`, as the helper's plugin form sends them.
+#[derive(Deserialize)]
+struct PluginToolArgs {
+    plugin_id: String,
+    tool: String,
+    #[serde(default)]
+    arguments: Option<Value>,
+}
+
+/// A live node and the kind of invocation its plugins were resolved for.
+type PluginOfferKey = (RunId, NodeId, PluginRunKind);
+
+/// The plugins effective for each live node and invocation kind, resolved at run start: the
+/// only plugins whose tools the helper reaches there. Withdrawn when the run ends.
+#[derive(Default)]
+pub struct PluginOffers(Mutex<HashMap<PluginOfferKey, Vec<RunPlugin>>>);
+
+impl PluginOffers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<PluginOfferKey, Vec<RunPlugin>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Offers a node's invocations of `kind` its effective plugins; none removes the entry.
+    pub fn offer(&self, (run, node, kind): (&RunId, &NodeId, PluginRunKind), on: &[RunPlugin]) {
+        let key = (run.clone(), node.clone(), kind);
+        let on: Vec<RunPlugin> = on.iter().filter(|p| p.plugin.enabled).cloned().collect();
+        if on.is_empty() {
+            self.lock().remove(&key);
+        } else {
+            self.lock().insert(key, on);
+        }
+    }
+
+    /// Ends every offer of a run.
+    pub fn withdraw(&self, run: &RunId) {
+        self.lock().retain(|(r, _, _), _| r != run);
+    }
+
+    /// Whether a node's invocations of `kind` have an effective plugin.
+    #[must_use]
+    pub fn has_offers(&self, run: &RunId, node: &NodeId, kind: PluginRunKind) -> bool {
+        self.lock().contains_key(&(run.clone(), node.clone(), kind))
+    }
+
+    fn get(
+        &self,
+        (run, node, kind): (&RunId, &NodeId, PluginRunKind),
+        id: &str,
+    ) -> Option<RunPlugin> {
+        let offers = self.lock();
+        let on = offers.get(&(run.clone(), node.clone(), kind))?;
+        on.iter()
+            .find(|p| p.plugin.plugin_id.as_str() == id)
+            .cloned()
+    }
+}
+
+/// Withdraws a run's plugin offers when dropped, like the host modules' guard.
+pub(crate) struct PluginOfferGuard {
+    pub(crate) offers: Arc<PluginOffers>,
+    pub(crate) run: RunId,
+}
+
+impl Drop for PluginOfferGuard {
+    fn drop(&mut self) {
+        self.offers.withdraw(&self.run);
+    }
+}
 
 /// One row of the tool call log.
 struct ToolCallRow<'a> {
@@ -176,6 +260,8 @@ pub struct AgentToolService {
     pub consultations: ConsultationService,
     /// The host modules, and the module tools offered to each live node.
     pub host_modules: Arc<crate::plugin_modules::HostModuleRegistry>,
+    /// The plugins effective for each live node, reached through the helper's plugin form.
+    pub plugin_offers: Arc<PluginOffers>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -193,11 +279,19 @@ impl AgentToolService {
         let ticket = RunTicket::new(format!("ptk_{a}{b}"));
         let now = Instant::now();
         let mut tickets = self.lock();
-        tickets.retain(|_, entry| entry.expires_at > now);
+        tickets.retain(|_, entry| {
+            let live = entry.expires_at > now;
+            if !live {
+                entry.cancel.cancel();
+            }
+            live
+        });
         tickets.insert(
             digest(ticket.expose()),
             TicketEntry {
                 ctx: Arc::new(ctx),
+                cancel: CancellationToken::new(),
+                plugin_calls: Arc::new(tokio::sync::Semaphore::new(PLUGIN_CALLS_PER_TICKET)),
                 expires_at: now + ttl,
                 submit_attempts: 0,
                 submitted: None,
@@ -206,25 +300,40 @@ impl AgentToolService {
         ticket
     }
 
-    /// Drops the ticket (the run's process exited) and returns the output it last handed in
-    /// through an accepted `submit_output`.
+    /// Drops the ticket (the run's process exited), cancels the plugin calls still running for
+    /// it and returns the output it last handed in through an accepted `submit_output`.
     pub fn revoke(&self, ticket: &RunTicket) -> Option<SubmitOutputPayload> {
-        self.lock()
-            .remove(&digest(ticket.expose()))
-            .and_then(|entry| entry.submitted)
+        let entry = self.lock().remove(&digest(ticket.expose()))?;
+        entry.cancel.cancel();
+        entry.submitted
     }
 
     /// The context of a live ticket; an expired ticket is dropped and answers `None`.
     #[must_use]
     pub fn context(&self, raw_ticket: &str) -> Option<Arc<ToolContext>> {
+        self.live(raw_ticket).map(|(ctx, _, _)| ctx)
+    }
+
+    /// A live ticket's context, cancel token and plugin call slots, read under one lock; an
+    /// expired ticket is dropped (its token cancelled) and answers `None`.
+    fn live(
+        &self,
+        raw_ticket: &str,
+    ) -> Option<(
+        Arc<ToolContext>,
+        CancellationToken,
+        Arc<tokio::sync::Semaphore>,
+    )> {
         let key = digest(raw_ticket);
         let mut tickets = self.lock();
-        let live = tickets.get(&key)?.expires_at > Instant::now();
-        if !live {
+        let entry = tickets.get(&key)?;
+        if entry.expires_at <= Instant::now() {
+            entry.cancel.cancel();
             tickets.remove(&key);
             return None;
         }
-        tickets.get(&key).map(|entry| Arc::clone(&entry.ctx))
+        let calls = Arc::clone(&entry.plugin_calls);
+        Some((Arc::clone(&entry.ctx), entry.cancel.clone(), calls))
     }
 
     /// Runs one tool call for the ticket's invocation and logs it in the workspace store.
@@ -272,9 +381,8 @@ impl AgentToolService {
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
-            | AgentToolName::HostModuleTool => {
-                refused("This tool is not served by this daemon yet.")
-            }
+            | AgentToolName::HostModuleTool
+            | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
         };
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")
@@ -352,6 +460,133 @@ impl AgentToolService {
                 .map(|()| reply)
                 .map_err(ToolCallError::Internal),
         )
+    }
+
+    /// Runs one tool of a plugin effective for the ticket's node and invocation kind (the
+    /// helper's plugin form) through the host's plugin call: bounded by the runner's limits,
+    /// cancelled when the ticket is revoked, its files hashed again first. An unsafe id or a
+    /// plugin that is not on there is refused in words before any process starts. Every call is
+    /// logged as `plugin_tool:<plugin>/<tool>`.
+    pub async fn call_plugin(
+        &self,
+        workspaces: &WorkspaceStores,
+        app_data_dir: &Path,
+        raw_ticket: &str,
+        args: Value,
+    ) -> Result<ToolReply, ToolCallError> {
+        let (ctx, cancel, slots) = self.live(raw_ticket).ok_or(ToolCallError::Unauthorized)?;
+        let store =
+            (workspaces.open(&ctx.workspace_root).await).map_err(ToolCallError::Internal)?;
+        let (started_at, clock) = (now_utc_ms(), Instant::now());
+        let args_json = log_text(&args, "");
+        let call = parse::<PluginToolArgs>(args);
+        let safe = call
+            .as_ref()
+            .ok()
+            .filter(|c| is_safe_plugin_tool_id(&c.plugin_id) && is_safe_plugin_tool_id(&c.tool));
+        let logged = safe.map_or_else(
+            || format!("{PLUGIN_TOOL_PREFIX}?"),
+            |c| format!("{PLUGIN_TOOL_PREFIX}{}/{}", c.plugin_id, c.tool),
+        );
+        let reply = match call {
+            Err(reply) => reply,
+            Ok(_) if logged.ends_with('?') => refused(
+                "The plugin id and the tool name must be plain ids (letters, digits, '-', '_', '.').",
+            ),
+            Ok(call) => match slots.acquire_owned().await {
+                // A ticket revoked while the call waited for a slot starts nothing.
+                Ok(_slot) if !cancel.is_cancelled() => {
+                    self.run_plugin_tool(app_data_dir, &ctx, call, cancel).await
+                }
+                Ok(_) | Err(_) => refused("The run ended before the plugin tool could start."),
+            },
+        };
+        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
+        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let row = ToolCallRow {
+            tool: &logged,
+            args_json: &args_json,
+            result_text: &result_text,
+            is_error: reply.is_error,
+            started_at_utc_ms: started_at,
+            duration_ms,
+        };
+        let insert = store
+            .db()
+            .insert_tool_call_row(&store.paths().assets, &ctx, row);
+        insert
+            .await
+            .map(|()| reply)
+            .map_err(ToolCallError::Internal)
+    }
+
+    async fn run_plugin_tool(
+        &self,
+        app_data_dir: &Path,
+        ctx: &ToolContext,
+        call: PluginToolArgs,
+        cancel: CancellationToken,
+    ) -> ToolReply {
+        let id = call.plugin_id.as_str();
+        let key = (&ctx.run_id, &ctx.node_id, run_kind(ctx.kind));
+        let Some(on) = self.plugin_offers.get(key, id) else {
+            return refused(format!(
+                "Plugin '{id}' is not on for this step, so its tools cannot be called here."
+            ));
+        };
+        // Data only: one JSON object handed to the plugin as the tool's arguments.
+        let arguments = call
+            .arguments
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        if !arguments.is_object() {
+            return refused("The tool's arguments must be one JSON object.");
+        }
+        let Ok(cfg) = LibraryConfigStore::new(app_data_dir).load() else {
+            return refused("The installed plugins cannot be read.");
+        };
+        let (c, root, p) = (cfg.clone(), ctx.workspace_root.clone(), on.clone());
+        let read = move || installed_entry_for(&c, &root, &p.plugin.plugin_id, &p.source_id);
+        let entry = tokio::task::spawn_blocking(read).await.ok().flatten();
+        let Some((entry, record)) = (entry.as_ref()).and_then(|e| Some((e, e.record.as_ref()?)))
+        else {
+            return refused(format!("Plugin '{id}' is no longer installed."));
+        };
+        if !matches!(entry.state, PluginState::Off | PluginState::On) {
+            return refused(format!(
+                "Plugin '{id}' changed since it was approved, so it was not started."
+            ));
+        }
+        // As the MCP-wired server: a node in a Git worktree gives the plugin that worktree, while
+        // its data folder stays the project's.
+        let workspace = WorkspacePaths::of(&ctx.workspace_root);
+        let tree = (workspace.run_worktree(&ctx.run_id, &ctx.node_id)).filter(|t| t.is_dir());
+        let target = PluginCallTarget {
+            cfg: &cfg,
+            record,
+            manifest: &entry.manifest,
+            plugin: &on.plugin,
+            workspace: &workspace,
+            server_root: tree.as_deref(),
+            run_id: Some(&ctx.run_id),
+        };
+        let limits = PluginCallLimits::from_seconds(None, cancel);
+        let reason = PluginCallReason::ToolRelay;
+        match call_plugin_tool(&target, &call.tool, arguments, reason, &limits).await {
+            Err(why) => refused(format!("Plugin '{id}' was not started: {why}.")),
+            Ok(PluginToolOutcome::Ok { content, is_error }) => ToolReply {
+                payload: content,
+                is_error,
+            },
+            Ok(PluginToolOutcome::Failed { message }) => {
+                let said: String = message.chars().take(300).collect();
+                refused(format!("The plugin tool failed: {said}"))
+            }
+            Ok(PluginToolOutcome::TimedOut) => refused("The plugin tool did not answer in time."),
+            Ok(PluginToolOutcome::Cancelled) => refused("The plugin tool call was cancelled."),
+            Ok(PluginToolOutcome::OutputTooLarge) => {
+                refused("The plugin tool's output was too large.")
+            }
+        }
     }
 
     fn submit_output(&self, raw_ticket: &str, ctx: &ToolContext, args: Value) -> ToolReply {
@@ -643,7 +878,8 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// The logged tool calls of one invocation, in call order.
+    /// The logged tool calls of one invocation, in call order. A row whose tool this daemon does
+    /// not know (written by a newer one) is left out with a warning, never failing the list.
     pub async fn list_tool_calls(
         &self,
         invocation_id: &str,
@@ -656,22 +892,36 @@ impl WorkspaceDb {
         .bind(invocation_id)
         .fetch_all(self.pool())
         .await?;
-        rows.iter()
+        let records: Result<Vec<Option<ToolCallRecord>>, DaemonError> = rows
+            .iter()
             .map(|row| {
                 let tool: String = row.try_get("tool")?;
-                let (tool, module_tool) = match tool.strip_prefix(MODULE_TOOL_PREFIX) {
-                    Some(named) => ("host_module_tool".to_owned(), Some(named.to_owned())),
-                    None => (tool, None),
+                let (tool, module_tool, plugin_tool) = match (
+                    tool.strip_prefix(MODULE_TOOL_PREFIX),
+                    tool.strip_prefix(PLUGIN_TOOL_PREFIX),
+                ) {
+                    (Some(named), _) => {
+                        ("host_module_tool".to_owned(), Some(named.to_owned()), None)
+                    }
+                    (None, Some(named)) => ("plugin_tool".to_owned(), None, Some(named.to_owned())),
+                    (None, None) => (tool, None, None),
+                };
+                let Ok(tool) = serde_json::from_value(Value::String(tool.clone())) else {
+                    tracing::warn!(
+                        invocation_id,
+                        tool,
+                        "tool call with an unknown tool left out"
+                    );
+                    return Ok(None);
                 };
                 let seq: i64 = row.try_get("seq")?;
                 let is_error: i64 = row.try_get("is_error")?;
                 let duration_ms: i64 = row.try_get("duration_ms")?;
-                Ok(ToolCallRecord {
+                Ok(Some(ToolCallRecord {
                     id: row.try_get("id")?,
                     invocation_id: row.try_get("invocation_id")?,
                     seq: u32::try_from(seq).unwrap_or(0),
-                    tool: serde_json::from_value(Value::String(tool))
-                        .map_err(|err| DaemonError::Database(format!("bad tool name: {err}")))?,
+                    tool,
                     args_json: row.try_get("args_json")?,
                     result_preview: row.try_get("result_preview")?,
                     result_blob_hash: row
@@ -681,8 +931,10 @@ impl WorkspaceDb {
                     started_at_utc_ms: row.try_get("started_at_utc_ms")?,
                     duration_ms: u64::try_from(duration_ms).unwrap_or(0),
                     module_tool,
-                })
+                    plugin_tool,
+                }))
             })
-            .collect()
+            .collect();
+        Ok(records?.into_iter().flatten().collect())
     }
 }

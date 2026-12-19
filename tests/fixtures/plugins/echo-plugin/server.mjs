@@ -16,6 +16,8 @@ const tools = {
   // Names only: the fixture never echoes a variable's value.
   echo: (args) => text({ arguments: args, env_names: Object.keys(process.env).sort() }),
   fail: () => text({ error: 'asked to fail' }, true),
+  // The two folders the host gave the server (paths only, never another variable's value).
+  where: () => text({ workspace_root: process.env.PROMETHEON_WORKSPACE_ROOT, data_dir: process.env.PROMETHEON_PLUGIN_DATA_DIR }),
   flood: () => text('x'.repeat(2 * 1024 * 1024)),
   grandchild: () => text({ pid: grandchild().pid }),
   // A server-to-client request that reuses the call's id comes before the real reply.

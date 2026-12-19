@@ -262,3 +262,53 @@ fn path_helper_and_mcp_bridge_dispatch_to_loopback_with_the_env_ticket() {
         assert_eq!(helper(&args, url, "").0, 2, "{args:?} {url}");
     }
 }
+
+#[test]
+fn the_plugin_form_sends_safe_ids_and_json_data_as_one_plugin_tool_call() {
+    let (url, server) = fake_endpoint(2);
+    let (code, out) = helper(&["plugin", "echo-plugin", "echo", r#"{"x":1}"#], &url, "");
+    assert_eq!((code, out.trim()), (0, r#"{"result":"accepted"}"#));
+    assert_eq!(
+        helper(&["plugin", "echo-plugin", "echo"], &url, r#"{"y":"--rm"}"#).0,
+        0
+    );
+    let seen = server.join().unwrap_or_default();
+    let params: Vec<&Value> = seen.iter().map(|s| &s["params"]).collect();
+    assert_eq!(params[0]["name"], "plugin_tool");
+    assert_eq!(
+        params[0]["arguments"],
+        serde_json::json!({ "plugin_id": "echo-plugin", "tool": "echo", "arguments": { "x": 1 } })
+    );
+    assert_eq!(params[1]["arguments"]["arguments"]["y"], "--rm");
+    // Unsafe ids and non-object arguments are refused before any request (none could connect).
+    for args in [
+        vec!["plugin", "-rf", "echo", "{}"],
+        vec!["plugin", "echo-plugin", "a b", "{}"],
+        vec!["plugin", "echo-plugin", "echo", "[1]"],
+        vec!["plugin", "echo-plugin"],
+    ] {
+        let (code, out) = helper(&args, "http://127.0.0.1:9/mcp", "");
+        assert!(code == 2 && !out.contains("unreachable"), "{args:?}: {out}");
+    } // Bad ids are refused before stdin is read: the helper exits while its stdin stays open.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prometheon-tool"))
+        .args(["plugin", "-rf", "echo"])
+        .env(TICKET_VAR, "ptk_test")
+        .env(URL_VAR, "http://127.0.0.1:9/mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|err| panic!("{err}"));
+    let _open_stdin = child.stdin.take();
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().ok().flatten();
+        if status.is_some() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(status.and_then(|s| s.code()), Some(2));
+}

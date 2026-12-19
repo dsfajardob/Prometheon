@@ -169,9 +169,9 @@ Before sharing your repository on GitHub:
 - **Check offline:** planned command `flow-daemon plugin check <folder> [--smoke]`, and a starter plugin in `docs/plugin-template/`.
 
 ### 6.4 Known Gaps in v1 That the Plan Closes
-- Plugin tools reach only CLIs with MCP support today (`claude`, `pi`); the other harnesses get nothing from a plugin's tools (`PLUGHOST-05`).
+- Plugin tools reach CLIs with MCP support (`claude`, `pi`) as an MCP server, and since `PLUGHOST-05` also CLIs without MCP and Code nodes, through the helper: `prometheon-tool plugin <plugin id> <tool> '<json>'` calls one tool of a plugin that is on for that node, bounded and logged as a tool call. A CLI without MCP is told the helper form of each tool in one generated paragraph.
 - `inspector_trace` and the `commands` capability are accepted in a manifest, but no route or panel reads them yet (`PLUGHOST-02`, `PLUGUI-05`).
-- `PROMETHEON_WORKSPACE_ROOT` is always the project folder today, also for a node that works in a Git worktree of a parallel branch (`PLUGON-02`).
+- A node that works in a Git worktree gives the plugin that worktree as `PROMETHEON_WORKSPACE_ROOT`, through its MCP server and through the helper alike, while `PROMETHEON_PLUGIN_DATA_DIR` stays the project's one data folder.
 - Removing a plugin leaves `<workspace>/.prometheon/plugins/<plugin_id>/` behind (`PLUGLIFE-02`).
 
 ### 6.5 Planned First-Party Plugins

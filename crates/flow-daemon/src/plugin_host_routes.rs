@@ -731,6 +731,7 @@ async fn post_action(
         server,
         plugin_root: e.plugin_root,
         workspace_root: e.root,
+        plugin_data_root: None,
         settings_json: serde_json::to_string(&e.settings).map_err(DaemonError::from)?,
         run_id: None,
         env_names: e.manifest.env_names,
