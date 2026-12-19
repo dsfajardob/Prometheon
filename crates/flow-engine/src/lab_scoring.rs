@@ -54,6 +54,10 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
         if !seen.insert(id) {
             return refuse(at("criterion_id"), "duplicate_id", "Used twice");
         }
+        if c.label.chars().count() > RUBRIC_LABEL_CHARS {
+            let msg = "A label is at most 200 characters";
+            return refuse(at("label"), "too_long", msg);
+        }
         if !(c.weight.is_finite() && c.weight > 0.0) {
             return refuse(at("weight"), "non_positive_weight", "A weight is above 0");
         }
@@ -65,6 +69,9 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
     }
     Ok(())
 }
+
+/// The longest criterion label a rubric takes, so the judge prompt stays bounded.
+const RUBRIC_LABEL_CHARS: usize = 200;
 
 /// The criteria a judge is asked to score, as (id, label): the rubric's, or none for general
 /// quality.
@@ -379,6 +386,10 @@ mod tests {
         assert_eq!(
             with("/criteria/1/label", json!(KEY)),
             refused("label", "forbidden_secret")
+        );
+        assert_eq!(
+            with("/criteria/1/label", json!("x".repeat(201))),
+            refused("label", "too_long")
         );
         let empty = with("/criteria", json!([])).unwrap_err();
         assert_eq!(empty, ("rubric.criteria".to_owned(), "empty".to_owned()));

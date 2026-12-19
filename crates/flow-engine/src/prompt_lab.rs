@@ -520,7 +520,12 @@ fn judge_prompt_text(task: &str, criteria: &[(String, String)], a: &str, b: &str
         .map(|(id, label)| {
             (
                 id.trim(),
-                label.split_whitespace().collect::<Vec<_>>().join(" "),
+                // One line, and no backtick, so a label never reads as another criterion id.
+                label
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('`', "'"),
             )
         })
         .filter(|(id, _)| !id.is_empty())

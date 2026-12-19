@@ -323,9 +323,11 @@ async fn put_rubric(
     if let Some(r) = &rubric {
         validate_rubric(r).map_err(invalid)?;
     }
-    let ids = |r: &Option<LabRubric>| -> BTreeSet<String> {
+    // What the judge is asked: each criterion's id and label (weights and must-pass are never
+    // sent to it), so a change to either makes the stored verdicts answer another question.
+    let ids = |r: &Option<LabRubric>| -> BTreeSet<(String, String)> {
         (r.iter().flat_map(|r| &r.criteria))
-            .map(|c| c.criterion_id.clone())
+            .map(|c| (c.criterion_id.clone(), c.label.clone()))
             .collect()
     };
     edit(&scope, &labs, &id, |exp| {
