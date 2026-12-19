@@ -29,7 +29,7 @@ pub mod tool_transport;
 
 pub use classes::{
     AntigravityHarness, ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
-    preview_invocation,
+    drop_mcp_server, preview_invocation,
 };
 pub use command_runner::{
     DEFAULT_COMMAND_TIMEOUT, MAX_COMMAND_STREAM_BYTES, RunHarnessCommandError,

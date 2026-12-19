@@ -22,17 +22,19 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentToolName, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
-    HarnessDetection, HarnessId, LoginState, NodeId, OutputContract, PluginHostModuleId, PluginId,
-    PluginRunKind, RunId, ToolGrantSet, WorkspacePaths, session_runtime::InvocationKind,
+    AgentProfile, AgentToolName, CliProviderDetector, EffectivePlugin, FlowConfigFile,
+    FlowEngineBackend, HarnessDetection, HarnessId, LibrarySourceId, LoginState, NodeId,
+    OutputContract, PluginHostModuleId, PluginId, PluginRunKind, RunId, ToolGrantSet,
+    WorkspacePaths, session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, ToolContext,
     agent_configs::persist_global_agent_profile_file_first,
+    plugin_context::SavedPluginLayers,
     plugin_modules::test_module::{ENDED_SESSIONS, HANDLER_CALLS, MODULE_ID, TOOL},
     start_daemon_with_detector,
 };
-use flow_engine::TurnRoundFlowEngine;
+use flow_engine::{TurnRoundFlowEngine, library_inject::RunPlugin};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -232,6 +234,27 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
     tools.host_modules.offer(
         (&run, &NodeId::from("a"), PluginRunKind::Work),
         &[(PluginId::new("records-plugin"), module)],
+    );
+    // As a run offers it: the same resolution says the plugin is on for this node's work.
+    let (_, listed) = call(Method::GET, "/api/plugins", Value::Null, None).await?;
+    let source_id = listed["installed"][0]["record"]["source_id"]
+        .as_str()
+        .ok_or("source id")?;
+    let on = RunPlugin {
+        plugin: EffectivePlugin {
+            plugin_id: PluginId::new("records-plugin"),
+            enabled: true,
+            deciding_layer: None,
+            settings: Default::default(),
+            defaulted_keys: Vec::new(),
+            forced_safe_keys: Vec::new(),
+        },
+        source_id: LibrarySourceId::new(source_id),
+    };
+    tools.plugin_offers.offer(
+        (&run, &NodeId::from("a"), PluginRunKind::Work),
+        &[on],
+        SavedPluginLayers::default(),
     );
     let ticket = |node: &str, kind| {
         tools.issue(

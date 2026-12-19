@@ -25,7 +25,7 @@ use std::{
 use flow_contracts::{
     AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
     AssetStore, Blake3Hash, CardId, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence,
-    PluginCallReason, PluginRunKind, PluginState, PluginToolOutcome, RunId, RunTicket,
+    PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome, RunId, RunTicket,
     SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId,
     WORKSPACE_DIR_NAME, WorkspacePaths, is_safe_relative_path, now_utc_ms,
     projects_agents::SubmitOutputPayload, session_runtime::InvocationKind,
@@ -48,10 +48,11 @@ use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
     error::DaemonError,
-    library_db::LibraryConfigStore,
-    plugin_context::{PluginCallTarget, call_plugin_tool},
+    plugin_context::{
+        PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
+        StillAllowed, call_plugin_tool, plugin_still_allowed,
+    },
     plugin_modules::run_kind,
-    plugins_routes::installed_entry_for,
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
 
@@ -148,24 +149,45 @@ struct PluginToolArgs {
 /// A live node and the kind of invocation its plugins were resolved for.
 type PluginOfferKey = (RunId, NodeId, PluginRunKind);
 
+/// A node's effective plugins at run start and the layers the run saved for it.
+#[derive(Clone)]
+struct Offered {
+    plugins: Vec<RunPlugin>,
+    layers: Arc<SavedPluginLayers>,
+}
+
 /// The plugins effective for each live node and invocation kind, resolved at run start: the
-/// only plugins whose tools the helper reaches there. Withdrawn when the run ends.
+/// only plugins whose tools the helper reaches there, each checked again by
+/// [`plugin_still_allowed`] with the saved layers at every call. Withdrawn when the run ends.
 #[derive(Default)]
-pub struct PluginOffers(Mutex<HashMap<PluginOfferKey, Vec<RunPlugin>>>);
+pub struct PluginOffers(Mutex<HashMap<PluginOfferKey, Offered>>);
 
 impl PluginOffers {
-    fn lock(&self) -> MutexGuard<'_, HashMap<PluginOfferKey, Vec<RunPlugin>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<PluginOfferKey, Offered>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Offers a node's invocations of `kind` its effective plugins; none removes the entry.
-    pub fn offer(&self, (run, node, kind): (&RunId, &NodeId, PluginRunKind), on: &[RunPlugin]) {
+    /// Offers a node's invocations of `kind` its effective plugins, with the definition layers
+    /// the run started with; none removes the entry.
+    pub fn offer(
+        &self,
+        (run, node, kind): (&RunId, &NodeId, PluginRunKind),
+        on: &[RunPlugin],
+        layers: SavedPluginLayers,
+    ) {
         let key = (run.clone(), node.clone(), kind);
         let on: Vec<RunPlugin> = on.iter().filter(|p| p.plugin.enabled).cloned().collect();
         if on.is_empty() {
             self.lock().remove(&key);
         } else {
-            self.lock().insert(key, on);
+            let layers = Arc::new(layers);
+            self.lock().insert(
+                key,
+                Offered {
+                    plugins: on,
+                    layers,
+                },
+            );
         }
     }
 
@@ -180,16 +202,19 @@ impl PluginOffers {
         self.lock().contains_key(&(run.clone(), node.clone(), kind))
     }
 
-    fn get(
+    /// The offered plugin `id` and the node's saved layers.
+    pub(crate) fn get(
         &self,
         (run, node, kind): (&RunId, &NodeId, PluginRunKind),
         id: &str,
-    ) -> Option<RunPlugin> {
+    ) -> Option<(RunPlugin, Arc<SavedPluginLayers>)> {
         let offers = self.lock();
         let on = offers.get(&(run.clone(), node.clone(), kind))?;
-        on.iter()
-            .find(|p| p.plugin.plugin_id.as_str() == id)
-            .cloned()
+        let plugin = on
+            .plugins
+            .iter()
+            .find(|p| p.plugin.plugin_id.as_str() == id);
+        Some((plugin?.clone(), Arc::clone(&on.layers)))
     }
 }
 
@@ -262,6 +287,8 @@ pub struct AgentToolService {
     pub host_modules: Arc<crate::plugin_modules::HostModuleRegistry>,
     /// The plugins effective for each live node, reached through the helper's plugin form.
     pub plugin_offers: Arc<PluginOffers>,
+    /// The per-plugin in-flight guard every run and plugin call holds; uninstall waits for it.
+    pub plugin_inflight: Arc<PluginInFlight>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -409,10 +436,12 @@ impl AgentToolService {
 
     /// Runs a host module tool offered to the ticket's node for its invocation kind, bounded by
     /// the host's tool call limit, and logs it as `host_module_tool:<module>/<tool>`. `None`
-    /// when no module offered there has a tool of that name.
+    /// when no module offered there has a tool of that name. The module's plugin must pass
+    /// [`plugin_still_allowed`] at this call, and is held for its length.
     pub async fn call_module(
         &self,
         workspaces: &WorkspaceStores,
+        app_data_dir: &Path,
         raw_ticket: &str,
         name: &str,
         args: Value,
@@ -431,14 +460,25 @@ impl AgentToolService {
             workspace_root: Some(ctx.workspace_root.clone()),
         };
         let (started_at, clock, args_json) = (now_utc_ms(), Instant::now(), log_text(&args, ""));
-        let call = module.call_tool(&scope, name, args);
-        let reply = match tokio::time::timeout(DEFAULT_PLUGIN_CALL_TIMEOUT, call).await {
-            Ok(Ok(payload)) => ToolReply {
-                payload,
-                is_error: false,
-            },
-            Ok(Err(err)) => refused(err.to_string()),
-            Err(_) => refused("The module tool did not answer in time."),
+        let reply = match self
+            .still_allowed(app_data_dir, &ctx, &scope.plugin_id)
+            .await
+        {
+            Err(why) => refused(format!(
+                "Plugin '{}' is not allowed here any more ({why}), so its module tool was not run.",
+                scope.plugin_id
+            )),
+            Ok((_hold, _, _)) => {
+                let call = module.call_tool(&scope, name, args);
+                match tokio::time::timeout(DEFAULT_PLUGIN_CALL_TIMEOUT, call).await {
+                    Ok(Ok(payload)) => ToolReply {
+                        payload,
+                        is_error: false,
+                    },
+                    Ok(Err(err)) => refused(err.to_string()),
+                    Err(_) => refused("The module tool did not answer in time."),
+                }
+            }
         };
         let logged = format!("{MODULE_TOOL_PREFIX}{}/{name}", module.module_id());
         let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
@@ -520,6 +560,25 @@ impl AgentToolService {
             .map_err(ToolCallError::Internal)
     }
 
+    /// The plugin `id` offered to the ticket's node, held and checked again with
+    /// [`plugin_still_allowed`]; `Err` is the reason in words.
+    async fn still_allowed(
+        &self,
+        app_data_dir: &Path,
+        ctx: &ToolContext,
+        id: &PluginId,
+    ) -> Result<(PluginHold, StillAllowed, Arc<SavedPluginLayers>), String> {
+        let kind = run_kind(ctx.kind);
+        let key = (&ctx.run_id, &ctx.node_id, kind);
+        let Some((on, layers)) = self.plugin_offers.get(key, id.as_str()) else {
+            return Err("it is not on for this step".to_owned());
+        };
+        let hold = (self.plugin_inflight.hold(id)).ok_or("it is being uninstalled")?;
+        let (root, source) = (&ctx.workspace_root, &on.source_id);
+        let allowed = plugin_still_allowed(app_data_dir, root, id, source, &layers, kind).await?;
+        Ok((hold, allowed, layers))
+    }
+
     async fn run_plugin_tool(
         &self,
         app_data_dir: &Path,
@@ -528,12 +587,6 @@ impl AgentToolService {
         cancel: CancellationToken,
     ) -> ToolReply {
         let id = call.plugin_id.as_str();
-        let key = (&ctx.run_id, &ctx.node_id, run_kind(ctx.kind));
-        let Some(on) = self.plugin_offers.get(key, id) else {
-            return refused(format!(
-                "Plugin '{id}' is not on for this step, so its tools cannot be called here."
-            ));
-        };
         // Data only: one JSON object handed to the plugin as the tool's arguments.
         let arguments = call
             .arguments
@@ -541,33 +594,37 @@ impl AgentToolService {
         if !arguments.is_object() {
             return refused("The tool's arguments must be one JSON object.");
         }
-        let Ok(cfg) = LibraryConfigStore::new(app_data_dir).load() else {
-            return refused("The installed plugins cannot be read.");
+        let pid = PluginId::new(id);
+        let (_hold, allowed, layers) = match self.still_allowed(app_data_dir, ctx, &pid).await {
+            Ok(allowed) => allowed,
+            Err(why) => {
+                return refused(format!(
+                    "Plugin '{id}' cannot be called here: {why}. It was not started."
+                ));
+            }
         };
-        let (c, root, p) = (cfg.clone(), ctx.workspace_root.clone(), on.clone());
-        let read = move || installed_entry_for(&c, &root, &p.plugin.plugin_id, &p.source_id);
-        let entry = tokio::task::spawn_blocking(read).await.ok().flatten();
-        let Some((entry, record)) = (entry.as_ref()).and_then(|e| Some((e, e.record.as_ref()?)))
-        else {
+        let Some(record) = allowed.record() else {
             return refused(format!("Plugin '{id}' is no longer installed."));
         };
-        if !matches!(entry.state, PluginState::Off | PluginState::On) {
-            return refused(format!(
-                "Plugin '{id}' changed since it was approved, so it was not started."
-            ));
-        }
         // As the MCP-wired server: a node in a Git worktree gives the plugin that worktree, while
         // its data folder stays the project's.
         let workspace = WorkspacePaths::of(&ctx.workspace_root);
         let tree = (workspace.run_worktree(&ctx.run_id, &ctx.node_id)).filter(|t| t.is_dir());
+        let session = ctx.session_id.as_ref().zip(ctx.turn_id.as_ref());
         let target = PluginCallTarget {
-            cfg: &cfg,
+            cfg: &allowed.cfg,
             record,
-            manifest: &entry.manifest,
-            plugin: &on.plugin,
+            manifest: &allowed.entry.manifest,
+            plugin: &allowed.plugin,
             workspace: &workspace,
             server_root: tree.as_deref(),
-            run_id: Some(&ctx.run_id),
+            who: PluginCaller {
+                run_id: Some(&ctx.run_id),
+                node_id: Some(&ctx.node_id),
+                agent_id: layers.agent_id.as_ref(),
+                session,
+                kind: run_kind(ctx.kind),
+            },
         };
         let limits = PluginCallLimits::from_seconds(None, cancel);
         let reason = PluginCallReason::ToolRelay;

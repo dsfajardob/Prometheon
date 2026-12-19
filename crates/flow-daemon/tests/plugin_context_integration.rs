@@ -27,7 +27,7 @@ use flow_contracts::{
 use flow_daemon::{
     DaemonConfig,
     agent_executor::{PlannedNode, SessionRunContext, apply_session_context},
-    plugin_context::{ContextNode, PinnedContext, pinned_plugin_context},
+    plugin_context::{ContextNode, ContextRun, PinnedContext, pinned_plugin_context},
     start_daemon_with_detector,
 };
 use flow_engine::project_rules::render_agent_main_prompt;
@@ -119,7 +119,12 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     };
     let (query, cancel) = ("find the login code", CancellationToken::new());
     let pinned = async |kind, nodes: &[ContextNode<'_>]| {
-        pinned_plugin_context(kind, nodes, &paths, Some(&data), query, &cancel).await
+        let run = ContextRun {
+            run_id: None,
+            session: None,
+            inflight: &d.state().tool_service.plugin_inflight,
+        };
+        pinned_plugin_context(kind, nodes, &paths, Some(&data), query, (run, &cancel)).await
     };
 
     // No opt-in, a consult, a trial, or a step that clears the agent's opt-in: nothing, no process.

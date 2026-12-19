@@ -34,8 +34,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
-    agent_configs::export_agent_config_file, plugin_context::PinnedContext,
+    agent_configs::export_agent_config_file,
+    plugin_context::{PinnedContext, plugin_still_allowed},
 };
+
+/// A plugin MCP server wired into a node's command line at run start: the plugin, the source the
+/// run took it from, and every MCP server the command was built with (to write its config again
+/// without the plugin's server).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiredPluginServer {
+    pub plugin_id: PluginId,
+    pub source_id: LibrarySourceId,
+    pub servers: Vec<McpServerSpec>,
+}
 
 /// The template value that carries a session's context into a node's prompt. Filled in the
 /// engine's one rendering pass, so text written by the user is never expanded again.
@@ -446,6 +457,8 @@ pub struct InvocationBridge {
     session: Option<BridgeSession>,
     /// The talk lines of each granted node, with or without a session.
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    /// The plugin MCP server each node's command line carries, checked again at every launch.
+    plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
 }
 
 impl InvocationBridge {
@@ -461,7 +474,37 @@ impl InvocationBridge {
             nodes,
             session: None,
             talk: BTreeMap::new(),
+            plugin_servers: BTreeMap::new(),
         }
+    }
+
+    /// Checks each node's plugin MCP server again before every launch of its command.
+    #[must_use]
+    pub fn with_plugin_servers(mut self, servers: BTreeMap<NodeId, WiredPluginServer>) -> Self {
+        self.plugin_servers = servers;
+        self
+    }
+
+    /// Why the node's plugin server may not start with this launch, by the one "still allowed"
+    /// check; `None` when it may.
+    async fn plugin_server_refusal(
+        &self,
+        req: &HarnessRequest,
+        wired: &WiredPluginServer,
+    ) -> Option<String> {
+        let Some(data_dir) = self.runner.data_dir.as_deref() else {
+            return Some("the installed plugins cannot be read".to_owned());
+        };
+        let key = (&req.run_id, &req.node_id, PluginRunKind::Work);
+        let offers = &self.runner.tools.plugin_offers;
+        let Some((_, layers)) = offers.get(key, wired.plugin_id.as_str()) else {
+            return Some("it is not on for this step".to_owned());
+        };
+        let root = &self.store.paths().workspace_root;
+        let (id, source, kind) = (&wired.plugin_id, &wired.source_id, PluginRunKind::Work);
+        plugin_still_allowed(data_dir, root, id, source, &layers, kind)
+            .await
+            .err()
     }
 
     /// Runs every invocation as session work, with its session ids.
@@ -491,6 +534,40 @@ impl HarnessAdapter for InvocationBridge {
             let msg = format!("node '{}' has no agent to invoke", req.node_id);
             return Err(ContractError::InvalidInput(msg));
         };
+        // A plugin server starts only while the plugin is still allowed here: otherwise this
+        // launch goes without it (its config written again without it) and the run says why.
+        let mut req = req;
+        let wired = self.plugin_servers.get(&req.node_id);
+        let refusal = match wired {
+            Some(wired) => self
+                .plugin_server_refusal(&req, wired)
+                .await
+                .zip(Some(wired)),
+            None => None,
+        };
+        if let Some((why, wired)) = refusal {
+            let (cmd, id) = (&mut req.command_line, wired.plugin_id.as_str());
+            if !flow_harnesses::drop_mcp_server(cmd, &wired.servers, id) {
+                let msg = format!(
+                    "Plugin {id} is not allowed here any more ({why}), and its server cannot be taken out of this CLI's command."
+                );
+                return Err(ContractError::Harness(msg));
+            }
+            let env = &mut cmd.env;
+            for key in flow_engine::library_inject::PLUGIN_ENV_KEYS {
+                if env.set.remove(key).is_some() {
+                    env.remove.push(key.to_owned());
+                }
+            }
+            let note = format!("Plugin {id}'s server was not started for this step: {why}.\n");
+            let chunk = RawLogChunk {
+                node_id: req.node_id.clone(),
+                stream: LogStream::System,
+                bytes: note.into_bytes(),
+                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
+            };
+            let _ = log_tx.send(chunk).await;
+        }
         let snapshot = &node.snapshot;
         let mut invocation = AgentInvocation {
             read_only_dirs: None,

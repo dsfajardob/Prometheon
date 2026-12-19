@@ -12,9 +12,8 @@
 //! data folder, follows no symlink, creates nothing and starts no process.
 
 use std::{
-    collections::BTreeMap,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -27,7 +26,7 @@ use axum::{
 use flow_contracts::*;
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, collect_secret_pattern_hits, invalid_plugin_settings,
-    resolve_effective_plugins,
+    library_inject::PLUGIN_ACTION_INVOCATION_KIND, resolve_effective_plugins,
 };
 use flow_harnesses::{PluginCallLimits, PluginServerSpec, run_plugin_tool};
 use serde_json::{Value, json};
@@ -36,9 +35,12 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::{DaemonError, Spec002ApiError},
     library_db::LibraryConfigStore,
-    plugins_routes::installed_entries,
+    overrides_db::ALL_AGENTS_SCOPE_KEY,
+    plugin_context::{PluginCaller, plugin_root_of, server_env},
+    plugins_routes::listed_in,
     projects_routes::open_project_store_for_write,
     routes::AppState,
+    run_manager::project_agent_plugins,
 };
 
 /// The largest data or trace file the host reads.
@@ -60,7 +62,8 @@ pub(crate) struct Effective {
     data_rel: Vec<String>,
     plugin_root: PathBuf,
     manifest: PrometheonPluginManifest,
-    settings: BTreeMap<String, Value>,
+    /// The resolver's result, with the settings the plugin is effective with.
+    plugin: EffectivePlugin,
 }
 
 fn refused(
@@ -102,6 +105,81 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
     effective_at(&st.data_dir, ws.root_path, id).await
 }
 
+/// Where a plugin's effectiveness is asked outside a run.
+pub(crate) enum PluginScope<'a> {
+    /// The app: the plugin as listed against the known projects (a Git copy there must still be
+    /// the approved one), with the app layer only.
+    App { known: &'a [PathBuf] },
+    /// One project: the plugin as that project's list shows it (a missing Git copy is not
+    /// fetched yet), with the app layer, the project's settings file and the project's change to
+    /// every agent (`__all__`), the layers that apply to everything in the project. Agent, flow
+    /// node and session layers belong to a run and are not read here.
+    Project(&'a Path),
+}
+
+/// A plugin [`effective_for`] found on, as it is now.
+pub(crate) struct OnHere {
+    pub cfg: LibrarySourcesConfigFile,
+    pub entry: PluginListEntry,
+    pub plugin: EffectivePlugin,
+}
+
+/// The one effectiveness wrapper over `resolve_effective_plugins` outside a run (the plugin
+/// routes, the host modules' gate and session hook): the plugin as listed for `scope` (Off or On
+/// only, which also keeps a plugin whose manifest names another id, or a host module another
+/// plugin took, out), then the resolver with the scope's layers. `None` unless it is on.
+pub(crate) async fn effective_for(
+    app_data_dir: &std::path::Path,
+    scope: PluginScope<'_>,
+    id: &str,
+) -> Option<OnHere> {
+    let (roots, missing_is_drift, project) = match scope {
+        PluginScope::App { known } => (known.to_vec(), false, None),
+        PluginScope::Project(root) => (vec![root.to_path_buf()], true, Some(root)),
+    };
+    // An unreadable settings file means no plugin, as in a run (fail closed).
+    let ps: ProjectSettingsFile = match project {
+        None => ProjectSettingsFile::default(),
+        Some(root) => {
+            let file = WorkspacePaths::of(root).settings_file;
+            match tokio::fs::read_to_string(&file).await {
+                Ok(raw) => serde_json::from_str(&raw).ok()?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    ProjectSettingsFile::default()
+                }
+                Err(_) => return None,
+            }
+        }
+    };
+    let cfg = LibraryConfigStore::new(app_data_dir).load().ok()?;
+    let (c, i) = (cfg.clone(), id.to_owned());
+    let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, missing_is_drift, &i));
+    let entry = listed.await.ok()??;
+    let plugin = {
+        let record = entry.record.as_ref()?;
+        let input = InstalledPluginInput {
+            record,
+            manifest: &entry.manifest,
+            compatibility: &entry.compatibility,
+            review_hash: &entry.review_hash,
+            pin_matches: matches!(entry.state, PluginState::Off | PluginState::On),
+        };
+        let every_agent =
+            project.and_then(|_| project_agent_plugins(&AgentId::new(ALL_AGENTS_SCOPE_KEY), &ps));
+        let layers = PluginLayerInputs {
+            app_settings: &cfg.plugin_settings,
+            project: &ps,
+            agent_file: None,
+            agent: every_agent.as_ref(),
+            flow_node: None,
+            session: None,
+        };
+        let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, true);
+        resolved.into_iter().find(|p| p.enabled)?
+    };
+    Some(OnHere { cfg, entry, plugin })
+}
+
 /// [`effective`] for a workspace folder, with the app's data folder.
 pub(crate) async fn effective_at(
     app_data_dir: &std::path::Path,
@@ -116,63 +194,16 @@ pub(crate) async fn effective_at(
         .components())
     .map(|c| c.as_os_str().to_string_lossy().into_owned())
     .collect();
-    // An unreadable settings file means no plugin, as in a run (fail closed).
-    let ps: ProjectSettingsFile = match tokio::fs::read_to_string(&paths.settings_file).await {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|_| not_on(id))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
-        Err(_) => return Err(not_on(id)),
-    };
-    let cfg = LibraryConfigStore::new(app_data_dir).load()?;
-    let (c, r) = (cfg.clone(), root_path.clone());
-    let listed = tokio::task::spawn_blocking(move || installed_entries(&c, &r))
-        .await
-        .map_err(internal)?;
-    let entry = (listed.iter())
-        .find(|e| {
-            e.record
-                .as_ref()
-                .is_some_and(|r| r.plugin_id.as_str() == id)
-        })
-        .ok_or_else(|| not_on(id))?;
-    let record = entry.record.as_ref().ok_or_else(|| not_on(id))?;
-    let input = InstalledPluginInput {
-        record,
-        manifest: &entry.manifest,
-        compatibility: &entry.compatibility,
-        review_hash: &entry.review_hash,
-        pin_matches: matches!(entry.state, PluginState::Off | PluginState::On),
-    };
-    let layers = PluginLayerInputs {
-        app_settings: &cfg.plugin_settings,
-        project: &ps,
-        agent_file: None,
-        agent: None,
-        flow_node: None,
-        session: None,
-    };
-    let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, true);
-    let on = resolved
-        .into_iter()
-        .find(|p| p.enabled)
-        .ok_or_else(|| not_on(id))?;
-    let src = (cfg.sources.iter())
-        .find(|s| s.id == record.source_id)
-        .ok_or_else(|| not_on(id))?;
-    let plugin_root = match src.kind {
-        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-            PathBuf::from(&src.location)
-        }
-        LibrarySourceKind::GitHub => paths
-            .library_source_dir(&src.id)
-            .ok_or_else(|| not_on(id))?,
-        LibrarySourceKind::LocalMcp => return Err(not_on(id)),
-    };
+    let on = effective_for(app_data_dir, PluginScope::Project(&root_path), id).await;
+    let on = on.ok_or_else(|| not_on(id))?;
+    let record = on.entry.record.as_ref().ok_or_else(|| not_on(id))?;
+    let plugin_root = plugin_root_of(&on.cfg, record, &paths).map_err(|_| not_on(id))?;
     Ok(Effective {
         root: root_path,
         data_rel,
         plugin_root,
-        manifest: entry.manifest.clone(),
-        settings: on.settings,
+        manifest: on.entry.manifest.clone(),
+        plugin: on.plugin,
     })
 }
 
@@ -667,6 +698,12 @@ async fn post_action(
     AxumPath((id, action_id)): AxumPath<(String, String)>,
     Json(req): Json<PluginActionRequest>,
 ) -> Res<Json<PluginToolResult>> {
+    // Held from the check to the end of its task, so no uninstall deletes its data under it.
+    let hold = (st
+        .tool_service
+        .plugin_inflight
+        .hold(&PluginId::new(id.as_str())))
+    .ok_or_else(|| not_on(&id))?;
     let e = effective(&st, &id, &req.project_id).await?;
     let actions = (e.manifest.contributes.as_ref()).map_or(&[][..], |c| c.actions.as_slice());
     let (Some(action), Some(server)) = (
@@ -726,17 +763,29 @@ async fn post_action(
         );
         Spec002ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, detail, vec![])
     })?;
+    let who = PluginCaller {
+        run_id: None,
+        node_id: None,
+        agent_id: None,
+        session: None,
+        kind: PluginRunKind::Work,
+    };
+    let roots = (e.plugin_root.as_path(), e.root.as_path(), e.root.as_path());
+    let env = server_env(
+        &e.manifest,
+        &e.plugin,
+        roots,
+        who,
+        PLUGIN_ACTION_INVOCATION_KIND,
+    );
     let spec = PluginServerSpec {
         plugin_id: PluginId::new(id.as_str()),
         server,
         plugin_root: e.plugin_root,
-        workspace_root: e.root,
-        plugin_data_root: None,
-        settings_json: serde_json::to_string(&e.settings).map_err(DaemonError::from)?,
-        run_id: None,
-        env_names: e.manifest.env_names,
+        env,
     };
     let task = tokio::spawn(async move {
+        let _hold = hold;
         let at_utc_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));

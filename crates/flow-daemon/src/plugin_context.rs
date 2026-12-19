@@ -11,26 +11,34 @@
 //! `PluginContext` part that opens the main prompt; a provider that fails adds one notice line
 //! and a warning instead, and never fails the run.
 //!
-//! A provider starts only for a plugin that is installed, approved for its current files and on
-//! for that agent, only for work (never a consult or a trial run), and only after its files are
-//! hashed again against the approved content hash. It gets the OS baseline environment plus the
-//! names its manifest declares (the runner's rule), the query on stdin inside the tool call
-//! (never as an argument), the runner's output cap, a 30 s bound and the run's stop. Its text is
-//! framed as plugin output. No opt-in, no process.
+//! A provider starts only for a plugin that passes [`plugin_still_allowed`] for that agent (the
+//! one check every plugin call after run start makes), only for work (never a consult or a trial
+//! run), and only after its files are hashed again against the approved content hash. It gets the
+//! environment of the host's one builder (`plugin_server_env`), the query on stdin inside the tool
+//! call (never as an argument), the runner's output cap, a 30 s bound and the run's stop, and
+//! holds the plugin's in-flight guard ([`PluginInFlight`]) while it runs. Its text is framed as
+//! plugin output. No opt-in, no process.
+//!
+//! This module also holds what every plugin call shares: the in-flight guard that keeps an
+//! uninstall from deleting a plugin's data under a live call, and the "still allowed" check.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use flow_contracts::{
-    AgentId, EffectivePlugin, InstalledPluginRecord, LibrarySourceKind, LibrarySourcesConfigFile,
-    NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason, PluginContextProviderDef,
-    PluginRunKind, PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest,
-    RunId, WorkspacePaths,
+    AgentId, EffectivePlugin, InstalledPluginRecord, LibrarySourceId, LibrarySourceKind,
+    LibrarySourcesConfigFile, NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason,
+    PluginContextProviderDef, PluginId, PluginListEntry, PluginRunKind, PluginServerEnv,
+    PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest, RunId,
+    SessionId, TurnId, WorkspacePaths,
 };
 use flow_engine::{
-    InstalledPluginInput, PluginLayerInputs, PluginOverrides, prompt_composer::cut_plugin_context,
+    InstalledPluginInput, PluginLayerInputs, PluginOverrides,
+    library_inject::{PluginEnvContext, plugin_invocation_kind, plugin_server_env},
+    prompt_composer::cut_plugin_context,
     resolve_effective_plugins,
 };
 use flow_harnesses::{PluginCallLimits, PluginServerSpec, run_plugin_tool};
@@ -40,9 +48,190 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     library_db::LibraryConfigStore,
-    plugins_routes::{installed_entries, package_content_hash},
+    plugins_routes::{installed_entries, installed_entry_for, package_content_hash},
     run_manager::project_agent_plugins,
 };
+
+/// What holds a plugin right now, by plugin id: a count of live holds, or an uninstall.
+enum Slot {
+    Held(usize),
+    Removing,
+}
+
+/// The per-plugin in-flight guard: a run holds it from its library injection to its end, and
+/// every plugin call (an action and its task, a context provider, a helper call, a module tool
+/// call, a session hook) for as long as it runs. An uninstall takes the plugin only while no one
+/// holds it, and no one can hold it while it is being removed.
+#[derive(Default)]
+pub struct PluginInFlight(Mutex<HashMap<PluginId, Slot>>);
+
+/// One hold of a plugin; released when dropped.
+pub struct PluginHold {
+    registry: Arc<PluginInFlight>,
+    id: PluginId,
+}
+
+/// An uninstall's claim on a plugin; released when dropped.
+pub struct PluginRemoval {
+    registry: Arc<PluginInFlight>,
+    id: PluginId,
+}
+
+impl PluginInFlight {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PluginId, Slot>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A hold of `id`; `None` while the plugin is being uninstalled.
+    #[must_use]
+    pub fn hold(self: &Arc<Self>, id: &PluginId) -> Option<PluginHold> {
+        let mut slots = self.lock();
+        match slots.entry(id.clone()).or_insert(Slot::Held(0)) {
+            Slot::Held(n) => *n += 1,
+            Slot::Removing => return None,
+        }
+        Some(PluginHold {
+            registry: Arc::clone(self),
+            id: id.clone(),
+        })
+    }
+
+    /// Claims `id` for an uninstall; `None` while anything holds it.
+    #[must_use]
+    pub fn begin_removal(self: &Arc<Self>, id: &PluginId) -> Option<PluginRemoval> {
+        let mut slots = self.lock();
+        match slots.get(id) {
+            Some(Slot::Held(n)) if *n > 0 => return None,
+            Some(Slot::Removing) => return None,
+            Some(Slot::Held(_)) | None => {}
+        }
+        slots.insert(id.clone(), Slot::Removing);
+        Some(PluginRemoval {
+            registry: Arc::clone(self),
+            id: id.clone(),
+        })
+    }
+}
+
+impl Drop for PluginHold {
+    fn drop(&mut self) {
+        let mut slots = self.registry.lock();
+        if let Some(Slot::Held(n)) = slots.get_mut(&self.id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                slots.remove(&self.id);
+            }
+        }
+    }
+}
+
+impl Drop for PluginRemoval {
+    fn drop(&mut self) {
+        self.registry.lock().remove(&self.id);
+    }
+}
+
+/// What a run saved at its start about one node's plugins: the agent whose project layer is read
+/// again, and the definition layers (agent file, flow node) the run started with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedPluginLayers {
+    /// `None` for a Code node: no agent layers.
+    pub agent_id: Option<AgentId>,
+    pub agent_file: Option<PluginOverrides>,
+    pub flow_node: Option<PluginOverrides>,
+}
+
+/// A plugin that [`plugin_still_allowed`] let through, as it is now.
+pub(crate) struct StillAllowed {
+    pub cfg: LibrarySourcesConfigFile,
+    pub entry: PluginListEntry,
+    /// The resolver's result now, with the settings the plugin is effective with now.
+    pub plugin: EffectivePlugin,
+}
+
+impl StillAllowed {
+    pub(crate) fn record(&self) -> Option<&InstalledPluginRecord> {
+        self.entry.record.as_ref()
+    }
+}
+
+/// Reads a project's settings file: missing is the default, unreadable is `None` (fail closed).
+async fn read_project_settings(workspace_root: &Path) -> Option<ProjectSettingsFile> {
+    let file = WorkspacePaths::of(workspace_root).settings_file;
+    match tokio::fs::read_to_string(&file).await {
+        Ok(raw) => serde_json::from_str(&raw).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(ProjectSettingsFile::default()),
+        Err(_) => None,
+    }
+}
+
+/// The one "still allowed" check every plugin call after run start makes (a helper call, a module
+/// tool call, a context provider, each invocation launch that carries the plugin's MCP server):
+/// the plugin is still installed from the source the run took, its files are still the approved
+/// ones (the plugin list for this project shows it Off or On, which hashes them again; every
+/// other state is refused), and the resolver, run again with the app and project layers as they
+/// are now plus the run's saved definition layers, still turns it on for `kind`. `Err` is the
+/// reason in words.
+pub(crate) async fn plugin_still_allowed(
+    app_data_dir: &Path,
+    workspace_root: &Path,
+    plugin_id: &PluginId,
+    source_id: &LibrarySourceId,
+    saved: &SavedPluginLayers,
+    kind: PluginRunKind,
+) -> Result<StillAllowed, String> {
+    let Ok(cfg) = LibraryConfigStore::new(app_data_dir).load() else {
+        return Err("the installed plugins cannot be read".to_owned());
+    };
+    let (c, root, (id, src)) = (
+        cfg.clone(),
+        workspace_root.to_path_buf(),
+        (plugin_id.clone(), source_id.clone()),
+    );
+    let read = move || installed_entry_for(&c, &root, &id, &src);
+    let entry = tokio::task::spawn_blocking(read).await.ok().flatten();
+    let Some(entry) = entry.filter(|e| e.record.is_some()) else {
+        return Err("it is no longer installed".to_owned());
+    };
+    if !matches!(entry.state, PluginState::Off | PluginState::On) {
+        let why = (entry.state_reason.clone()).unwrap_or_else(|| "it is not approved".to_owned());
+        return Err(why);
+    }
+    let Some(ps) = read_project_settings(workspace_root).await else {
+        return Err("the project's .prometheon/settings.json cannot be read".to_owned());
+    };
+    let agent = (saved.agent_id.as_ref()).and_then(|a| project_agent_plugins(a, &ps));
+    let (agent_file, flow_node) = (saved.agent_file.as_ref(), saved.flow_node.as_ref());
+    let layers = PluginLayerInputs {
+        app_settings: &cfg.plugin_settings,
+        project: &ps,
+        agent_file,
+        agent: agent.as_ref(),
+        flow_node,
+        session: None,
+    };
+    let approved =
+        agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
+    let plugin = {
+        let Some(record) = entry.record.as_ref() else {
+            return Err("it is no longer installed".to_owned());
+        };
+        let input = InstalledPluginInput {
+            record,
+            manifest: &entry.manifest,
+            compatibility: &entry.compatibility,
+            review_hash: &entry.review_hash,
+            pin_matches: true,
+        };
+        resolve_effective_plugins(&[input], &layers, kind, approved)
+            .into_iter()
+            .find(|p| p.enabled)
+    };
+    let Some(plugin) = plugin else {
+        return Err("it is not on here any more".to_owned());
+    };
+    Ok(StillAllowed { cfg, entry, plugin })
+}
 
 /// The longest failure message a warning keeps of what a plugin said.
 const MAX_WARNING_CHARS: usize = 300;
@@ -82,6 +271,14 @@ type CallResult = Result<String, (&'static str, String)>;
 /// A call a node wants, with its `<plugin>/<provider>` label.
 type Wanted = (CallKey, String);
 
+/// The run a provider call is for: its id, session and turn, and the in-flight guards it holds.
+#[derive(Clone, Copy)]
+pub struct ContextRun<'a> {
+    pub run_id: Option<&'a RunId>,
+    pub session: Option<(&'a SessionId, &'a TurnId)>,
+    pub inflight: &'a Arc<PluginInFlight>,
+}
+
 /// Runs the providers each node opted in to with `query`, for work only. Each distinct call runs
 /// once for the run, all at the same time, so hanging providers hold the start back by one
 /// timeout at most; `cancel` ends them. Nodes without a provider are left out; with no opt-in
@@ -92,7 +289,7 @@ pub async fn pinned_plugin_context(
     workspace: &WorkspacePaths,
     data_dir: Option<&Path>,
     query: &str,
-    cancel: &CancellationToken,
+    (run, cancel): (ContextRun<'_>, &CancellationToken),
 ) -> BTreeMap<NodeId, PinnedContext> {
     let mut out = BTreeMap::new();
     let Some(data_dir) = data_dir.filter(|_| kind == PluginRunKind::Work) else {
@@ -136,7 +333,9 @@ pub async fn pinned_plugin_context(
         })
         .collect();
     let mut per_node: Vec<(&NodeId, Vec<Wanted>, Vec<String>)> = Vec::new();
-    let mut calls: BTreeMap<CallKey, (&EffectivePlugin, bool)> = BTreeMap::new();
+    // Each call with the plugin, whether its files were the pinned ones, and the first node that
+    // wants it (whose layers the "still allowed" check reads).
+    let mut calls: BTreeMap<CallKey, (&EffectivePlugin, bool, &ContextNode<'_>)> = BTreeMap::new();
     let effective: Vec<Vec<EffectivePlugin>> = (nodes.iter().zip(&agents))
         .map(|(node, agent)| {
             let layers = PluginLayerInputs {
@@ -179,32 +378,50 @@ pub async fn pinned_plugin_context(
                 let settings = serde_json::to_string(&plugin.settings).unwrap_or_default();
                 let key = (i, d, settings);
                 let pinned = matches!(entry.state, PluginState::Off | PluginState::On);
-                calls.entry(key.clone()).or_insert((plugin, pinned));
+                calls.entry(key.clone()).or_insert((plugin, pinned, node));
                 wanted.push((key, format!("{}/{}", plugin.plugin_id, def.id)));
             }
         }
         per_node.push((node.node_id, wanted, warnings));
     }
-    let (installed, cfg) = (&installed, &cfg);
-    let run = calls.iter().map(|(key, &(plugin, pinned))| async move {
-        let input = installed.get(key.0);
-        let def = input.and_then(|i| {
-            i.manifest
-                .contributes
-                .as_ref()?
-                .context_providers
-                .get(key.1)
-        });
-        let result = match (input, def) {
-            (Some(_), Some(_)) if !pinned => Err(changed()),
-            (Some(input), Some(def)) => {
-                run_provider(cfg, input, plugin, def, workspace, query, cancel).await
-            }
-            (None, _) | (_, None) => Err(("it is not declared", "it is not declared".to_owned())),
+    let (installed, data_dir) = (&installed, data_dir);
+    let run_call = async move |key: &CallKey, plugin: &EffectivePlugin, node: &ContextNode<'_>| {
+        let input = installed.get(key.0).ok_or_else(not_declared)?;
+        let def = (input.manifest.contributes.as_ref())
+            .and_then(|c| c.context_providers.get(key.1))
+            .ok_or_else(not_declared)?;
+        let uninstalling = "the plugin is being uninstalled";
+        let _hold = (run.inflight.hold(&plugin.plugin_id))
+            .ok_or((uninstalling, uninstalling.to_owned()))?;
+        let saved = SavedPluginLayers {
+            agent_id: Some(node.agent_id.clone()),
+            agent_file: node.agent_file.cloned(),
+            flow_node: node.flow_node.cloned(),
         };
-        (key, result)
-    });
-    let results: BTreeMap<&CallKey, CallResult> = join_all(run).await.into_iter().collect();
+        let root = &workspace.workspace_root;
+        let (id, source) = (&plugin.plugin_id, &input.record.source_id);
+        let allowed = plugin_still_allowed(data_dir, root, id, source, &saved, kind)
+            .await
+            .map_err(|why| ("the plugin is not allowed here any more", why))?;
+        let ctx = ProviderCall {
+            allowed: &allowed,
+            node_id: node.node_id,
+            agent_id: node.agent_id,
+        };
+        run_provider(&ctx, def, workspace, query, (run, cancel)).await
+    };
+    let run_call = &run_call;
+    let futures = calls
+        .iter()
+        .map(|(key, &(plugin, pinned, node))| async move {
+            let result = if pinned {
+                run_call(key, plugin, node).await
+            } else {
+                Err(changed())
+            };
+            (key, result)
+        });
+    let results: BTreeMap<&CallKey, CallResult> = join_all(futures).await.into_iter().collect();
     for (node_id, wanted, mut warnings) in per_node {
         let mut parts = Vec::new();
         for (key, source) in wanted {
@@ -226,6 +443,17 @@ pub async fn pinned_plugin_context(
     out
 }
 
+fn not_declared() -> (&'static str, String) {
+    ("it is not declared", "it is not declared".to_owned())
+}
+
+/// A provider call the "still allowed" check let through, and the node it is for.
+struct ProviderCall<'a> {
+    allowed: &'a StillAllowed,
+    node_id: &'a NodeId,
+    agent_id: &'a AgentId,
+}
+
 fn changed() -> (&'static str, String) {
     let notice = "the plugin's files changed since they were approved";
     (notice, notice.to_owned())
@@ -234,24 +462,32 @@ fn changed() -> (&'static str, String) {
 /// One provider call. `Err((notice, detail))`: a short reason for the prompt and the full one
 /// (with the plugin's own message, cut) for the warning.
 async fn run_provider(
-    cfg: &LibrarySourcesConfigFile,
-    input: &InstalledPluginInput<'_>,
-    plugin: &EffectivePlugin,
+    call: &ProviderCall<'_>,
     def: &PluginContextProviderDef,
     workspace: &WorkspacePaths,
     query: &str,
-    cancel: &CancellationToken,
+    (run, cancel): (ContextRun<'_>, &CancellationToken),
 ) -> CallResult {
     let fail = |notice: &'static str| (notice, notice.to_owned());
     let budget = def.max_tokens.unwrap_or(PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS);
+    let record = call
+        .allowed
+        .record()
+        .ok_or_else(|| fail("it is not installed"))?;
     let target = PluginCallTarget {
-        cfg,
-        record: input.record,
-        manifest: input.manifest,
-        plugin,
+        cfg: &call.allowed.cfg,
+        record,
+        manifest: &call.allowed.entry.manifest,
+        plugin: &call.allowed.plugin,
         workspace,
         server_root: None,
-        run_id: None,
+        who: PluginCaller {
+            run_id: run.run_id,
+            node_id: Some(call.node_id),
+            agent_id: Some(call.agent_id),
+            session: run.session,
+            kind: PluginRunKind::Work,
+        },
     };
     let args =
         json!({ "query": query, "token_budget": budget, "workspace": workspace.workspace_root });
@@ -288,6 +524,17 @@ async fn run_provider(
     }
 }
 
+/// Who a plugin call is for: the run, node, agent, session and turn where they exist, and the
+/// kind of invocation (`PROMETHEON_INVOCATION_KIND`).
+#[derive(Clone, Copy)]
+pub(crate) struct PluginCaller<'a> {
+    pub run_id: Option<&'a RunId>,
+    pub node_id: Option<&'a NodeId>,
+    pub agent_id: Option<&'a AgentId>,
+    pub session: Option<(&'a SessionId, &'a TurnId)>,
+    pub kind: PluginRunKind,
+}
+
 /// An installed plugin effective for one call, and the workspace it runs for.
 pub(crate) struct PluginCallTarget<'a> {
     pub cfg: &'a LibrarySourcesConfigFile,
@@ -298,7 +545,55 @@ pub(crate) struct PluginCallTarget<'a> {
     pub workspace: &'a WorkspacePaths,
     /// The folder the server works on when it is not the project (a node's Git worktree).
     pub server_root: Option<&'a Path>,
-    pub run_id: Option<&'a RunId>,
+    pub who: PluginCaller<'a>,
+}
+
+/// The installed folder of a plugin's approved source in `workspace` (a Git plugin's copy there).
+pub(crate) fn plugin_root_of(
+    cfg: &LibrarySourcesConfigFile,
+    record: &InstalledPluginRecord,
+    workspace: &WorkspacePaths,
+) -> Result<PathBuf, &'static str> {
+    let src = (cfg.sources.iter())
+        .find(|s| s.id == record.source_id)
+        .ok_or("the plugin's source is gone")?;
+    let plugin_root = match src.kind {
+        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
+            Some(PathBuf::from(&src.location))
+        }
+        LibrarySourceKind::GitHub => workspace.library_source_dir(&src.id),
+        LibrarySourceKind::LocalMcp => None,
+    };
+    plugin_root.ok_or("the plugin's files are gone")
+}
+
+/// The environment of one plugin server, from the host's one builder.
+pub(crate) fn server_env(
+    manifest: &PrometheonPluginManifest,
+    plugin: &EffectivePlugin,
+    (plugin_root, workspace_root, data_root): (&Path, &Path, &Path),
+    who: PluginCaller<'_>,
+    invocation_kind: &str,
+) -> PluginServerEnv {
+    let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
+        .map(str::to_owned)
+        .collect();
+    plugin_server_env(
+        manifest,
+        &PluginEnvContext {
+            plugin_root: Some(plugin_root),
+            workspace_root,
+            data_root,
+            run_id: who.run_id,
+            settings: &plugin.settings,
+            node_id: who.node_id,
+            agent_id: who.agent_id,
+            session_id: who.session.map(|(s, _)| s),
+            turn_id: who.session.map(|(_, t)| t),
+            invocation_kind,
+            baseline_env_names: &baseline,
+        },
+    )
 }
 
 /// The host's one call of a plugin tool (context providers and the agent helper alike): the
@@ -314,17 +609,7 @@ pub(crate) async fn call_plugin_tool(
 ) -> Result<PluginToolOutcome, &'static str> {
     let (manifest, workspace) = (target.manifest, target.workspace);
     let server = (manifest.mcp_server.clone()).ok_or("the plugin has no server")?;
-    let src = (target.cfg.sources.iter())
-        .find(|s| s.id == target.record.source_id)
-        .ok_or("the plugin's source is gone")?;
-    let plugin_root = match src.kind {
-        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-            Some(PathBuf::from(&src.location))
-        }
-        LibrarySourceKind::GitHub => workspace.library_source_dir(&src.id),
-        LibrarySourceKind::LocalMcp => None,
-    };
-    let plugin_root = plugin_root.ok_or("the plugin's files are gone")?;
+    let plugin_root = plugin_root_of(target.cfg, target.record, workspace)?;
     // The files must still be the approved ones right before the server starts.
     let dir = plugin_root.clone();
     let hash = tokio::task::spawn_blocking(move || package_content_hash(&dir));
@@ -332,19 +617,19 @@ pub(crate) async fn call_plugin_tool(
     if hash.is_none() || hash.as_ref() != target.record.content_hash.as_ref() {
         return Err(changed().0);
     }
-    let settings_json = serde_json::to_string(&target.plugin.settings)
-        .map_err(|_| "the plugin's settings cannot be written")?;
+    let server_root = (target.server_root).unwrap_or(&workspace.workspace_root);
+    let roots = (
+        plugin_root.as_path(),
+        server_root,
+        workspace.workspace_root.as_path(),
+    );
+    let kind = plugin_invocation_kind(target.who.kind);
+    let env = server_env(manifest, target.plugin, roots, target.who, kind);
     let spec = PluginServerSpec {
         plugin_id: target.plugin.plugin_id.clone(),
         server,
         plugin_root,
-        workspace_root: (target.server_root)
-            .unwrap_or(&workspace.workspace_root)
-            .to_path_buf(),
-        plugin_data_root: Some(workspace.workspace_root.clone()),
-        settings_json,
-        run_id: target.run_id.cloned(),
-        env_names: manifest.env_names.clone(),
+        env,
     };
     Ok(run_plugin_tool(&spec, tool, args, reason, limits)
         .await

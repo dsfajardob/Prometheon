@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use axum::{
     Extension, Router,
     extract::Path,
-    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -39,8 +38,8 @@ async fn get_record(
     HANDLER_CALLS.fetch_add(1, Ordering::SeqCst);
     match read_record(&scope, &rel).await {
         Ok(Some(bytes)) => bytes.into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(status) => status.into_response(),
+        Ok(None) => crate::error::Spec002ApiError::not_found("No such record").into_response(),
+        Err(err) => err.into_response(),
     }
 }
 

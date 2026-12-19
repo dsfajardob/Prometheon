@@ -6,10 +6,12 @@ use std::{
 };
 
 use flow_contracts::{
-    PluginCallReason, PluginId, PluginToolOutcome, PluginToolResult, PrometheonPluginManifest,
+    PluginCallReason, PluginId, PluginServerEnv, PluginToolOutcome, PluginToolResult,
+    PrometheonPluginManifest, WorkspacePaths,
 };
 use flow_harnesses::{
-    PluginCallLimits, PluginServerSpec, is_os_baseline_env, is_process_alive, run_plugin_tool,
+    PluginCallLimits, PluginServerSpec, is_os_baseline_env, is_process_alive,
+    os_baseline_env_names, run_plugin_tool,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -42,15 +44,29 @@ fn spec(
     server
         .args
         .extend(extra_args.iter().map(|a| (*a).to_owned()));
+    // What the host's builder gives a call outside a run (as an action).
+    let data = WorkspacePaths::of(workspace).plugin_data_dir(&manifest.plugin_id);
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let set = [
+        ("PROMETHEON_PLUGIN_ROOT", Some(path(&root))),
+        ("PROMETHEON_WORKSPACE_ROOT", Some(path(workspace))),
+        ("PROMETHEON_PLUGIN_DATA_DIR", data.as_deref().map(path)),
+        ("PROMETHEON_PLUGIN_SETTINGS_JSON", Some("{}".to_owned())),
+    ];
+    let env = PluginServerEnv {
+        set: (set.into_iter())
+            .filter_map(|(k, v)| Some((k.to_owned(), v?)))
+            .collect(),
+        unset: Vec::new(),
+        passed_names: (os_baseline_env_names().map(str::to_owned))
+            .chain(manifest.env_names)
+            .collect(),
+    };
     Ok(PluginServerSpec {
         plugin_id: PluginId::new(manifest.plugin_id),
         server,
         plugin_root: root,
-        workspace_root: workspace.to_path_buf(),
-        plugin_data_root: None,
-        settings_json: "{}".into(),
-        run_id: None,
-        env_names: manifest.env_names,
+        env,
     })
 }
 
@@ -169,7 +185,7 @@ async fn answered_calls_in_both_framings_with_only_allowed_env() -> TestResult {
             let allowed = is_os_baseline_env(name)
                 || os_added.iter().any(|added| added == name)
                 || name.starts_with("PROMETHEON_")
-                || spec.env_names.iter().any(|d| d == name);
+                || spec.env.passed_names.iter().any(|d| d == name);
             assert!(allowed, "{name} reached the plugin without being declared");
         }
         assert!(!serde_json::to_string(&echo)?.contains(FAKE_SECRET));
