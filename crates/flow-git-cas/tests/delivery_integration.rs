@@ -773,3 +773,132 @@ async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
     assert_eq!(changed, expected);
     Ok(())
 }
+
+// ─── UNDO-01: taking a delivery back ─────────────────────────────────────────────────────────
+
+impl Fixture {
+    /// Delivers to `target` and returns the request that takes that delivery back.
+    async fn delivered(&self, target: &str) -> TestResult<flow_contracts::TakeBackRequest> {
+        let DeliveryOutcome::Delivered {
+            previous_head,
+            delivered_head,
+        } = self.deliver(target).await?
+        else {
+            return Err("not delivered".into());
+        };
+        let record = flow_contracts::DeliveryRecord {
+            delivery_id: DeliveryId::new("dlv_1"),
+            repo: self.repo.clone(),
+            target_branch: target.to_owned(),
+            previous_head,
+            delivered_head,
+            delivered_at_utc_ms: 1,
+            session_id: None,
+            folder_id: None,
+            cards: Some(vec![flow_contracts::CardId::new("crd_1")]),
+            identity_source: None,
+            taken_back: None,
+        };
+        let session_branch = self.session.clone();
+        let message = "Take back delivery".to_owned();
+        Ok(flow_contracts::TakeBackRequest {
+            record,
+            session_branch,
+            message,
+        })
+    }
+}
+
+#[tokio::test]
+async fn take_back_reverts_the_session_branch_once_for_a_squash_or_a_merge() -> TestResult {
+    if !in_isolated_home("take_back_reverts_the_session_branch_once_for_a_squash_or_a_merge")
+        .await?
+    {
+        return Ok(());
+    }
+    use flow_contracts::{TakeBackBlocked, TakeBackOutcome};
+    // `main` fast-forwards to the session's work; `release` moved, so it gets a merge commit.
+    for target in ["main", "release"] {
+        let fx = Fixture::new().await?;
+        if target == "release" {
+            git(&fx.repo, &["switch", "-q", "release"]).await?;
+            commit(&fx.repo, &[("c.txt", "c\n")], "release fix").await?;
+            git(&fx.repo, &["switch", "-q", "main"]).await?;
+        }
+        let base_tree = git(&fx.repo, &["rev-parse", "main^{tree}"]).await?;
+        let req = fx.delivered(target).await?;
+        let (target_head, session_head) = (fx.head(target).await?, fx.head(&fx.session).await?);
+        let preview = fx.driver.preview_take_back(&req).await?;
+        assert_eq!(preview.blocked, None, "{target}");
+        let paths: Vec<&str> = preview.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "b.txt", "build.log"], "{target}");
+        assert!(preview.commits.contains(&session_head) && preview.cards.len() == 1);
+
+        let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {
+            return Err(format!("{target}: not taken back").into());
+        };
+        // One new commit on top of the session branch, as the repository's identity; the
+        // target and its checkout are untouched until the next delivery.
+        assert_eq!(fx.head(&fx.session).await?, revert_commit);
+        let parent = format!("{revert_commit}^@");
+        assert_eq!(git(&fx.repo, &["rev-parse", &parent]).await?, session_head);
+        let who = git(&fx.repo, &["log", "-1", "--format=%an|%cn", &revert_commit]).await?;
+        assert_eq!(who, "Repo Owner|Repo Owner");
+        let tree = format!("{revert_commit}^{{tree}}");
+        assert_eq!(git(&fx.repo, &["rev-parse", &tree]).await?, base_tree);
+        assert_eq!(fx.head(target).await?, target_head);
+
+        let again = fx.driver.take_back(&req).await?;
+        let already = TakeBackOutcome::AlreadyTakenBack {
+            revert_commit: revert_commit.clone(),
+        };
+        assert_eq!(again, already);
+        let preview = fx.driver.preview_take_back(&req).await?;
+        let blocked = TakeBackBlocked::AlreadyTakenBack { revert_commit };
+        assert_eq!(preview.blocked, Some(blocked));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn take_back_refuses_and_moves_nothing() -> TestResult {
+    if !in_isolated_home("take_back_refuses_and_moves_nothing").await? {
+        return Ok(());
+    }
+    use flow_contracts::TakeBackOutcome;
+    let cases = ["dirty", "later commit", "session open", "inside a repo"];
+    for case in cases {
+        let fx = Fixture::new().await?;
+        let mut req = fx.delivered("main").await?;
+        let mut expected_files = Vec::new();
+        match case {
+            "dirty" => {
+                tokio::fs::write(fx.repo.join("b.txt"), "mine\n").await?;
+                expected_files = vec!["b.txt".to_owned()];
+            }
+            "later commit" => {
+                commit(&fx.repo, &[("a.txt", "uno\n2\n3\n")], "main edit").await?;
+            }
+            "session open" => {
+                let wt = fx._tmp.path().join("wt");
+                let wt = wt.to_str().ok_or("path")?;
+                git(&fx.repo, &["worktree", "add", "-q", wt, &fx.session]).await?;
+            }
+            _ => {
+                tokio::fs::create_dir_all(fx.repo.join("sub")).await?;
+                req.record.repo = fx.repo.join("sub");
+            }
+        }
+        let session_head = fx.head(&fx.session).await?;
+        let outcome = fx.driver.take_back(&req).await?;
+        match (case, outcome) {
+            ("later commit", TakeBackOutcome::Conflict { files }) => assert_eq!(files, ["a.txt"]),
+            (_, TakeBackOutcome::Refused { files, .. }) if case != "later commit" => {
+                assert_eq!(files, expected_files, "{case}");
+            }
+            (_, other) => return Err(format!("{case}: {other:?}").into()),
+        }
+        assert_eq!(fx.head(&fx.session).await?, session_head, "{case}");
+    }
+    Ok(())
+}

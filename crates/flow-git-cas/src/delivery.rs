@@ -1103,12 +1103,22 @@ impl DeliveryDriver for GitDeliveryDriver {
         Ok(names)
     }
 
-    async fn preview_take_back(&self, _req: &TakeBackRequest) -> ContractResult<TakeBackPreview> {
-        unsupported("take deliveries back")
+    async fn preview_take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackPreview> {
+        let Some(lock) = self.take_back_lock(req).await? else {
+            return Ok(plan_take_back(req, false).await?.preview);
+        };
+        let _guard = lock.lock().await;
+        Ok(plan_take_back(req, true).await?.preview)
     }
 
-    async fn take_back(&self, _req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
-        unsupported("take deliveries back")
+    /// See [`take_back_now`]: one revert commit on the session branch, moved by a
+    /// compare-and-swap `update-ref`; the target gets it with the next delivery.
+    async fn take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
+        let Some(lock) = self.take_back_lock(req).await? else {
+            return take_back_now(req, false).await;
+        };
+        let _guard = lock.lock().await;
+        take_back_now(req, true).await
     }
 
     /// Commits in a throwaway worktree detached at the session head (hooks run there), then
@@ -1126,4 +1136,366 @@ impl DeliveryDriver for GitDeliveryDriver {
         require_plain_ref(repo, &session_ref).await?;
         crate::documents::commit_documents(repo, &session_ref, documents, message).await
     }
+}
+
+// ─── Taking a delivery back (UNDO-01) ───────────────────────────────────────────────────────
+//
+// A take-back never rewrites history: one revert commit, built in memory on top of the session
+// branch (`git merge-tree --merge-base`, then `git commit-tree` as the repository's identity),
+// moves only that `prometheon/` ref, by a compare-and-swap `update-ref --no-deref`. The target
+// branch gets the revert with the next delivery. What blocks it is decided by the pure rules
+// of `flow_engine::session_engine::take_back`; this code only gathers the facts and acts.
+
+use flow_contracts::{DiffFileStat, DiffFileStatus, TakeBackBlocked};
+use flow_engine::session_engine::take_back::{TakeBackFacts, take_back_blocked};
+
+/// The trailer of every take-back commit, followed by the delivery id: a second take-back of
+/// the same delivery is recognised from Git alone.
+const TAKE_BACK_TRAILER: &str = "Prometheon-Take-Back:";
+
+impl GitDeliveryDriver {
+    /// The repository's lock, or `None` when the folder is not a Git repository of its own.
+    async fn take_back_lock(
+        &self,
+        req: &TakeBackRequest,
+    ) -> ContractResult<Option<Arc<Mutex<()>>>> {
+        if !own_repo(&req.record.repo).await? {
+            return Ok(None);
+        }
+        Ok(Some(self.repo_lock(&req.record.repo).await?))
+    }
+}
+
+/// Git with `GIT_CEILING_DIRECTORIES` set to the repository's parent, so it never finds a
+/// repository above the folder.
+async fn git_ceiled(repo: &Path, args: &[&str]) -> ContractResult<GitOut> {
+    let canonical = tokio::fs::canonicalize(repo).await.ok();
+    let parent = canonical
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::as_os_str);
+    git_raw_env(repo, args, &[("GIT_CEILING_DIRECTORIES", parent)]).await
+}
+
+/// `repo` is the top folder of a Git repository (not a folder inside another one).
+async fn own_repo(repo: &Path) -> ContractResult<bool> {
+    let Ok(canonical) = tokio::fs::canonicalize(repo).await else {
+        return Ok(false);
+    };
+    let args = ["rev-parse", "--path-format=absolute", "--show-toplevel"];
+    let out = git_ceiled(repo, &args).await?;
+    let top = tokio::fs::canonicalize(&out.stdout).await.ok();
+    Ok(out.code == Some(0) && top.as_deref() == Some(canonical.as_path()))
+}
+
+/// The revert of a delivery (`previous` → `delivered`) applied onto `onto`, in memory: a
+/// three-way merge with the delivered head as base and the previous head as theirs. This undoes
+/// a squash and a `--no-ff` merge alike (against the first parent, like `git revert -m 1`).
+async fn revert_tree(
+    repo: &Path,
+    delivered: &str,
+    onto: &str,
+    previous: &str,
+) -> ContractResult<Merged> {
+    let base = format!("--merge-base={delivered}");
+    let args = [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        &base,
+        onto,
+        previous,
+    ];
+    let GitOut {
+        code,
+        stdout,
+        stderr,
+    } = git_raw(repo, args).await?;
+    let mut lines = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let tree = lines.next().unwrap_or_default().to_owned();
+    match code {
+        Some(0) if !tree.is_empty() => {}
+        Some(1) => {
+            let mut files: Vec<String> = lines.map(str::to_owned).collect();
+            files.dedup();
+            return Ok(Merged::Conflict(files));
+        }
+        _ => {
+            return Err(ContractError::Git(format!(
+                "git merge-tree reverting '{delivered}' onto '{onto}' in '{}' failed: {stderr}",
+                repo.display()
+            )));
+        }
+    }
+    let onto_tree = format!("{onto}^{{tree}}");
+    if git(repo, ["rev-parse", onto_tree.as_str()]).await? == tree {
+        return Ok(Merged::Unchanged);
+    }
+    Ok(Merged::Tree(tree))
+}
+
+/// What changed from `old` to `new`, file by file.
+async fn diff_stats(repo: &Path, old: &str, new: &str) -> ContractResult<Vec<DiffFileStat>> {
+    let diff = ["diff", "--no-renames", "-z"];
+    let names = git(repo, [&diff[..], &["--name-status", old, new]].concat()).await?;
+    let mut fields = names.split('\0');
+    let mut statuses = BTreeMap::new();
+    while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        let status = match code.trim() {
+            "A" => DiffFileStatus::Added,
+            "D" => DiffFileStatus::Deleted,
+            _ => DiffFileStatus::Modified,
+        };
+        statuses.insert(path.to_owned(), status);
+    }
+    let counts = git(repo, [&diff[..], &["--numstat", old, new]].concat()).await?;
+    Ok(counts
+        .split('\0')
+        .filter_map(|record| {
+            let mut parts = record.trim_start_matches('\n').splitn(3, '\t');
+            let (insertions, deletions, path) = (parts.next()?, parts.next()?, parts.next()?);
+            Some(DiffFileStat {
+                path: path.to_owned(),
+                status: statuses
+                    .get(path)
+                    .copied()
+                    .unwrap_or(DiffFileStatus::Modified),
+                insertions: insertions.parse().unwrap_or(0),
+                deletions: deletions.parse().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+/// A commit reachable from `heads` but not from `delivered` that takes `delivery` back.
+async fn revert_in(
+    repo: &Path,
+    heads: &[&str],
+    delivered: &str,
+    delivery: &str,
+) -> ContractResult<Option<String>> {
+    let trailer = format!("{TAKE_BACK_TRAILER} {delivery}");
+    let mut args = vec!["log", "--format=%H%x1f%B%x1e"];
+    args.extend(heads);
+    args.extend(["--not", delivered, "--"]);
+    let log = git(repo, args).await?;
+    Ok(log.split('\x1e').find_map(|entry| {
+        let (commit, body) = entry.split_once('\x1f')?;
+        body.lines()
+            .any(|line| line.trim() == trailer)
+            .then(|| commit.trim().to_owned())
+    }))
+}
+
+/// The revert to write onto the session branch.
+struct Revert {
+    session_ref: String,
+    session_head: String,
+    tree: String,
+}
+
+struct TakeBackPlan {
+    preview: TakeBackPreview,
+    /// `Some` only when nothing blocks the take-back.
+    revert: Option<Revert>,
+}
+
+async fn plan_take_back(req: &TakeBackRequest, is_git_repo: bool) -> ContractResult<TakeBackPlan> {
+    let record = &req.record;
+    let session_ref = app_branch_ref(&req.session_branch)?;
+    let target_ref = validate_branch_ref(&record.target_branch)?;
+    let mut facts = TakeBackFacts {
+        is_git_repo,
+        ..TakeBackFacts::default()
+    };
+    let mut preview = TakeBackPreview {
+        delivery_id: record.delivery_id.clone(),
+        commits: Vec::new(),
+        files: Vec::new(),
+        cards: record.cards.clone().unwrap_or_default(),
+        blocked: None,
+    };
+    let mut revert = None;
+    if is_git_repo {
+        revert = gather(req, session_ref, &target_ref, &mut facts, &mut preview).await?;
+    }
+    preview.blocked = take_back_blocked(record, &facts);
+    if preview.blocked.is_some() {
+        revert = None;
+    }
+    Ok(TakeBackPlan { preview, revert })
+}
+
+/// Fills in the facts and the preview; returns the revert of the session branch when one
+/// could be computed.
+async fn gather(
+    req: &TakeBackRequest,
+    session_ref: String,
+    target_ref: &str,
+    facts: &mut TakeBackFacts,
+    preview: &mut TakeBackPreview,
+) -> ContractResult<Option<Revert>> {
+    let record = &req.record;
+    let repo = record.repo.as_path();
+    let (previous, delivered) = (
+        record.previous_head.as_str(),
+        record.delivered_head.as_str(),
+    );
+    let Some(target_head) = ref_head(repo, target_ref).await? else {
+        return Ok(None);
+    };
+    // The record's heads go to Git as arguments: only full commit ids are taken.
+    let commit_id = |id: &str| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_hexdigit());
+    facts.delivered_on_target = commit_id(previous)
+        && commit_id(delivered)
+        && is_ancestor(repo, previous, delivered).await?
+        && is_ancestor(repo, delivered, &target_head).await?;
+    if !facts.delivered_on_target {
+        return Ok(None);
+    }
+    let range = format!("{previous}..{delivered}");
+    preview.commits = git(repo, ["rev-list", range.as_str()])
+        .await?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    preview.files = diff_stats(repo, previous, delivered).await?;
+    let session_head = ref_head(repo, &session_ref).await?;
+    let heads: Vec<&str> = [Some(target_head.as_str()), session_head.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    facts.revert_found = revert_in(repo, &heads, delivered, record.delivery_id.as_str()).await?;
+
+    let Some(session_head) = session_head else {
+        facts.unwritable = Some(format!(
+            "branch '{}' is gone; nothing was changed",
+            req.session_branch
+        ));
+        return Ok(None);
+    };
+    if git_raw(repo, ["symbolic-ref", "-q", session_ref.as_str()])
+        .await?
+        .code
+        == Some(0)
+    {
+        facts.unwritable = Some(format!(
+            "branch '{}' points at another branch; nothing was changed",
+            req.session_branch
+        ));
+        return Ok(None);
+    }
+    let open = worktree_branches(repo).await?;
+    let checkout = match open_checkout(repo, target_ref).await? {
+        Ok(checkout) => checkout,
+        Err(reason) => {
+            facts.unwritable = Some(reason);
+            return Ok(None);
+        }
+    };
+    if let Some(reason) = busy(repo, &session_ref, &open).await? {
+        facts.unwritable = Some(format!("{reason}; nothing was changed"));
+        return Ok(None);
+    }
+
+    let mut session_tree = None;
+    match revert_tree(repo, delivered, &session_head, previous).await? {
+        Merged::Conflict(files) => facts.conflicts.extend(files),
+        Merged::Unchanged => facts.nothing_to_revert = true,
+        Merged::Tree(tree) => session_tree = Some(tree),
+    }
+    match revert_tree(repo, delivered, &target_head, previous).await? {
+        Merged::Conflict(files) => facts.conflicts.extend(files),
+        Merged::Unchanged => {}
+        Merged::Tree(tree) => {
+            if let Some(checkout) = checkout {
+                facts.files_in_the_way = in_the_way(&checkout, &target_head, &tree).await?;
+            }
+        }
+    }
+    Ok(session_tree.map(|tree| Revert {
+        session_ref,
+        session_head,
+        tree,
+    }))
+}
+
+/// Commits the revert onto the session branch and moves it, or says why nothing changed.
+async fn take_back_now(
+    req: &TakeBackRequest,
+    is_git_repo: bool,
+) -> ContractResult<TakeBackOutcome> {
+    let plan = plan_take_back(req, is_git_repo).await?;
+    let refused = |reason: String| TakeBackOutcome::Refused {
+        reason,
+        files: Vec::new(),
+    };
+    match plan.preview.blocked {
+        Some(TakeBackBlocked::Refused { reason, files }) => {
+            return Ok(TakeBackOutcome::Refused { reason, files });
+        }
+        Some(TakeBackBlocked::Conflict { files }) => {
+            return Ok(TakeBackOutcome::Conflict { files });
+        }
+        Some(TakeBackBlocked::AlreadyTakenBack { revert_commit }) => {
+            return Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit });
+        }
+        None => {}
+    }
+    let Some(Revert {
+        session_ref,
+        session_head,
+        tree,
+    }) = plan.revert
+    else {
+        return Ok(refused("there is nothing to take back".to_owned()));
+    };
+    let repo = req.record.repo.as_path();
+    let message = format!(
+        "{}\n\n{TAKE_BACK_TRAILER} {}",
+        req.message.trim_end(),
+        req.record.delivery_id.as_str()
+    );
+    // `useConfigOnly` (a flag, never a config write): no identity made up from the host name.
+    let commit = [
+        "-c",
+        "user.useConfigOnly=true",
+        "commit-tree",
+        tree.as_str(),
+        "-p",
+        session_head.as_str(),
+        "-m",
+        message.as_str(),
+    ];
+    let made = git_ceiled(repo, &commit).await?;
+    if made.code != Some(0) {
+        if let Some(ContractError::Git(reason)) = missing_identity(repo, &made.stderr) {
+            return Ok(refused(reason));
+        }
+        return Err(ContractError::Git(format!(
+            "git commit-tree in '{}' failed: {}",
+            repo.display(),
+            made.stderr
+        )));
+    }
+    let new = made.stdout;
+    let swap = [
+        "update-ref",
+        "--no-deref",
+        session_ref.as_str(),
+        new.as_str(),
+        session_head.as_str(),
+    ];
+    let moved = git_ceiled(repo, &swap).await?;
+    if moved.code != Some(0) {
+        return Ok(refused(format!(
+            "branch '{}' moved while the delivery was being taken back; nothing was changed: {}",
+            req.session_branch, moved.stderr
+        )));
+    }
+    Ok(TakeBackOutcome::TakenBack { revert_commit: new })
 }
