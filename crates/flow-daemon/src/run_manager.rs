@@ -1485,6 +1485,11 @@ impl RunManager {
             )
             .await
         };
+        // The host modules offered to its nodes end with the run, or here on an early return.
+        let offers = crate::plugin_modules::OfferGuard {
+            modules: Arc::clone(&self.invocation_runner.tools.host_modules),
+            run: run_id.clone(),
+        };
         refresh_main_parts(&flow, &mut planned);
         if let Some(dir) = data_dir {
             apply_local_model_server(
@@ -1775,7 +1780,6 @@ impl RunManager {
         };
 
         let registry = Arc::clone(&self.registry);
-        let host_modules = Arc::clone(&self.invocation_runner.tools.host_modules);
         let stopping = Arc::clone(&self.stopping);
 
         tokio::spawn(async move {
@@ -1936,7 +1940,7 @@ impl RunManager {
             }
 
             sweep_leases_for_run(&db, worktree_driver.as_ref(), &run_id).await;
-            host_modules.withdraw(&run_id);
+            drop(offers);
 
             let mut reg = registry.write().await;
             let handle = reg.handles.remove(&run_id);
@@ -2477,10 +2481,17 @@ struct NodeToolWiring<'a> {
 }
 
 impl NodeToolWiring<'_> {
-    /// The node's grant, when it grants a tool.
-    fn granted(&self, node_id: &NodeId) -> Option<&ToolGrantSet> {
+    /// The node's grant, when it grants a tool; no grant at all when only a host module's tools
+    /// are offered to its work (they still need the tool server and a ticket).
+    fn granted(&self, run_id: &RunId, node_id: &NodeId) -> Option<&ToolGrantSet> {
+        static NO_GRANTS: ToolGrantSet = ToolGrantSet {
+            tools: Vec::new(),
+            ask_agents: Vec::new(),
+            writable_paths: Vec::new(),
+        };
         let grants = self.planned.get(node_id).map(|node| &node.grants);
-        grants.filter(|g| !g.tools.is_empty())
+        let offered = || (self.modules).has_offers(run_id, node_id, PluginRunKind::Work);
+        (grants.filter(|g| !g.tools.is_empty())).or_else(|| offered().then_some(&NO_GRANTS))
     }
 }
 
@@ -2635,23 +2646,27 @@ async fn apply_workspace_library_injection(
             agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
         let resolve = |kind| run_plugins_for(&installed, &layers, kind, approved);
         let work = resolve(PluginRunKind::Work);
-        let on: Vec<_> = (work.iter())
-            .map(|p| {
-                let i = installed
-                    .iter()
-                    .find(|i| i.record.plugin_id == p.plugin.plugin_id);
-                let module = i.and_then(|i| i.manifest.host_module.clone());
-                (p.plugin.plugin_id.clone(), module)
-            })
-            .collect();
-        tools.modules.offer(run_id, &node.id, &on);
+        let consult = resolve(PluginRunKind::Consult);
+        // Each kind of invocation is offered the host modules its own resolution turns on.
+        let named = |ps: &[RunPlugin]| -> Vec<_> {
+            (ps.iter())
+                .map(|p| {
+                    let i = (installed.iter()).find(|i| i.record.plugin_id == p.plugin.plugin_id);
+                    let module = i.and_then(|i| i.manifest.host_module.clone());
+                    (p.plugin.plugin_id.clone(), module)
+                })
+                .collect()
+        };
+        let (offer, id) = (tools.modules, &node.id);
+        offer.offer((run_id, id, PluginRunKind::Work), &named(&work));
+        offer.offer((run_id, id, PluginRunKind::Consult), &named(&consult));
         if !work.is_empty() {
-            consult_plugins.insert(node.id.clone(), resolve(PluginRunKind::Consult));
+            consult_plugins.insert(node.id.clone(), consult);
             run_plugins.insert(node.id.clone(), work);
         }
     }
     let has_refs = flow.nodes.iter().any(|n| matches!(&n.kind, NodeKind::Harness { agent_id: Some(aid), .. } if agents.get(aid).is_some_and(|p| !res_agent(p, &n.id).tools.library_item_ids.is_empty())));
-    let any_granted = flow.nodes.iter().any(|n| tools.granted(&n.id).is_some());
+    let any_granted = (flow.nodes.iter()).any(|n| tools.granted(run_id, &n.id).is_some());
     if !has_refs && run_plugins.is_empty() && project.is_none() && !any_granted {
         return (BTreeMap::new(), BTreeMap::new(), notes);
     }
@@ -2800,7 +2815,7 @@ async fn apply_workspace_library_injection(
             consult_prompts_out.insert(node.id.clone(), parts);
         }
 
-        let granted = tools.granted(&node.id);
+        let granted = tools.granted(run_id, &node.id);
         if attached.is_empty() && run_project.is_none() && granted.is_none() {
             continue;
         }

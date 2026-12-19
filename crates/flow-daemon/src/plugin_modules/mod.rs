@@ -16,9 +16,12 @@
 #[cfg(feature = "test-support")]
 pub mod test_module;
 
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!("the `test-support` feature adds a test-only host module: never in a release build");
+
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -31,11 +34,12 @@ use axum::{
 };
 use flow_contracts::{
     InstalledPluginRecord, LibrarySourcesConfigFile, NodeId, PluginEnablementScope,
-    PluginHostModuleId, PluginId, PluginRefusal, ProjectId, RunId, SessionId, WorkspacePaths,
+    PluginHostModuleId, PluginId, PluginRefusal, PluginRunKind, ProjectId, RunId, SessionId,
+    WorkspacePaths,
+    session_runtime::InvocationKind,
     traits::{HostModuleScope, HostModuleToolSpec, PluginHostModule},
 };
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::{
     error::Spec002ApiError,
@@ -71,12 +75,23 @@ pub(crate) fn known_module_ids() -> Vec<PluginHostModuleId> {
 
 /// A plugin that names a module and is on for a node: `(plugin, module)`.
 type Offer = (PluginId, PluginHostModuleId);
+/// A live node and the kind of invocation (work or consult) its offers are for.
+type OfferKey = (RunId, NodeId, PluginRunKind);
 
 /// The daemon's host modules, built once at start, and the modules offered to each live node.
 #[derive(Default)]
 pub struct HostModuleRegistry {
     modules: Vec<Arc<DaemonHostModule>>,
-    offered: Mutex<HashMap<(RunId, NodeId), Vec<Offer>>>,
+    offered: Mutex<HashMap<OfferKey, Vec<Offer>>>,
+}
+
+/// The plugin resolution an invocation kind runs with.
+#[must_use]
+pub const fn run_kind(kind: InvocationKind) -> PluginRunKind {
+    match kind {
+        InvocationKind::Work => PluginRunKind::Work,
+        InvocationKind::Consult => PluginRunKind::Consult,
+    }
 }
 
 impl HostModuleRegistry {
@@ -92,65 +107,88 @@ impl HostModuleRegistry {
         self.modules.iter().find(|m| m.module_id().as_str() == id)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, NodeId), Vec<Offer>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OfferKey, Vec<Offer>>> {
         self.offered.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Offers the node the modules its effective plugins name (`(plugin, its host_module)`);
-    /// a module this daemon does not have, or a plugin naming none, offers nothing.
-    pub fn offer(&self, run: &RunId, node: &NodeId, on: &[(PluginId, Option<PluginHostModuleId>)]) {
+    /// Offers a node's invocations of `kind` the modules their effective plugins name
+    /// (`(plugin, its host_module)`); a module this daemon does not have, or a plugin naming
+    /// none, offers nothing, and an empty offer removes the node's entry.
+    pub fn offer(
+        &self,
+        (run, node, kind): (&RunId, &NodeId, PluginRunKind),
+        on: &[(PluginId, Option<PluginHostModuleId>)],
+    ) {
         let offers: Vec<Offer> = (on.iter())
             .filter_map(|(p, m)| Some((p.clone(), m.clone()?)))
             .filter(|(_, m)| self.get(m.as_str()).is_some())
             .collect();
-        if !offers.is_empty() {
-            self.lock().insert((run.clone(), node.clone()), offers);
+        let key = (run.clone(), node.clone(), kind);
+        if offers.is_empty() {
+            self.lock().remove(&key);
+        } else {
+            self.lock().insert(key, offers);
         }
     }
 
     /// Ends every offer of a run.
     pub fn withdraw(&self, run: &RunId) {
-        self.lock().retain(|(r, _), _| r != run);
+        self.lock().retain(|(r, _, _), _| r != run);
     }
 
-    /// The modules offered to a node, with the plugin that turned each on.
-    fn offered_to(&self, run: &RunId, node: &NodeId) -> Vec<(PluginId, Arc<DaemonHostModule>)> {
-        let offers = self.lock().get(&(run.clone(), node.clone())).cloned();
+    /// Whether a node's invocations of `kind` are offered any module.
+    #[must_use]
+    pub fn has_offers(&self, run: &RunId, node: &NodeId, kind: PluginRunKind) -> bool {
+        self.lock().contains_key(&(run.clone(), node.clone(), kind))
+    }
+
+    /// The modules offered to a node's invocations of `kind`, with the plugin of each.
+    fn offered_to(
+        &self,
+        run: &RunId,
+        node: &NodeId,
+        kind: PluginRunKind,
+    ) -> Vec<(PluginId, Arc<DaemonHostModule>)> {
+        let offers = self.lock().get(&(run.clone(), node.clone(), kind)).cloned();
         (offers.into_iter().flatten())
             .filter_map(|(p, m)| Some((p, Arc::clone(self.get(m.as_str())?))))
             .collect()
     }
 
-    /// The module tools offered to a node.
+    /// The module tools offered to a node's invocations of `kind`.
     #[must_use]
-    pub fn tool_specs(&self, run: &RunId, node: &NodeId) -> Vec<HostModuleToolSpec> {
-        (self.offered_to(run, node).iter())
+    pub fn tool_specs(
+        &self,
+        run: &RunId,
+        node: &NodeId,
+        kind: PluginRunKind,
+    ) -> Vec<HostModuleToolSpec> {
+        (self.offered_to(run, node, kind).iter())
             .flat_map(|(_, m)| m.tool_specs())
             .collect()
     }
 
-    /// Runs an offered module tool for a node of the workspace at `root`; `None` when no
-    /// module offered to the node has a tool of that name. `Ok((payload, is_error))`.
-    pub async fn call_tool(
+    /// The offered module with a tool named `name`, and the plugin that turned it on.
+    pub(crate) fn module_tool(
         &self,
-        (run, node, root): (&RunId, &NodeId, &Path),
+        (run, node, kind): (&RunId, &NodeId, PluginRunKind),
         name: &str,
-        args: Value,
-    ) -> Option<(Value, bool)> {
-        let offered = self.offered_to(run, node);
-        let (plugin_id, module) =
-            (offered.into_iter()).find(|(_, m)| m.tool_specs().iter().any(|t| t.name == name))?;
-        let scope = HostModuleScope {
-            plugin_id,
-            workspace_root: Some(root.to_path_buf()),
-        };
-        Some(match module.call_tool(&scope, name, args).await {
-            Ok(payload) => (payload, false),
-            Err(e) => (
-                serde_json::json!({ "status": "refused", "reason": e.to_string() }),
-                true,
-            ),
-        })
+    ) -> Option<(PluginId, Arc<DaemonHostModule>)> {
+        (self.offered_to(run, node, kind).into_iter())
+            .find(|(_, m)| m.tool_specs().iter().any(|t| t.name == name))
+    }
+}
+
+/// Withdraws a run's offers when dropped: on every early return after they were made, and
+/// when the run's task ends.
+pub(crate) struct OfferGuard {
+    pub(crate) modules: Arc<HostModuleRegistry>,
+    pub(crate) run: RunId,
+}
+
+impl Drop for OfferGuard {
+    fn drop(&mut self) {
+        self.modules.withdraw(&self.run);
     }
 }
 
@@ -199,39 +237,52 @@ struct ScopeQuery {
     project_id: Option<ProjectId>,
 }
 
-/// The gate on every request under `/api/modules`: unless the module's plugin is on, 404
-/// `plugin_not_enabled` and no handler runs; otherwise the handler finds the
-/// [`HostModuleScope`] in the request's extensions.
+fn not_enabled(module: &str) -> Response {
+    let detail = format!("No plugin naming module '{module}' is on here");
+    let mut err = Spec002ApiError::new(StatusCode::NOT_FOUND, detail, vec![]);
+    err.0.plugin_refusal = Some(PluginRefusal::PluginNotEnabled);
+    err.into_response()
+}
+
+/// The gate of one module, on every request under `/api/modules/{module id}`: unless the
+/// module's plugin is on, 404 `plugin_not_enabled` and no handler runs; otherwise the handler
+/// finds the [`HostModuleScope`] in the request's extensions.
 async fn gate(
-    State(st): State<AppState>,
-    Query(q): Query<ScopeQuery>,
+    State((st, module)): State<(AppState, String)>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    let path = req.uri().path().trim_start_matches('/');
-    let module = path.strip_prefix("modules/").unwrap_or(path);
-    let module = module.split('/').next().unwrap_or_default().to_owned();
-    match open_scope(&st, &module, q.project_id.as_ref()).await {
+    // A malformed query closes the gate like any other refusal.
+    let query = Query::<ScopeQuery>::try_from_uri(req.uri()).ok();
+    let scope = match query {
+        Some(Query(q)) => open_scope(&st, &module, q.project_id.as_ref()).await,
+        None => None,
+    };
+    match scope {
         Some(scope) => {
             req.extensions_mut().insert(scope);
             next.run(req).await
         }
-        None => {
-            let detail = format!("No plugin naming module '{module}' is on here");
-            let mut err = Spec002ApiError::new(StatusCode::NOT_FOUND, detail, vec![]);
-            err.0.plugin_refusal = Some(PluginRefusal::PluginNotEnabled);
-            err.into_response()
-        }
+        None => not_enabled(&module),
     }
 }
 
-/// `/modules/{module id}/…`: each module's routes, all behind [`gate`].
+/// Any other path under `/api/modules`: an unknown module, refused like a closed gate.
+async fn unknown_module(req: Request) -> Response {
+    let path = req.uri().path().trim_start_matches('/');
+    let path = path.strip_prefix("modules/").unwrap_or(path);
+    not_enabled(path.split('/').next().unwrap_or_default())
+}
+
+/// `/modules/{module id}/…`: each module's routes behind its own [`gate`].
 pub fn modules_router(state: &AppState) -> Router<AppState> {
-    let mut inner = Router::new().fallback(|| async { StatusCode::NOT_FOUND });
+    let mut inner = Router::new().fallback(unknown_module);
     for m in &state.tool_service.host_modules.modules {
-        inner = inner.nest(&format!("/{}", m.module_id()), m.router());
+        let id = m.module_id().to_string();
+        let gate = middleware::from_fn_with_state((state.clone(), id.clone()), gate);
+        let routes = m.router().fallback(|| async { StatusCode::NOT_FOUND });
+        inner = inner.nest(&format!("/{id}"), routes.layer(gate));
     }
-    let inner = inner.layer(middleware::from_fn_with_state(state.clone(), gate));
     Router::new().nest("/modules", inner)
 }
 

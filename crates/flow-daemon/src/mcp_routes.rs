@@ -124,7 +124,8 @@ fn tool_def(tool: AgentToolName) -> Value {
         AgentToolName::AskUser
         | AgentToolName::StateGet
         | AgentToolName::StateSet
-        | AgentToolName::OpenContext => ("Not served by this daemon yet.", json!({}), json!([])),
+        | AgentToolName::OpenContext
+        | AgentToolName::HostModuleTool => ("Not served by this daemon yet.", json!({}), json!([])),
     };
     json!({
         "name": tool_to_str(tool),
@@ -175,10 +176,9 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .map(|tool| tool_def(*tool))
                 .collect();
             // A host module's tools, only where its plugin is on for this node.
-            let modules = state
-                .tool_service
-                .host_modules
-                .tool_specs(&ctx.run_id, &ctx.node_id);
+            let kind = crate::plugin_modules::run_kind(ctx.kind);
+            let modules =
+                (state.tool_service.host_modules).tool_specs(&ctx.run_id, &ctx.node_id, kind);
             let modules = modules.into_iter().map(|t| {
                 json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
             });
@@ -194,21 +194,19 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let Ok(tool) = serde_json::from_value::<AgentToolName>(json!(name)) else {
-                let node = (&ctx.run_id, &ctx.node_id, ctx.workspace_root.as_path());
-                let modules = &state.tool_service.host_modules;
-                return match modules.call_tool(node, name, args).await {
-                    Some((payload, is_error)) => {
-                        rpc_ok(id, tool_result(ToolReply { payload, is_error }))
-                    }
-                    None => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
-                };
+            let service = &state.tool_service;
+            let result = match serde_json::from_value::<AgentToolName>(json!(name)) {
+                Ok(tool) => service.call(&state.workspaces, ticket, tool, args).await,
+                // Not a built-in tool: a host module tool offered to this node, if any.
+                Err(_) => match service
+                    .call_module(&state.workspaces, ticket, name, args)
+                    .await
+                {
+                    Some(result) => result,
+                    None => return rpc_err(id, -32601, format!("Unknown tool '{name}'")),
+                },
             };
-            match state
-                .tool_service
-                .call(&state.workspaces, ticket, tool, args)
-                .await
-            {
+            match result {
                 Ok(reply) => rpc_ok(id, tool_result(reply)),
                 Err(ToolCallError::Unauthorized) => unauthorized(),
                 Err(ToolCallError::Forbidden(_)) => status_error(

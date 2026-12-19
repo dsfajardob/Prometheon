@@ -49,7 +49,8 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::AskUser
                     | AgentToolName::SubmitOutput
                     | AgentToolName::SaveArtifact
-                    | AgentToolName::StateSet => false,
+                    | AgentToolName::StateSet
+                    | AgentToolName::HostModuleTool => false,
                 })
                 .collect(),
             ask_agents: Vec::new(),

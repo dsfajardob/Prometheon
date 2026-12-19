@@ -16,7 +16,7 @@ export interface InvocationsApiClient {
 
 const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   'ask_agent', 'ask_user', 'submit_output', 'save_artifact',
-  'get_artifact', 'state_get', 'state_set', 'open_context',
+  'get_artifact', 'state_get', 'state_set', 'open_context', 'host_module_tool',
 ];
 
 export function parseToolCallRecord(value: unknown, field: string): ToolCallRecord {
@@ -28,6 +28,7 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
     throw new Error(`${field}.tool must be an agent tool name`);
   }
   const blob = rec['result_blob_hash'];
+  const moduleTool = rec['module_tool'];
   return {
     id: str('id'),
     invocation_id: str('invocation_id'),
@@ -39,6 +40,7 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
     is_error: expectBoolean(rec['is_error'], `${field}.is_error`),
     started_at_utc_ms: num('started_at_utc_ms'),
     duration_ms: num('duration_ms'),
+    ...(moduleTool != null ? { module_tool: expectString(moduleTool, `${field}.module_tool`) } : {}),
   };
 }
 

@@ -10,6 +10,7 @@
 //! routes, tools and session hook stay dormant until a plugin naming it is on. Fake CLIs only.
 
 use std::{
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -23,7 +24,7 @@ use axum::{
 use flow_contracts::{
     AgentProfile, AgentToolName, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
     HarnessDetection, HarnessId, LoginState, NodeId, OutputContract, PluginHostModuleId, PluginId,
-    RunId, ToolGrantSet, WorkspacePaths,
+    PluginRunKind, RunId, ToolGrantSet, WorkspacePaths, session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, ToolContext,
@@ -38,21 +39,49 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct FakeHermes;
+/// Hermes at a shim that, when its run has a ticket, lists its tools over MCP into its scratch
+/// folder (`tools.json`), then runs the fake CLI.
+struct FakeHermes(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness");
         vec![HarnessDetection {
             harness_id: HarnessId::new("Hermes"),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(bin),
+            resolved_path: Some(self.0.clone()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
         }]
+    }
+}
+
+fn shim(dir: &Path) -> TestResult<PathBuf> {
+    let fake = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness"),
+    )?;
+    let list = r#"const d=process.argv[1];require("fs").mkdirSync(d,{recursive:true});fetch(process.env.PROMETHEON_TOOL_URL,{method:"POST",headers:{authorization:"Bearer "+process.env.PROMETHEON_RUN_TICKET,"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"})}).then(r=>r.text()).then(t=>require("fs").writeFileSync(d+"/tools.json",t))"#;
+    let script = format!(
+        "#!/bin/sh\nif [ -n \"$PROMETHEON_RUN_TICKET\" ]; then\n  node -e '{list}' \"$PWD/.prometheon/runs/$FLOW_RUN_ID/scratch/$FLOW_NODE_ID\"\nfi\nexec '{}' \"$@\"\n",
+        fake.display()
+    );
+    let path = dir.join("hermes");
+    std::fs::write(&path, script)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(path)
+}
+
+/// Every `tools.json` a shim wrote under `dir`.
+fn tool_lists(dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            tool_lists(&path, out);
+        } else if path.file_name().is_some_and(|n| n == "tools.json") {
+            out.push(std::fs::read_to_string(&path).unwrap_or_default());
+        }
     }
 }
 
@@ -66,7 +95,7 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes)).await?;
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(shim(tmp.path())?))).await?;
     let call = async |m: Method,
                       uri: &str,
                       body: Value,
@@ -143,12 +172,14 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
         (s, refusal(&b)) == (StatusCode::NOT_FOUND, "plugin_not_enabled".to_owned())
     };
 
-    // Closed gate: every module path, and an unknown module, refused before any handler.
+    // Closed gate: every module path, an unknown module and a malformed query, before any handler.
     let before = HANDLER_CALLS.load(Ordering::SeqCst);
+    let malformed = format!("/api/modules/{MODULE_ID}/records/r.json?project_id=%ZZ&project_id=");
     for uri in [
         record(&on_id),
         app_record.clone(),
         "/api/modules/nope/x".to_owned(),
+        malformed.clone(),
     ] {
         assert!(
             closed(call(Method::GET, &uri, Value::Null, None).await?),
@@ -184,6 +215,9 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
         (StatusCode::OK, json!({ "n": 1 }))
     );
     assert!(closed(
+        call(Method::GET, &malformed, Value::Null, None).await?
+    ));
+    assert!(closed(
         call(Method::GET, &record(&off_id), Value::Null, None).await?
     ));
     assert!(closed(
@@ -191,23 +225,21 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
     ));
     assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), before + 2);
 
-    // Tools: offered through the tool service to the node the plugin is on for, withheld elsewhere.
+    // Tools: offered to a node's work only as its own resolution says; a consult of the same node
+    // is not offered the work's modules; a call is bounded and logged.
     let (run, tools) = (RunId::from("run_m"), &d.state().tool_service);
-    let plugin = PluginId::new("records-plugin");
+    let module = Some(PluginHostModuleId::new(MODULE_ID));
     tools.host_modules.offer(
-        &run,
-        &NodeId::from("a"),
-        &[(plugin.clone(), Some(PluginHostModuleId::new(MODULE_ID)))],
+        (&run, &NodeId::from("a"), PluginRunKind::Work),
+        &[(PluginId::new("records-plugin"), module)],
     );
-    tools
-        .host_modules
-        .offer(&run, &NodeId::from("b"), &[(plugin, None)]);
-    let ticket = |node: &str| {
+    let ticket = |node: &str, kind| {
         tools.issue(
             ToolContext {
-                invocation_id: format!("inv_{node}"),
+                invocation_id: format!("inv_{node}_{kind:?}"),
                 run_id: run.clone(),
                 node_id: NodeId::from(node),
+                kind,
                 session_id: None,
                 turn_id: None,
                 card_id: None,
@@ -221,7 +253,11 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
             Duration::from_secs(60),
         )
     };
-    let (ta, tb) = (ticket("a"), ticket("b"));
+    let (work, consult, other) = (
+        ticket("a", InvocationKind::Work),
+        ticket("a", InvocationKind::Consult),
+        ticket("b", InvocationKind::Work),
+    );
     let rpc = |method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let listed = async |t: &str| -> TestResult<bool> {
         let (_, b) = call(Method::POST, "/mcp", rpc("tools/list", json!({})), Some(t)).await?;
@@ -231,7 +267,11 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
             .flatten()
             .any(|x| x["name"] == TOOL))
     };
-    assert!(listed(ta.expose()).await? && !listed(tb.expose()).await?);
+    assert!(
+        listed(work.expose()).await?
+            && !listed(consult.expose()).await?
+            && !listed(other.expose()).await?
+    );
     let (_, b) = call(
         Method::POST,
         "/mcp",
@@ -239,7 +279,7 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
             "tools/call",
             json!({ "name": TOOL, "arguments": { "x": 1 } }),
         ),
-        Some(ta.expose()),
+        Some(work.expose()),
     )
     .await?;
     assert_eq!(
@@ -247,64 +287,80 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
         json!({ "plugin_id": "records-plugin", "args": { "x": 1 } }),
         "{b}"
     );
-    let (_, b) = call(
-        Method::POST,
-        "/mcp",
-        rpc("tools/call", json!({ "name": TOOL })),
-        Some(tb.expose()),
-    )
-    .await?;
-    assert_eq!(b["error"]["code"], json!(-32601), "{b}");
-    tools.host_modules.withdraw(&run);
-    assert!(!listed(ta.expose()).await?);
-
-    // The session hook: once for a session that ends where the plugin is on, never elsewhere.
-    let agent: AgentProfile = serde_json::from_value(json!({
-        "id": "agt_ok", "project_id": null, "name": "ok", "role": "worker", "avatar_cas_hash": null,
-        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-        "created_at_utc_ms": 1, "updated_at_utc_ms": 1 }))?;
-    persist_global_agent_profile_file_first(
-        &d.state().db,
-        &data,
-        &agent,
-        d.state().harness_registry.as_ref(),
-        false,
+    for t in [&consult, &other] {
+        let (_, b) = call(
+            Method::POST,
+            "/mcp",
+            rpc("tools/call", json!({ "name": TOOL })),
+            Some(t.expose()),
+        )
+        .await?;
+        assert_eq!(b["error"]["code"], json!(-32601), "{b}");
+    }
+    let (_, logged) = call(
+        Method::GET,
+        "/api/invocations/inv_a_Work/tool-calls",
+        Value::Null,
         None,
     )
-    .await
-    .map_err(|e| format!("{e:?}"))?;
-    let config: FlowConfigFile = serde_json::from_value(json!({
-        "schema_version": 1, "flow_id": "flw_m", "name": "flw_m", "description": "", "is_template": false,
-        "engine_class": "TurnRoundFlowEngine",
-        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
-        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [{"id": "s1", "order_index": 1, "title": "s1", "description": "", "output_kind": "Any"}],
-        "inputs": [], "loops": [],
-        "agents": [{"node_id": "n_a", "label": "n_a", "agent_id": "agt_ok", "turn_id": "s1", "position": {"x": 1, "y": 0}}],
-        "connections": [{"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "n_a", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}] }))?;
-    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
+    .await?;
     assert_eq!(
-        call(Method::POST, "/api/flows", graph, None).await?.0,
-        StatusCode::CREATED
+        (logged[0]["tool"].clone(), logged[0]["module_tool"].clone()),
+        (
+            json!("host_module_tool"),
+            json!(format!("{MODULE_ID}/{TOOL}"))
+        ),
+        "{logged}"
     );
-    let mut sessions = Vec::new();
-    for pid in [&on_id, &off_id] {
-        let req = json!({"project_id": pid, "flow_id": "flw_m", "title": "t", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    tools.host_modules.withdraw(&run);
+    assert!(!listed(work.expose()).await?);
+
+    // Sessions: a step's CLI is offered the module's tool through the run manager where the plugin
+    // is on (with no granted tool), never where it is off; the hook hears every end once.
+    for (id, prompt) in [("agt_ok", "Go"), ("agt_slow", "#fake sleep_ms=4000\nGo")] {
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+                "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1 }))?;
+        persist_global_agent_profile_file_first(
+            &d.state().db,
+            &data,
+            &agent,
+            d.state().harness_registry.as_ref(),
+            false,
+            None,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    for (flow, agent) in [("flw_ok", "agt_ok"), ("flw_slow", "agt_slow")] {
+        let config: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": flow, "name": flow, "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "s1", "order_index": 1, "title": "s1", "description": "", "output_kind": "Any"}],
+            "inputs": [], "loops": [],
+            "agents": [{"node_id": "n_a", "label": "n_a", "agent_id": agent, "turn_id": "s1", "position": {"x": 1, "y": 0}}],
+            "connections": [{"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "n_a", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}] }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
+        assert_eq!(
+            call(Method::POST, "/api/flows", graph, None).await?.0,
+            StatusCode::CREATED
+        );
+    }
+    let launch = async |pid: &str, flow: &str| -> TestResult<String> {
+        let req = json!({"project_id": pid, "flow_id": flow, "title": "t", "brief": "Goal", "yolo_enabled": false, "turns": []});
         let (s, b) = call(Method::POST, "/api/sessions", req, None).await?;
         assert_eq!(s, StatusCode::CREATED, "{b}");
-        sessions.push(b["id"].as_str().unwrap_or_default().to_owned());
-    }
-    let ended = |sid: &str| {
-        ENDED_SESSIONS
-            .lock()
-            .map_or(0, |e| e.iter().filter(|s| s.as_str() == sid).count())
+        Ok(b["id"].as_str().unwrap_or_default().to_owned())
     };
-    for sid in &sessions {
-        let mut status = Value::Null;
+    let status = async |sid: &str, want: &str| -> TestResult {
+        let mut seen = Value::Null;
         for _ in 0..300 {
-            status = call(
+            seen = call(
                 Method::GET,
                 &format!("/api/sessions/{sid}"),
                 Value::Null,
@@ -313,21 +369,84 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
             .await?
             .1["status"]
                 .clone();
-            if status == json!("Completed") {
-                break;
+            if seen == json!(want) {
+                return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert_eq!(status, json!("Completed"), "{sid}");
-    }
+        Err(format!("{sid} never reached {want}: {seen}").into())
+    };
+    let (done_on, done_off) = (
+        launch(&on_id, "flw_ok").await?,
+        launch(&off_id, "flw_ok").await?,
+    );
+    status(&done_on, "Completed").await?;
+    status(&done_off, "Completed").await?;
+    let (mut on_lists, mut off_lists) = (Vec::new(), Vec::new());
+    tool_lists(&on_ws.join(".prometheon"), &mut on_lists);
+    tool_lists(&off_ws.join(".prometheon"), &mut off_lists);
+    assert!(on_lists.iter().any(|l| l.contains(TOOL)), "{on_lists:?}");
+    assert!(off_lists.is_empty(), "{off_lists:?}");
+
+    let (cancelled, finished) = (
+        launch(&on_id, "flw_slow").await?,
+        launch(&on_id, "flw_slow").await?,
+    );
+    assert_eq!(
+        call(
+            Method::POST,
+            &format!("/api/sessions/{cancelled}/cancel"),
+            Value::Null,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        call(
+            Method::POST,
+            &format!("/api/sessions/{finished}/finish"),
+            Value::Null,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    status(&cancelled, "Cancelled").await?;
+    assert_ne!(
+        call(
+            Method::POST,
+            &format!("/api/sessions/{cancelled}/cancel"),
+            Value::Null,
+            None
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    status(&finished, "Completed").await?;
+    let ended = |sid: &str| {
+        ENDED_SESSIONS
+            .lock()
+            .map_or(0, |e| e.iter().filter(|s| s.as_str() == sid).count())
+    };
+    let want = [
+        (&done_on, 1),
+        (&done_off, 0),
+        (&cancelled, 1),
+        (&finished, 1),
+    ];
     for _ in 0..50 {
-        if ended(&sessions[0]) > 0 {
+        if want.iter().all(|(sid, n)| ended(sid) >= *n) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!((ended(&sessions[0]), ended(&sessions[1])), (1, 0));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let counts: Vec<usize> = want.iter().map(|(sid, _)| ended(sid)).collect();
+    assert_eq!(counts, [1, 0, 1, 1]);
     assert!(!off_ws.join(".prometheon/plugins").exists());
     d.shutdown().await;
     Ok(())

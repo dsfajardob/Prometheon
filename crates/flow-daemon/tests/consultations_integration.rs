@@ -257,6 +257,7 @@ fn asker(
         invocation_id: inv.into(),
         run_id: RunId::new("run_1"),
         node_id: NodeId::new(me),
+        kind: InvocationKind::Work,
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,

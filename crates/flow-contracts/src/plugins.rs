@@ -437,7 +437,7 @@ pub struct EffectivePlugin {
 
 /// What kind of run a plugin's settings are resolved for: permission settings are forced safe
 /// on consult and trial runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginRunKind {
     Work,
