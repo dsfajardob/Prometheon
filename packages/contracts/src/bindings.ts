@@ -1972,7 +1972,8 @@ export type FlowTurnDef = {
 	forbid_protected_doc_edits?: boolean | null,
 	/**
 	 *  Whether this step's agents may consult agents outside the round going on. `None` means
-	 *  no.
+	 *  yes; `Some(false)` stops this step's agents from consulting agents outside the round
+	 *  (D-028).
 	 */
 	allow_off_round_consults?: boolean | null,
 };
@@ -3683,24 +3684,31 @@ export type ReviseSessionSpecResponse = {
 	replaced_card_ids: CardId[],
 };
 
-/**  One agent node of the round going on. */
+/**  One agent node working in the session's round. */
 export type RoundTeamMember = {
 	node_id: NodeId,
 	agent_name: string,
+	role: RoundTeamRole,
 	step_id?: StepId | null,
 };
 
+/**  What a member of a round team does with the round's cards. */
+export type RoundTeamRole = 
+/**  Owns selected cards of the round and does their work. */
+"owner" | 
+/**  Checks the work of the round's owners. */
+"verifier";
+
 /**
- *  Who works in the flow round going on: the agent nodes of its steps. Agent nodes of the flow
- *  that are not members are off-round. Computed on each read and never stored.
+ *  Who works in one numbered round of a session: the agent nodes the round's selected cards
+ *  use, and the round's step nodes that none of them uses (off-round, shown dimmed).
  */
 export type RoundTeamSummary = {
-	/**
-	 *  The flow round (`FlowRoundDef::id`); `None` when the flow declares no rounds and the
-	 *  team is the active step's.
-	 */
-	round_id?: string | null,
+	/**  The session's round (`Session::current_round` when it started). */
+	round: number,
 	members: RoundTeamMember[],
+	/**  Nodes of the round's steps that no selected card uses. */
+	off_round_node_ids: NodeId[],
 };
 
 /**
@@ -3923,7 +3931,10 @@ export type Session = {
 	protected_documents?: ProtectedDocumentSnapshot[] | null,
 	/**  Some turn's output went on without a passing check. */
 	spec_unchecked?: boolean | null,
-	/**  Who works in the round going on. Never stored: the session read fills it from the flow. */
+	/**
+	 *  Who works in the round going on. Kept in the workspace store; the session driver writes
+	 *  it when a round starts.
+	 */
 	round_team?: RoundTeamSummary | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],

@@ -108,9 +108,9 @@ pub use session_runtime::{
     EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
     GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
     OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    PlanWave, QuestionId, QuestionTarget, RoundTeamMember, RoundTeamSummary, RouteTarget,
-    SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse, StepId, StepMode,
-    StepSkipCondition, StoredEvent,
+    PlanWave, QuestionId, QuestionTarget, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse, StepId,
+    StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
@@ -770,7 +770,8 @@ pub struct FlowTurnDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forbid_protected_doc_edits: Option<bool>,
     /// Whether this step's agents may consult agents outside the round going on. `None` means
-    /// no.
+    /// yes; `Some(false)` stops this step's agents from consulting agents outside the round
+    /// (D-028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_off_round_consults: Option<bool>,
 }

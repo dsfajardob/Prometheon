@@ -637,29 +637,6 @@ export function findConditionProblem(raw: string): string | null {
   return null;
 }
 
-const CONDITION_ROOTS: ReadonlySet<string> = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict']);
-/** What an owner route reads of a card: its owner tag and its folder. */
-const OWNER_ROUTE_READS: ReadonlySet<string> = new Set(['tag', 'card.folder_id']);
-
-/**
- * Names what is wrong with a router route condition: off the whitelist, or reading a card's
- * owner tag or folder together with anything else (an owner route is decided from the card
- * alone, before any output exists). The rule and text of Rust `check_router_routes`; it names
- * no tag. A blank condition means "always" and passes.
- */
-export function routeConditionProblem(raw: string): string | null {
-  const problem = findConditionProblem(raw);
-  if (problem !== null) return problem;
-  const text = raw.replace(/"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/g, ' ');
-  const reads = Array.from(text.matchAll(/(?:^|[^.\w-])\s*([A-Za-z_][\w-]*)(?:\s*\.\s*([A-Za-z_][\w-]*))?/g))
-    .filter((m) => CONDITION_ROOTS.has(m[1] ?? ''))
-    .map((m) => (m[1] === 'card' && m[2] !== undefined ? `card.${m[2]}` : (m[1] ?? '')));
-  const other = reads.find((read) => !OWNER_ROUTE_READS.has(read));
-  return other !== undefined && reads.some((read) => OWNER_ROUTE_READS.has(read))
-    ? `reads tag or card.folder_id, so it may read nothing else (found '${other}')`
-    : null;
-}
-
 /**
  * Checks the optional step fields `skippable_when`, `step_mode`, `prerequisite_outputs` and
  * `max_parallel_cards`, the edge field `when` and router route conditions, on a raw flow
@@ -716,7 +693,9 @@ export function validateStepTransitionFields(raw: unknown): string[] {
     for (const route of (Array.isArray(router['routes']) ? router['routes'] : []).filter(isRecord)) {
       const when = route['when'];
       if (when === undefined || when === null) continue;
-      const problem = typeof when === 'string' ? routeConditionProblem(when) : 'must be a string';
+      // The prefix and whitelist text of Rust `check_router_routes`. An owner route reads a card
+      // as the router reads an output: `tag` is the card's tag and `card.folder_id` its folder.
+      const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
       if (problem !== null) {
         errors.push(`Router '${String(router['node_id'])}' route '${String(route['id'])}' condition ${problem}`);
       }

@@ -734,7 +734,8 @@ pub struct Session {
     /// Some turn's output went on without a passing check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
-    /// Who works in the round going on. Never stored: the session read fills it from the flow.
+    /// Who works in the round going on. Kept in the workspace store; the session driver writes
+    /// it when a round starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_team: Option<crate::RoundTeamSummary>,
     pub turns: Vec<SessionTurn>,
@@ -1470,7 +1471,7 @@ mod tests {
             serde_json::to_value(&session)?,
             serde_json::from_str::<serde_json::Value>(&old)?
         );
-        let team = r#"{"round_id":"build","members":[{"node_id":"dev","agent_name":"Dev","step_id":"code"}]}"#;
+        let team = r#"{"round":2,"members":[{"node_id":"dev","agent_name":"Dev","role":"owner","step_id":"code"},{"node_id":"qa","agent_name":"QA","role":"verifier"}],"off_round_node_ids":["docs"]}"#;
         session.round_team = Some(serde_json::from_str(team)?);
         if let Some(first) = session.cards.first_mut() {
             first.owner_tag = Some("a".to_owned());
@@ -1490,8 +1491,8 @@ mod tests {
             let routes: crate::AvailableRoutesResponse = serde_json::from_str(json)?;
             assert_eq!(serde_json::to_string(&routes)?, json);
         }
-        let solo: crate::RoundTeamSummary = serde_json::from_str(r#"{"members":[]}"#)?;
-        assert_eq!(serde_json::to_string(&solo)?, r#"{"members":[]}"#);
+        let parsed: crate::RoundTeamSummary = serde_json::from_str(team)?;
+        assert_eq!(serde_json::to_string(&parsed)?, team);
         let step = r#"{"id":"code","order_index":1,"title":"Code","description":""}"#;
         let mut turn: crate::FlowTurnDef = serde_json::from_str(step)?;
         assert_eq!(serde_json::to_string(&turn)?, step);

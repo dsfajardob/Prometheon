@@ -306,24 +306,35 @@ pub struct AvailableRoutesResponse {
     pub routes: Vec<RouteTarget>,
 }
 
-/// One agent node of the round going on.
+/// What a member of a round team does with the round's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundTeamRole {
+    /// Owns selected cards of the round and does their work.
+    Owner,
+    /// Checks the work of the round's owners.
+    Verifier,
+}
+
+/// One agent node working in the session's round.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RoundTeamMember {
     pub node_id: NodeId,
     pub agent_name: String,
+    pub role: RoundTeamRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_id: Option<StepId>,
 }
 
-/// Who works in the flow round going on: the agent nodes of its steps. Agent nodes of the flow
-/// that are not members are off-round. Computed on each read and never stored.
+/// Who works in one numbered round of a session: the agent nodes the round's selected cards
+/// use, and the round's step nodes that none of them uses (off-round, shown dimmed).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RoundTeamSummary {
-    /// The flow round (`FlowRoundDef::id`); `None` when the flow declares no rounds and the
-    /// team is the active step's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub round_id: Option<String>,
+    /// The session's round (`Session::current_round` when it started).
+    pub round: u32,
     pub members: Vec<RoundTeamMember>,
+    /// Nodes of the round's steps that no selected card uses.
+    pub off_round_node_ids: Vec<NodeId>,
 }
 
 /// Makes a card wait for another card of its session; refused when it would close a cycle.

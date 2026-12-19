@@ -30,7 +30,6 @@ use flow_contracts::{
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
-    expr::{Expr, ExprRoot},
     plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
     validate_authored_flow, validate_flow_diagnostics,
 };
@@ -260,14 +259,11 @@ fn validate_protected_documents_declared(
     Ok(())
 }
 
-/// What an owner route reads of a card: its owner tag and its folder.
-const OWNER_ROUTE_READS: [&str; 2] = ["tag", "card.folder_id"];
-
-/// Refuses a router route condition that is off the condition whitelist, or that reads a card's
-/// owner tag or folder together with anything else: an owner route is decided from the card
-/// alone, before any output exists. The same rule and text as `routeConditionProblem` in
-/// `packages/domain/src/definitionRegistry.ts` and `scripts/sync-definitions.mjs`; it names no
-/// tag. A blank condition means "always" and passes.
+/// Refuses a router route condition that is off the condition whitelist or does not parse
+/// ([`parse_condition`]). The same prefix and whitelist text as the router check of
+/// `packages/domain/src/definitionRegistry.ts` and `scripts/sync-definitions.mjs`. A blank
+/// condition means "always" and passes. An owner route reads a card as the router reads an
+/// output: `tag` is the card's tag and `card.folder_id` its folder.
 fn check_router_routes<'a>(
     routers: impl IntoIterator<Item = (&'a NodeId, &'a [RouterBranchRule])>,
 ) -> Result<(), DaemonError> {
@@ -278,62 +274,24 @@ fn check_router_routes<'a>(
             };
             let problem = match parse_condition(raw) {
                 Err(ConditionError::TooLong { len, max }) => {
-                    Some(format!("is {len} characters long; at most {max}"))
+                    format!("is {len} characters long; at most {max}")
                 }
                 Err(ConditionError::UnknownIdentifier { name }) => {
-                    Some(format!("uses unknown name '{name}'"))
+                    format!("uses unknown name '{name}'")
                 }
                 Err(ConditionError::UnknownOperator { op }) => {
-                    Some(format!("uses unknown operator '{op}'"))
+                    format!("uses unknown operator '{op}'")
                 }
-                Err(ConditionError::Syntax { message }) => Some(format!("is not valid: {message}")),
-                Err(ConditionError::Empty) => None,
-                Ok(expr) => {
-                    let mut reads = Vec::new();
-                    collect_reads(&expr, &mut reads);
-                    let owner = reads
-                        .iter()
-                        .any(|r| OWNER_ROUTE_READS.contains(&r.as_str()));
-                    let other = reads
-                        .iter()
-                        .find(|r| !OWNER_ROUTE_READS.contains(&r.as_str()));
-                    other.filter(|_| owner).map(|other| {
-                        format!("reads tag or card.folder_id, so it may read nothing else (found '{other}')")
-                    })
-                }
+                Err(ConditionError::Syntax { message }) => format!("is not valid: {message}"),
+                Err(ConditionError::Empty) | Ok(_) => continue,
             };
-            if let Some(problem) = problem {
-                return Err(DaemonError::Unprocessable(format!(
-                    "Router '{node_id}' route '{}' condition {problem}",
-                    route.id
-                )));
-            }
+            return Err(DaemonError::Unprocessable(format!(
+                "Router '{node_id}' route '{}' condition {problem}",
+                route.id
+            )));
         }
     }
     Ok(())
-}
-
-/// The paths a condition reads, in order: the root, and for `card` its first field.
-fn collect_reads(expr: &Expr, out: &mut Vec<String>) {
-    match expr {
-        Expr::Path { root, fields } => out.push(match root {
-            ExprRoot::Card => fields
-                .first()
-                .map_or_else(|| "card".to_owned(), |field| format!("card.{field}")),
-            ExprRoot::Output => "output".to_owned(),
-            ExprRoot::Tag => "tag".to_owned(),
-            ExprRoot::Iteration => "iteration".to_owned(),
-            ExprRoot::Context => "context".to_owned(),
-            ExprRoot::Verdict => "verdict".to_owned(),
-        }),
-        Expr::Literal(_) => {}
-        Expr::List(items) => items.iter().for_each(|item| collect_reads(item, out)),
-        Expr::Not(inner) => collect_reads(inner, out),
-        Expr::Binary { left, right, .. } => {
-            collect_reads(left, out);
-            collect_reads(right, out);
-        }
-    }
 }
 
 fn refuse_step(tid: &str, field: &str, why: &str) -> Result<(), DaemonError> {
@@ -2196,27 +2154,17 @@ mod tests {
     }
 
     #[test]
-    fn router_route_conditions_read_owner_tag_and_folder_alone_or_not_at_all()
+    fn router_route_conditions_are_whitelisted_on_import_and_save()
     -> Result<(), Box<dyn std::error::Error>> {
         let shipped: serde_json::Value = serde_json::from_str(include_str!(
             "../../../definitions/flows/tpl_software_factory.json"
         ))?;
         // (route condition, the refusal it gets; `None` is accepted).
-        let cases: [(&str, Option<&str>); 7] = [
+        let cases: [(&str, Option<&str>); 6] = [
             ("tag == 'a' && card.folder_id in ['web', 'api']", None),
             ("verdict == 'approved' && iteration < 3", None),
-            (
-                "tag == 'a' && verdict == 'approved'",
-                Some("may read nothing else (found 'verdict')"),
-            ),
-            (
-                "card.folder_id == 'web' && iteration < 2",
-                Some("(found 'iteration')"),
-            ),
-            (
-                "card.folder_id == 'web' && card.title == 'x'",
-                Some("(found 'card.title')"),
-            ),
+            ("tag == 'needs_fix' && iteration < 3", None),
+            ("card.folder_id == 'web' && card.title == 'x'", None),
             (
                 "folder == 'web'",
                 Some("condition uses unknown name 'folder'"),
