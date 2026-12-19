@@ -74,8 +74,8 @@ fn local_day(utc_ms: i64, offset_ms: i64) -> i64 {
     (utc_ms + offset_ms).div_euclid(DAY_MS)
 }
 
-/// The local time's offsets from UTC over the stretch of time a caller looks at: one offset, or
-/// one change of it (summer time beginning or ending).
+/// The local time's offsets from UTC over a short stretch of time (a day and the days either
+/// side of it): one offset, or one change of it (summer time beginning or ending).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneOffsets {
     Fixed(i32),
@@ -141,12 +141,21 @@ pub fn local_time_to_utc(local_ms: i64, zone: &ZoneOffsets) -> i64 {
 /// The schedule's slots in `(after, until]`, oldest first, at most `limit`. With no `until`,
 /// the next `limit` slots. `anchor_utc_ms` is when the trigger was turned on (intervals count
 /// from it).
+/// The offsets of each day a caller looks at: `zones(d)` covers day `d` (UTC days since
+/// 1970-01-01) with the day before and the day after it, so local day `d` too.
+pub type DayZones<'a> = &'a dyn Fn(i64) -> ZoneOffsets;
+
+/// The offset in milliseconds at `utc_ms`.
+fn offset_ms_at(zones: DayZones<'_>, utc_ms: i64) -> i64 {
+    zones(utc_ms.div_euclid(DAY_MS)).ms_at(utc_ms)
+}
+
 fn slots_after(
     schedule: &TriggerSchedule,
     anchor_utc_ms: i64,
     after: i64,
     until: Option<i64>,
-    zone: &ZoneOffsets,
+    zones: DayZones<'_>,
     limit: usize,
 ) -> Result<Vec<i64>, TriggerRuleError> {
     let within = |slot: i64| until.is_none_or(|u| slot <= u);
@@ -163,14 +172,15 @@ fn slots_after(
         }
         TriggerSchedule::Daily { at_local, weekdays } => {
             let at_ms = parse_local_time(at_local)? * MINUTE_MS;
-            let first = local_day(after, zone.ms_at(after));
+            let first = local_day(after, offset_ms_at(zones, after));
             let horizon = i64::try_from(limit).unwrap_or(i64::MAX).saturating_mul(7);
             let last = until.map_or(first.saturating_add(horizon), |u| {
-                local_day(u, zone.ms_at(u))
+                local_day(u, offset_ms_at(zones, u))
             });
             let wanted: Vec<i64> = weekdays.iter().copied().map(weekday_index).collect();
             for day in first..=last {
-                let slot = local_time_to_utc(day * DAY_MS + at_ms, zone);
+                // Each day's slot with the offsets of that day, never those of now.
+                let slot = local_time_to_utc(day * DAY_MS + at_ms, &zones(day));
                 let on_day = wanted.is_empty() || wanted.contains(&weekday_of_day(day));
                 if slot > after && within(slot) && on_day {
                     slots.push(slot);
@@ -191,14 +201,14 @@ pub fn compute_next_fire_times(
     schedule: &TriggerSchedule,
     anchor_utc_ms: i64,
     now_utc_ms: i64,
-    zone: ZoneOffsets,
+    zones: DayZones<'_>,
 ) -> Result<Vec<i64>, TriggerRuleError> {
     slots_after(
         schedule,
         anchor_utc_ms,
         now_utc_ms,
         None,
-        &zone,
+        zones,
         NEXT_FIRE_COUNT,
     )
 }
@@ -211,7 +221,7 @@ pub fn detect_missed_runs(
     anchor_utc_ms: i64,
     last_tick_utc_ms: i64,
     now_utc_ms: i64,
-    zone: ZoneOffsets,
+    zones: DayZones<'_>,
     grace_ms: i64,
 ) -> Result<Vec<i64>, TriggerRuleError> {
     let until = now_utc_ms - grace_ms.max(0);
@@ -223,7 +233,7 @@ pub fn detect_missed_runs(
         anchor_utc_ms,
         last_tick_utc_ms,
         Some(until),
-        &zone,
+        zones,
         MAX_MISSED_SLOTS,
     )
 }
@@ -539,14 +549,14 @@ mod tests {
         ];
         for (i, (schedule, anchor, now, offset, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                compute_next_fire_times(&schedule, anchor, now, ZoneOffsets::Fixed(offset)),
+                compute_next_fire_times(&schedule, anchor, now, &|_| ZoneOffsets::Fixed(offset)),
                 Ok(expected),
                 "case {i}"
             );
         }
         for bad in ["24:00", "7:30", "07:60", "0730"] {
             assert!(
-                compute_next_fire_times(&daily(bad, vec![]), 0, MON, ZoneOffsets::Fixed(0))
+                compute_next_fire_times(&daily(bad, vec![]), 0, MON, &|_| ZoneOffsets::Fixed(0))
                     .is_err(),
                 "{bad}"
             );
@@ -593,7 +603,7 @@ mod tests {
         let at_0230 = daily("02:30", vec![]);
         for (day, zone, expected) in [(spring, begins, spring + H), (autumn, ends, autumn + H / 2)]
         {
-            let slots = detect_missed_runs(&at_0230, 0, day - 2 * H, day + DAY_MS, zone, 0);
+            let slots = detect_missed_runs(&at_0230, 0, day - 2 * H, day + DAY_MS, &|_| zone, 0);
             assert_eq!(slots, Ok(vec![expected]));
         }
     }
@@ -631,7 +641,7 @@ mod tests {
                     MON,
                     last,
                     now,
-                    ZoneOffsets::Fixed(0),
+                    &|_| ZoneOffsets::Fixed(0),
                     2 * MINUTE_MS
                 ),
                 Ok(expected),
@@ -643,7 +653,7 @@ mod tests {
             MON,
             MON,
             MON + 365 * DAY_MS,
-            ZoneOffsets::Fixed(0),
+            &|_| ZoneOffsets::Fixed(0),
             0,
         );
         assert_eq!(year.map(|s| s.len()), Ok(MAX_MISSED_SLOTS));

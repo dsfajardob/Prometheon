@@ -203,9 +203,9 @@ pub use template_instantiate::{
 };
 pub use trial_flow::{TRIAL_AGENT_NODE_ID, trial_flow};
 pub use triggers::{
-    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError, ZoneOffsets,
-    call_idempotency_key, compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire,
-    file_idempotency_key, local_time_to_utc, render_trigger_input, render_trigger_launch,
-    schedule_idempotency_key, validate_trigger_config,
+    DayZones, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, TriggerRuleError,
+    ZoneOffsets, call_idempotency_key, compute_next_fire_times, detect_missed_runs,
+    evaluate_trigger_fire, file_idempotency_key, local_time_to_utc, render_trigger_input,
+    render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};

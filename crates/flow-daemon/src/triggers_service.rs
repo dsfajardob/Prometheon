@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -21,9 +21,9 @@ use flow_contracts::{
     session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
-    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets, detect_missed_runs,
-    evaluate_trigger_fire, render_trigger_input, render_trigger_launch, schedule_idempotency_key,
-    session_engine::lifecycle::is_ended,
+    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
+    compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire, render_trigger_input,
+    render_trigger_launch, schedule_idempotency_key, session_engine::lifecycle::is_ended,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -98,16 +98,32 @@ impl TriggerClock for SystemClock {
 #[cfg(any(test, feature = "test-support"))]
 pub struct TestClock {
     shift_ms: i64,
-    zone: ZoneOffsets,
+    /// The offset before the first change, then each change (time, offset from then on).
+    base_minutes: i32,
+    changes: Vec<(i64, i32)>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl TestClock {
     #[must_use]
     pub fn new(now_utc_ms: i64, zone: ZoneOffsets) -> Self {
+        match zone {
+            ZoneOffsets::Fixed(minutes) => Self::with_changes(now_utc_ms, minutes, Vec::new()),
+            ZoneOffsets::Change {
+                before_minutes,
+                after_minutes,
+                at_utc_ms,
+            } => Self::with_changes(now_utc_ms, before_minutes, vec![(at_utc_ms, after_minutes)]),
+        }
+    }
+
+    /// Offsets with any number of changes, oldest first.
+    #[must_use]
+    pub fn with_changes(now_utc_ms: i64, base_minutes: i32, changes: Vec<(i64, i32)>) -> Self {
         Self {
             shift_ms: now_utc_ms - flow_contracts::now_utc_ms(),
-            zone,
+            base_minutes,
+            changes,
         }
     }
 }
@@ -120,37 +136,133 @@ impl TriggerClock for TestClock {
     }
 
     async fn utc_offset_minutes(&self, at_utc_ms: i64) -> i32 {
-        self.zone.minutes_at(at_utc_ms)
+        (self.changes.iter())
+            .take_while(|(at, _)| *at <= at_utc_ms)
+            .last()
+            .map_or(self.base_minutes, |(_, minutes)| *minutes)
     }
 }
 
-/// The clock's offsets over `[from, to]`: one offset, or the change between them found to the
-/// minute (the clocks change on a whole minute). Two changes in the stretch read as the first.
-pub(crate) async fn zone_offsets(clock: &dyn TriggerClock, from: i64, to: i64) -> ZoneOffsets {
-    let (mut lo, mut hi) = (from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS) + 1);
-    let before = clock.utc_offset_minutes(lo * MINUTE_MS).await;
-    if clock.utc_offset_minutes(hi * MINUTE_MS).await == before {
-        return ZoneOffsets::Fixed(before);
-    }
-    // The offset at `lo` is `before`, the one at `hi` is not.
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if clock.utc_offset_minutes(mid * MINUTE_MS).await == before {
-            lo = mid;
-        } else {
-            hi = mid;
+/// The clock's offsets as one tick (or one request) reads them: each instant is asked once and
+/// shared by every trigger the tick looks at.
+pub(crate) struct Offsets {
+    clock: Arc<dyn TriggerClock>,
+    at: HashMap<i64, i32>,
+    days: HashMap<i64, ZoneOffsets>,
+}
+
+impl Offsets {
+    pub(crate) fn new(clock: Arc<dyn TriggerClock>) -> Self {
+        Self {
+            clock,
+            at: HashMap::new(),
+            days: HashMap::new(),
         }
     }
-    ZoneOffsets::Change {
-        before_minutes: before,
-        after_minutes: clock.utc_offset_minutes(hi * MINUTE_MS).await,
-        at_utc_ms: hi * MINUTE_MS,
+
+    async fn offset(&mut self, t: i64) -> i32 {
+        if let Some(&minutes) = self.at.get(&t) {
+            return minutes;
+        }
+        let minutes = self.clock.utc_offset_minutes(t).await;
+        self.at.insert(t, minutes);
+        minutes
     }
+
+    /// Day `d` (UTC days since 1970-01-01) with the day before and the day after it: one offset,
+    /// or the change in it found to the minute (the clocks change on a whole minute). Zones
+    /// change months apart, so three days hold one change at most.
+    pub(crate) async fn day(&mut self, d: i64) -> ZoneOffsets {
+        if let Some(&zone) = self.days.get(&d) {
+            return zone;
+        }
+        let mut zone = ZoneOffsets::Fixed(self.offset((d - 1) * DAY_MS).await);
+        for k in (d - 1)..(d + 2) {
+            let before = self.offset(k * DAY_MS).await;
+            if self.offset((k + 1) * DAY_MS).await != before {
+                zone = self.change_within(k * DAY_MS, before).await;
+                break;
+            }
+        }
+        self.days.insert(d, zone);
+        zone
+    }
+
+    /// The change of offset in the day from `from`, where the offset is `before` and the one at
+    /// its end is not.
+    async fn change_within(&mut self, from: i64, before: i32) -> ZoneOffsets {
+        let (mut lo, mut hi) = (from / MINUTE_MS, (from + DAY_MS) / MINUTE_MS);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if self.offset(mid * MINUTE_MS).await == before {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        ZoneOffsets::Change {
+            before_minutes: before,
+            after_minutes: self.offset(hi * MINUTE_MS).await,
+            at_utc_ms: hi * MINUTE_MS,
+        }
+    }
+
+    /// The offset in minutes at `t`.
+    pub(crate) async fn at(&mut self, t: i64) -> i32 {
+        self.day(t.div_euclid(DAY_MS)).await.minutes_at(t)
+    }
+
+    /// The zones of the days around `[from, to]`, each for its own day.
+    async fn days_between(&mut self, from: i64, to: i64) -> HashMap<i64, ZoneOffsets> {
+        let mut zones = HashMap::new();
+        if to >= from {
+            for d in (from.div_euclid(DAY_MS) - 1)..=(to.div_euclid(DAY_MS) + 1) {
+                zones.insert(d, self.day(d).await);
+            }
+        }
+        zones
+    }
+}
+
+/// The engine's view of the zones read: a day not read has no offset.
+fn day_zones(zones: &HashMap<i64, ZoneOffsets>) -> impl Fn(i64) -> ZoneOffsets + '_ {
+    |d| zones.get(&d).copied().unwrap_or(ZoneOffsets::Fixed(0))
+}
+
+/// The schedule's slots in `(after, now - grace]` (`flow_engine::detect_missed_runs`), each
+/// daily start placed with the offsets of its own day.
+pub(crate) async fn missed_slots(
+    offsets: &mut Offsets,
+    schedule: &TriggerSchedule,
+    anchor: i64,
+    (after, now): (i64, i64),
+    grace_ms: i64,
+) -> Result<Vec<i64>, flow_engine::TriggerRuleError> {
+    let zones = match schedule {
+        TriggerSchedule::Daily { .. } => offsets.days_between(after, now - grace_ms).await,
+        TriggerSchedule::Interval { .. } => HashMap::new(),
+    };
+    detect_missed_runs(schedule, anchor, after, now, &day_zones(&zones), grace_ms)
+}
+
+/// The schedule's next starts after `now` (`flow_engine::compute_next_fire_times`).
+pub(crate) async fn next_slots(
+    offsets: &mut Offsets,
+    schedule: &TriggerSchedule,
+    anchor: i64,
+    now: i64,
+) -> Result<Vec<i64>, flow_engine::TriggerRuleError> {
+    let zones = match schedule {
+        // The next starts reach five weeks ahead at most (one weekday a week).
+        TriggerSchedule::Daily { .. } => offsets.days_between(now, now + 36 * DAY_MS).await,
+        TriggerSchedule::Interval { .. } => HashMap::new(),
+    };
+    compute_next_fire_times(schedule, anchor, now, &day_zones(&zones))
 }
 
 /// What the triggers keep between ticks; everything else is in the workspace stores.
 pub struct TriggerService {
-    clock: RwLock<Arc<dyn TriggerClock>>,
+    clock: Arc<dyn TriggerClock>,
     /// Per trigger: the last time its schedule was looked at.
     last_tick: Mutex<HashMap<TriggerId, i64>>,
     /// Per watched file: its size, its modified time and since when both are unchanged
@@ -169,7 +281,7 @@ impl TriggerService {
     #[must_use]
     pub fn new(clock: Arc<dyn TriggerClock>) -> Self {
         Self {
-            clock: RwLock::new(clock),
+            clock,
             last_tick: Mutex::default(),
             files: Mutex::default(),
             firing: tokio::sync::Mutex::default(),
@@ -179,16 +291,11 @@ impl TriggerService {
 
     /// The clock the triggers read.
     pub fn clock(&self) -> Arc<dyn TriggerClock> {
-        Arc::clone(&self.clock.read().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// Replaces the clock (tests set a fixed one).
-    pub fn set_clock(&self, clock: Arc<dyn TriggerClock>) {
-        *self.clock.write().unwrap_or_else(PoisonError::into_inner) = clock;
+        Arc::clone(&self.clock)
     }
 
     pub fn now_utc_ms(&self) -> i64 {
-        self.clock().now_utc_ms()
+        self.clock.now_utc_ms()
     }
 
     /// An edited trigger counts its schedule and its files afresh.
@@ -343,7 +450,7 @@ pub(crate) async fn decide(
     config: &TriggerConfig,
     (key, waiting): (&str, bool),
     launch: &CreateSessionRequest,
-    now: i64,
+    (now, utc_offset_minutes): (i64, i32),
 ) -> Result<TriggerFireDecision, DaemonError> {
     let fired: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND idempotency_key = ?2",
@@ -384,7 +491,7 @@ pub(crate) async fn decide(
         daily_token_ceiling: None,
         preflight: &report,
         now_utc_ms: now,
-        utc_offset_minutes: utc_offset_minutes(state, now).await,
+        utc_offset_minutes,
     };
     let mut decision = evaluate_trigger_fire(config, &facts);
     if let TriggerFireDecision::Record { outcome, detail } = &mut decision
@@ -426,7 +533,10 @@ async fn start(
     {
         let reason = PauseReason::EmergencyStop;
         match stop_session_now_as(state, sid.clone(), reason.clone()).await {
-            Ok(_) => recovery::record_notice(store.db(), &sid, &reason, now_utc_ms()).await?,
+            Ok(_) => {
+                let now = state.triggers.now_utc_ms();
+                recovery::record_notice(store.db(), &sid, &reason, now).await?;
+            }
             Err(err) => tracing::warn!(session = %sid, error = %err.0.detail, "not paused"),
         }
     }
@@ -443,7 +553,8 @@ pub async fn fire(
     ctx: &TriggerRenderContext<'_>,
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
-    fire_as(state, store, config, (key, None), ctx, now).await
+    let offset = utc_offset_minutes(state, now).await;
+    fire_as(state, store, config, (key, None), ctx, (now, offset)).await
 }
 
 /// [`fire`], where a firing its daily ceiling or its launch checks hold back is recorded under
@@ -455,7 +566,7 @@ async fn fire_as(
     config: &TriggerConfig,
     (key, held_key): (String, Option<String>),
     ctx: &TriggerRenderContext<'_>,
-    now: i64,
+    (now, offset): (i64, i32),
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let _one = state.triggers.firing.lock().await;
     if state.emergency_stop.triggers_suspended() {
@@ -463,7 +574,7 @@ async fn fire_as(
     }
     let launch = render_trigger_launch(&config.launch, ctx);
     let TriggerFireDecision::Record { outcome, detail } =
-        decide(state, store, config, (&key, false), &launch, now).await?
+        decide(state, store, config, (&key, false), &launch, (now, offset)).await?
     else {
         return Ok(None);
     };
@@ -497,7 +608,7 @@ async fn drain_queue(
     state: &AppState,
     store: &WorkspaceStore,
     config: &TriggerConfig,
-    now: i64,
+    (now, offset): (i64, i32),
 ) -> Result<(), DaemonError> {
     let _one = state.triggers.firing.lock().await;
     let sql = "SELECT idempotency_key, fired_at_utc_ms, launch_json FROM trigger_runs
@@ -518,7 +629,7 @@ async fn drain_queue(
         return write_run(store.db(), &record, None, true).await.map(|_| ());
     };
     let launch: CreateSessionRequest = serde_json::from_str(&launch)?;
-    match decide(state, store, config, (&key, true), &launch, now).await? {
+    match decide(state, store, config, (&key, true), &launch, (now, offset)).await? {
         TriggerFireDecision::Record {
             outcome: TriggerRunOutcome::Started,
             ..
@@ -563,7 +674,7 @@ async fn tick_schedule(
     store: &WorkspaceStore,
     config: &TriggerConfig,
     schedule: &TriggerSchedule,
-    now: i64,
+    (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
     let seen = locked(&state.triggers.last_tick).get(&config.id).copied();
     let last = match seen {
@@ -582,57 +693,44 @@ async fn tick_schedule(
     }
     locked(&state.triggers.last_tick).insert(config.id.clone(), now);
     let anchor = config.updated_at_utc_ms;
-    // The offsets around the slots looked at, each slot placed with those of its own day.
-    let clock = state.triggers.clock();
-    let due_from = last.max(now - MISSED_GRACE_MS);
-    let zone = zone_offsets(clock.as_ref(), due_from - DAY_MS, now + DAY_MS).await;
-    let missed_zone = if last < due_from {
-        zone_offsets(clock.as_ref(), last - DAY_MS, now + DAY_MS).await
-    } else {
-        zone
-    };
     let bad = |err: flow_engine::TriggerRuleError| DaemonError::Unprocessable(err.to_string());
     // Slots older than the grace were missed: one record per wake, at their own times.
-    let missed = detect_missed_runs(schedule, anchor, last, now, missed_zone, MISSED_GRACE_MS)
+    let missed = missed_slots(offsets, schedule, anchor, (last, now), MISSED_GRACE_MS)
+        .await
         .map_err(bad)?;
-    let due = detect_missed_runs(schedule, anchor, due_from, now, zone, 0).map_err(bad)?;
+    let due_from = last.max(now - MISSED_GRACE_MS);
+    let due = (missed_slots(offsets, schedule, anchor, (due_from, now), 0).await).map_err(bad)?;
     if let (Some(&first), Some(&latest)) = (missed.first(), missed.last()) {
-        let at = |t| {
+        let mut at = Vec::new();
+        for t in [first, latest] {
             let ctx = TriggerRenderContext {
                 now_utc_ms: t,
-                utc_offset_minutes: missed_zone.minutes_at(t),
+                utc_offset_minutes: offsets.at(t).await,
                 ..TriggerRenderContext::default()
             };
-            render_trigger_input("{time}", &ctx)
-        };
+            at.push(render_trigger_input("{time}", &ctx));
+        }
         let key = format!("missed:{first}:{latest}");
         let mut record = run(config, key, TriggerRunOutcome::Missed, latest);
         record.detail = Some(format!(
-            "Missed {} starts, {} to {}: the computer slept or Prometheon was closed.",
+            "Missed {} starts, {}: the computer slept or Prometheon was closed.",
             missed.len(),
-            at(first),
-            at(latest)
+            at.join(" to ")
         ));
         if write_run(store.db(), &record, None, false).await? {
             tracing::info!(trigger = %config.id, count = missed.len(), "missed trigger starts logged");
         }
     }
+    let offset_now = offsets.at(now).await;
     for slot in due {
-        let offset = zone.minutes_at(slot);
+        let offset = offsets.at(slot).await;
         let ctx = TriggerRenderContext {
             now_utc_ms: slot,
             utc_offset_minutes: offset,
             ..TriggerRenderContext::default()
         };
-        fire(
-            state,
-            store,
-            config,
-            slot_key(schedule, slot, offset),
-            &ctx,
-            now,
-        )
-        .await?;
+        let key = slot_key(schedule, slot, offset);
+        fire_as(state, store, config, (key, None), &ctx, (now, offset_now)).await?;
     }
     Ok(())
 }
@@ -670,7 +768,7 @@ async fn tick_files(
     store: &WorkspaceStore,
     config: &TriggerConfig,
     (folder, pattern, include_existing): (&str, Option<&str>, bool),
-    now: i64,
+    (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
     let Ok(mut entries) = tokio::fs::read_dir(store.paths().workspace_root.join(folder)).await
     else {
@@ -726,7 +824,7 @@ async fn tick_files(
         } else {
             None
         };
-        let offset = utc_offset_minutes(state, now).await;
+        let offset = offsets.at(now).await;
         let held_key = format!("file-held:{rel}:{hash}:{}", local_date(now, offset));
         let ctx = TriggerRenderContext {
             now_utc_ms: now,
@@ -742,7 +840,7 @@ async fn tick_files(
             config,
             (key.clone(), Some(held_key)),
             &ctx,
-            now,
+            (now, offset),
         )
         .await?;
         let fired: Option<i64> = sqlx::query_scalar(
@@ -776,6 +874,8 @@ pub async fn tick(state: &AppState, now: i64) {
     let Ok(entries) = state.db.list_workspaces().await else {
         return;
     };
+    // One reading of the offsets for every trigger of this tick.
+    let mut offsets = Offsets::new(state.triggers.clock());
     for entry in entries {
         let Ok(WorkspaceLookup::Open(read)) = state.workspaces.lookup(&entry.root_path).await
         else {
@@ -795,7 +895,7 @@ pub async fn tick(state: &AppState, now: i64) {
             }
         };
         for config in &configs {
-            if let Err(err) = tick_one(state, &store, config, now).await {
+            if let Err(err) = tick_one(state, &store, config, (now, &mut offsets)).await {
                 tracing::warn!(trigger = %config.id, error = %err, "trigger tick failed");
             }
         }
@@ -806,12 +906,13 @@ async fn tick_one(
     state: &AppState,
     store: &WorkspaceStore,
     config: &TriggerConfig,
-    now: i64,
+    (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
-    drain_queue(state, store, config, now).await?;
+    let offset = offsets.at(now).await;
+    drain_queue(state, store, config, (now, offset)).await?;
     match &config.kind {
         TriggerKind::Schedule { schedule } => {
-            tick_schedule(state, store, config, schedule, now).await
+            tick_schedule(state, store, config, schedule, (now, offsets)).await
         }
         TriggerKind::FileWatch {
             folder,
@@ -823,7 +924,7 @@ async fn tick_one(
                 pattern.as_deref(),
                 *include_existing == Some(true),
             );
-            tick_files(state, store, config, watch, now).await
+            tick_files(state, store, config, watch, (now, offsets)).await
         }
         TriggerKind::LocalCall => Ok(()),
     }
@@ -1010,6 +1111,35 @@ mod tests {
             super::failure_detail(&bare),
             "Session folder validation failed"
         );
+    }
+
+    #[tokio::test]
+    async fn each_daily_start_takes_the_offsets_of_its_own_day_across_two_changes() {
+        // Berlin 2027: summer time from 03-28 01:00 UTC to 10-31 01:00 UTC, both Sundays.
+        const H: i64 = 3_600_000;
+        let (spring, autumn) = (20_905 * DAY_MS + H, 21_122 * DAY_MS + H);
+        let clock = TestClock::with_changes(0, 60, vec![(spring, 120), (autumn, 60)]);
+        let offsets = &mut Offsets::new(Arc::new(clock));
+        let sundays = TriggerSchedule::Daily {
+            at_local: "02:30".into(),
+            weekdays: vec![flow_contracts::Weekday::Sun],
+        };
+        // A wake after the whole summer: both changes in one stretch, 32 Sundays.
+        let window = (spring - 2 * DAY_MS, autumn + 2 * DAY_MS);
+        let missed = missed_slots(offsets, &sundays, 0, window, 0).await;
+        let missed = missed.unwrap_or_default();
+        assert_eq!(missed.len(), 32);
+        // The skipped 02:30 starts at the change; summer Sundays at 00:30 UTC; the 02:30 that
+        // happens twice starts once, at its first instant.
+        assert_eq!(missed.first(), Some(&spring));
+        assert_eq!(missed.get(1), Some(&(spring + 7 * DAY_MS - H / 2)));
+        assert_eq!(missed.last(), Some(&(autumn - H / 2)));
+        // A dry run from mid-October: the next starts cross the autumn change.
+        let next = next_slots(offsets, &sundays, 0, autumn - 10 * DAY_MS).await;
+        let week = 7 * DAY_MS;
+        let after: Vec<i64> = (1..=3).map(|k| autumn + H / 2 + k * week).collect();
+        let want = [vec![autumn - week - H / 2, autumn - H / 2], after].concat();
+        assert_eq!(next, Ok(want));
     }
 
     #[test]

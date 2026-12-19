@@ -29,7 +29,7 @@ use flow_contracts::{
     CliProviderDetector, HarnessDetection, TriggerConfig, TriggerRunOutcome, now_utc_ms,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, start_daemon_with_clock,
     triggers_service::{TestClock, fire, tick},
 };
 use flow_engine::{TriggerRenderContext, ZoneOffsets};
@@ -115,9 +115,8 @@ async fn boot_at(data: &Path, clock: TestClock) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
-    d.state().triggers.set_clock(Arc::new(clock));
-    Ok(d)
+    let config = support::accepted(config);
+    Ok(start_daemon_with_clock(config, Arc::new(NoClis), Arc::new(clock)).await?)
 }
 
 /// The time the daemon's triggers read.

@@ -18,8 +18,8 @@ use flow_contracts::{
     TriggerRunRecord, generate_prefixed_ulid,
 };
 use flow_engine::{
-    TriggerFireDecision, TriggerRenderContext, call_idempotency_key, compute_next_fire_times,
-    render_trigger_launch, validate_trigger_config,
+    TriggerFireDecision, TriggerRenderContext, call_idempotency_key, render_trigger_launch,
+    validate_trigger_config,
 };
 use serde::Deserialize;
 
@@ -30,8 +30,8 @@ use crate::{
     secret_scan::ensure_no_secret,
     sessions_routes::find_session_store_for_write,
     triggers_service::{
-        DAY_MS, decide, delete_trigger, fire, list_runs, list_triggers, save_trigger,
-        utc_offset_minutes, zone_offsets,
+        Offsets, decide, delete_trigger, fire, list_runs, list_triggers, next_slots, save_trigger,
+        utc_offset_minutes,
     },
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
@@ -258,27 +258,28 @@ async fn dry_run_trigger(
     let (key, ctx) = call_context(&state, &req, now).await?;
     let launch = render_trigger_launch(&config.launch, &ctx);
     let next_fire_utc_ms = match &config.kind {
-        TriggerKind::Schedule { schedule } => compute_next_fire_times(
-            schedule,
-            config.updated_at_utc_ms,
-            now,
-            // The next starts reach five weeks ahead at most (one weekday a week).
-            zone_offsets(
-                state.triggers.clock().as_ref(),
-                now - DAY_MS,
-                now + 36 * DAY_MS,
-            )
-            .await,
-        )
-        .map_err(|err| invalid("kind", err.to_string()))?,
+        TriggerKind::Schedule { schedule } => {
+            let offsets = &mut Offsets::new(state.triggers.clock());
+            next_slots(offsets, schedule, config.updated_at_utc_ms, now)
+                .await
+                .map_err(|err| invalid("kind", err.to_string()))?
+        }
         TriggerKind::FileWatch { .. } | TriggerKind::LocalCall => Vec::new(),
     };
-    let (outcome, detail) =
-        match decide(&state, &store, &config, (&key, false), &launch, now).await? {
-            TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
-            TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
-            TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
-        };
+    let (outcome, detail) = match decide(
+        &state,
+        &store,
+        &config,
+        (&key, false),
+        &launch,
+        (now, ctx.utc_offset_minutes),
+    )
+    .await?
+    {
+        TriggerFireDecision::Record { outcome, detail } => (Some(outcome), detail),
+        TriggerFireDecision::Disabled => (None, Some("The trigger is off.".to_owned())),
+        TriggerFireDecision::AlreadyFired => (None, Some("This key already fired.".to_owned())),
+    };
     Ok(Json(TriggerDryRun {
         next_fire_utc_ms,
         launch,
