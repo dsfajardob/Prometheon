@@ -12,7 +12,7 @@ use std::{
 
 use axum::http::StatusCode;
 
-use crate::card_git::{CardCommitsCache, apply_card_git, read_card_git};
+use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
     CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, ContractError,
@@ -1845,15 +1845,22 @@ impl Driver {
 
     /// Carries out what routes asked of this session, in order, and answers each.
     async fn serve(&mut self) {
+        let mut answered = Vec::new();
         for ask in self.asks.take() {
             // Its route stopped waiting (timed out or went away): nothing is done for it.
             if ask.reply.is_closed() {
                 continue;
             }
             let answer = self.carry_out(ask.command).await;
-            // The card branches it changed are stored before the route answers.
-            self.refresh_card_git().await;
-            let _ = ask.reply.send(answer.map_err(|e| e.to_string()));
+            answered.push((ask.reply, answer));
+        }
+        if answered.is_empty() {
+            return;
+        }
+        // The card branches the commands changed are stored once, before the routes answer.
+        self.refresh_card_git().await;
+        for (reply, answer) in answered {
+            let _ = reply.send(answer.map_err(|e| e.to_string()));
         }
     }
 
@@ -1879,7 +1886,8 @@ impl Driver {
                 return;
             }
         };
-        if let Err(err) = self.try_edit(|s| Ok(apply_card_git(s, &read))).await {
+        // A compare-and-swap that leaves the session's status as stored, then `CardGitUpdated`.
+        if let Err(err) = announce_card_git(self.store.db(), &self.sid, &read).await {
             tracing::warn!(session = %self.sid, error = %err, "card branches not stored");
         }
     }
@@ -1890,6 +1898,9 @@ impl Driver {
             folder_id,
         } = command
         {
+            // A delivery record that was lost is kept again first, even while this driver
+            // keeps running (a new driver does it when it starts).
+            self.recover_deliveries().await;
             Ok(Answer::Delivered(
                 self.deliver_folder(delivery_id, &folder_id).await?,
             ))

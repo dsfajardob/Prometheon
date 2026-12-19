@@ -4668,6 +4668,11 @@ cards?: CardId[] | null } |
 { type: "conflict_fix_card_added"; card_id: CardId; folder_id: string; files: string[] } | 
 /**  App branches proven merged into the folder's target were deleted. */
 { type: "branches_tidied"; folder_id: string; deleted: string[] } | 
+/**
+ *  The stored Git state of these cards changed (their branch went or came back, or their
+ *  commits not yet in the session's branches changed): read the session again.
+ */
+{ type: "card_git_updated"; card_ids: CardId[] } | 
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
 /**

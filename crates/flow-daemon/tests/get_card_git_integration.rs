@@ -45,6 +45,8 @@ const CHILD: &str = "PROMETHEON_GETGIT_CHILD";
 const SHIM_LOG: &str = "PROMETHEON_GETGIT_LOG";
 #[cfg(unix)]
 const CLI: &str = "PROMETHEON_GETGIT_CLI";
+#[cfg(unix)]
+const SLOW: &str = "PROMETHEON_GETGIT_SLOW";
 
 /// Detects Hermes at the given script, a fake CLI.
 #[cfg(unix)]
@@ -229,94 +231,164 @@ async fn gets_start_nothing(
     Ok(session)
 }
 
+/// Runs the test `name` again in a child whose `PATH` holds only a logging `git` shim (it
+/// forwards to the real git; while the file `PROMETHEON_GETGIT_SLOW` names exists, the reads
+/// of card branches first sleep 2 s) and the fake Hermes planning K-1 and K-2. `Some((shim log, fake CLI, slow file))`
+/// inside that child; `None` here, once the child passed.
 #[cfg(unix)]
-#[tokio::test]
-async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -> TestResult {
+fn in_child(name: &str) -> TestResult<Option<(PathBuf, PathBuf, PathBuf)>> {
     use std::os::unix::fs::PermissionsExt;
-    if std::env::var_os(CHILD).is_none() {
-        let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join("git"))
-            .find(|p| p.is_file())
-            .ok_or("no git on PATH")?;
-        let tmp = TempDir::new()?;
-        let (shim_dir, cli_dir) = (tmp.path().join("shim"), tmp.path().join("cli"));
-        std::fs::create_dir_all(&shim_dir)?;
-        std::fs::create_dir_all(&cli_dir)?;
-        let log = tmp.path().join("git.log");
-        let shim = shim_dir.join("git");
-        let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            log.display(),
-            real_git.display()
-        );
-        std::fs::write(&shim, body)?;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
-        let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
-        let cli = cli_dir.join("hermes");
-        let script = format!(
-            "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) echo one > one.txt ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
-        );
-        std::fs::write(&cli, script)?;
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
-        let out = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "session_and_delivery_gets_start_no_process_and_read_stored_card_git",
-                "--nocapture",
-            ])
-            .env("PATH", std::env::join_paths([&shim_dir, &cli_dir])?)
-            .env(CHILD, "1")
-            .env(SHIM_LOG, &log)
-            .env(CLI, &cli)
-            .stdin(Stdio::null())
-            .output()?;
-        let said = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.status.success(), "child failed:\n{said}");
-        assert!(said.contains("1 passed"), "the child ran no test:\n{said}");
-        return Ok(());
+    if std::env::var_os(CHILD).is_some() {
+        let var = |key: &str| {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .ok_or("no child env")
+        };
+        return Ok(Some((var(SHIM_LOG)?, var(CLI)?, var(SLOW)?)));
     }
-
-    let log = PathBuf::from(std::env::var_os(SHIM_LOG).ok_or("no log")?);
-    let cli = PathBuf::from(std::env::var_os(CLI).ok_or("no cli")?);
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("git"))
+        .find(|p| p.is_file())
+        .ok_or("no git on PATH")?;
     let tmp = TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
-    let ws = root.join("ws");
-    std::fs::create_dir_all(&ws)?;
-    git(&ws, &["init", "-b", "main"])?;
-    std::fs::write(ws.join("README.md"), "# Repo\n")?;
-    git(&ws, &["add", "-A"])?;
-    git(&ws, &["commit", "-m", "init"])?;
+    let (shim_dir, cli_dir) = (tmp.path().join("shim"), tmp.path().join("cli"));
+    std::fs::create_dir_all(&shim_dir)?;
+    std::fs::create_dir_all(&cli_dir)?;
+    let (log, slow) = (tmp.path().join("git.log"), tmp.path().join("slow"));
+    let shim = shim_dir.join("git");
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ -f '{}' ]; then case \"$*\" in *for-each-ref*|*merge-base*|*rev-list*) /bin/sleep 2 ;; esac; fi\nexec '{}' \"$@\"\n",
+        log.display(),
+        slow.display(),
+        real_git.display()
+    );
+    std::fs::write(&shim, body)?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+    let cli = cli_dir.join("hermes");
+    std::fs::write(
+        &cli,
+        cards_script("echo one > one.txt", "echo two > two.txt"),
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name, "--nocapture"])
+        .env("PATH", std::env::join_paths([&shim_dir, &cli_dir])?)
+        .env(CHILD, "1")
+        .env(SHIM_LOG, &log)
+        .env(CLI, &cli)
+        .env(SLOW, &slow)
+        .stdin(Stdio::null())
+        .output()?;
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "child failed:\n{said}");
+    assert!(said.contains("1 passed"), "the child ran no test:\n{said}");
+    Ok(None)
+}
 
-    let (d, project) = cards_daemon(&root, &ws, &cli).await?;
+/// The fake Hermes: plans K-1 and K-2, and runs `k1` / `k2` for each card.
+#[cfg(unix)]
+fn cards_script(k1: &str, k2: &str) -> String {
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    format!(
+        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) {k2} ;; *) printf '%s\\n' '{cards}' ;; esac\n"
+    )
+}
+
+/// A Git repository at `ws` with one commit on `main`.
+#[cfg(unix)]
+fn repo(ws: &Path) -> TestResult {
+    std::fs::create_dir_all(ws)?;
+    git(ws, &["init", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    git(ws, &["add", "-A"])?;
+    git(ws, &["commit", "-m", "init"])?;
+    Ok(())
+}
+
+/// Launches a session of the cards flow targeting `main` and waits until its driver settled
+/// (it ended, or waits for the user). Returns its id and the session then.
+#[cfg(unix)]
+async fn settled_session(d: &RunningDaemon, project: &Value) -> TestResult<(SessionId, Value)> {
     let folder = &project["linked_folders"][0]["id"];
     let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
         "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
         "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
-    let (status, created) = send(&d, Method::POST, "/api/sessions", req).await?;
+    let (status, created) = send(d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let sid = SessionId::new(created["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");
-    let mut done = Value::Null;
     for _ in 0..300 {
-        (_, done) = send(&d, Method::GET, &uri, Value::Null).await?;
-        if done["status"] == "Completed" {
-            break;
-        }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (_, now) = send(d, Method::GET, &uri, Value::Null).await?;
+        let waiting = ["Completed", "Failed", "NeedsYou", "BlockedNeedsYou"]
+            .contains(&now["status"].as_str().unwrap_or_default());
+        if waiting && !d.state().session_drivers.driving(&sid) {
+            return Ok((sid, now));
+        }
     }
+    let (_, now) = send(d, Method::GET, &uri, Value::Null).await?;
+    Err(format!("the session never settled: {now}").into())
+}
+
+/// The cards of each `card_git_updated` the session logged, oldest first.
+#[cfg(unix)]
+async fn card_git_events(d: &RunningDaemon, ws: &Path, sid: &SessionId) -> TestResult<Vec<Value>> {
+    use flow_contracts::EventStore as _;
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = flow_contracts::EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let events = events.iter().map(|e| serde_json::to_value(&e.payload));
+    let events = events.collect::<Result<Vec<_>, _>>()?;
+    Ok((events.into_iter())
+        .filter(|p| p["event"]["type"] == "card_git_updated")
+        .map(|p| p["event"]["card_ids"].clone())
+        .collect())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -> TestResult {
+    let Some((log, cli, _)) =
+        in_child("session_and_delivery_gets_start_no_process_and_read_stored_card_git")?
+    else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+
+    let (d, project) = cards_daemon(&root, &ws, &cli).await?;
+    let (sid, done) = settled_session(&d, &project).await?;
     assert_eq!(done["status"], "Completed", "{done}");
+    let uri = format!("/api/sessions/{sid}");
     let branch = |code: &str| flow_contracts::card_branch_name(&sid, code).ok_or("no name");
     let (k1, k2) = (branch("K-1")?, branch("K-2")?);
-    // Stored by the driver as the cards were merged: both branches there, nothing left out.
+    let id_of = |s: &Value, code: &str| {
+        (s["cards"].as_array().into_iter().flatten())
+            .find(|c| c["code"] == code)
+            .map(|c| c["id"].clone())
+            .unwrap_or_default()
+    };
+    let (k1_id, k2_id) = (id_of(&done, "K-1"), id_of(&done, "K-2"));
+    // Stored by the driver as the cards were merged: both branches there, nothing left out,
+    // and nothing changed since, so nothing was announced.
     assert_eq!(card_git(&done, "K-1"), (Some(k1.clone()), Some(0)));
     assert_eq!(card_git(&done, "K-2"), (Some(k2.clone()), Some(0)));
+    assert!(card_git_events(&d, &ws, &sid).await?.is_empty());
 
     // One commit on K-2's branch that the session does not hold, made outside the app: a GET
-    // keeps answering what is stored, and the session's next write (a delivery) stores it.
+    // keeps answering what is stored, and the session's next write (a delivery) stores it,
+    // announces it once, and leaves the Completed session Completed.
     let head = git(&ws, &["rev-parse", &k2])?;
     let tree = format!("{k2}^{{tree}}");
     let more = git(&ws, &["commit-tree", &tree, "-p", &head, "-m", "more"])?;
@@ -326,19 +398,139 @@ async fn session_and_delivery_gets_start_no_process_and_read_stored_card_git() -
     )?;
     let stale = gets_start_nothing(&d, &project, &sid, &log).await?;
     assert_eq!(card_git(&stale, "K-2"), (Some(k2.clone()), Some(0)));
-    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let read = gets_start_nothing(&d, &project, &sid, &log).await?;
-    assert_eq!(card_git(&read, "K-1"), (Some(k1.clone()), Some(0)));
-    assert_eq!(card_git(&read, "K-2"), (Some(k2.clone()), Some(1)));
+    for _ in 0..2 {
+        let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let read = gets_start_nothing(&d, &project, &sid, &log).await?;
+        assert_eq!(card_git(&read, "K-1"), (Some(k1.clone()), Some(0)));
+        assert_eq!(card_git(&read, "K-2"), (Some(k2.clone()), Some(1)));
+        assert_eq!(read["status"], "Completed", "{read}");
+        // The second delivery changes no count: nothing more is announced.
+        assert_eq!(
+            card_git_events(&d, &ws, &sid).await?,
+            [json!([k2_id.clone()])]
+        );
+    }
 
-    // K-1's branch deleted while the daemon is off: its start stores the branch as gone.
+    // K-1's branch deleted while the daemon is off: the pass after its start stores the
+    // branch as gone and announces it.
     d.shutdown().await;
     git(&ws, &["update-ref", "-d", &format!("refs/heads/{k1}")])?;
     let d = boot(&root, &cli).await?;
+    for _ in 0..100 {
+        if card_git_events(&d, &ws, &sid).await?.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let read = gets_start_nothing(&d, &project, &sid, &log).await?;
     assert_eq!(card_git(&read, "K-1"), (None, Some(0)));
     assert_eq!(card_git(&read, "K-2"), (Some(k2), Some(1)));
+    assert_eq!(read["status"], "Completed", "{read}");
+    let announced = card_git_events(&d, &ws, &sid).await?;
+    assert_eq!(announced, [json!([k2_id]), json!([k1_id])]);
+    // The list answers the gone branch the same way.
+    let (_, listed) = send(&d, Method::GET, "/api/sessions", Value::Null).await?;
+    let listed = (listed.as_array().into_iter().flatten()).find(|s| s["id"] == sid.as_str());
+    assert_eq!(
+        card_git(listed.ok_or("not listed")?, "K-1"),
+        (None, Some(0))
+    );
     d.shutdown().await;
+    Ok(())
+}
+
+/// A card refused at its merge (it conflicts with the card merged before it) keeps commits the
+/// session does not hold: the driver stores the count when it settles and announces that card
+/// (again each time its count changes); the merged card, whose count never changed, never.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_count_that_changes_at_settle_is_announced() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let cli = root.join("hermes");
+    std::fs::write(
+        &cli,
+        cards_script("echo one > shared.txt", "echo two > shared.txt"),
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let (d, project) = cards_daemon(&root, &ws, &cli).await?;
+    let (sid, settled) = settled_session(&d, &project).await?;
+    let counts: Vec<_> = (settled["cards"].as_array().into_iter().flatten())
+        .map(|c| {
+            (
+                c["id"].clone(),
+                c["column"].clone(),
+                c["commits_count"].as_u64(),
+            )
+        })
+        .collect();
+    let refused: Vec<_> = counts.iter().filter(|c| c.1 != "Done").collect();
+    assert_eq!(refused.len(), 1, "{settled}");
+    let (refused_id, _, commits) = refused[0];
+    assert!(commits.unwrap_or_default() > 0, "{settled}");
+    let announced = card_git_events(&d, &ws, &sid).await?;
+    assert!(!announced.is_empty(), "{settled}");
+    assert!(
+        announced.iter().all(|a| a == &json!([refused_id])),
+        "{announced:?}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The pass over card branches after a start never holds the start up: with every read of
+/// card branches taking 2 s, the daemon is up at once and answers while the pass still reads Git.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_start_up_pass_never_holds_the_daemon_up() -> TestResult {
+    let Some((log, cli, slow)) = in_child("the_start_up_pass_never_holds_the_daemon_up")? else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, &cli).await?;
+    let (_, done) = settled_session(&d, &project).await?;
+    assert_eq!(done["status"], "Completed", "{done}");
+    d.shutdown().await;
+
+    std::fs::write(&slow, "")?;
+    let _ = std::fs::remove_file(&log);
+    let started = std::time::Instant::now();
+    let d = boot(&root, &cli).await?;
+    let up = started.elapsed();
+    let (status, _) = send(&d, Method::GET, "/api/health", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    let answered = started.elapsed();
+    let reading = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        up < std::time::Duration::from_millis(1500),
+        "the start waited {up:?} for:\n{reading}"
+    );
+    assert!(
+        answered < std::time::Duration::from_millis(1500),
+        "answered after {answered:?}"
+    );
+    // The pass is still reading Git meanwhile.
+    for _ in 0..40 {
+        if std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("for-each-ref")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let reading = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(reading.contains("for-each-ref"), "no pass ran:\n{reading}");
+    std::fs::remove_file(&slow)?;
+    d.shutdown().await;
+    // A git the stop cut leaves its shim's sleep to run out: wait for it.
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     Ok(())
 }

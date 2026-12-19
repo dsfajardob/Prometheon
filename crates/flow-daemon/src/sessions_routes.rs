@@ -1368,7 +1368,9 @@ async fn list_sessions(
         .map(ProjectId::from);
 
     let sessions = list_sessions_across_workspaces(&state, project_id.as_ref()).await?;
-    Ok(Json(sessions))
+    // A gone card branch shows as no branch, as on every route answering a session.
+    let sessions = sessions.into_iter().map(crate::card_git::present_card_git);
+    Ok(Json(sessions.collect()))
 }
 
 async fn create_session(
@@ -1776,7 +1778,6 @@ async fn get_session(
                 return Ok(None);
             };
             // Card Git state is stored by whoever changes it (`card_git`): read, never Git.
-            let session = crate::card_git::present_card_git(session);
             Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
@@ -1795,7 +1796,7 @@ async fn with_stopped_by(
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
-    Ok(session)
+    Ok(crate::card_git::present_card_git(session))
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn

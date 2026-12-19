@@ -164,6 +164,9 @@ pub struct RunningDaemon {
     server_handle: JoinHandle<Result<(), std::io::Error>>,
     trigger_ticks: JoinHandle<()>,
     trigger_stop: CancellationToken,
+    /// The start-up pass over card branches ([`card_git::spawn_boot_refresh`]) and its stop.
+    card_git_boot: JoinHandle<()>,
+    card_git_stop: CancellationToken,
     db_lock: StateDbLock,
 }
 
@@ -196,6 +199,11 @@ impl RunningDaemon {
     /// lists them on the recovery banner, stops the HTTP/WS listener, awaits server task exit,
     /// closes the SQLite connection pool, and releases the data-directory lock.
     pub async fn shutdown(self) {
+        // The start-up pass over card branches stops with the git it runs.
+        self.card_git_stop.cancel();
+        if let Err(err) = self.card_git_boot.await {
+            tracing::warn!(error = %err, "card branch pass panicked or was aborted");
+        }
         // Triggers first, so no session starts while the others are being stopped.
         self.trigger_stop.cancel();
         if let Err(err) = self.trigger_ticks.await {
@@ -370,8 +378,6 @@ async fn start_daemon_inner(
     // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
     recovery::reconcile_at_boot(&db, &workspaces).await;
     workspaces.recover_at_boot(&db).await;
-    // Card branches changed while the daemon was off are stored now: a GET only reads them.
-    card_git::refresh_card_git_at_boot(&db, &workspaces, &run_manager.delivery_driver()).await;
 
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
     let session_drivers = session_driver::SessionDrivers::default();
@@ -457,6 +463,16 @@ async fn start_daemon_inner(
             .await
     });
 
+    // Card branches changed while the daemon was off are stored in the background (a GET
+    // only reads them); start-up never waits for Git.
+    let card_git_stop = CancellationToken::new();
+    let card_git_boot = card_git::spawn_boot_refresh(
+        state.db.clone(),
+        Arc::clone(&state.workspaces),
+        state.run_manager.delivery_driver(),
+        card_git_stop.clone(),
+    );
+
     tracing::info!(
         origin = %format!("http://{addr}"),
         data_dir = %config.data_dir.display(),
@@ -471,6 +487,8 @@ async fn start_daemon_inner(
         server_handle,
         trigger_ticks,
         trigger_stop,
+        card_git_boot,
+        card_git_stop,
         db_lock,
     })
 }

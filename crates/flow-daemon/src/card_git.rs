@@ -1,19 +1,30 @@
 //! Each card's Git state, stored on the card when it changes (GETGIT-01): whether the branch
 //! it records (`branch_name`, kept as its record: deliveries read it) is gone (`branch_gone`)
-//! and how many of its commits the session's branches do not hold yet (`commits_count`). Git is read by whoever writes the change, never by a GET: the
-//! session driver once it has carried out a command and whenever it settles (after card runs,
-//! merges, deliveries, take-backs, requeues and tidy-ups), and the daemon's start for every
-//! workspace (a branch changed while the daemon was off).
+//! and how many of its commits the session's branches do not hold yet (`commits_count`). Git
+//! is read by whoever writes the change, never by a GET: the session driver once it has
+//! carried out the commands asked of it and whenever it settles (after card runs, merges,
+//! deliveries, take-backs, requeues and tidy-ups), and a pass in the background once the
+//! daemon serves (a branch changed while the daemon was off). Every write is a
+//! compare-and-swap that leaves the session's status as stored, followed by `CardGitUpdated`.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use flow_contracts::{CardId, Session, now_utc_ms, session_branch_name};
+use flow_contracts::{
+    CardId, EventStore as _, NewEvent, Session, SessionEvent, SessionId, now_utc_ms,
+    session_branch_name,
+};
 use flow_git_cas::GitDeliveryDriver;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     DaemonDb, WorkspaceDb, WorkspaceLookup,
     error::DaemonError,
-    lock::acquire_dir_lock,
     session_driver::{card_repos, own_card_branch},
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
@@ -97,9 +108,9 @@ pub(crate) async fn read_card_git(
 }
 
 /// Writes `read` onto the cards of `session` that still record the branch it was read for: a
-/// gone branch is marked gone with no commits, its name kept. `true` when a value changed.
-pub(crate) fn apply_card_git(session: &mut Session, read: &CardGit) -> bool {
-    let mut changed = false;
+/// gone branch is marked gone with no commits, its name kept. Returns the cards it changed.
+pub(crate) fn apply_card_git(session: &mut Session, read: &CardGit) -> Vec<CardId> {
+    let mut changed = Vec::new();
     for (card_id, branch, commits) in &read.0 {
         let recorded = |c: &&mut flow_contracts::SessionCard| {
             &c.id == card_id && c.branch_name.as_ref() == Some(branch)
@@ -113,14 +124,14 @@ pub(crate) fn apply_card_git(session: &mut Session, read: &CardGit) -> bool {
         };
         if card.branch_gone != gone || card.commits_count != commits_count {
             (card.branch_gone, card.commits_count) = (gone, commits_count);
-            changed = true;
+            changed.push(card_id.clone());
         }
     }
     changed
 }
 
-/// The cards of `session` as a session GET answers them: one whose branch is gone shows no
-/// branch and no commits. Pure: from the stored values alone.
+/// The cards of `session` as a route answers them: one whose branch is gone shows no branch
+/// and no commits. Pure: from the stored values alone.
 pub(crate) fn present_card_git(mut session: Session) -> Session {
     for card in (session.cards.iter_mut()).filter(|c| c.branch_gone == Some(true)) {
         (card.branch_name, card.commits_count) = (None, 0);
@@ -128,11 +139,85 @@ pub(crate) fn present_card_git(mut session: Session) -> Session {
     session
 }
 
-/// The daemon's start, before it serves a request: in every known workspace the cards whose
-/// stored Git state no longer matches Git (a branch moved or went while the daemon was off)
-/// are written again. Read through the read-only store; only a workspace with a change is
-/// opened for writing, under its folder lock, and closed again.
-pub async fn refresh_card_git_at_boot(
+/// Stores `read` on the session `sid` ([`store_card_git`]) and, when a value changed, logs
+/// `CardGitUpdated` for those cards (committed before it is broadcast), so a screen showing
+/// the session reads it again.
+///
+/// # Errors
+/// When the store cannot be read or written.
+pub(crate) async fn announce_card_git(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    read: &CardGit,
+) -> Result<(), DaemonError> {
+    let card_ids = store_card_git(db, sid, read).await?;
+    if card_ids.is_empty() {
+        return Ok(());
+    }
+    let event = SessionEvent::CardGitUpdated { card_ids };
+    let new = NewEvent::session(sid.clone(), None, event);
+    db.event_store().append(new).await?;
+    Ok(())
+}
+
+/// [`apply_card_git`] on the stored session `sid`, written with a compare-and-swap on its
+/// version: its status and everything else stay as stored. Returns the cards it changed.
+async fn store_card_git(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    read: &CardGit,
+) -> Result<Vec<CardId>, DaemonError> {
+    for _ in 0..WRITE_TRIES {
+        let Some(mut session) = db.get_session(sid, None).await? else {
+            return Ok(Vec::new());
+        };
+        let version = session.updated_at_utc_ms;
+        let changed = apply_card_git(&mut session, read);
+        if changed.is_empty() {
+            return Ok(changed);
+        }
+        session.updated_at_utc_ms = now_utc_ms();
+        match db.update_session(&session, version).await {
+            Err(DaemonError::Conflict { .. }) => {}
+            written => return written.map(|_| changed),
+        }
+    }
+    Err(DaemonError::Internal(format!(
+        "Session '{sid}' kept changing during a write"
+    )))
+}
+
+/// How long the start-up pass may read Git in one workspace, and in all of them.
+const BOOT_WORKSPACE_LIMIT: Duration = Duration::from_secs(5);
+const BOOT_PASS_LIMIT: Duration = Duration::from_secs(30);
+
+/// The start-up pass, in the background once the daemon serves: in every known workspace the
+/// cards whose stored Git state no longer matches Git (a branch moved or went while the daemon
+/// was off) are stored again. Git is read through the read-only store, within
+/// [`BOOT_WORKSPACE_LIMIT`] per workspace and [`BOOT_PASS_LIMIT`] in all; only a workspace
+/// with a change is opened for writing, and one whose folder lock another process holds is
+/// skipped. What it leaves is stored by each session driver when it next settles. `stop` ends
+/// it (and the git it runs).
+pub(crate) fn spawn_boot_refresh(
+    daemon_db: DaemonDb,
+    workspaces: Arc<WorkspaceStores>,
+    delivery: GitDeliveryDriver,
+    stop: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let pass = refresh_all(&daemon_db, &workspaces, &delivery);
+        tokio::select! {
+            done = tokio::time::timeout(BOOT_PASS_LIMIT, pass) => {
+                if done.is_err() {
+                    tracing::warn!("card branches not all read at start: time is up");
+                }
+            }
+            () = stop.cancelled() => {}
+        }
+    })
+}
+
+async fn refresh_all(
     daemon_db: &DaemonDb,
     workspaces: &WorkspaceStores,
     delivery: &GitDeliveryDriver,
@@ -142,84 +227,63 @@ pub async fn refresh_card_git_at_boot(
     };
     let mut cache = CardCommitsCache::new();
     for entry in known {
-        let Ok(WorkspaceLookup::Open(store)) = workspaces.lookup(&entry.root_path).await else {
-            continue;
-        };
-        let Ok(sessions) = store.db().list_sessions(None).await else {
-            continue;
-        };
-        let mut changes = Vec::new();
-        // A session whose recorded branches are all gone already is not read again.
-        let live = |s: &Session| {
-            (s.cards.iter()).any(|c| c.branch_name.is_some() && c.branch_gone != Some(true))
-        };
-        for mut session in sessions.into_iter().filter(live) {
-            match read_card_git(&store, delivery, &session, &mut cache).await {
-                Ok(Some(read)) if apply_card_git(&mut session, &read) => {
-                    changes.push((session.id, read));
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::debug!(session = %session.id, "card branches not read: {err}");
-                }
+        let root = &entry.root_path;
+        let reading = read_workspace(workspaces, delivery, root, &mut cache);
+        let changes = match tokio::time::timeout(BOOT_WORKSPACE_LIMIT, reading).await {
+            Ok(changes) => changes,
+            Err(_) => {
+                tracing::warn!(workspace = %root.display(), "card branches not read at start: time is up");
+                continue;
             }
-        }
+        };
         if changes.is_empty() {
             continue;
         }
-        let paths = store.paths().clone();
-        drop(store);
-        workspaces.evict(&paths.workspace_root).await;
-        let lock_dir = paths.root.clone();
-        let written = async {
-            let lock = tokio::task::spawn_blocking(move || acquire_dir_lock(&lock_dir))
-                .await
-                .map_err(|e| DaemonError::Internal(format!("workspace lock task failed: {e}")))??;
-            let done = match WorkspaceDb::connect(&paths.store_db).await {
-                Ok(db) => {
-                    let mut done = Ok(());
-                    for (sid, read) in &changes {
-                        done = done.and(store_card_git(&db, sid, read).await);
-                    }
-                    db.pool().close().await;
-                    done
-                }
-                Err(err) => Err(err),
-            };
-            lock.release();
-            done
+        // Fails at once when another process holds the folder lock: skipped.
+        let store = match workspaces.open(root).await {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(workspace = %root.display(), error = %err, "card branches not stored");
+                continue;
+            }
         };
-        if let Err(err) = written.await {
-            let root = paths.workspace_root.display();
-            tracing::warn!(workspace = %root, error = %err, "card branches not stored");
+        for (sid, read) in &changes {
+            if let Err(err) = announce_card_git(store.db(), sid, read).await {
+                tracing::warn!(session = %sid, error = %err, "card branches not stored");
+            }
         }
     }
 }
 
-/// [`apply_card_git`] on the stored session `sid`, written with a compare-and-swap on its
-/// version (its status and everything else as stored).
-async fn store_card_git(
-    db: &WorkspaceDb,
-    sid: &flow_contracts::SessionId,
-    read: &CardGit,
-) -> Result<(), DaemonError> {
-    for _ in 0..WRITE_TRIES {
-        let Some(mut session) = db.get_session(sid, None).await? else {
-            return Ok(());
-        };
-        let version = session.updated_at_utc_ms;
-        if !apply_card_git(&mut session, read) {
-            return Ok(());
-        }
-        session.updated_at_utc_ms = now_utc_ms();
-        match db.update_session(&session, version).await {
-            Err(DaemonError::Conflict { .. }) => {}
-            written => return written.map(drop),
+/// The sessions of the workspace at `root` whose stored card Git state Git no longer matches,
+/// with what Git says, read through its read-only store.
+async fn read_workspace(
+    workspaces: &WorkspaceStores,
+    delivery: &GitDeliveryDriver,
+    root: &Path,
+    cache: &mut CardCommitsCache,
+) -> Vec<(SessionId, CardGit)> {
+    let Ok(WorkspaceLookup::Open(store)) = workspaces.lookup(root).await else {
+        return Vec::new();
+    };
+    let Ok(sessions) = store.db().list_sessions(None).await else {
+        return Vec::new();
+    };
+    // A session whose recorded branches are all gone already is not read again.
+    let live = |s: &Session| {
+        (s.cards.iter()).any(|c| c.branch_name.is_some() && c.branch_gone != Some(true))
+    };
+    let mut changes = Vec::new();
+    for mut session in sessions.into_iter().filter(live) {
+        match read_card_git(&store, delivery, &session, cache).await {
+            Ok(Some(read)) if !apply_card_git(&mut session, &read).is_empty() => {
+                changes.push((session.id, read));
+            }
+            Ok(_) => {}
+            Err(err) => tracing::debug!(session = %session.id, "card branches not read: {err}"),
         }
     }
-    Err(DaemonError::Internal(format!(
-        "Session '{sid}' kept changing during a write"
-    )))
+    changes
 }
 
 #[cfg(test)]
@@ -252,7 +316,8 @@ mod tests {
             (CardId::new("b"), "y".to_owned(), None),
             (CardId::new("c"), "old".to_owned(), None),
         ]);
-        assert!(apply_card_git(&mut session, &read));
+        let changed = apply_card_git(&mut session, &read);
+        assert_eq!(changed, [CardId::new("a"), CardId::new("b")]);
         let got: Vec<_> = (session.cards.iter())
             .map(|c| (c.branch_name.as_deref(), c.branch_gone, c.commits_count))
             .collect();
@@ -262,12 +327,58 @@ mod tests {
             (Some("new"), None, 0),
         ];
         assert_eq!(got, want);
-        assert!(!apply_card_git(&mut session, &read));
-        let shown = present_card_git(session);
+        assert!(apply_card_git(&mut session, &read).is_empty());
+        let shown = present_card_git(session.clone());
         let shown: Vec<_> = (shown.cards.iter())
             .map(|c| c.branch_name.as_deref())
             .collect();
         assert_eq!(shown, [Some("x"), None, Some("new")]);
+        Ok(())
+    }
+
+    /// A count write leaves the session's status as stored, even where working it out again
+    /// from its turns and cards would give another ("Needs you" for a Blocked card), and logs
+    /// `CardGitUpdated` once; a write that changes nothing logs nothing.
+    #[tokio::test]
+    async fn a_count_write_keeps_the_status_and_is_announced_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use flow_contracts::{EventFilter, EventPayload};
+        let tmp = tempfile::TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let cards = [card("a", "x", 0), card("b", "y", 0)];
+        let mut session: Session =
+            serde_json::from_value(json!({"id": "ses", "project_name": "P",
+            "title": "S", "brief": "", "status": "Completed", "yolo_enabled": false,
+            "delivered_round": 0, "current_round": 1, "delivery_policy": "Manual",
+            "commit_author_mode": "KeepAgentName", "turns": [], "cards": cards, "timeline": [],
+            "assets": [], "created_at_utc_ms": 1, "updated_at_utc_ms": 1}))?;
+        if let Some(b) = session.cards.get_mut(1) {
+            b.column = flow_contracts::BoardColumn::Blocked;
+        }
+        db.create_session(&session).await?;
+        let sid = SessionId::new("ses");
+        let read = CardGit(vec![(CardId::new("a"), "x".to_owned(), Some(2))]);
+        for _ in 0..2 {
+            announce_card_git(&db, &sid, &read).await?;
+        }
+        let stored = db.get_session(&sid, None).await?.ok_or("no session")?;
+        assert_eq!(stored.status, flow_contracts::SessionStatus::Completed);
+        assert_eq!(stored.cards.first().map(|c| c.commits_count), Some(2));
+        let filter = EventFilter {
+            session_id: Some(sid),
+            run_id: None,
+        };
+        let events = db.event_store().replay(&filter, 0, 100).await?;
+        let announced: Vec<_> = (events.iter())
+            .filter_map(|e| match &e.payload {
+                EventPayload::Session(SessionEvent::CardGitUpdated { card_ids }) => {
+                    Some(card_ids.clone())
+                }
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
+            })
+            .collect();
+        assert_eq!(announced, [vec![CardId::new("a")]]);
         Ok(())
     }
 }
