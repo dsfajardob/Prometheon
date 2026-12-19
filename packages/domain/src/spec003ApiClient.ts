@@ -792,6 +792,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ),
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
     ...(rec['keep_unfinished_branch'] !== undefined ? { keep_unfinished_branch: parseNullableBoolean(rec['keep_unfinished_branch'], `${field}.keep_unfinished_branch`) } : {}),
+    ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
   };
 }
 

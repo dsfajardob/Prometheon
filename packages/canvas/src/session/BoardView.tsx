@@ -23,6 +23,7 @@ import {
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
+import type { RefusalText } from '@prometheon/domain';
 import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import { Badge, Button, FIELD_CLASS } from '@prometheon/ui';
 import {
@@ -113,6 +114,25 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [tagFilter, setTagFilter] = useState<string>('ALL');
   const [roundFilter, setRoundFilter] = useState<string>('ALL');
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
+  const [takenBackOnly, setTakenBackOnly] = useState<boolean>(false);
+  // Back to Backlog: what is being sent (a card id, or 'all') and the refusal it got.
+  const [backlogBusy, setBacklogBusy] = useState<string | null>(null);
+  const [backlogError, setBacklogError] = useState<{ readonly key: string; readonly text: RefusalText } | null>(null);
+  const takenBackCards = session.cards.filter((c) => c.column === 'Done' && c.taken_back_delivery_id != null);
+  const sendToBacklog = (key: string, cardIds?: readonly CardId[]): void => {
+    setBacklogBusy(key);
+    setBacklogError(null);
+    void useSessionStore.getState().sendTakenBackToBacklog(session.id, cardIds).then((refused) => {
+      setBacklogBusy(null);
+      if (refused !== null) setBacklogError({ key, text: refused });
+    });
+  };
+  const backlogErrorLine = (key: string): ReactElement | null => (backlogError?.key === key ? (
+    <p role="alert" data-testid={`board-backlog-error-${key}`} className="mt-1.5 text-[11px] text-status-error">
+      {backlogError.text.sentence}
+      {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
+    </p>
+  ) : null);
 
   const [newTitle, setNewTitle] = useState<string>('');
   const [newGroup, setNewGroup] = useState<string>('');
@@ -229,9 +249,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
       if (roundFilter !== 'ALL' && String(card.round) !== roundFilter) {
         return false;
       }
-      return true;
+      return !takenBackOnly || card.taken_back_delivery_id != null;
     });
-  }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter]);
+  }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
 
   const handleCreateCard = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -347,6 +367,18 @@ export function BoardView(props: SessionViewProps): ReactElement {
               </option>
             ))}
           </select>
+
+          {takenBackCards.length > 0 || takenBackOnly ? (
+            <Button variant="ghost" size="sm" testId="board-filter-taken-back" ariaPressed={takenBackOnly} onClick={() => { setTakenBackOnly((on) => !on); }} className={takenBackOnly ? 'bg-primary/14' : undefined}>
+              Taken back <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
+            </Button>
+          ) : null}
+          {takenBackCards.length > 1 ? (
+            <Button variant="ghost" size="sm" testId="board-backlog-all" disabled={backlogBusy !== null} onClick={() => { sendToBacklog('all'); }}>
+              <RotateCcw />
+              Send all taken-back to Backlog
+            </Button>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -376,6 +408,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </Button>
         </div>
       </div>
+
+      {backlogErrorLine('all')}
 
       {errorMessage !== null ? (
         <div
@@ -637,6 +671,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             Auto-approved
                           </Badge>
                         ) : null}
+                        {card.column === 'Done' && card.taken_back_delivery_id != null ? (
+                          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title="Its delivery was taken back">Taken back</Badge>
+                        ) : null}
                         {isWaitingToResume(session, card) ? (
                           <span
                             data-testid={`board-card-waiting-${card.code}`}
@@ -769,6 +806,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
                               </Button>
                             ) : null}
                           </div>
+                        ) : card.column === 'Done' && card.taken_back_delivery_id != null ? (
+                          <Button variant="ghost" size="xs" testId={`board-backlog-${card.code}`} disabled={backlogBusy !== null} onClick={() => { sendToBacklog(card.id, [card.id]); }}>
+                            <RotateCcw />
+                            Back to Backlog
+                          </Button>
                         ) : card.column === 'Blocked' ? (
                           <Button
                             variant="ghost"
@@ -821,6 +863,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           ))}
                         </select>
                       </div>
+                      {backlogErrorLine(card.id)}
                     </div>
                   );
                 })}

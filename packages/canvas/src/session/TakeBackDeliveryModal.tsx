@@ -1,0 +1,177 @@
+import { useEffect, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { DeliveryRecord, LinkedFolder, Session, TakeBackBlocked, TakeBackPreview } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import type { RefusalText } from '@prometheon/domain';
+import { AlertTriangle, ArrowLeft } from 'lucide-react';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@prometheon/ui';
+
+export interface TakeBackDeliveryModalProps {
+  readonly session: Session;
+  readonly folders: readonly LinkedFolder[];
+  /** The project keeps the session's documents of record in the repository: they are committed again after. */
+  readonly documentsOfRecord: boolean;
+  readonly onClose: () => void;
+  readonly onTakenBack: (text: string) => void;
+}
+
+const short = (commit: string): string => commit.slice(0, 7);
+const when = (ms: number): string => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function blockedText(blocked: TakeBackBlocked): { readonly text: string; readonly files: readonly string[] } {
+  switch (blocked.outcome) {
+    case 'refused': {
+      const files = blocked.files ?? [];
+      return { text: files.length > 0 ? `${blocked.reason}. These files are in the way:` : blocked.reason, files };
+    }
+    case 'conflict':
+      return { text: 'Later commits change the same lines in these files, so it cannot be taken back cleanly:', files: blocked.files };
+    case 'already_taken_back':
+      return { text: `This delivery was already taken back by commit ${short(blocked.revert_commit)}.`, files: [] };
+    default:
+      return blocked satisfies never;
+  }
+}
+
+/**
+ * Takes back one past delivery with a single new commit. The preview is asked only when the
+ * person picks a delivery; a blocked one shows why and offers no confirm.
+ */
+export function TakeBackDeliveryModal(props: TakeBackDeliveryModalProps): ReactElement {
+  const { session, folders, documentsOfRecord, onClose, onTakenBack } = props;
+  const client = useSessionStore((s) => s.takeBackClient);
+  const [deliveries, setDeliveries] = useState<readonly DeliveryRecord[] | null>(null);
+  const [chosen, setChosen] = useState<DeliveryRecord | null>(null);
+  const [preview, setPreview] = useState<TakeBackPreview | null>(null);
+  const [error, setError] = useState<RefusalText | null>(client === null ? { sentence: 'Taking a delivery back needs the Prometheon daemon.', detail: null } : null);
+  const [busy, setBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (client === null) return undefined;
+    let live = true;
+    client.listDeliveries(session.id)
+      .then((list) => { if (live) setDeliveries([...list].reverse()); })
+      .catch((err: unknown) => { if (live) setError({ sentence: err instanceof Error ? err.message : 'The deliveries could not be read.', detail: null }); });
+    return () => { live = false; };
+  }, [client, session.id]);
+
+  const choose = (record: DeliveryRecord | null): void => {
+    setChosen(record);
+    setPreview(null);
+    setError(null);
+    if (record === null || client === null) return;
+    client.previewTakeBack(session.id, record.delivery_id)
+      .then(setPreview)
+      .catch((err: unknown) => { setError({ sentence: err instanceof Error ? err.message : 'The take-back could not be worked out.', detail: null }); });
+  };
+
+  const confirm = (): void => {
+    if (chosen === null || busy) return;
+    setBusy(true);
+    setError(null);
+    void useSessionStore.getState().takeBackDelivery(session.id, chosen.delivery_id).then((refused) => {
+      setBusy(false);
+      if (refused === null) onTakenBack(`Took back the delivery to ${chosen.target_branch}.`);
+      else setError(refused);
+    });
+  };
+
+  const label = (record: DeliveryRecord): string => folders.find((f) => f.id === record.folder_id)?.label ?? record.target_branch;
+  const cardTitle = (id: string): string => session.cards.find((c) => c.id === id)?.title ?? id;
+  const blocked = preview?.blocked ?? null;
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+      <DialogContent testId="take-back-dialog" showCloseButton={!busy}>
+        <DialogHeader>
+          <DialogTitle>Take back a delivery</DialogTitle>
+          <DialogDescription>One new commit undoes it on the target branch. Nothing is rewritten, and its cards stay in Done, marked taken back.</DialogDescription>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-xs">
+          {chosen === null ? (
+            deliveries === null ? (
+              error === null ? <p className="text-muted-foreground">Reading the deliveries…</p> : null
+            ) : deliveries.length === 0 ? (
+              <p data-testid="take-back-none" className="text-muted-foreground">Nothing was delivered yet.</p>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {deliveries.map((d) => (
+                  <li key={d.delivery_id} className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5 hover:bg-accent/50">
+                    <span className="min-w-0 truncate">
+                      <span className="font-medium text-foreground">{label(d)}</span>
+                      <span className="text-muted-foreground">{` · ${d.target_branch} · `}</span>
+                      <span className="tabular-nums text-muted-foreground">{`${when(d.delivered_at_utc_ms)} · ${String(d.cards?.length ?? 0)} cards`}</span>
+                    </span>
+                    {d.taken_back != null ? (
+                      <span className="shrink-0 text-muted-foreground">Taken back</span>
+                    ) : (
+                      <Button variant="secondary" size="xs" testId={`take-back-choose-${d.delivery_id}`} onClick={() => { choose(d); }}>Review</Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : (
+            <>
+              <Button variant="ghost" size="xs" disabled={busy} onClick={() => { choose(null); }} className="self-start">
+                <ArrowLeft />
+                All deliveries
+              </Button>
+              {preview === null ? (error === null ? <p className="text-muted-foreground">Working out what goes away…</p> : null) : (
+                <div data-testid="take-back-preview" className="flex flex-col gap-3">
+                  <section>
+                    <h3 className="mb-1 font-medium text-foreground">Commits</h3>
+                    <p className="font-mono tabular-nums text-muted-foreground">{preview.commits.map(short).join('  ')}</p>
+                  </section>
+                  {preview.files.length > 0 ? (
+                    <section>
+                      <h3 className="mb-1 font-medium text-foreground">Files</h3>
+                      <ul className="flex flex-col gap-0.5">
+                        {preview.files.map((f) => (
+                          <li key={f.path} className="flex justify-between gap-3">
+                            <span className="truncate font-mono text-muted-foreground">{f.path}</span>
+                            <span className="shrink-0 tabular-nums"><span className="text-status-success">{`+${String(f.insertions)}`}</span>{' '}<span className="text-status-error">{`−${String(f.deletions)}`}</span></span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : null}
+                  {preview.cards.length > 0 ? (
+                    <section>
+                      <h3 className="mb-1 font-medium text-foreground">Cards whose work goes away</h3>
+                      <ul className="list-inside list-disc text-foreground">{preview.cards.map((id) => <li key={id}>{cardTitle(id)}</li>)}</ul>
+                    </section>
+                  ) : null}
+                  {documentsOfRecord && blocked === null ? (
+                    <p data-testid="take-back-documents-note" className="text-muted-foreground">The session&apos;s documents are committed again afterwards.</p>
+                  ) : null}
+                  {blocked !== null ? (
+                    <div role="status" data-testid="take-back-blocked" className="flex gap-2 rounded-md bg-status-warning/10 px-3 py-2 text-status-warning">
+                      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p>{blockedText(blocked).text}</p>
+                        {blockedText(blocked).files.map((f) => <p key={f} className="truncate font-mono">{f}</p>)}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </>
+          )}
+          {error !== null ? (
+            <div role="alert" data-testid="take-back-error" className="text-status-error">
+              <p>{error.sentence}</p>
+              {error.detail !== null ? <p className="text-muted-foreground">{error.detail}</p> : null}
+            </div>
+          ) : null}
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" size="sm" testId="take-back-cancel" disabled={busy} onClick={onClose}>Cancel</Button>
+          {preview !== null && blocked === null ? (
+            <Button variant="primary" size="sm" testId="take-back-confirm" disabled={busy} onClick={confirm}>{busy ? 'Taking back…' : 'Take back'}</Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
