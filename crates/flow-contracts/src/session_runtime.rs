@@ -315,6 +315,19 @@ pub enum EstimateProvenance {
     },
 }
 
+/// Why an estimate has no USD range.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum UsdMissing {
+    /// Token usage is missing: these runs of the history reported none.
+    UsageMissing { run_ids: Vec<RunId> },
+    /// No price is known for the model: its harness definition file sets no `price_per_mtok`.
+    NoPrice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+}
+
 /// What one card of a size is expected to take, as labelled ranges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct CardEstimate {
@@ -330,6 +343,9 @@ pub struct CardEstimate {
     /// definition file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usd: Option<UsdRange>,
+    /// Why `usd` is missing; set exactly when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_missing: Option<UsdMissing>,
     pub provenance: EstimateProvenance,
 }
 

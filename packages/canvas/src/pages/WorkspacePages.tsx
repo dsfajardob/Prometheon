@@ -601,7 +601,11 @@ function DashboardPage(props: {
           <StatTile
             label="Cost"
             value={`$${overview.billedUsd.toFixed(2)}`}
-            hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`}
+            hint={
+              overview.apiEquivalentUsd === null
+                ? 'No model price for API-equivalent'
+                : `$${overview.apiEquivalentUsd.toFixed(2)} API-equivalent`
+            }
           />
         </div>
 
@@ -658,7 +662,9 @@ function DashboardPage(props: {
                           {`${String(usage.cardsDone)} / ${String(usage.cardsTotal)}`}
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
-                          {`$${usage.apiEquivalentUsd.toFixed(2)}`}
+                          {usage.apiEquivalentUsd === null
+                            ? 'No price'
+                            : `$${usage.apiEquivalentUsd.toFixed(2)}`}
                         </td>
                         <td className="py-1.5 text-right">
                           <Button
