@@ -7,7 +7,7 @@ import { Copy, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
-import { pluginDisplayName } from './paletteHelpers';
+import { pluginDisplayName, pluginIsListedOff } from './paletteHelpers';
 
 export interface FlowTemplateGalleryProps {
   /** A template a plugin contributes carries `source_plugin_id`; a user file with the same id does not. */
@@ -60,7 +60,10 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const settings = useAppSettingsStore((s) => s.settings);
   const installedPlugins = usePluginsStore((s) => s.installed);
-  const sortedTemplates = useMemo<readonly FlowTemplateListEntry[]>(() => sortFlowTemplates(templates), [templates]);
+  const sortedTemplates = useMemo<readonly FlowTemplateListEntry[]>(
+    () => sortFlowTemplates(templates).filter((t) => t.source_plugin_id == null || !pluginIsListedOff(t.source_plugin_id, installedPlugins)),
+    [templates, installedPlugins],
+  );
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) return;

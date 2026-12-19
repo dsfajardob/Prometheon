@@ -85,4 +85,26 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
     fireEvent.change(screen.getByTestId('new-session-template-select'), { target: { value: 'tpl_other' } });
     expect(screen.getByTestId('new-session-template-source').textContent).toBe('From plg_unlisted');
   });
+
+  it('marks a contributed flow template picked in New session, and a user flow shows no mark', () => {
+    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response('[]')));
+    const flows = [{ ...base, id: 'flw_kit', name: 'Kit flow', source_plugin_id: 'plg_kit' }, { ...base, id: 'flw_mine', name: 'My flow' }];
+    render(<NewSessionModal isOpen projects={[]} agents={[]} flows={flows} spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')} onClose={vi.fn()} onCreated={vi.fn()} />);
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_kit' } });
+    expect(screen.getByTestId('new-session-flow-source').textContent).toBe('From Kit Plugin');
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_mine' } });
+    expect(screen.queryByTestId('new-session-flow-source')).toBeNull();
+  });
+
+  it('hides the agents and templates of a plugin the list shows as turned off', () => {
+    usePluginsStore.setState({ installed: [plugin('plg_kit', 'Kit Plugin', 'off', ['flows/flw_kit.json'])] });
+    render(<FlowGraphPaletteSidebar rosterAgents={[fromPlugin('agt_kit', 'plg_kit')]} onAddNodeKind={vi.fn()} onAddAgent={vi.fn()} />);
+    expect(screen.queryByTestId('palette-plugin-group-plg_kit')).toBeNull();
+    cleanup();
+    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    render(<FlowTemplateGallery templates={[{ ...base, id: 'flw_kit', source_plugin_id: 'plg_kit' }]} onUseTemplate={vi.fn()} />);
+    expect(screen.queryByTestId('flow-template-source-flw_kit')).toBeNull();
+    expect(screen.queryByTestId(/flw_kit$/u)).toBeNull();
+  });
 });
