@@ -4396,9 +4396,10 @@ impl Driver {
     }
 
     /// A checker ended. A run that succeeded handed in the check: its verdict (an unreadable
-    /// one fails the check). One that judged nothing records no check: cancelled (stop now) or
-    /// ended while the session is paused, the check runs again once it resumes (its phase is
-    /// rebuilt from the store); one that could not start or failed waits for a person.
+    /// one fails the check). One that judged nothing records no check: cut by stop now or a
+    /// pause, or ended while the session is paused, the check runs again once it resumes (its
+    /// phase is rebuilt from the store); one that could not start, failed, ran out of quota or
+    /// was cancelled any other way waits for a person.
     async fn checked(
         &mut self,
         (turn_id, run_id, result): (TurnId, Option<RunId>, RunResult),
@@ -4416,6 +4417,13 @@ impl Driver {
         else {
             return Ok(());
         };
+        // Stop now or a pause ended it: the check runs again once the session goes on.
+        let end = match &run_id {
+            Some(run_id) => self.runs.attempt_end(run_id).await,
+            None => None,
+        };
+        let paused = halt == Some(Halt::Paused)
+            || matches!(end, Some(AttemptEnd::StopNow | AttemptEnd::Drained));
         let event = match result {
             Ok(details) if details.summary.status == RunStatus::Succeeded => {
                 let checker = details
@@ -4437,18 +4445,20 @@ impl Driver {
                     },
                 }
             }
-            Ok(details)
-                if details.summary.status == RunStatus::Cancelled || halt == Some(Halt::Paused) =>
-            {
+            Ok(_) if paused => {
                 self.phases.remove(&turn_id);
                 let text =
                     "The check stopped before it ended; it runs again when the session goes on";
                 return self.say(&turn_id, text.to_owned(), None).await;
             }
-            Err(_) if halt == Some(Halt::Paused) => {
+            Err(_) if paused => {
                 self.phases.remove(&turn_id);
                 return Ok(());
             }
+            // Cancelled another way (through the run API): a person decides.
+            Ok(details) if details.summary.status == RunStatus::Cancelled => CheckEvent::NotRun {
+                reason: "the check was cancelled".to_owned(),
+            },
             Ok(details) => {
                 let failed = details
                     .nodes
@@ -4703,6 +4713,13 @@ impl StoredCheck {
             attempts,
             answers,
             not_run_at,
+        })
+    }
+
+    /// A check that could not run waits since the last stored attempt (or there is none).
+    pub(crate) fn not_run_waits(&self) -> bool {
+        self.not_run_at.is_some_and(|at| {
+            (self.attempts.last()).is_none_or(|last| !last.passed && at >= last.checked_at_utc_ms)
         })
     }
 

@@ -647,6 +647,7 @@ async fn a_checker_that_crashes_or_runs_out_of_quota_puts_the_step_in_needs_you_
     for checker in [
         "echo 'the checker crashed' >&2; exit 3",
         "echo 'quota exhausted' >&2; exit 3",
+        "printf '%s\\n' '{\"type\":\"quota\",\"status\":\"exhausted\",\"provider\":\"fake-cli\"}'",
     ] {
         checker_fails(checker).await?;
     }
@@ -686,6 +687,77 @@ async fn checker_fails(checker: &str) -> TestResult {
     .await?;
     let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
     assert_eq!(spec_of(&s)?.spec_unchecked, Some(true));
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (1, 1));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The check could not run, then Retry (a revise with no comment) runs the checker alone again.
+#[tokio::test]
+async fn retry_after_a_check_that_could_not_run_runs_only_the_checker_again() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let state = dirs.2.path();
+    std::fs::write(state.join("crash"), "")?;
+    let checker =
+        "if [ -f \"$d/crash\" ]; then rm \"$d/crash\"; echo boom >&2; exit 3; fi; echo approved";
+    let d = boot_with(&dirs, &checker_script(&dirs, checker)).await?;
+    let sid = launch(&d, &dirs, None, false).await?;
+    let tid = spec_turn(&wait_for(&d, &sid, waits_for_check).await?)?;
+    let turn = format!("/api/sessions/{sid}/turns/{tid}");
+    ok(&d, Method::POST, &format!("{turn}/revise"), Value::Null).await?;
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let spec = spec_of(&s)?;
+    let passed: Vec<bool> = spec
+        .spec_checks
+        .iter()
+        .flatten()
+        .map(|c| c.passed)
+        .collect();
+    assert_eq!(passed, [true]);
+    assert!(spec.activity.iter().any(|a| a.text == "Retry the check"));
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (2, 1));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A checker run cancelled through the run API (the session going on) waits for a person.
+#[tokio::test]
+async fn a_checker_cancelled_through_the_run_api_waits_for_a_person() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let state = dirs.2.path();
+    let checker = "touch \"$d/checking\"; sleep 30; echo approved";
+    let d = boot_with(&dirs, &checker_script(&dirs, checker)).await?;
+    let sid = launch(&d, &dirs, None, false).await?;
+    for _ in 0..300 {
+        if state.join("checking").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let runs = d
+        .state()
+        .run_manager
+        .session_runs(&flow_contracts::SessionId::new(sid.clone()))
+        .await;
+    let run_id = runs.first().ok_or("the checker never started")?;
+    let cancel = send(
+        &d,
+        Method::POST,
+        &format!("/api/runs/{run_id}/cancel"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(cancel.0, StatusCode::OK);
+    let s = wait_for(&d, &sid, waits_for_check).await?;
+    let spec = spec_of(&s)?;
+    assert_eq!(spec.spec_checks, None, "no failed check was recorded");
+    assert!(
+        spec.activity.iter().any(|a| a
+            .text
+            .starts_with("The check could not run: the check was cancelled")),
+        "{:?}",
+        spec.activity
+    );
     assert_eq!((count(state, "checks"), count(state, "spec.log")), (1, 1));
     d.shutdown().await;
     Ok(())

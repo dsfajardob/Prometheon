@@ -122,6 +122,24 @@ describe('spec checks', () => {
     expect(document.querySelector('[data-testid^="attention-check-"]')).toBeNull();
   });
 
+  it.each([
+    ['the turn', 'spec-check', (session: Session): void => { render(<TurnView {...VIEW_PROPS} session={session} />); }],
+    ['Home', `attention-check-${computeAttentionItems([SESSION])[0]?.id ?? ''}`, (session: Session): void => {
+      render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()}
+        onResolveAttention={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} />);
+    }],
+  ])('%s answers a check that could not run with the check actions, not Approve', async (_where, id, mount) => {
+    const held: Session = { ...SESSION, turns: [{ ...TURN, spec_checks: [],
+      activity: [{ id: 'act_1', text: 'The check could not run: the checker crashed', timestamp_utc_ms: 3 }] }] };
+    useSessionStore.setState({ sessions: [held] });
+    mount(held);
+    fireEvent.click(await screen.findByTestId(`${id}-retry`));
+    await waitFor(() => { expect(posts).toEqual([{ url: `${TURN_URL}/revise`, body: undefined }]); });
+    expect(screen.getByTestId(`${id}-menu`)).toBeTruthy();
+    expect(screen.queryByText('Approve & Continue')).toBeNull();
+    expect(document.querySelector('[data-testid^="attention-resolve-"]')).toBeNull();
+  });
+
   it('Summary marks a turn that went on without a passing check in one warning line', () => {
     const passed: Session = { ...SESSION, turns: [{ ...TURN, status: 'Done' }] };
     render(<SummaryView {...VIEW_PROPS} session={passed} />);

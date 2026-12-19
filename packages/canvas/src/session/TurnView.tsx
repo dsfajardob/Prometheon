@@ -13,7 +13,7 @@ import type {
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
-  failedSpecCheck,
+  specCheckWaits,
   parseStructuredCardsPayload,
   useAppSettingsStore,
   useSessionStore,
@@ -226,8 +226,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     );
 
   const isTerminal = turn.status === 'Done' || turn.status === 'Skipped';
-  // While a gate or a failed spec check waits on the turn, only its answer moves the turn on.
-  const checkFailed = failedSpecCheck(turn) !== null;
+  // While a gate or its spec check (failed, or could not run) waits on the turn, only its answer moves the turn on.
+  const checkFailed = specCheckWaits(turn);
   const canComplete = !isTerminal && gate === null && !checkFailed;
   const canCompleteWithoutOutput =
     canComplete && turn.output_spec.requirement !== 'Required';
