@@ -262,8 +262,13 @@ async fn refresh_all(
             },
             () = stop.cancelled() => return,
         }
-        if changes.is_empty() || stop.is_cancelled() {
+        if changes.is_empty() {
             continue;
+        }
+        // Past the pass's own deadline no store is opened for writing (folder lock, lease prune)
+        // only to store nothing.
+        if pass_over(stop, deadline) {
+            return;
         }
         // Fails at once when another process holds the folder lock: skipped.
         let store = match workspaces.open(root).await {
