@@ -207,21 +207,6 @@ export function groupPluginAgents(
   }));
 }
 
-/** The flow template ids the plugins that are on contribute (a file's name is its id), with the plugin's name. */
-export function contributedFlowTemplateNames(
-  installed: readonly PluginListEntry[],
-): ReadonlyMap<string, string> {
-  const names = new Map<string, string>();
-  for (const entry of installed) {
-    if (entry.state !== 'on') continue;
-    for (const file of entry.manifest.contributes?.flows ?? []) {
-      const stem = file.split('/').pop()?.replace(/\.json$/u, '') ?? '';
-      if (stem.length > 0) names.set(stem, entry.manifest.name);
-    }
-  }
-  return names;
-}
-
 const PLUGIN_SOURCE_PREFIX = 'plugin:';
 
 /** The name of the plugin a session template comes from (its source reads `plugin:<id>/<file>`), else null. */

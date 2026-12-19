@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { AgentProfile, AgentUiMetadata, FlowGraph, PluginListEntry, PluginState, SessionTemplateDocument } from '@prometheon/contracts';
-import { createSpec003ApiClient, useFlowGraphStore, usePluginsStore } from '@prometheon/domain';
+import { createHarnessConfigApiClient, createSpec003ApiClient, useFlowGraphStore, usePluginsStore } from '@prometheon/domain';
 import { FlowGraphPaletteSidebar } from '../flows/FlowGraphPaletteSidebar';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
 import { parseFlowPaletteDropPayload } from '../flows/paletteHelpers';
@@ -53,16 +53,24 @@ describe('plugin-contributed agents and templates (1440x900)', () => {
     expect(node !== undefined && 'Agent' in node.kind ? node.kind.Agent.agent_id : null).toBe('agt_kit');
   });
 
-  it('marks a contributed flow template "From <plugin>" and offers Duplicate but not Delete', () => {
+  it('marks a template the client reads with source_plugin_id "From <plugin>", offering Duplicate but not Delete', async () => {
     const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
-    const kit: FlowGraph = { ...base, id: 'flw_kit', name: 'Kit flow' };
-    render(<FlowTemplateGallery templates={[base, kit]} onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} />);
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify([{ ...base, id: 'flw_kit', source_plugin_id: 'plg_kit' }]))));
+    const templates = await createHarnessConfigApiClient('http://127.0.0.1:4999').listFlowGraphTemplates();
+    expect(templates[0]?.source_plugin_id).toBe('plg_kit');
+    render(<FlowTemplateGallery templates={templates} onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} />);
     expect(screen.getByTestId('flow-template-source-flw_kit').textContent).toBe(' · From Kit Plugin');
-    expect(screen.queryByTestId(`flow-template-source-${base.id}`)).toBeNull();
-    const card = screen.getByTestId('flow-template-card-flw_kit');
-    fireEvent.click(within(card).getByTestId('flow-template-menu-flw_kit'));
+    fireEvent.click(screen.getByTestId('flow-template-menu-flw_kit'));
     expect(screen.getByTestId('duplicate-flow-template-flw_kit')).toBeTruthy();
     expect(screen.queryByTestId('delete-flow-template-flw_kit')).toBeNull();
+  });
+
+  it('a user file with the id a plugin contributes shows no mark and keeps Delete', () => {
+    const base: FlowGraph = bundled(getOfflineBundledFlowTemplates(undefined));
+    render(<FlowTemplateGallery templates={[{ ...base, id: 'flw_kit' }]} onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} />);
+    expect(screen.queryByTestId('flow-template-source-flw_kit')).toBeNull();
+    fireEvent.click(screen.getByTestId('flow-template-menu-flw_kit'));
+    expect(screen.getByTestId('delete-flow-template-flw_kit')).toBeTruthy();
   });
 
   it('marks a contributed session template in New session, the name falling back to the plugin id', async () => {

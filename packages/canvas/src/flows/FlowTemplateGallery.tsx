@@ -1,16 +1,17 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowGraph, FlowId } from '@prometheon/contracts';
+import type { FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
 import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
 import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
 import { Copy, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
-import { contributedFlowTemplateNames } from './paletteHelpers';
+import { pluginDisplayName } from './paletteHelpers';
 
 export interface FlowTemplateGalleryProps {
-  readonly templates: readonly FlowGraph[];
+  /** A template a plugin contributes carries `source_plugin_id`; a user file with the same id does not. */
+  readonly templates: readonly FlowTemplateListEntry[];
   readonly onUseTemplate: (template: FlowGraph) => void | Promise<void>;
   readonly onDuplicateTemplate?: ((template: FlowGraph) => void | Promise<void>) | undefined;
   readonly onExportTemplate?: ((template: FlowGraph) => void) | undefined;
@@ -59,8 +60,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const settings = useAppSettingsStore((s) => s.settings);
   const installedPlugins = usePluginsStore((s) => s.installed);
-  const pluginNameById = useMemo(() => contributedFlowTemplateNames(installedPlugins), [installedPlugins]);
-  const sortedTemplates = useMemo<readonly FlowGraph[]>(() => sortFlowTemplates(templates), [templates]);
+  const sortedTemplates = useMemo<readonly FlowTemplateListEntry[]>(() => sortFlowTemplates(templates), [templates]);
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) return;
@@ -92,7 +92,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
           const isBusy = pendingTemplateId === tpl.id;
           const configPath = `flow-templates/${tpl.id}.json → ${tpl.ui_meta?.engine_class ?? turnRoundFlowEngine.className}`;
           // A plugin's template is read-only: it can be copied, never deleted.
-          const fromPlugin = pluginNameById.get(tpl.id);
+          const fromPlugin = tpl.source_plugin_id != null ? pluginDisplayName(tpl.source_plugin_id, installedPlugins) : undefined;
           const deleteTemplate = fromPlugin === undefined ? onDeleteTemplate : undefined;
           const hasActions = onDuplicateTemplate !== undefined || onExportTemplate !== undefined || deleteTemplate !== undefined;
           const buttonTestId = useButtonTestIdPrefix !== undefined ? `${useButtonTestIdPrefix}-${tpl.id}` : `use-flow-template-${tpl.id}`;
