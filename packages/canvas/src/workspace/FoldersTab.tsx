@@ -4,7 +4,7 @@ import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport,
   LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
 } from '@prometheon/contracts';
-import type { CreateLinkedFolderRequest, GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain';
 import {
   ActionMenu, Badge, Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,

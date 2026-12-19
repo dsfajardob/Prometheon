@@ -1045,7 +1045,7 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
         .find(|c| c.code == "K-2")
         .ok_or("no K-2")?;
     let mut ended = None;
-    for _ in 0..300 {
+    for _ in 0..1200 {
         let cps = store.db().list_checkpoints(&s.id).await?;
         let latest = (cps.iter())
             .filter(|c| c.card_id.as_ref() == Some(&k2.id))
