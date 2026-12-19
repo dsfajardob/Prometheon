@@ -249,7 +249,7 @@ pub async fn start_daemon_as(
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
-    start_daemon_inner(config, harness_registry, detector, origin).await
+    start_daemon_inner(config, harness_registry, detector, origin, None).await
 }
 
 /// Same as [`start_daemon`] with a detector that searches no folder, so no CLI on this computer
@@ -272,6 +272,26 @@ pub async fn start_daemon_with_detector(
         harness_registry,
         provider_detector,
         LockOrigin::Daemon,
+        None,
+    )
+    .await
+}
+
+/// Same as [`start_daemon_with_detector`] with the triggers reading `clock` from their first
+/// tick on: for tests only, so no release build can change the daemon's clock.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_daemon_with_clock(
+    config: DaemonConfig,
+    provider_detector: Arc<dyn CliProviderDetector>,
+    clock: Arc<dyn triggers_service::TriggerClock>,
+) -> Result<RunningDaemon, DaemonError> {
+    let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
+    start_daemon_inner(
+        config,
+        harness_registry,
+        provider_detector,
+        LockOrigin::Daemon,
+        Some(clock),
     )
     .await
 }
@@ -281,6 +301,7 @@ async fn start_daemon_inner(
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
     origin: LockOrigin,
+    trigger_clock: Option<Arc<dyn triggers_service::TriggerClock>>,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
@@ -398,6 +419,8 @@ async fn start_daemon_inner(
         }
     });
 
+    let trigger_clock =
+        trigger_clock.unwrap_or_else(|| Arc::new(triggers_service::SystemClock::new(db.clone())));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -417,7 +440,7 @@ async fn start_daemon_inner(
         emergency_stop,
         concurrency,
         settings_writes: Arc::default(),
-        triggers: Arc::default(),
+        triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
