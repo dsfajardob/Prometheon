@@ -71,6 +71,18 @@ impl GitDeliveryDriver {
         self
     }
 
+    /// Fails with the missing-identity error when Git has no identity (author and committer)
+    /// to commit with in `repo`, read exactly as this driver's commits are made.
+    ///
+    /// # Errors
+    /// The missing-identity error; when Git cannot be read.
+    pub async fn require_identity(&self, repo: &Path) -> ContractResult<()> {
+        match read_identity_in(repo, &self.identity_env).await? {
+            Some(_) => Ok(()),
+            None => Err(missing_identity_error(repo)),
+        }
+    }
+
     /// Commits `tree` with `parents` (in order) and `message` verbatim, as the identity this
     /// driver reads, and returns the commit. Moves no ref and takes no lock.
     ///
@@ -614,14 +626,17 @@ pub(crate) fn missing_identity(repo: &Path, stderr: &str) -> Option<ContractErro
     ]
     .iter()
     .any(|hint| stderr.contains(hint));
-    missing.then(|| {
-        ContractError::Git(format!(
-            "missing Git identity: '{}' has no user.name and user.email to commit with; \
-             run git config user.name \"<your name>\" and git config user.email \
-             \"<your email>\" there",
-            repo.display()
-        ))
-    })
+    missing.then(|| missing_identity_error(repo))
+}
+
+/// The missing-identity error of `repo`.
+fn missing_identity_error(repo: &Path) -> ContractError {
+    ContractError::Git(format!(
+        "missing Git identity: '{}' has no user.name and user.email to commit with; \
+         run git config user.name \"<your name>\" and git config user.email \
+         \"<your email>\" there",
+        repo.display()
+    ))
 }
 
 /// The checkout of `repo` (any worktree) that has `full_ref` open, if one does; `Err` with the

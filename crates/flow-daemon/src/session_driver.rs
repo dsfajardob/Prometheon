@@ -41,7 +41,6 @@ use flow_engine::{
 };
 use flow_git_cas::{
     GitDeliveryDriver, delivery::squashed_card_head, ensure_card_checkout, git_raw_below,
-    require_git_identity,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -2937,9 +2936,7 @@ async fn move_unit_branch(
             let commits: Vec<&str> = parents.iter().map(|p| p.commit.as_str()).collect();
             let message = format!("Combine the work of the run on {name}");
             let made = delivery.commit_tree(repo, &tree, &commits, &message).await;
-            made.map_err(|e| {
-                format!("The run's snapshots could not be combined with this repository's Git identity: {e}")
-            })?
+            made.map_err(|e| format!("The run's snapshots could not be combined: {e}"))?
         }
     };
     if target == base {
@@ -3317,7 +3314,9 @@ async fn precheck_card(
             m.session_branch
         )));
     }
-    (require_git_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
+    // Read as the merge commits: through the driver's Git configuration, never the daemon's
+    // identity variables.
+    (delivery.require_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
     let head = format!("{session_ref}^{{commit}}");
     let session_head = git_text(repo, &["rev-parse", "--verify", &head]).await;
     let session_head = session_head.map_err(Refusal::User)?;

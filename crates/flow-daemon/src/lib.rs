@@ -117,7 +117,7 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
-    /// When set, every Git identity read and every commit of the delivery driver uses this file
+    /// When set, every Git identity read and every commit of the daemon's Git drivers uses this file
     /// as the global Git config, its folder as `HOME` and no system config: tests point it at a
     /// sandbox, never the user's identity.
     pub git_config_global: Option<PathBuf>,
@@ -249,7 +249,16 @@ async fn start_daemon_inner(
     let canonical_data_dir = tokio::fs::canonicalize(&config.data_dir)
         .await
         .unwrap_or_else(|_| config.data_dir.clone());
-    let workspaces = Arc::new(WorkspaceStores::with_data_dir(canonical_data_dir));
+    // The one Git configuration of every identity read and commit of the daemon's Git drivers.
+    let identity_env = config
+        .git_config_global
+        .clone()
+        .map_or(flow_git_cas::IdentityEnv::Process, |global_config| {
+            flow_git_cas::IdentityEnv::Sandbox { global_config }
+        });
+    let workspaces = Arc::new(
+        WorkspaceStores::with_data_dir(canonical_data_dir).with_identity_env(identity_env),
+    );
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
         Arc::clone(&harness_registry),
     ));
@@ -296,23 +305,14 @@ async fn start_daemon_inner(
     let concurrency = Arc::new(concurrency_pool::GlobalConcurrencyPool::new(
         concurrency_pool::load_concurrency_settings(&config.data_dir).await,
     ));
-    let identity_env = config
-        .git_config_global
-        .clone()
-        .map_or(flow_git_cas::IdentityEnv::Process, |global_config| {
-            flow_git_cas::IdentityEnv::Sandbox { global_config }
-        });
-    let run_manager = Arc::new(
-        RunManager::new(
-            Arc::clone(&concurrency),
-            db.clone(),
-            Arc::clone(&workspaces),
-            invocation_runner,
-            Arc::clone(&harness_registry),
-            detection_cache.clone(),
-        )
-        .with_identity_env(identity_env),
-    );
+    let run_manager = Arc::new(RunManager::new(
+        Arc::clone(&concurrency),
+        db.clone(),
+        Arc::clone(&workspaces),
+        invocation_runner,
+        Arc::clone(&harness_registry),
+        detection_cache.clone(),
+    ));
     // Reads through the runs' delivery driver, so a reading is what its commits are made as.
     let identity_probe = git_identity_cache::GitProbe {
         driver: run_manager.delivery_driver(),

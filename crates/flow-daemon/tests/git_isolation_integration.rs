@@ -26,10 +26,10 @@ use axum::{
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
     CreateAgentProfileRequest, EdgeKind, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
-    FlowId, FlowNode, GitIdentitySource, HarnessDetection, HarnessId, IdentityOverview,
-    InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
-    RunDetailsResponse, RunStatus, Session, SessionCheckpoint, ToolPermissions, card_branch_name,
-    default_ports_for_kind, ports, session_branch_name,
+    FlowId, FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId,
+    IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
+    OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCheckpoint,
+    ToolPermissions, card_branch_name, default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
@@ -879,41 +879,37 @@ async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes(
     Ok(())
 }
 
-/// The daemon's environment never says who the app commits as: with identity variables of its
-/// own (B) and a sandbox global config holding A, the identity reading says A and a squashed
-/// card merge is authored and committed by A.
+/// The identity readings of the project's first folder and of the global config, through a
+/// fresh read.
+async fn read_identities(
+    d: &RunningDaemon,
+    project: &Project,
+) -> TestResult<[Option<GitIdentityReading>; 2]> {
+    let uri = format!("/api/git/identity/read?project_id={}", project.id);
+    let (status, view) = send(d, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let view: IdentityOverview = serde_json::from_value(view)?;
+    let folder = view.folders.first().and_then(|f| f.reading.clone());
+    Ok([view.global, folder])
+}
+
+/// In a repository without an identity of its own, with no identity variables, the reading
+/// and both squashed card merges are the daemon's sandbox global identity (A).
 #[tokio::test]
-async fn identity_variables_of_the_daemon_neither_read_nor_commit() -> TestResult {
-    let b = [
-        ("GIT_AUTHOR_NAME", "B"),
-        ("GIT_AUTHOR_EMAIL", "b@x"),
-        ("GIT_COMMITTER_NAME", "B"),
-        ("GIT_COMMITTER_EMAIL", "b@x"),
-        ("EMAIL", "b@x"),
-    ];
-    if !isolated_git_with(
-        "identity_variables_of_the_daemon_neither_read_nor_commit",
-        &b,
-    )? {
+async fn a_card_merges_as_the_global_identity_in_a_repository_without_one() -> TestResult {
+    if !isolated_git("a_card_merges_as_the_global_identity_in_a_repository_without_one")? {
         return Ok(());
     }
     let (name, email) = ("Prometheon Test", "test@prometheon.invalid");
     let a = format!("{name} <{email}>");
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    // No identity of its own: Git's identity there is the global config's.
     let ws = user_repo(&root, false)?;
     let base = git(&ws, &["rev-parse", "HEAD"])?;
     let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
     let extra = json!({ "commit_author_mode": "UseGitConfig" });
     let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
-
-    let uri = format!("/api/git/identity/read?project_id={}", project.id);
-    let (status, view) = send(&d, Method::POST, &uri, None).await?;
-    assert_eq!(status, StatusCode::OK, "{view}");
-    let view: IdentityOverview = serde_json::from_value(view)?;
-    let folder = view.folders.first().and_then(|f| f.reading.clone());
-    for reading in [view.global, folder] {
+    for reading in read_identities(&d, &project).await? {
         let reading = reading.ok_or("no identity read")?;
         let got = (
             reading.identity.name.as_str(),
@@ -922,22 +918,14 @@ async fn identity_variables_of_the_daemon_neither_read_nor_commit() -> TestResul
         assert_eq!(got, (name, email), "{reading:?}");
         assert_eq!(reading.source, GitIdentitySource::Global, "{reading:?}");
     }
-
     let (per_card, _) = cards_ended(&d, &s, &store).await?;
     assert!(
         (per_card.iter()).all(|c| c.state == CardExecutionState::Succeeded),
         "{per_card:?}"
     );
     let range = format!("{base}..{}", session_branch_name(&s.id));
-    let log = git(
-        &ws,
-        &[
-            "log",
-            "--first-parent",
-            "--format=%s|%an <%ae>|%cn <%ce>",
-            &range,
-        ],
-    )?;
+    let format = "--format=%s|%an <%ae>|%cn <%ce>";
+    let log = git(&ws, &["log", "--first-parent", format, &range])?;
     let merges: Vec<&str> = log.lines().filter(|line| line.contains("K-")).collect();
     assert_eq!(merges.len(), 2, "{log}");
     for line in merges {
@@ -948,6 +936,91 @@ async fn identity_variables_of_the_daemon_neither_read_nor_commit() -> TestResul
             "{line}"
         );
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Identity variables of the daemon (B) neither make an identity reading nor let a card merge:
+/// with no configured identity anywhere, the reading finds none and both cards are refused
+/// before any merge (Blocked, "missing Git identity"); no session branch of any folder moves.
+#[tokio::test]
+async fn identity_variables_of_the_daemon_neither_read_nor_merge() -> TestResult {
+    let b = [
+        ("GIT_AUTHOR_NAME", "B"),
+        ("GIT_AUTHOR_EMAIL", "b@x"),
+        ("GIT_COMMITTER_NAME", "B"),
+        ("GIT_COMMITTER_EMAIL", "b@x"),
+        ("EMAIL", "b@x"),
+    ];
+    if !isolated_git_with(
+        "identity_variables_of_the_daemon_neither_read_nor_merge",
+        &b,
+    )? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, false)?;
+    // A second folder that has an identity of its own: nothing is merged there either.
+    let other = root.join("other");
+    std::fs::create_dir_all(&other)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+        &["commit", "-q", "--allow-empty", "-m", "other"],
+    ] {
+        git(&other, args)?;
+    }
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
+    let extra = json!({ "commit_author_mode": "UseGitConfig", "no_global_identity": true,
+        "folders": [other] });
+    let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let project_id = s.project_id.clone().ok_or("no project")?;
+    let (_, project) = send(
+        &d,
+        Method::GET,
+        &format!("/api/projects/{project_id}"),
+        None,
+    )
+    .await?;
+    let project: Project = serde_json::from_value(project)?;
+    assert_eq!(read_identities(&d, &project).await?, [None, None]);
+
+    let (per_card, mut session) = cards_ended(&d, &s, &store).await?;
+    assert!(
+        (per_card.iter()).all(|c| c.state == CardExecutionState::Succeeded),
+        "{per_card:?}"
+    );
+    for _ in 0..100 {
+        let (_, body) = send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+        session = serde_json::from_value(body)?;
+        if (session.cards.iter()).all(|c| c.column == BoardColumn::Blocked) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(session.cards.len(), 2);
+    for card in &session.cards {
+        assert_eq!(card.column, BoardColumn::Blocked, "{}", card.code);
+        let note = format!("{} was not merged into ", card.code);
+        let noted = (session.turns.iter())
+            .flat_map(|t| t.activity.iter())
+            .any(|a| a.text.starts_with(&note) && a.text.contains("missing Git identity"));
+        assert!(noted, "{}: {:?}", card.code, session.turns);
+    }
+    let session_branch = session_branch_name(&s.id);
+    let merges = git(
+        &ws,
+        &["log", "--first-parent", "--format=%s", &session_branch],
+    )?;
+    assert_eq!(
+        merges.lines().filter(|l| l.contains("K-")).count(),
+        0,
+        "{merges}"
+    );
+    let main = git(&other, &["rev-parse", "main"])?;
+    assert_eq!(git(&other, &["rev-parse", &session_branch])?, main);
     d.shutdown().await;
     Ok(())
 }

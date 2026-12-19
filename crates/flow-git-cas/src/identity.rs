@@ -50,8 +50,10 @@ pub enum IdentityEnv {
 
 impl IdentityEnv {
     /// The variables of every git process that reads the identity or commits with it:
-    /// [`IDENTITY_ENV_KEYS`] removed, then the sandbox's configuration.
-    pub(crate) fn vars(&self) -> Vec<(&str, Option<&OsStr>)> {
+    /// [`IDENTITY_ENV_KEYS`] removed, then the sandbox's configuration. `Some` sets a variable,
+    /// `None` removes it.
+    #[must_use]
+    pub fn vars(&self) -> Vec<(&str, Option<&OsStr>)> {
         let mut vars: Vec<(&str, Option<&OsStr>)> =
             IDENTITY_ENV_KEYS.iter().map(|key| (*key, None)).collect();
         let Self::Sandbox { global_config } = self else {

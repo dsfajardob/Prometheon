@@ -839,9 +839,6 @@ pub struct RunManager {
     stopping: Arc<AtomicBool>,
     /// One place per workspace that is not a Git repository: its runs share the folder.
     serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
-    /// The Git configuration every identity read and every commit of the delivery drivers
-    /// uses (`DaemonConfig::git_config_global`).
-    identity_env: IdentityEnv,
 }
 
 /// Lets one agent process or code node of a workspace that is not a Git repository work at a
@@ -1050,23 +1047,21 @@ impl RunManager {
             registry: Arc::new(RwLock::new(RunRegistry::default())),
             stopping: Arc::new(AtomicBool::new(false)),
             serial: std::sync::Mutex::default(),
-            identity_env: IdentityEnv::Process,
         }
     }
 
-    /// The same manager whose delivery drivers read and commit with `env`.
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (delivery, worktree snapshots, code nodes): the workspaces' (`DaemonConfig::git_config_global`).
     #[must_use]
-    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
-        self.identity_env = env;
-        self
+    pub fn identity_env(&self) -> IdentityEnv {
+        self.workspaces.identity_env().clone()
     }
 
-    /// The Git delivery driver: the workspaces' shared repository locks, and the one Git
-    /// configuration (see [`Self::with_identity_env`]) for its identity reads and commits. The
-    /// one place the daemon makes such a driver.
+    /// The Git delivery driver: the workspaces' shared repository locks and
+    /// [`Self::identity_env`]. The one place the daemon makes such a driver.
     #[must_use]
     pub fn delivery_driver(&self) -> GitDeliveryDriver {
-        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env.clone())
+        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env())
     }
 
     /// The per-repository locks the workspaces' Git drivers share.
@@ -1693,6 +1688,7 @@ impl RunManager {
             None => gated,
         };
         let code_waits = Arc::clone(&queue_waits);
+        let code_identity = self.identity_env();
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1725,13 +1721,16 @@ impl RunManager {
                         agent_workspace,
                     )),
                 );
-                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(CodeExecutor::new(
-                    lease_tracker,
-                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                    is_git_workspace,
-                    workspace_git_head,
-                ));
+                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
+                    CodeExecutor::new(
+                        lease_tracker,
+                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                        is_git_workspace,
+                        workspace_git_head,
+                    )
+                    .with_identity_env(code_identity),
+                );
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
                         inner: code,
