@@ -507,8 +507,16 @@ async fn judge(
     .await?;
     job.judge_agent = Some(agent(&st, &req.judge_agent_id).await?.1);
     let outputs = runner::stored_outputs(&st, store.cells(&id).await?).await;
+    let preflight = runner::judge_preflight(&job, &outputs).map_err(refusal)?;
+    if preflight.judge_runs == 0 {
+        let msg = "No case has both the current version's and a draft's output to compare yet";
+        return Err(crate::trial_runs::field_err(
+            "cells",
+            "nothing_to_judge",
+            msg,
+        ));
+    }
     if confirmed.is_none() {
-        let preflight = runner::judge_preflight(&job, &outputs).map_err(refusal)?;
         return Ok(Json(preflight).into_response());
     }
     let started = launch(&st, &labs, key, |tx| {

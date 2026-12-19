@@ -215,8 +215,9 @@ fn judge_pairs<'a>(
 }
 
 /// What a judge-only request would run and cost: no cell run, one judge run per compared pair,
-/// each estimated from its own blind prompt. The hash covers the judge agent, the compared
-/// cells and the limits.
+/// each estimated from its own blind prompt. The hash covers everything the preflight shows and
+/// sends: the experiment, the judge agent, the compared cells, each blind prompt (task and
+/// outputs), the limits and the figures.
 ///
 /// # Errors
 /// No judge agent, or one that is not a CLI agent.
@@ -226,6 +227,7 @@ pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPref
     let exp = &job.experiment;
     let pairs = judge_pairs(exp, outputs);
     let (mut tokens, mut cost) = (TokenUsage::default(), Some(0.0));
+    let mut prompts = Vec::with_capacity(pairs.len());
     for (case, [a, b]) in &pairs {
         let task = job.case_input(case);
         // Estimated from the prompt `judge` sends: no scoring names rubric criteria yet.
@@ -238,6 +240,7 @@ pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPref
             (&b.cell.arm, &b.text),
         );
         let n = u64::try_from(estimate_token_count(&prompt.prompt)).unwrap_or(u64::MAX);
+        prompts.push(blake3::hash(prompt.prompt.as_bytes()).to_hex().to_string());
         let usage = TokenUsage {
             input_tokens: n,
             output_tokens: n,
@@ -266,18 +269,30 @@ pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPref
     let compared: Vec<_> = (pairs.iter())
         .map(|(case, [a, b])| (case, [(&a.cell.arm, &a.run_id), (&b.cell.arm, &b.run_id)]))
         .collect();
-    let canonical = serde_json::json!(["judge", judge, compared, limits]);
+    let runs_per_plan = vec![LabRunsPerPlan {
+        harness_id: harness.clone(),
+        plan_label: job.plan_labels.get(harness).cloned(),
+        runs: judge_runs,
+    }];
+    let canonical = serde_json::json!([
+        "judge",
+        exp.experiment_id,
+        judge,
+        compared,
+        prompts,
+        limits,
+        judge_runs,
+        tokens,
+        cost,
+        runs_per_plan,
+    ]);
     let hash = blake3::hash(canonical.to_string().as_bytes()).to_hex();
     Ok(LabPreflight {
         experiment_id: exp.experiment_id.clone(),
         baseline_revision: job.baseline_revision,
         runs: Vec::new(),
         judge_runs,
-        runs_per_plan: vec![LabRunsPerPlan {
-            harness_id: harness.clone(),
-            plan_label: job.plan_labels.get(harness).cloned(),
-            runs: judge_runs,
-        }],
+        runs_per_plan,
         estimated_tokens: tokens,
         estimated_cost_usd: cost,
         estimated_from_past_runs: None,

@@ -287,6 +287,9 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         assert_eq!(got, (422, Some(field), code), "{field}");
     }
     let (_, before) = req(Method::POST, "/experiments/lab_1/preflight", Value::Null).await?;
+    // Nothing run yet: a judge has nothing to compare and starts nothing.
+    let (s, b) = req(Method::POST, "/experiments/lab_1/judge", judge.clone()).await?;
+    assert_eq!((s, refusal(&b).1), (422, "nothing_to_judge"), "{b}");
     assert_eq!(
         req(
             Method::POST,
@@ -356,6 +359,32 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
     let stale = json!({"judge_agent_id": agent, "confirmed_preflight_hash": "x"});
     let (s, b) = req(Method::POST, "/experiments/lab_1/judge", stale).await?;
     assert_eq!((s, refusal(&b).1), (409, "preflight_changed"));
+    // The case's text is part of what the judge is sent: changing it after the preflight makes
+    // that preflight stale, then putting it back makes it current again.
+    let case = |text: &str| json!({"case_id": "c0", "label": "L", "input": {"kind": "written", "text": text}});
+    let edited = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
+    let original = ran["experiment"]["cases"][0]["input"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        req(
+            Method::POST,
+            "/experiments/lab_1/cases",
+            case("Another task.")
+        )
+        .await?
+        .0,
+        200
+    );
+    let (s, b) = req(Method::POST, "/experiments/lab_1/judge", edited).await?;
+    assert_eq!((s, refusal(&b).1), (409, "preflight_changed"), "{b}");
+    assert_eq!(
+        req(Method::POST, "/experiments/lab_1/cases", case(&original))
+            .await?
+            .0,
+        200
+    );
     let go = json!({"judge_agent_id": agent, "confirmed_preflight_hash": pf["preflight_hash"]});
     assert_eq!(
         req(Method::POST, "/experiments/lab_1/judge", go).await?.0,
