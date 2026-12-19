@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind, PortId,
-    RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary, RouteTarget, SessionCard,
-    StepId, ports,
+    CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
+    PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary, RouteTarget,
+    SessionCard, StepId, ports,
 };
 use serde_json::{Value, json};
 
@@ -313,6 +313,47 @@ pub fn compute_round_team(
         members,
         off_round_node_ids,
         roster,
+    }
+}
+
+/// The team kept for a round once `live` was worked out at a per-card dispatch. `live` counts
+/// only the cards still open, so when `stored` is of the same round its members stay (a card
+/// that finished keeps its owner and checkers on the team): each member's cards are the union
+/// of both, a node that owned a card in either is an owner, and off-round are the nodes either
+/// left off that are no member. The roster is `live`'s.
+#[must_use]
+pub fn merge_round_team(
+    stored: Option<&RoundTeamSummary>,
+    live: RoundTeamSummary,
+) -> RoundTeamSummary {
+    let Some(stored) = stored.filter(|s| s.round == live.round) else {
+        return live;
+    };
+    let mut members: BTreeMap<NodeId, RoundTeamMember> = BTreeMap::new();
+    for member in stored.members.iter().cloned().chain(live.members) {
+        match members.get_mut(&member.node_id) {
+            Some(kept) => {
+                if member.role == RoundTeamRole::Owner {
+                    kept.role = RoundTeamRole::Owner;
+                }
+                let cards: BTreeSet<CardId> =
+                    kept.card_ids.drain(..).chain(member.card_ids).collect();
+                kept.card_ids = cards.into_iter().collect();
+            }
+            None => {
+                members.insert(member.node_id.clone(), member);
+            }
+        }
+    }
+    let off: BTreeSet<NodeId> = (stored.off_round_node_ids.iter().cloned())
+        .chain(live.off_round_node_ids)
+        .filter(|id| !members.contains_key(id))
+        .collect();
+    RoundTeamSummary {
+        round: live.round,
+        members: members.into_values().collect(),
+        off_round_node_ids: off.into_iter().collect(),
+        roster: live.roster,
     }
 }
 
@@ -675,6 +716,20 @@ mod tests {
             ]
         );
         assert_eq!(team.off_round_node_ids, [NodeId::from("api_dev")]);
+        // A later dispatch of the round, once crd_docs finished, keeps docs and its card; a
+        // stored team of another round is replaced.
+        let later = compute_round_team(&base, &build, 2, &cards[..1]);
+        assert_eq!(
+            later.off_round_node_ids,
+            [NodeId::from("api_dev"), NodeId::from("docs")]
+        );
+        let kept = merge_round_team(Some(&team), later.clone());
+        assert_eq!(kept, team);
+        let other = RoundTeamSummary {
+            round: 1,
+            ..team.clone()
+        };
+        assert_eq!(merge_round_team(Some(&other), later.clone()), later);
         let impl_step = StepId::from("impl");
         let team = compute_round_team(&factory(true), &impl_step, 1, &[card(None, "fld")]);
         let roles: Vec<_> = (team.members.iter())

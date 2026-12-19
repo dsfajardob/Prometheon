@@ -113,7 +113,10 @@ describe('Owner routing', () => {
 
   it('works the team out from the ticked cards and the roster while the cards are being chosen', async () => {
     // At round start the daemon writes only the roster: no member and nothing off the round.
-    withSession({ round_team: { round: 2, members: [], off_round_node_ids: [], roster: ROSTER } });
+    // A later per-card step's agent is not on the routed step's team, before or after dispatch.
+    const turns = [['step_build', 1], ['step_ship', 2]].map(([id = '', order_index = 0]) => ({ id: String(id), order_index: Number(order_index), title: String(id), description: '', step_mode: 'per_card_loop' as const }));
+    const roster = [...ROSTER.map((n) => ({ ...n, step_id: 'step_build' })), { node_id: 'n_rev', agent_name: 'Reviewer', step_id: 'step_ship', checks: ['n_web'] }];
+    withSession({ launch_snapshot: { flow: { ...FLOW, turns }, skipped_step_ids: [], launched_at_utc_ms: 1 }, round_team: { round: 2, members: [], off_round_node_ids: [], roster } });
     const { container } = render(<Live />);
     const count = (node: string): string | null | undefined => screen.queryByTestId(`plan-round-member-${node}`)?.querySelector('.tabular-nums')?.textContent;
     await waitFor(() => { expect(client.listAttention).toHaveBeenCalled(); });
@@ -132,6 +135,7 @@ describe('Owner routing', () => {
     expect(screen.getByTestId('plan-round-member-n_qa').textContent).toContain('Checks the work');
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
     expect([count('n_web'), count('n_qa'), count('n_docs')]).toEqual(['1', '1', '1']);
+    expect(screen.queryByTestId('plan-round-member-n_rev')).toBeNull();
     expect([client.getSessionRoutes.mock.calls.length, client.getSessionPlan.mock.calls.length]).toEqual(reads);
     expect(container.innerHTML).not.toMatch(HARDCODED);
   });
