@@ -366,10 +366,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const handleDeliverNow = (): void => {
     setDeliveryNotice(null);
     // The outcome shows here, where the person clicked, as well as on the status bar.
-    void useSessionStore.getState().deliverSession(session.id, spec003Client).then(() => {
-      const done = useSessionStore.getState().deliveries[session.id];
-      const text = done?.error ?? done?.notice ?? null;
-      setDeliveryNotice(text === null ? null : { text, error: done?.error != null });
+    void useSessionStore.getState().deliverSession(session.id, spec003Client).then((done) => {
+      setDeliveryNotice(done.text === null ? null : { text: done.text, error: done.error });
     });
   };
 

@@ -110,7 +110,17 @@ function patchDelivery(sessionId: SessionId, change: Partial<SessionDelivery>): 
 }
 
 /** Runs one delivery action, reads the status again, then keeps the action's line or its refusal. */
-async function runDeliveryAction(sessionId: SessionId, client: Spec003ApiClient | undefined, act: () => Promise<string | null>): Promise<void> {
+/** What one delivery action said, apart from any status read after it. */
+export interface DeliveryActionResult {
+  readonly text: string | null;
+  readonly error: boolean;
+}
+
+async function runDeliveryAction(
+  sessionId: SessionId,
+  client: Spec003ApiClient | undefined,
+  act: () => Promise<string | null>,
+): Promise<DeliveryActionResult> {
   patchDelivery(sessionId, { busy: true, notice: null, error: null });
   let result: Partial<SessionDelivery>;
   try {
@@ -120,6 +130,7 @@ async function runDeliveryAction(sessionId: SessionId, client: Spec003ApiClient 
   }
   if (client?.getDeliveryStatus !== undefined) await useSessionStore.getState().loadDeliveryStatus(sessionId, client);
   patchDelivery(sessionId, { ...result, busy: false });
+  return result.error != null ? { text: result.error, error: true } : { text: result.notice ?? null, error: false };
 }
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
@@ -137,8 +148,10 @@ const plural = (n: number, one: string): string => `${String(n)} ${one}${n === 1
  * One line about a Deliver now: how many folders went in, conflicted or were refused, and why. A
  * refusal with no delivery for a folder the status bar does not list (read-only, not Git) is left out.
  */
-export function describeDeliverResponse(resp: DeliverResponse, deliverable: ReadonlySet<string>): string {
-  const results = resp.results.filter((r) => r.outcome.outcome !== 'refused' || r.delivery_id != null || deliverable.has(r.folder_id));
+export function describeDeliverResponse(resp: DeliverResponse, deliverable: ReadonlySet<string> | null): string {
+  // `null`: the status was never read, so no refusal can be known to be noise and every one is shown.
+  const results = resp.results.filter((r) =>
+    deliverable === null || r.outcome.outcome !== 'refused' || r.delivery_id != null || deliverable.has(r.folder_id));
   if (results.length === 0) return 'No folder of this session can be delivered.';
   const outcomes = results.map((r) => r.outcome);
   const delivered = outcomes.filter((o) => o.outcome === 'delivered').length;
@@ -328,7 +341,7 @@ export interface SessionStoreState extends SessionStoreData {
   /** Reads what the delivery status bar shows; a failure is kept as its `error`. */
   readonly loadDeliveryStatus: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
   /** Delivers every folder of the session now (also Try again), then reads the status again. */
-  readonly deliverSession: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<void>;
+  readonly deliverSession: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<DeliveryActionResult>;
   /** Brings the folder's target into the session after a conflict, then reads the status again. */
   readonly bringTargetIn: (sessionId: SessionId, folderId: string, client?: Spec003ApiClient) => Promise<void>;
   /** Switches the session's delivery timing mid-session, then reads the status again. */
@@ -1790,19 +1803,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             }
           } while (read.again);
         } finally {
-          deliveryReads.delete(sessionId);
+          // Only this read's own entry: after a reset a newer read may hold the session.
+          if (deliveryReads.get(sessionId) === read) deliveryReads.delete(sessionId);
         }
       })();
       return read.done;
     },
 
-    async deliverSession(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
+    async deliverSession(sessionId: SessionId, client?: Spec003ApiClient): Promise<DeliveryActionResult> {
       const activeClient = client ?? get().client ?? undefined;
-      await runDeliveryAction(sessionId, activeClient, async () => {
+      return runDeliveryAction(sessionId, activeClient, async () => {
         if (activeClient?.deliverSession === undefined) throw new Error(NO_DAEMON);
         const resp = await activeClient.deliverSession(sessionId);
-        const listed = (get().deliveries[sessionId]?.folders ?? []).map((f) => f.folder_id);
-        return describeDeliverResponse(resp, new Set(listed));
+        const folders = get().deliveries[sessionId]?.folders ?? null;
+        return describeDeliverResponse(resp, folders === null ? null : new Set(folders.map((f) => f.folder_id)));
       });
     },
 
