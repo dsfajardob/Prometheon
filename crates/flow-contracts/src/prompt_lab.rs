@@ -28,6 +28,12 @@ use crate::{
 pub struct LabExperimentId(pub String);
 impl_branded_id!(LabExperimentId);
 
+/// A change to a prompt that a user accepted in the Prompt Lab.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct LabProposalId(pub String);
+impl_branded_id!(LabProposalId);
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct LabVariantId(pub String);

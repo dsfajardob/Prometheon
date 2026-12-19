@@ -578,6 +578,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         budgets: created.budgets.clone(),
         ui_meta: None,
         loop_guard: None,
+        origin: None,
     };
 
     let (upd_status, _): (_, AgentProfile) = send_json(
@@ -1021,6 +1022,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
             budgets: shipped_fe.budgets,
             ui_meta: shipped_fe.ui_meta,
             loop_guard: None,
+            origin: None,
         })?),
     )
     .await?;
@@ -1817,6 +1819,7 @@ async fn file_first_write_failure_unreadable_dir_and_custom_program_preserve_sta
                 budgets: upgraded.budgets.clone(),
                 ui_meta: upgraded.ui_meta.clone(),
                 loop_guard: None,
+                origin: None,
             })?)
         )
         .await?

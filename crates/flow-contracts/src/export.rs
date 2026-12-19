@@ -68,10 +68,11 @@ use crate::{
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpsertProjectAgentOverridesRequest,
-    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
-    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -504,6 +505,7 @@ pub fn collect_types() -> Types {
         .register::<EntityVersionDetail>()
         .register::<VersionDiffEntry>()
         .register::<VersionDiffResponse>()
+        .register::<UpdateFlowRequest>()
         .register::<RecentlyDeletedItem>()
         .register::<ConcurrencyConflictPayload>()
         // FTR-TRIAL: Trial runs

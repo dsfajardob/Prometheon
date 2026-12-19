@@ -1547,6 +1547,12 @@ export type EntityVersionSummary = {
 	summary: string,
 	/**  The revision this one was restored from, when it was made by a restore. */
 	restored_from?: number | null,
+	origin?: VersionOrigin | null,
+	/**
+	 *  How the asked prompt changed against the version before it, in a prompt history
+	 *  (`GET .../versions?prompt_target=...`).
+	 */
+	prompt_change?: VersionDiffEntry | null,
 };
 
 /**
@@ -2934,6 +2940,9 @@ export type LabPreflight = {
 	/**  Covers every planned run, the judge runs, the limits and `baseline_revision`. */
 	preflight_hash: Blake3Hash,
 };
+
+/**  A change to a prompt that a user accepted in the Prompt Lab. */
+export type LabProposalId = string;
 
 /**  Pushed while an experiment runs. */
 export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
@@ -5780,11 +5789,24 @@ export type UpdateAgentProfileRequest = {
 	ui_meta?: AgentUiMetadata | null,
 	/**  The agent's loop guard. Kept as it was on update when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**
+	 *  Where this save comes from; none or `manual_edit` is a manual edit, and `restore` is
+	 *  refused (only restoring a version records one).
+	 */
+	origin?: VersionOrigin | null,
 };
 
 export type UpdateFlowBindingRequest = {
 	slot_assignments: { [key in string]: AgentId },
 };
+
+/**
+ *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
+ *  from outside may not name `restore`; none or `manual_edit` is a manual edit.
+ */
+export type UpdateFlowRequest = {
+	origin?: VersionOrigin | null,
+} & FlowGraph;
 
 export type UpdateLibrarySourceRequest = {
 	apply: boolean,
@@ -5962,6 +5984,12 @@ export type VersionDiffResponse = {
 	to: number,
 	entries: VersionDiffEntry[],
 };
+
+/**
+ *  Where a saved version came from. A save that does not say is a manual edit; versions saved
+ *  before origins existed carry none.
+ */
+export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: LabExperimentId } | { kind: "accepted_proposal"; proposal_id: LabProposalId } | { kind: "restore" };
 
 export type VersionedEntityKind = "agent" | "flow";
 

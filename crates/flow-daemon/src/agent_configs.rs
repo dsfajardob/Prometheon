@@ -506,6 +506,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
     config: &AgentConfigFile,
     is_update: bool,
     restored_from: Option<u32>,
+    origin: Option<flow_contracts::VersionOrigin>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
@@ -562,10 +563,12 @@ pub(crate) async fn persist_global_agent_config_file_first(
             return Err(err);
         }
     };
-    let rev = crate::definition_history::record_version_best_effort(
+    let rev = crate::definition_history::record_version_with_origin(
         crate::definition_history::agent_history_dir_for(data_dir, None, &saved.id),
         serde_json::to_value(config),
         restored_from,
+        None,
+        origin,
     )
     .await;
     Ok((saved, rev))
@@ -580,6 +583,28 @@ pub async fn persist_global_agent_profile_file_first(
     registry: &dyn HarnessRegistry,
     is_update: bool,
     restored_from: Option<u32>,
+) -> Result<(AgentProfile, u32), Spec002ApiError> {
+    persist_global_agent_profile_with_origin(
+        db,
+        data_dir,
+        profile,
+        registry,
+        is_update,
+        restored_from,
+        None,
+    )
+    .await
+}
+
+/// [`persist_global_agent_profile_file_first`] recording where the save comes from.
+pub(crate) async fn persist_global_agent_profile_with_origin(
+    db: &DaemonDb,
+    data_dir: &Path,
+    profile: &AgentProfile,
+    registry: &dyn HarnessRegistry,
+    is_update: bool,
+    restored_from: Option<u32>,
+    origin: Option<flow_contracts::VersionOrigin>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
@@ -618,8 +643,16 @@ pub async fn persist_global_agent_profile_file_first(
             }],
         ));
     };
-    persist_global_agent_config_file_first(db, data_dir, profile, &config, is_update, restored_from)
-        .await
+    persist_global_agent_config_file_first(
+        db,
+        data_dir,
+        profile,
+        &config,
+        is_update,
+        restored_from,
+        origin,
+    )
+    .await
 }
 
 /// Validates and persists a global `CustomProgram` agent to `{data_dir}/agents/{id}.json` first.
@@ -635,8 +668,16 @@ pub async fn persist_global_custom_program_file_first(
     ensure_no_secret(profile)?;
     let cfg = export_custom_program_config_file(profile)
         .ok_or_else(|| Spec002ApiError::unprocessable("Agent is not a CustomProgram", vec![]))?;
-    persist_global_agent_config_file_first(db, data_dir, profile, &cfg, is_update, restored_from)
-        .await
+    persist_global_agent_config_file_first(
+        db,
+        data_dir,
+        profile,
+        &cfg,
+        is_update,
+        restored_from,
+        None,
+    )
+    .await
 }
 
 /// Deletes `{data_dir}/agents/{id}.json` if present.
@@ -1204,6 +1245,7 @@ async fn import_agent_config(
         &profile,
         &normalized_cfg,
         is_update,
+        None,
         None,
     )
     .await?;

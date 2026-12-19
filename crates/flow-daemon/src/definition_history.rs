@@ -13,10 +13,13 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, ConcurrencyConflictPayload, EntityVersionDetail,
-    EntityVersionSummary, FlowId, MAX_KEPT_VERSIONS, VersionDiffResponse, VersionedEntityKind,
-    WorkspacePaths, now_utc_ms,
+    EntityVersionSummary, FieldValidationError, FlowId, MAX_KEPT_VERSIONS, NodeId, PromptTarget,
+    VersionDiffResponse, VersionOrigin, VersionedEntityKind, WorkspacePaths, now_utc_ms,
 };
-use flow_engine::version_diff::{diff_definitions, summarize_agent_diff, summarize_flow_diff};
+use flow_engine::{
+    prompt_history::prompt_history,
+    version_diff::{diff_definitions, summarize_agent_diff, summarize_flow_diff},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -48,7 +51,25 @@ pub(crate) struct StoredVersionFile {
     pub(crate) restored_from: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) builder_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<VersionOrigin>,
     pub(crate) definition: Value,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PromptTargetKind {
+    AgentSystemPrompt,
+    AgentMainPrompt,
+    FlowNodeTask,
+}
+
+/// `GET .../versions?prompt_target=<kind>[&node_id=<id>]` serves the prompt history of the
+/// definition named in the path.
+#[derive(Debug, Deserialize)]
+struct VersionListQuery {
+    prompt_target: Option<PromptTargetKind>,
+    node_id: Option<NodeId>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +105,8 @@ fn summary_at(
         saved_at_utc_ms: item.saved_at_utc_ms,
         summary,
         restored_from: item.restored_from,
+        origin: item.origin.clone(),
+        prompt_change: None,
     }
 }
 
@@ -189,6 +212,18 @@ pub(crate) async fn record_version_with_provenance(
     restored_from: Option<u32>,
     builder_chat_id: Option<&str>,
 ) -> u32 {
+    record_version_with_origin(dir, definition, restored_from, builder_chat_id, None).await
+}
+
+/// Records a version labelled with `origin`; a save that names none is a restore when it
+/// restores a revision and a manual edit otherwise.
+pub(crate) async fn record_version_with_origin(
+    dir: std::io::Result<PathBuf>,
+    definition: Result<Value, serde_json::Error>,
+    restored_from: Option<u32>,
+    builder_chat_id: Option<&str>,
+    origin: Option<VersionOrigin>,
+) -> u32 {
     let Ok(dir) =
         dir.inspect_err(|err| tracing::warn!(error = %err, "history path error after save"))
     else {
@@ -213,6 +248,11 @@ pub(crate) async fn record_version_with_provenance(
         saved_at_utc_ms: now_utc_ms(),
         restored_from,
         builder_chat_id: builder_chat_id.map(str::to_owned),
+        origin: Some(origin.unwrap_or(if restored_from.is_some() {
+            VersionOrigin::Restore
+        } else {
+            VersionOrigin::ManualEdit
+        })),
         definition,
     }) else {
         return latest_rev;
@@ -234,6 +274,53 @@ pub(crate) async fn record_version_with_provenance(
         }
     }
     next_rev
+}
+
+/// The 422 field error for an origin a save sent from outside may not name: only the restore
+/// route records a restore (a save that names none, or names a manual edit, is a manual edit),
+/// and an experiment or proposal id must be a safe id of at most 128 characters that carries no
+/// secret, because it is written into the version file.
+#[must_use]
+pub(crate) fn wire_origin_error(origin: Option<&VersionOrigin>) -> Option<FieldValidationError> {
+    let refuse = |field: &str, code: &str, message: &str| {
+        Some(FieldValidationError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message: message.to_owned(),
+        })
+    };
+    let (field, id) = match origin {
+        None | Some(VersionOrigin::ManualEdit) => return None,
+        Some(VersionOrigin::Restore) => {
+            return refuse(
+                "origin",
+                "invalid_origin",
+                "Only restoring a version records a restore; a save may name lab_experiment or accepted_proposal",
+            );
+        }
+        Some(VersionOrigin::LabExperiment { experiment_id }) => {
+            ("origin.experiment_id", experiment_id.as_str())
+        }
+        Some(VersionOrigin::AcceptedProposal { proposal_id }) => {
+            ("origin.proposal_id", proposal_id.as_str())
+        }
+    };
+    let safe = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !safe {
+        return refuse(
+            field,
+            "invalid_id",
+            "An id may use only letters, digits, _ and -, at most 128 characters",
+        );
+    }
+    if crate::secret_scan::detect_secret_pattern(id).is_some() {
+        return refuse(field, "secret_detected", "This id looks like a secret key");
+    }
+    None
 }
 
 /// Checks `If-Match` against `dir`; returns `Some(400/409 Response)` on malformed header or mismatch.
@@ -330,14 +417,39 @@ async fn load_versions<const IS_FLOW: bool>(
 async fn list_versions<const IS_FLOW: bool>(
     State(s): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<VersionListQuery>,
 ) -> Result<Json<Vec<EntityVersionSummary>>, DaemonError> {
+    let target = match (q.prompt_target, IS_FLOW) {
+        (None, _) => None,
+        (Some(PromptTargetKind::AgentSystemPrompt), false) => {
+            Some(PromptTarget::AgentSystemPrompt {
+                agent_id: AgentId::new(id.clone()),
+            })
+        }
+        (Some(PromptTargetKind::AgentMainPrompt), false) => Some(PromptTarget::AgentMainPrompt {
+            agent_id: AgentId::new(id.clone()),
+        }),
+        (Some(PromptTargetKind::FlowNodeTask), true) => Some(PromptTarget::FlowNodeTask {
+            flow_id: FlowId::new(id.clone()),
+            node_id: q.node_id.ok_or_else(|| {
+                DaemonError::BadRequest("flow_node_task needs a node_id".to_owned())
+            })?,
+        }),
+        (Some(PromptTargetKind::AgentSystemPrompt | PromptTargetKind::AgentMainPrompt), true)
+        | (Some(PromptTargetKind::FlowNodeTask), false) => {
+            return Err(DaemonError::BadRequest(
+                "This prompt target belongs to another kind of definition".to_owned(),
+            ));
+        }
+    };
     let (kind, asc) = load_versions::<IS_FLOW>(&s, id).await?;
-    Ok(Json(
-        (0..asc.len())
-            .rev()
-            .map(|i| summary_at(kind, &asc, i))
-            .collect(),
-    ))
+    let versions: Vec<_> = (0..asc.len())
+        .map(|i| (summary_at(kind, &asc, i), &asc[i].definition))
+        .collect();
+    Ok(Json(match target {
+        Some(target) => prompt_history(&versions, &target),
+        None => versions.into_iter().rev().map(|(v, _)| v).collect(),
+    }))
 }
 
 async fn diff_versions<const IS_FLOW: bool>(
@@ -435,8 +547,15 @@ async fn restore_agent_version(
         restored.ui_meta = Some(next);
     }
 
-    let (_, new_rev) =
-        save_agent(&state, entry_opt.as_ref(), restored, true, Some(revision)).await?;
+    let (_, new_rev) = save_agent(
+        &state,
+        entry_opt.as_ref(),
+        restored,
+        true,
+        Some(revision),
+        None,
+    )
+    .await?;
     let detail = detail_at(
         VersionedEntityKind::Agent,
         &read_versions_ascending(&dir),
@@ -466,6 +585,7 @@ async fn restore_flow_version(
         &graph,
         Some(revision),
         Some(config.settings.unwrap_or_default()),
+        None,
     )
     .await?;
     let detail = detail_at(
