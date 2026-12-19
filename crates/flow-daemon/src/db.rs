@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, CommitAuthorMode,
     ComposedSystemPrompt, ContractError, ContractResult, DeliveryPolicy, EventStore, FlowGraph,
-    FlowId, FlowSummary, FlowValue, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    FlowId, FlowSummary, FlowValue, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
     NodeRunStatus, OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent,
     RunId, RunResultBranch, RunStatus, RunSummary, Session, SessionId, TimelineSpanKind,
     TokenUsage, TrialRunSummary, TrialRunView, generate_prefixed_ulid,
@@ -76,7 +76,7 @@ const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 29;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 30;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -890,6 +890,16 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// Marks a trial as the run of one Prompt Lab cell.
+    pub async fn set_trial_lab(&self, id: &RunId, lab: &LabRunRef) -> Result<(), DaemonError> {
+        sqlx::query("UPDATE trial_runs SET lab_json = ?1 WHERE run_id = ?2")
+            .bind(serde_json::to_string(lab)?)
+            .bind(id.as_str())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_trial_output_check(
         &self,
         id: &RunId,
@@ -928,17 +938,24 @@ impl WorkspaceDb {
         &self,
         agent_id: &AgentId,
     ) -> Result<Vec<TrialRunSummary>, DaemonError> {
-        type Row5 = (String, String, i64, Option<i64>, Option<String>);
+        type Row6 = (
+            String,
+            String,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+        );
         let sql =
-            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json
+            "SELECT t.run_id, r.status, r.started_at_ms, r.finished_at_ms, t.output_check_json, t.lab_json
                    FROM trial_runs t JOIN runs r ON r.id = t.run_id
                    WHERE t.agent_id = ?1 ORDER BY r.started_at_ms DESC, t.rowid DESC";
-        let rows: Vec<Row5> = sqlx::query_as(sql)
+        let rows: Vec<Row6> = sqlx::query_as(sql)
             .bind(agent_id.as_str())
             .fetch_all(&self.pool)
             .await?;
         rows.into_iter()
-            .map(|(rid, st, started, finished, raw)| {
+            .map(|(rid, st, started, finished, raw, lab)| {
                 let chk = raw
                     .map(|s| serde_json::from_str::<OutputCheckResult>(&s))
                     .transpose()?;
@@ -949,6 +966,7 @@ impl WorkspaceDb {
                     started_at_ms: i64_to_u64(started),
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
+                    lab: lab.and_then(|s| serde_json::from_str(&s).ok()),
                 })
             })
             .collect()
@@ -1214,6 +1232,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC009_CARD_CODE_HIGH).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_GIT_DELIVERY).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_FIRST_VERSION).await?;
+    // The Prompt Lab cell a trial ran for (`TrialRunSummary::lab`), as JSON.
+    apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN lab_json TEXT").await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
