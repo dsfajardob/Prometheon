@@ -44,6 +44,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod session_engine;
 pub mod spec_rules;
+pub mod storage_compat;
 pub mod template_instantiate;
 pub mod trial_flow;
 pub mod triggers;
@@ -160,6 +161,10 @@ pub use spec_rules::{
     DEFAULT_SPEC_DOC_PATH, SpecRevisionPlan, compute_spec_progress, compute_spec_version_diff,
     is_manual_card_author, is_replaceable_generated_card, map_spec_documents_for_session,
     normalize_spec_doc_path, plan_spec_revision, validate_spec_documents,
+};
+pub use storage_compat::{
+    PRE_MIGRATION_BACKUPS_KEPT, PreMigrationBackup, SchemaCompatibility,
+    evaluate_schema_compatibility, overlay_json_value, select_backups_to_prune,
 };
 pub use template_instantiate::{
     PlannedAgentCreation, PlannedTemplateInstantiation, TemplateInstantiateError,
