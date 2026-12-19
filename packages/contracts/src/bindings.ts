@@ -320,7 +320,12 @@ export type AgentToolCall =
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
  *  flow, never decided by an agent's name or role.
  */
-export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context";
+export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
+/**
+ *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
+ *  where its plugin is on, not through a grant.
+ */
+"host_module_tool";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -4919,6 +4924,8 @@ export type ToolCallRecord = {
 	is_error: boolean,
 	started_at_utc_ms: number,
 	duration_ms: number,
+	/**  `<module>/<tool>` when `tool` is `host_module_tool`. */
+	module_tool?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */

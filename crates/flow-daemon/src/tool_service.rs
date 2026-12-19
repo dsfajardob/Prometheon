@@ -27,7 +27,7 @@ use flow_contracts::{
     AssetStore, Blake3Hash, CardId, GetArtifactToolArgs, NodeId, OutputContract, OutputEvidence,
     RunId, RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord,
     ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, is_safe_relative_path, now_utc_ms,
-    projects_agents::SubmitOutputPayload,
+    projects_agents::SubmitOutputPayload, session_runtime::InvocationKind,
 };
 use flow_engine::{
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
@@ -38,10 +38,14 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::Row;
 
+use flow_contracts::traits::HostModuleScope;
+use flow_harnesses::DEFAULT_PLUGIN_CALL_TIMEOUT;
+
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
     error::DaemonError,
+    plugin_modules::run_kind,
     workspace_stores::{WorkspaceStore, WorkspaceStores},
 };
 
@@ -59,6 +63,8 @@ pub struct ToolContext {
     pub invocation_id: String,
     pub run_id: RunId,
     pub node_id: NodeId,
+    /// Work or consult: a consult is offered only the module tools its own resolution gives.
+    pub kind: InvocationKind,
     pub session_id: Option<SessionId>,
     pub turn_id: Option<TurnId>,
     pub card_id: Option<CardId>,
@@ -111,6 +117,20 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ToolReply> {
     serde_json::from_value(args).map_err(|err| refused(format!("Invalid arguments: {err}")))
 }
 
+/// How a host module tool's calls are stored in `tool_calls.tool`: the prefix, then
+/// `<module>/<tool>`.
+const MODULE_TOOL_PREFIX: &str = "host_module_tool:";
+
+/// One row of the tool call log.
+struct ToolCallRow<'a> {
+    tool: &'a str,
+    args_json: &'a str,
+    result_text: &'a str,
+    is_error: bool,
+    started_at_utc_ms: i64,
+    duration_ms: u64,
+}
+
 /// The most bytes of a call's arguments the log keeps.
 pub const LOGGED_ARGS_MAX_BYTES: usize = 4 * 1024;
 /// The largest file `get_artifact` reads.
@@ -154,6 +174,8 @@ pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
+    /// The host modules, and the module tools offered to each live node.
+    pub host_modules: Arc<crate::plugin_modules::HostModuleRegistry>,
 }
 
 fn digest(raw: &str) -> blake3::Hash {
@@ -249,7 +271,10 @@ impl AgentToolService {
             AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
-            | AgentToolName::OpenContext => refused("This tool is not served by this daemon yet."),
+            | AgentToolName::OpenContext
+            | AgentToolName::HostModuleTool => {
+                refused("This tool is not served by this daemon yet.")
+            }
         };
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")
@@ -272,6 +297,61 @@ impl AgentToolService {
             .await
             .map_err(ToolCallError::Internal)?;
         Ok(reply)
+    }
+
+    /// Runs a host module tool offered to the ticket's node for its invocation kind, bounded by
+    /// the host's tool call limit, and logs it as `host_module_tool:<module>/<tool>`. `None`
+    /// when no module offered there has a tool of that name.
+    pub async fn call_module(
+        &self,
+        workspaces: &WorkspaceStores,
+        raw_ticket: &str,
+        name: &str,
+        args: Value,
+    ) -> Option<Result<ToolReply, ToolCallError>> {
+        let Some(ctx) = self.context(raw_ticket) else {
+            return Some(Err(ToolCallError::Unauthorized));
+        };
+        let key = (&ctx.run_id, &ctx.node_id, run_kind(ctx.kind));
+        let (plugin_id, module) = self.host_modules.module_tool(key, name)?;
+        let store = match workspaces.open(&ctx.workspace_root).await {
+            Ok(store) => store,
+            Err(err) => return Some(Err(ToolCallError::Internal(err))),
+        };
+        let scope = HostModuleScope {
+            plugin_id,
+            workspace_root: Some(ctx.workspace_root.clone()),
+        };
+        let (started_at, clock, args_json) = (now_utc_ms(), Instant::now(), log_text(&args, ""));
+        let call = module.call_tool(&scope, name, args);
+        let reply = match tokio::time::timeout(DEFAULT_PLUGIN_CALL_TIMEOUT, call).await {
+            Ok(Ok(payload)) => ToolReply {
+                payload,
+                is_error: false,
+            },
+            Ok(Err(err)) => refused(err.to_string()),
+            Err(_) => refused("The module tool did not answer in time."),
+        };
+        let logged = format!("{MODULE_TOOL_PREFIX}{}/{name}", module.module_id());
+        let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
+        let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let row = ToolCallRow {
+            tool: &logged,
+            args_json: &args_json,
+            result_text: &result_text,
+            is_error: reply.is_error,
+            started_at_utc_ms: started_at,
+            duration_ms,
+        };
+        let insert = store
+            .db()
+            .insert_tool_call_row(&store.paths().assets, &ctx, row);
+        Some(
+            insert
+                .await
+                .map(|()| reply)
+                .map_err(ToolCallError::Internal),
+        )
     }
 
     fn submit_output(&self, raw_ticket: &str, ctx: &ToolContext, args: Value) -> ToolReply {
@@ -499,6 +579,34 @@ impl WorkspaceDb {
         started_at_utc_ms: i64,
         duration_ms: u64,
     ) -> Result<(), DaemonError> {
+        let tool = tool_to_str(tool);
+        let row = ToolCallRow {
+            tool: &tool,
+            args_json,
+            result_text,
+            is_error,
+            started_at_utc_ms,
+            duration_ms,
+        };
+        self.insert_tool_call_row(assets_dir, ctx, row).await
+    }
+
+    /// Logs one call under its stored tool name (a host module tool as
+    /// `host_module_tool:<module>/<tool>`, so the table needs no new column).
+    async fn insert_tool_call_row(
+        &self,
+        assets_dir: &Path,
+        ctx: &ToolContext,
+        row: ToolCallRow<'_>,
+    ) -> Result<(), DaemonError> {
+        let ToolCallRow {
+            tool,
+            args_json,
+            result_text,
+            is_error,
+            started_at_utc_ms,
+            duration_ms,
+        } = row;
         let blob_hash = if result_text.len() > ARTIFACT_DB_MAX_BYTES {
             let handle = FsAssetStore::new(assets_dir)
                 .put_bytes(
@@ -523,7 +631,7 @@ impl WorkspaceDb {
         )
         .bind(format!("tc_{}", uuid::Uuid::new_v4().simple()))
         .bind(&ctx.invocation_id)
-        .bind(tool_to_str(tool))
+        .bind(tool)
         .bind(args_json)
         .bind(truncate_for_db_utf8(result_text))
         .bind(blob_hash.as_ref().map(Blake3Hash::as_str))
@@ -551,6 +659,10 @@ impl WorkspaceDb {
         rows.iter()
             .map(|row| {
                 let tool: String = row.try_get("tool")?;
+                let (tool, module_tool) = match tool.strip_prefix(MODULE_TOOL_PREFIX) {
+                    Some(named) => ("host_module_tool".to_owned(), Some(named.to_owned())),
+                    None => (tool, None),
+                };
                 let seq: i64 = row.try_get("seq")?;
                 let is_error: i64 = row.try_get("is_error")?;
                 let duration_ms: i64 = row.try_get("duration_ms")?;
@@ -568,6 +680,7 @@ impl WorkspaceDb {
                     is_error: is_error != 0,
                     started_at_utc_ms: row.try_get("started_at_utc_ms")?,
                     duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+                    module_tool,
                 })
             })
             .collect()

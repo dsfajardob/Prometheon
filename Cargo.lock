@@ -1125,6 +1125,7 @@ dependencies = [
  "blake3",
  "clap",
  "flow-contracts",
+ "flow-daemon",
  "flow-engine",
  "flow-git-cas",
  "flow-harnesses",

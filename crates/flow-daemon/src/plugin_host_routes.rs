@@ -54,7 +54,7 @@ const REDACTED: &str = "[redacted]";
 type Res<T> = Result<T, Spec002ApiError>;
 
 /// A plugin effective in one project: what the routes need of it.
-struct Effective {
+pub(crate) struct Effective {
     root: PathBuf,
     /// The data folder's segments below the workspace root (from `WorkspacePaths`).
     data_rel: Vec<String>,
@@ -99,10 +99,19 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
         .get_workspace(project)
         .await?
         .ok_or_else(|| not_on(id))?;
-    let paths = WorkspacePaths::of(&ws.root_path);
+    effective_at(&st.data_dir, ws.root_path, id).await
+}
+
+/// [`effective`] for a workspace folder, with the app's data folder.
+pub(crate) async fn effective_at(
+    app_data_dir: &std::path::Path,
+    root_path: PathBuf,
+    id: &str,
+) -> Res<Effective> {
+    let paths = WorkspacePaths::of(&root_path);
     let data_dir = paths.plugin_data_dir(id).ok_or_else(|| not_on(id))?;
     let data_rel = (data_dir
-        .strip_prefix(&ws.root_path)
+        .strip_prefix(&root_path)
         .map_err(internal)?
         .components())
     .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -113,8 +122,8 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
         Err(_) => return Err(not_on(id)),
     };
-    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
-    let (c, r) = (cfg.clone(), ws.root_path.clone());
+    let cfg = LibraryConfigStore::new(app_data_dir).load()?;
+    let (c, r) = (cfg.clone(), root_path.clone());
     let listed = tokio::task::spawn_blocking(move || installed_entries(&c, &r))
         .await
         .map_err(internal)?;
@@ -159,7 +168,7 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
         LibrarySourceKind::LocalMcp => return Err(not_on(id)),
     };
     Ok(Effective {
-        root: ws.root_path,
+        root: root_path,
         data_rel,
         plugin_root,
         manifest: entry.manifest.clone(),
@@ -169,7 +178,7 @@ async fn effective(st: &AppState, id: &str, project: &ProjectId) -> Res<Effectiv
 
 /// Pure. The segments of a relative path, or `None` for an empty, absolute, NUL, backslash,
 /// drive, `.` or `..` path.
-fn safe_segments(rel: &str) -> Option<Vec<&str>> {
+pub(crate) fn safe_segments(rel: &str) -> Option<Vec<&str>> {
     if rel.is_empty() || rel.starts_with('/') || rel.contains(['\0', '\\', ':']) {
         return None;
     }
@@ -397,13 +406,13 @@ mod fsx {
     }
 }
 
-enum ReadErr {
+pub(crate) enum ReadErr {
     Missing,
     TooLarge,
 }
 
 /// The bytes of `data_rel/<segments>` below `root`, at most 2 MiB, through no symlink.
-fn read_capped(
+pub(crate) fn read_capped(
     root: &std::path::Path,
     data_rel: &[String],
     segments: &[&str],
