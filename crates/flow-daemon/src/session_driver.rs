@@ -2899,8 +2899,11 @@ async fn merge_all_or_none<'a>(
 ) -> (Vec<(&'a CardMerge, Vec<OutputFinding>)>, Vec<String>) {
     let (mut refused, mut todo) = (Vec::new(), Vec::new());
     let mut probed: HashMap<PathBuf, String> = HashMap::new();
+    // Each repository's session head as the checks saw it: every merge must start from there
+    // (or from the merge before it), so a branch moved in between merges nothing more.
+    let mut heads: HashMap<PathBuf, String> = HashMap::new();
     for m in merges {
-        match precheck_card(m, patterns, &mut probed).await {
+        match precheck_card(m, patterns, &mut probed, &mut heads).await {
             Ok(true) => todo.push(m),
             Ok(false) => {}
             Err(findings) => refused.push((m, findings)),
@@ -2909,6 +2912,7 @@ async fn merge_all_or_none<'a>(
     if !refused.is_empty() {
         return (refused, Vec::new());
     }
+    let mut merged: Vec<&CardMerge> = Vec::new();
     for m in todo {
         let (code, title) = (&m.code, &m.title);
         let message = match m.mode {
@@ -2922,9 +2926,15 @@ async fn merge_all_or_none<'a>(
             message,
             author_mode: m.mode,
             agent_name: m.agent.clone(),
+            expected_session_head: heads.get(&m.repo).cloned(),
         };
         let failed = match delivery.merge_card(&req).await {
-            Ok(MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge) => continue,
+            Ok(MergeOutcome::Merged { commit }) => {
+                heads.insert(m.repo.clone(), commit);
+                merged.push(m);
+                continue;
+            }
+            Ok(MergeOutcome::NothingToMerge) => continue,
             Ok(MergeOutcome::Conflict { files }) => {
                 let conflict = format!("conflicts with {}", m.session_branch);
                 (files.into_iter())
@@ -2933,7 +2943,18 @@ async fn merge_all_or_none<'a>(
             }
             Err(err) => vec![finding(err.to_string(), None)],
         };
-        return (vec![(m, failed)], Vec::new());
+        // The cards merged before this one stay merged (a branch only moves forward): say so.
+        let notes = (merged.iter())
+            .map(|done| {
+                format!(
+                    "{} is already in {} of {}",
+                    done.code,
+                    done.session_branch,
+                    done.repo.display()
+                )
+            })
+            .collect();
+        return (vec![(m, failed)], notes);
     }
     let mut notes = Vec::new();
     for m in merges {
@@ -2951,6 +2972,7 @@ async fn precheck_card(
     m: &CardMerge,
     patterns: &[String],
     probed: &mut HashMap<PathBuf, String>,
+    heads: &mut HashMap<PathBuf, String>,
 ) -> Result<bool, Vec<OutputFinding>> {
     let fail = |message: String| vec![finding(message, None)];
     let repo = m.repo.as_path();
@@ -2984,6 +3006,14 @@ async fn precheck_card(
     let head = format!("{session_ref}^{{commit}}");
     let session_head = git_text(repo, &["rev-parse", "--verify", &head]).await;
     let session_head = session_head.map_err(fail)?;
+    // One head per repository for the whole check: a branch that moves meanwhile is refused.
+    let seen = heads
+        .entry(repo.to_path_buf())
+        .or_insert_with(|| session_head.clone());
+    if *seen != session_head {
+        let moved = format!("{} moved while the cards were checked", m.session_branch);
+        return Err(vec![finding(moved, None)]);
+    }
     let range = format!("{session_head}..{card_head}");
     let log = ["log", "--reverse", "--name-status", "-M", "-z", "--format="];
     let log = git_text(repo, &[&log[..], &[&range, "--"]].concat()).await;

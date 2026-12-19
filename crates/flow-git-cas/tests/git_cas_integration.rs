@@ -1275,6 +1275,7 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
         message: format!("Merge {code}: title"),
         author_mode: CommitAuthorMode::KeepAgentName,
         agent_name: None,
+        expected_session_head: None,
     };
     assert!(matches!(
         driver.merge_card(&merge("C-1")).await?,
@@ -1344,6 +1345,7 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
             message: message.to_owned(),
             author_mode,
             agent_name: Some("Agent".to_owned()),
+            expected_session_head: None,
         };
         let MergeOutcome::Merged { commit } = driver.merge_card(&req).await? else {
             return Err(format!("{code} did not merge").into());
@@ -1380,6 +1382,55 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
 /// A squashed card merged again is a no-op; once it gains a commit (sent back, reworked) only
 /// that commit is merged, without conflicting with its own earlier squash. Each squash records
 /// the card head it took.
+/// A merge checked against one session head refuses, and moves nothing, once the branch moved.
+#[tokio::test]
+async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    init_temp_git_repo(&repo).await?;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_moved");
+    let session = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    let checked = run_git_test(&repo, &["rev-parse", &session.name]).await?;
+    card_with_commit(&driver, &repo, &session, &sid, "C-7", "g.txt", "g\n").await?;
+    // Someone moves the session branch after the check.
+    let moved = run_git_test(
+        &repo,
+        &[
+            "commit-tree",
+            &format!("{checked}^{{tree}}"),
+            "-p",
+            &checked,
+            "-m",
+            "moved",
+        ],
+    )
+    .await?;
+    let full = format!("refs/heads/{}", session.name);
+    run_git_test(&repo, &["update-ref", &full, &moved, &checked]).await?;
+    let req = MergeCardRequest {
+        repo: repo.clone(),
+        session_branch: session.name.clone(),
+        card_branch: card_branch_name(&sid, "C-7").ok_or("no branch")?,
+        message: "Merge C-7: Moved".to_owned(),
+        author_mode: CommitAuthorMode::KeepAgentName,
+        agent_name: None,
+        expected_session_head: Some(checked.clone()),
+    };
+    let refused = driver.merge_card(&req).await;
+    assert!(
+        matches!(refused, Err(ContractError::InvalidInput(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", &session.name]).await?,
+        moved
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn squashing_a_card_again_merges_only_what_it_gained() -> TestResult {
     let tmp = TempDir::new()?;
@@ -1398,6 +1449,7 @@ async fn squashing_a_card_again_merges_only_what_it_gained() -> TestResult {
         message: "C-5: Squash".to_owned(),
         author_mode: CommitAuthorMode::UseGitConfig,
         agent_name: None,
+        expected_session_head: None,
     };
     // (what the card commits before the merge, its outcome, f.txt on the session branch)
     let cases = [
@@ -1507,6 +1559,7 @@ async fn merge_card_without_a_repo_identity_fails_and_changes_nothing() -> TestR
         message: "C-9: title".to_owned(),
         author_mode: CommitAuthorMode::UseGitConfig,
         agent_name: None,
+        expected_session_head: None,
     };
     let err = driver
         .merge_card(&req)

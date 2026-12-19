@@ -2748,6 +2748,11 @@ export type MergeCardRequest = {
 	author_mode: CommitAuthorMode,
 	/**  The agent's display name, used when `author_mode` keeps it on the commit. */
 	agent_name?: string | null,
+	/**
+	 *  The session head the caller checked this merge against: the merge is refused, and
+	 *  nothing moves, when the session branch is anywhere else now.
+	 */
+	expected_session_head?: string | null,
 };
 
 export type MergeOutcome = { outcome: "merged"; commit: string } | 

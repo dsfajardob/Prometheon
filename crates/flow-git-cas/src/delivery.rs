@@ -206,6 +206,14 @@ pub async fn squashed_card_head(
          %(trailers:key={CARD_HEAD_TRAILER},valueonly,separator=%x1f)%x1e"
     );
     let grep = format!("--grep={CARD_HEAD_TRAILER}: ");
+    // A squash of the card can only come after the card forked from the session branch: look
+    // from that fork point on, never through the history before the session.
+    let card_ref = format!("refs/heads/{card_branch}");
+    let fork = git_raw(repo, ["merge-base", session_head, card_ref.as_str()]).await?;
+    if fork.code != Some(0) || fork.stdout.is_empty() {
+        return Ok(None);
+    }
+    let range = format!("{}..{session_head}", fork.stdout);
     let log = git(
         repo,
         [
@@ -214,7 +222,7 @@ pub async fn squashed_card_head(
             "-F",
             &grep,
             &format,
-            session_head,
+            range.as_str(),
             "--",
         ],
     )
@@ -382,6 +390,14 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         let session_head = require_head(repo, &session_ref).await?;
+        if let Some(expected) = &req.expected_session_head
+            && expected != &session_head
+        {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' moved since it was checked; nothing was merged",
+                req.session_branch
+            )));
+        }
         let card_head = require_head(repo, &card_ref).await?;
         let contained = git_raw(
             repo,
