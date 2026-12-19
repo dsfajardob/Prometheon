@@ -47,3 +47,4 @@ export * from './defaultCliRules';
 export * from './desktopNotifications';
 export * from './confirmationRules';
 export * from './gitDeliveryApiClient';
+export * from './modelPrices';
