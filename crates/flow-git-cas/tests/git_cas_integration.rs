@@ -1377,6 +1377,61 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
     Ok(())
 }
 
+/// A squashed card merged again is a no-op; once it gains a commit (sent back, reworked) only
+/// that commit is merged, without conflicting with its own earlier squash. Each squash records
+/// the card head it took.
+#[tokio::test]
+async fn squashing_a_card_again_merges_only_what_it_gained() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    init_temp_git_repo(&repo).await?;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_squash");
+    let session = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    let wt = card_with_commit(&driver, &repo, &session, &sid, "C-5", "f.txt", "one\n").await?;
+    let req = MergeCardRequest {
+        repo: repo.clone(),
+        session_branch: session.name.clone(),
+        card_branch: card_branch_name(&sid, "C-5").ok_or("no branch")?,
+        message: "C-5: Squash".to_owned(),
+        author_mode: CommitAuthorMode::UseGitConfig,
+        agent_name: None,
+    };
+    // (what the card commits before the merge, its outcome, f.txt on the session branch)
+    let cases = [
+        (None, true, "one"),
+        (None, false, "one"),
+        (Some("one\ntwo\n"), true, "one\ntwo"),
+    ];
+    for (rework, merges, holds) in cases {
+        if let Some(body) = rework {
+            tokio::fs::write(wt.join("f.txt"), body).await?;
+            run_git_test(&wt, &["commit", "--no-verify", "-qam", "rework"]).await?;
+        }
+        let before = run_git_test(&repo, &["rev-parse", &session.name]).await?;
+        let outcome = driver.merge_card(&req).await?;
+        let head = run_git_test(&repo, &["rev-parse", &session.name]).await?;
+        if merges {
+            assert!(
+                matches!(outcome, MergeOutcome::Merged { ref commit } if *commit == head),
+                "{outcome:?}"
+            );
+            let card_head = run_git_test(&repo, &["rev-parse", &req.card_branch]).await?;
+            let format = "--format=%(trailers:key=Prometheon-Card-Head,valueonly)";
+            let shown = run_git_test(&repo, &["show", "-s", format, &head]).await?;
+            assert_eq!(shown, card_head);
+        } else {
+            assert_eq!(outcome, MergeOutcome::NothingToMerge);
+            assert_eq!(head, before);
+        }
+        let file = format!("{}:f.txt", session.name);
+        assert_eq!(run_git_test(&repo, &["show", &file]).await?, holds);
+    }
+    Ok(())
+}
+
 const NO_IDENTITY_CHILD: &str = "PROMETHEON_TEST_NO_IDENTITY_CHILD";
 
 /// Runs itself again with no Git identity anywhere (isolated HOME, no system config, no

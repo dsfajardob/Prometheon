@@ -188,6 +188,44 @@ async fn require_head(repo: &Path, full_ref: &str) -> ContractResult<String> {
     })
 }
 
+const CARD_TRAILER: &str = "Prometheon-Card";
+const CARD_HEAD_TRAILER: &str = "Prometheon-Card-Head";
+
+/// The card head the newest squash of `card_branch` on the first-parent line of `session_head`
+/// recorded in its `Prometheon-Card-Head` trailer, or `None` when it was never squashed there.
+///
+/// # Errors
+/// When Git cannot read the history.
+pub async fn squashed_card_head(
+    repo: &Path,
+    session_head: &str,
+    card_branch: &str,
+) -> ContractResult<Option<String>> {
+    let format = format!(
+        "--format=%(trailers:key={CARD_TRAILER},valueonly,separator=%x1f)%x1d\
+         %(trailers:key={CARD_HEAD_TRAILER},valueonly,separator=%x1f)%x1e"
+    );
+    let grep = format!("--grep={CARD_HEAD_TRAILER}: ");
+    let log = git(
+        repo,
+        [
+            "log",
+            "--first-parent",
+            "-F",
+            &grep,
+            &format,
+            session_head,
+            "--",
+        ],
+    )
+    .await?;
+    let found = log.split('\x1e').find_map(|record| {
+        let (card, head) = record.split_once('\x1d')?;
+        (card.trim() == card_branch).then(|| head.trim().to_owned())
+    });
+    Ok(found.filter(|head| !head.is_empty()))
+}
+
 fn unsupported<T>(what: &str) -> ContractResult<T> {
     Err(ContractError::Other(format!(
         "this delivery driver does not {what} yet"
@@ -332,7 +370,10 @@ impl DeliveryDriver for GitDeliveryDriver {
     /// `KeepAgentName` merges the card branch `--no-ff`, so the agent's commits stay in history
     /// under the merge commit; `UseGitConfig` squashes the card into one commit. Either commit
     /// is made as the repository's identity with `req.message` as given (the daemon words it:
-    /// `Merge <code>: <title>` or `<code>: <title>`). A conflict changes nothing.
+    /// `Merge <code>: <title>` or `<code>: <title>`). A squash commit also carries the trailers
+    /// `Prometheon-Card: <card branch>` and `Prometheon-Card-Head: <card head>`; squashing a
+    /// card again merges only what it gained since that head, and nothing when it gained
+    /// nothing. A conflict changes nothing.
     async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome> {
         let repo = req.repo.as_path();
         let session_ref = app_branch_ref(&req.session_branch)?;
@@ -350,18 +391,25 @@ impl DeliveryDriver for GitDeliveryDriver {
         if contained.code == Some(0) {
             return Ok(MergeOutcome::NothingToMerge);
         }
-        let GitOut { code, stdout, .. } = git_raw(
-            repo,
-            [
-                "merge-tree",
-                "--write-tree",
-                "--name-only",
-                "--no-messages",
-                &session_head,
-                &card_head,
-            ],
-        )
-        .await?;
+        let squashed = match req.author_mode {
+            CommitAuthorMode::KeepAgentName => None,
+            CommitAuthorMode::UseGitConfig => {
+                squashed_card_head(repo, &session_head, &req.card_branch).await?
+            }
+        };
+        if squashed.as_deref() == Some(card_head.as_str()) {
+            return Ok(MergeOutcome::NothingToMerge);
+        }
+        let mut args = vec!["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+        // From the head its last squash took, so that squash's lines do not conflict.
+        if let Some(from) = &squashed {
+            let grew = git_raw(repo, ["merge-base", "--is-ancestor", from, &card_head]).await?;
+            if grew.code == Some(0) {
+                args.extend(["--merge-base", from.as_str()]);
+            }
+        }
+        args.extend([session_head.as_str(), card_head.as_str()]);
+        let GitOut { code, stdout, .. } = git_raw(repo, &args).await?;
         let mut lines = stdout
             .lines()
             .map(str::trim)
@@ -397,11 +445,18 @@ impl DeliveryDriver for GitDeliveryDriver {
             "-p",
             session_head.as_str(),
         ];
-        match req.author_mode {
-            CommitAuthorMode::KeepAgentName => args.extend(["-p", card_head.as_str()]),
-            CommitAuthorMode::UseGitConfig => {}
-        }
-        args.extend(["-m", req.message.as_str()]);
+        let message = match req.author_mode {
+            CommitAuthorMode::KeepAgentName => {
+                args.extend(["-p", card_head.as_str()]);
+                req.message.clone()
+            }
+            CommitAuthorMode::UseGitConfig => format!(
+                "{}\n\n{CARD_TRAILER}: {}\n{CARD_HEAD_TRAILER}: {card_head}",
+                req.message.trim_end(),
+                req.card_branch
+            ),
+        };
+        args.extend(["-m", message.as_str()]);
         let made = git_raw(repo, &args).await?;
         if made.code != Some(0) {
             let missing = [

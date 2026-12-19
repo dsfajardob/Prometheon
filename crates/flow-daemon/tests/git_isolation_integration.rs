@@ -24,7 +24,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, CardExecutionState, CliProviderDetector,
+    AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
     CreateAgentProfileRequest, EdgeKind, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
     FlowId, FlowNode, HarnessDetection, HarnessId, InvocationBudgets, LoginState, NodeId, NodeKind,
     NodePosition, OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session,
@@ -348,7 +348,7 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// cards K-1 and K-2), and a session over `ws` of a Cards step and a per-card step of the
 /// agent nodes `builders`, each fed by the Cards step (`b<a`: by builder `a`'s text). `extra`
 /// fields go into the session's request, except `target` (the branch the workspace folder's
-/// binding names) and `settings` (the project's, set first).
+/// binding names), `settings` (the project's, set first) and `folders` (more writable folders).
 async fn cards_session(
     root: &Path,
     ws: &Path,
@@ -358,16 +358,21 @@ async fn cards_session(
 ) -> TestResult<(RunningDaemon, Session, Project, Arc<WorkspaceStore>)> {
     use std::os::unix::fs::PermissionsExt;
     let cli = root.join("hermes");
-    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
-    let script = format!("#!/bin/sh\ncase \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n");
-    std::fs::write(&cli, script)?;
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    // With more than one writable folder, the cards name theirs (`at`).
+    let write_cli = |at: &str| {
+        let cards = r#"[{"code":"K-1","title":"One","brief":"First"AT},{"code":"K-2","title":"Two","brief":"Second"AT}]"#.replace("AT", at);
+        let script =
+            format!("#!/bin/sh\ncase \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n");
+        std::fs::write(&cli, script)?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+    };
+    write_cli("")?;
     let config = DaemonConfig {
         data_dir: root.join("data"),
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli.clone()))).await?;
     let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
     let (mut agents, mut links) = (Vec::new(), Vec::new());
     // One agent per node: a step names each of its agents once.
@@ -420,6 +425,15 @@ async fn cards_session(
                 let patch = json!({ "settings": value });
                 let (status, body) = send(&d, Method::PATCH, &uri, Some(patch)).await?;
                 assert_eq!(status, StatusCode::OK, "{body}");
+            }
+            "folders" => {
+                for path in value.as_array().into_iter().flatten() {
+                    let body = json!({"path": path, "label": "second", "is_primary_output": false, "access": "ReadWrite", "description": ""});
+                    let uri = format!("/api/projects/{}/folders", project.id);
+                    let (status, linked) = send(&d, Method::POST, &uri, Some(body)).await?;
+                    assert_eq!(status, StatusCode::CREATED, "{linked}");
+                }
+                write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
             _ => req[field] = value.clone(),
         }
@@ -756,21 +770,26 @@ fn isolated_git(name: &str) -> TestResult<bool> {
     Ok(false)
 }
 
-/// A repository on `main` with the test identity, one commit holding `shared.txt`, and the
-/// user's work in progress (an edit, a staged file, an untracked one).
-fn user_repo(root: &Path) -> TestResult<PathBuf> {
+/// A repository on `main` (with the test identity unless `identity` is false), one commit
+/// holding `shared.txt`, and the user's work in progress (an edit, a staged file, an untracked
+/// one).
+fn user_repo(root: &Path, identity: bool) -> TestResult<PathBuf> {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws)?;
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["config", "user.name", "T"],
-        &["config", "user.email", "t@example.invalid"],
-    ] {
-        git(&ws, args)?;
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    if identity {
+        git(&ws, &["config", "user.name", "T"])?;
+        git(&ws, &["config", "user.email", "t@example.invalid"])?;
     }
     std::fs::write(ws.join("shared.txt"), "base\n")?;
     git(&ws, &["add", "shared.txt"])?;
-    git(&ws, &["commit", "-q", "-m", "base"])?;
+    let id = [
+        "-c",
+        "user.name=Setup",
+        "-c",
+        "user.email=setup@example.invalid",
+    ];
+    git(&ws, &[&id[..], &["commit", "-q", "-m", "base"]].concat())?;
     std::fs::write(ws.join("shared.txt"), "base\nmine\n")?;
     std::fs::write(ws.join("staged.txt"), "staged\n")?;
     git(&ws, &["add", "staged.txt"])?;
@@ -796,7 +815,7 @@ async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes(
     for (mode, subjects, parents) in cases {
         let tmp = TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
-        let ws = user_repo(&root)?;
+        let ws = user_repo(&root, true)?;
         let base = git(&ws, &["rev-parse", "HEAD"])?;
         let before = checkout_state(&ws)?;
         let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#;
@@ -836,60 +855,98 @@ async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes(
     Ok(())
 }
 
-/// A card that adds a file the project's clean-code patterns forbid, or whose work conflicts
-/// with a card merged before it, is not merged: the session branch never holds its work, and
-/// its turn names the rejected or conflicting file.
+/// A card is not merged, anywhere, when it adds a file the project's clean-code patterns
+/// forbid, its work conflicts with a card merged before it, the repository has no identity, or
+/// the session branch of another folder is checked out: no session branch holds its work, it
+/// is not Done, and its turn says why.
 #[tokio::test]
-async fn a_rejected_or_conflicting_card_leaves_the_session_branch_as_it_was() -> TestResult {
-    if !isolated_git("a_rejected_or_conflicting_card_leaves_the_session_branch_as_it_was")? {
+async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
+    if !isolated_git("a_refused_card_merges_nowhere_and_is_not_done")? {
         return Ok(());
     }
-    // (what the cards write, the file the refused card's turn names)
+    let distinct = r#"*"Card K-1:"*) echo one > one.txt; sleep 2 ;; *"Card K-2:"*) echo two > two.txt; sleep 2 ;;"#;
+    // (case, what the cards write, cards refused, what their turn's note names)
     let cases = [
         (
+            "clean code",
             r#"*"Card K-1:"*) echo n > agent-notes.md ;; *"Card K-2:"*) echo two > two.txt ;;"#,
-            "agent-notes.md",
+            1,
+            "agent-notes.md (",
         ),
         (
+            "conflict",
             r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#,
-            "shared.txt",
+            1,
+            "shared.txt (conflicts with",
         ),
+        ("no identity", distinct, 2, "has no Git identity"),
+        ("second folder busy", distinct, 2, "is checked out at"),
     ];
-    for (arms, file) in cases {
+    for (case, arms, refused, why) in cases {
         let tmp = TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
-        let ws = user_repo(&root)?;
+        let ws = user_repo(&root, case != "no identity")?;
+        let other = root.join("other");
+        std::fs::create_dir_all(&other)?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["commit", "-q", "--allow-empty", "-m", "other"],
+        ] {
+            git(&other, args)?;
+        }
         let before = checkout_state(&ws)?;
-        let extra = json!({ "settings": { "clean_code_patterns": ["*notes*.md"] } });
+        let mut extra = json!({ "settings": { "clean_code_patterns": ["*notes*.md"] } });
+        if case == "second folder busy" {
+            extra["folders"] = json!([other]);
+        }
         let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
-        let (per_card, session) = cards_ended(&d, &s, &store).await?;
         let session_branch = session_branch_name(&s.id);
+        if case == "second folder busy" {
+            // Someone checks out the other folder's session branch while the cards work.
+            let mut added = false;
+            for _ in 0..100 {
+                let busy = root.join("busy").display().to_string();
+                if git(&other, &["worktree", "add", "-q", &busy, &session_branch]).is_ok() {
+                    added = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(added, "the other folder never got the session branch");
+        }
+        let (per_card, session) = cards_ended(&d, &s, &store).await?;
         let failed: Vec<_> = (per_card.iter())
             .filter(|c| c.state == CardExecutionState::Failed)
-            .filter_map(|c| {
-                session
-                    .cards
-                    .iter()
-                    .find(|k| Some(&k.id) == c.card_id.as_ref())
-            })
+            .filter_map(|c| (session.cards.iter()).find(|k| Some(&k.id) == c.card_id.as_ref()))
             .collect();
-        let [card] = failed[..] else {
-            return Err(format!("{file}: {per_card:?}").into());
-        };
-        let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
-        let merged = git(
+        assert_eq!(failed.len(), refused, "{case}: {per_card:?}");
+        for card in failed {
+            assert_ne!(card.column, BoardColumn::Done, "{case}");
+            let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
+            let merged = git(
+                &ws,
+                &["merge-base", "--is-ancestor", &name, &session_branch],
+            );
+            assert!(merged.is_err(), "{case}: {} was merged", card.code);
+            let note = format!("{} was not merged into ", card.code);
+            let noted = (session.turns.iter())
+                .flat_map(|t| t.activity.iter())
+                .any(|a| a.text.starts_with(&note) && a.text.contains(why));
+            assert!(noted, "{case}: {:?}", session.turns);
+        }
+        let merges = git(
             &ws,
-            &["merge-base", "--is-ancestor", &name, &session_branch],
-        );
-        assert!(merged.is_err(), "{file}: {} was merged", card.code);
-        let theirs = git(&ws, &["show", &format!("{name}:{file}")])?;
-        let held = git(&ws, &["show", &format!("{session_branch}:{file}")]).ok();
-        assert_ne!(held, Some(theirs), "{file}");
-        let note = format!("{} was not merged into {session_branch}: {file}", card.code);
-        let noted =
-            (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text.starts_with(&note)));
-        assert!(noted, "{file}: {:?}", session.turns);
-        assert_eq!(checkout_state(&ws)?, before, "{file}");
+            &["log", "--first-parent", "--format=%s", &session_branch],
+        )?;
+        let merges = merges.lines().filter(|l| l.contains("K-")).count();
+        assert_eq!(merges, 2 - refused, "{case}");
+        if case == "second folder busy" {
+            let main = git(&other, &["rev-parse", "main"])?;
+            assert_eq!(git(&other, &["rev-parse", &session_branch])?, main);
+        }
+        assert_eq!(checkout_state(&ws)?, before, "{case}");
         d.shutdown().await;
     }
     Ok(())
