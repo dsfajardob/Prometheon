@@ -336,6 +336,14 @@ pub struct TakeBackRequest {
     pub message: String,
 }
 
+/// Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
+/// `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RequeueTakenBackRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_ids: Option<Vec<CardId>>,
+}
+
 /// What taking a delivery back would do, worked out without changing anything.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TakeBackPreview {

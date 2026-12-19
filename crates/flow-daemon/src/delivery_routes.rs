@@ -22,14 +22,14 @@ use axum::{
 use flow_contracts::{
     APP_BRANCH_PREFIX, DeliverResponse, DeliveryDriver as _, DeliveryId, DeliveryRecord,
     FieldValidationError, MergeOutcome, ProjectId, SessionCommand, SessionDocumentItem, SessionId,
-    TakeBackPreview, TakeBackRequest, WorkspacePaths, generate_prefixed_ulid, session_branch_name,
+    TakeBackPreview, TakeBackRequest, WorkspacePaths, generate_prefixed_ulid,
 };
 
 use crate::{
     error::Spec002ApiError,
     folder_probe::list_branches_readonly,
     routes::AppState,
-    session_driver::{Answer, bring_target_refusal, session_folders},
+    session_driver::{Answer, bring_target_refusal, session_folders, take_back_branch},
     sessions_routes::{
         collect_session_docs, find_session_store, find_session_store_for_write,
         load_probed_project_folders,
@@ -48,7 +48,7 @@ pub fn delivery_router() -> Router<AppState> {
         .route("/sessions/{id}/deliveries", get(list_deliveries))
         .route(
             "/sessions/{id}/deliveries/{delivery_id}/take-back/preview",
-            get(preview_take_back),
+            post(preview_take_back),
         )
         .route(
             "/sessions/{id}/deliveries/{delivery_id}/take-back",
@@ -185,8 +185,8 @@ async fn list_deliveries(
 }
 
 /// What taking the delivery back would do now, or why it cannot be taken back (`blocked`,
-/// still 200: the preview only informs). 404 for a delivery the session does not have. Git is
-/// only read: nothing is written and no agent starts.
+/// still 200: the preview only informs). 404 for a delivery the session does not have. A POST,
+/// since it runs Git (read-only: nothing is written and no agent starts).
 async fn preview_take_back(
     State(state): State<AppState>,
     AxumPath((id, delivery_id)): AxumPath<(String, String)>,
@@ -211,13 +211,9 @@ async fn preview_take_back(
             "Delivery '{delivery_id}' not found in session '{sid}'"
         )));
     };
-    let binding = (session.folder_bindings.iter().flatten())
-        .find(|b| Some(&b.folder_id) == record.folder_id.as_ref());
-    let session_branch = (binding.and_then(|b| b.session_branch.clone()))
-        .unwrap_or_else(|| session_branch_name(&sid));
     let req = TakeBackRequest {
+        session_branch: take_back_branch(&session, &record, &sid),
         record,
-        session_branch,
         message: String::new(),
     };
     let delivery = state.run_manager.delivery_driver();

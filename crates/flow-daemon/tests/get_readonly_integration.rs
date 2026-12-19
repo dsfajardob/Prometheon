@@ -756,14 +756,6 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
-            "/api/sessions/{id}/deliveries/{delivery_id}/take-back/preview",
-            format!(
-                "/api/sessions/{}/deliveries/dlv_missing/take-back/preview",
-                session.id
-            ),
-            StatusCode::NOT_FOUND,
-        ),
-        (
             "/api/sessions/{id}/documents",
             format!("/api/sessions/{}/documents", session.id),
             StatusCode::OK,

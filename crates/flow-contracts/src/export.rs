@@ -387,6 +387,7 @@ pub fn collect_types() -> Types {
         .register::<crate::CleanCodeViolation>()
         .register::<crate::CleanCodeCheck>()
         .register::<crate::TakeBackRequest>()
+        .register::<crate::RequeueTakenBackRequest>()
         .register::<crate::TakeBackBlocked>()
         .register::<crate::TakeBackPreview>()
         .register::<crate::TakenBackMark>()

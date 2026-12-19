@@ -2990,26 +2990,20 @@ async fn delete_session_card(
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct RequeueTakenBackBody {
-    /// The cards to put back; every taken-back card when absent.
-    #[serde(default)]
-    card_ids: Option<Vec<CardId>>,
-}
-
-/// Puts taken-back cards (one, some, or every one) from Done back on the Backlog through the
-/// session's driver ([`SessionCommand::RequeueTakenBack`]); a card that is not taken back
-/// answers 409 `not_taken_back` naming it, and nothing moves.
+/// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
+/// back on the Backlog through the session's driver ([`SessionCommand::RequeueTakenBack`]),
+/// each on a fresh branch. Refusals answer 409 with their code naming the card:
+/// `not_taken_back`, `card_running`, `card_has_commits`, `uncommitted_changes`,
+/// `card_branch_moved`, `card_branch_in_use`.
 async fn requeue_taken_back_cards(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
-    Json(body): Json<RequeueTakenBackBody>,
+    body: Option<Json<flow_contracts::RequeueTakenBackRequest>>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
     let (store, _) = find_session_store_for_write(&state, &session_id).await?;
-    let command = SessionCommand::RequeueTakenBack {
-        card_ids: body.card_ids,
-    };
+    let card_ids = body.and_then(|Json(b)| b.card_ids);
+    let command = SessionCommand::RequeueTakenBack { card_ids };
     let runs = Arc::clone(&state.run_manager);
     let drivers = &state.session_drivers;
     let asked = drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command]);

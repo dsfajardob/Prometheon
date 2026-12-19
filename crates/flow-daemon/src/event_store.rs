@@ -62,6 +62,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::QuestionAnswered { .. } => "session.question_answered",
             SessionEvent::DeliveryStarted { .. } => "session.delivery_started",
             SessionEvent::DeliveryFinished { .. } => "session.delivery_finished",
+            SessionEvent::DeliveryTakeBackStarted { .. } => "session.delivery_take_back_started",
             SessionEvent::DeliveryTakenBack { .. } => "session.delivery_taken_back",
             SessionEvent::TargetBroughtIn { .. } => "session.target_brought_in",
             SessionEvent::ConflictFixCardAdded { .. } => "session.conflict_fix_card_added",
