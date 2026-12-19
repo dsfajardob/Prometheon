@@ -14,12 +14,15 @@ use axum::{
 };
 use flow_contracts::{
     Actor, EventStore, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
-    GateDecisionRequest, GateId, NewEvent, OpenGate, SelectCardsRequest, Session, SessionEvent,
-    SessionId, now_utc_ms,
+    GateDecisionRequest, GateId, NewEvent, OpenGate, SelectCardsRequest, Session, SessionCard,
+    SessionEvent, SessionId, now_utc_ms,
 };
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
-    session_engine::lifecycle::is_ended,
+    session_engine::{
+        lifecycle::is_ended,
+        waves::{compute_waves, transitive_prerequisites},
+    },
 };
 
 use crate::{
@@ -132,7 +135,8 @@ pub async fn decide_in_store(
 ///
 /// # Errors
 /// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
-/// wrong kind of decision, 422 for an empty selection or a card not on the board.
+/// wrong kind of decision, 422 for an empty selection, a card not on the board or (for the
+/// user's choice) a card put off for later or waiting on a card that does not exist.
 pub async fn decide_in_store_as(
     db: &WorkspaceDb,
     session: &Session,
@@ -162,6 +166,8 @@ pub async fn decide_in_store_as(
         let refused = match (item_ids.is_empty() && by == Actor::User, unknown) {
             (true, _) => Some("Choose at least one card, or stop the session".to_owned()),
             (false, Some(id)) => Some(format!("Card '{id}' is not on the board")),
+            // YOLO never picks such a card: only the user's choice is checked.
+            (false, None) if by == Actor::User => cannot_implement(session, item_ids),
             (false, None) => None,
         };
         if let Some(detail) = refused {
@@ -203,6 +209,41 @@ pub async fn decide_in_store_as(
         .await
         .map_err(DaemonError::from)?;
     Ok(record)
+}
+
+/// Why the first chosen card that can never be implemented is refused: it is put off for
+/// later (or waits on such a card), or it waits, directly or through other cards, on a code no
+/// card of the session has. `None` when every chosen card may run.
+fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
+    let cards = session.cards.as_slice();
+    let later = compute_waves(session.id.clone(), cards, &[], None).later_codes;
+    let by_code = |code: &str| cards.iter().find(|c| c.code == code);
+    let missing = |card: &SessionCard| {
+        let mut deps = card.depends_on_codes.iter();
+        deps.find(|code| by_code(code).is_none()).cloned()
+    };
+    let chosen = item_ids
+        .iter()
+        .filter_map(|id| cards.iter().find(|c| &c.id.0 == id));
+    for card in chosen {
+        if later.contains(&card.code) {
+            return Some(format!(
+                "Card {} is put off for later: put it back in the plan before choosing it",
+                card.code
+            ));
+        }
+        let waits = std::iter::once(card.code.clone())
+            .chain(transitive_prerequisites(cards, &card.code))
+            .filter_map(|code| by_code(&code).and_then(missing))
+            .next();
+        if let Some(gone) = waits {
+            return Some(format!(
+                "Card {} waits for the card {gone}, which no card of this session has",
+                card.code
+            ));
+        }
+    }
+    None
 }
 
 /// How a decision of the system on a gate ended ([`decide_or_take_winner`]).

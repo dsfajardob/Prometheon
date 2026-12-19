@@ -250,6 +250,10 @@ pub fn collect_types() -> Types {
         .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
+        .register::<crate::CardDependencyEdge>()
+        .register::<crate::PlanWave>()
+        .register::<crate::SessionPlanResponse>()
+        .register::<crate::AddCardDependencyRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
         .register::<AgentBackingKind>()
         .register::<HarnessCommandSpec>()

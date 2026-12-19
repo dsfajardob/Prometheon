@@ -102,13 +102,14 @@ pub use projects_agents::{
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use session_runtime::{
-    Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
-    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
-    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateConflict,
-    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
-    GitEvidence, LimitKind, NewEvent, OpenGate, OutputCheckContext, OutputCheckResult,
-    OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SelectCardsRequest,
-    SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
+    Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, CardDependencyEdge,
+    CheckCommandEvidence, ConversationRecord, ConversationsResponse, CutRunReason, DeliveryId,
+    DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport, EventFilter, EventPayload,
+    FindingSeverity, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
+    GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
+    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
+    QuestionId, QuestionTarget, SelectCardsRequest, SessionCommand, SessionEvent,
+    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,

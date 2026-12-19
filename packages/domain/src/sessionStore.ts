@@ -25,6 +25,7 @@ import type {
   Session,
   SessionCard,
   SessionId,
+  SessionPlanResponse,
   SessionPreflightResponse,
   SessionTurn,
   SpecCheckAttempt,
@@ -93,6 +94,8 @@ interface SessionStoreData {
   readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
   /** Takes deliveries back and puts their cards back on the Backlog; null without a daemon. */
   readonly takeBackClient: TakeBackApiClient | null;
+  /** Each session's plan as the daemon last computed it; absent until read. */
+  readonly plans: Readonly<Record<SessionId, SessionPlanResponse>>;
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -141,6 +144,8 @@ async function runDeliveryAction(
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
 const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+/** The number of each session's newest plan read: an older answer arriving later is dropped. */
+const planReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -401,6 +406,13 @@ export interface SessionStoreState extends SessionStoreData {
   readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
   /** Puts taken-back cards (every one when `cardIds` is missing) back on the Backlog; null when they went. */
   readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
+  /** Reads the session's plan from the daemon; answers why it could not be read, or null. */
+  readonly loadPlan: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<string | null>;
+  /**
+   * Makes the card wait for the card `code`, or no longer (`remove`), and keeps the session the
+   * daemon answers with. Answers the daemon's refusal in its own words (a cycle, named), or null.
+   */
+  readonly editCardDependency: (sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -492,6 +504,7 @@ function createInitialData(): SessionStoreData {
     focusedBreakpointId: null,
     deliveries: {},
     takeBackClient: null,
+    plans: {},
   };
 }
 
@@ -1957,10 +1970,39 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
+    async loadPlan(sessionId: SessionId, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.getSessionPlan === undefined) return 'The plan needs the Prometheon daemon.';
+      const read = (planReads.get(sessionId) ?? 0) + 1;
+      planReads.set(sessionId, read);
+      try {
+        const plan = await active.getSessionPlan(sessionId);
+        if (planReads.get(sessionId) === read) set((state) => ({ plans: { ...state.plans, [sessionId]: plan } }));
+        return null;
+      } catch (err: unknown) {
+        return planReads.get(sessionId) === read ? extractErrorMessage(err) : null;
+      }
+    },
+
+    async editCardDependency(sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.addCardDependency === undefined || active.removeCardDependency === undefined) return 'Changing what a card waits for needs the Prometheon daemon.';
+      try {
+        const updated = remove ? await active.removeCardDependency(sessionId, cardId, code) : await active.addCardDependency(sessionId, cardId, code);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+        return null;
+      } catch (err: unknown) {
+        // A generic detail ("Card group validation failed") says less than the field that failed.
+        const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+        return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
+      }
+    },
+
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
       deliveryReads.clear();
+      planReads.clear();
       set(createInitialData());
     },
   }));

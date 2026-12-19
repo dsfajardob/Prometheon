@@ -33,6 +33,7 @@ import {
   formatRelativeTime,
   formatTokensCompact,
 } from './sessionFormatters';
+import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 
 /** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
 function recordedName(): string {
@@ -159,6 +160,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [chosen, setChosen] = useState<{ readonly gateId: string | null; readonly ids: readonly CardId[] }>({ gateId: null, ids: [] });
   const [busyGateId, setBusyGateId] = useState<string | null>(null);
   const [sendBack, setSendBack] = useState<{ readonly cardId: CardId; readonly note: string } | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const hoverOf = useMemo(() => hoverMarks(cardEdges(session.cards), hovered), [session.cards, hovered]);
   const sessionGates = (gates ?? []).filter((g) => g.session_id === session.id);
   const selectGate = sessionGates.find((g) => g.kind === 'select_items') ?? null;
   const selectGateId = selectGate?.gate_id ?? null;
@@ -638,7 +641,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
                     <div
                       key={card.id}
                       data-testid={`board-card-${card.code}`}
-                      className="rounded-lg bg-card p-3 text-xs shadow-card"
+                      data-hover={hoverOf(card.code)}
+                      onMouseEnter={() => { setHovered(card.code); }}
+                      onMouseLeave={() => { setHovered(null); }}
+                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">

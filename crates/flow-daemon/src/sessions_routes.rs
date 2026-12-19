@@ -15,29 +15,29 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode, header},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
     LimitHoldSummary, PauseReason, SessionCommand,
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
-    AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState,
-    CardId, CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
-    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
-    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
+    APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash,
+    BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest, CopySessionDocsResponse,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, EventStore,
+    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
+    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
+    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
+    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    Session, SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution,
+    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths,
+    YoloConfig, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -51,6 +51,7 @@ use flow_engine::{
         },
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        waves::{compute_waves, remove_card, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -161,6 +162,15 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route("/sessions/{id}/plan", get(get_session_plan))
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies",
+            post(add_card_dependency),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies/{depends_on_code}",
+            delete(remove_card_dependency),
         )
         .route(
             "/sessions/{id}/copy-to-project",
@@ -3002,9 +3012,12 @@ async fn create_session_card(
     }
 
     let now = now_utc_ms();
+    let new_deps = req.depends_on_codes.clone();
     let card = SessionCard {
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
+        later: None,
+        preselected: None,
         auto_approved: None,
         qa_passed: None,
         qa_not_passed_flag: None,
@@ -3058,6 +3071,10 @@ async fn create_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    // A cycle inside a linked group keeps its own answer (group_dependency_cycle).
+    if !new_deps.is_empty() {
+        check_card_dependencies(&session.cards, &new_deps)?;
+    }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
@@ -3109,6 +3126,13 @@ async fn update_session_card(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
     };
+
+    let deps_changed =
+        (req.depends_on_codes.as_ref()).is_some_and(|d| *d != card_snapshot.depends_on_codes);
+    let added: Vec<String> = (req.depends_on_codes.iter().flatten())
+        .filter(|c| !card_snapshot.depends_on_codes.contains(c))
+        .cloned()
+        .collect();
 
     if req.column == Some(BoardColumn::InProgress) {
         let effective_deps = req
@@ -3210,6 +3234,12 @@ async fn update_session_card(
         if let Some(keep) = req.keep_unfinished_branch {
             card.keep_unfinished_branch = keep.then_some(true);
         }
+        if let Some(later) = req.later {
+            card.later = later.then_some(true);
+        }
+        if let Some(preselected) = req.preselected {
+            card.preselected = Some(preselected);
+        }
         card.updated_at_utc_ms = now;
     }
 
@@ -3220,6 +3250,9 @@ async fn update_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    if deps_changed {
+        check_card_dependencies(&session.cards, &added)?;
+    }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
@@ -3230,6 +3263,129 @@ async fn update_session_card(
         )));
     };
     wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// Refuses (422 on `depends_on_codes`) a dependency among `added` on a code no card of the
+/// session has (`unknown_card`), and cards that would wait for each other (`dependency_cycle`,
+/// the cycle named).
+fn check_card_dependencies(cards: &[SessionCard], added: &[String]) -> Result<(), Spec002ApiError> {
+    let known = |code: &&str| cards.iter().any(|c| c.code == *code);
+    let unknown: Vec<&str> = added
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !known(c))
+        .collect();
+    if !unknown.is_empty() {
+        let why = format!(
+            "No card of this session has the code {}",
+            unknown.join(", ")
+        );
+        return Err(unprocessable_field("depends_on_codes", "unknown_card", why));
+    }
+    validate_card_dependency_graph(cards).map_err(|cycle| {
+        let why = format!(
+            "These cards would wait for each other: {}",
+            cycle.codes.join(" -> ")
+        );
+        unprocessable_field("depends_on_codes", "dependency_cycle", why)
+    })
+}
+
+/// The session's plan, computed from its cards on each read. A pure read: the store is opened
+/// read-only, and nothing is written or started.
+async fn get_session_plan(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionPlanResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| async move {
+            Ok(store.db().get_session(sid, None).await?)
+        })
+        .await?;
+    let WorkspaceSearch::Found(session) = found else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let snap = session.launch_snapshot.as_ref();
+    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let default = snap.and_then(|s| s.default_max_parallel_cards);
+    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    Ok(Json(plan))
+}
+
+/// Makes the card wait for the card `prerequisite_code` (nothing changes when it already does).
+async fn add_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id)): AxumPath<(String, String)>,
+    Json(req): Json<AddCardDependencyRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let code = req.prerequisite_code.trim().to_owned();
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        if !deps.contains(&code) {
+            deps.push(code.clone());
+        }
+        Ok(vec![code])
+    })
+    .await
+}
+
+/// The card no longer waits for the card `depends_on_code`.
+async fn remove_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        let before = deps.len();
+        deps.retain(|d| *d != code);
+        if deps.len() == before {
+            let why = format!("The card does not wait for '{code}'");
+            return Err(Spec002ApiError::not_found(why));
+        }
+        Ok(Vec::new())
+    })
+    .await
+}
+
+/// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
+/// an unknown code or a cycle (422, checked before the linked groups so that a cycle inside a
+/// group is named) before the session is saved.
+async fn edit_card_dependencies(
+    state: &AppState,
+    id: String,
+    card_id: String,
+    edit: impl FnOnce(&mut Vec<String>) -> Result<Vec<String>, Spec002ApiError>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
+    let (store, mut session) = find_session_store_for_write(state, &session_id).await?;
+    let read = session.updated_at_utc_ms;
+    let now = now_utc_ms();
+    let Some(card) = session.cards.iter_mut().find(|c| c.id == card_id) else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Card '{card_id}' not found in session '{session_id}'"
+        )));
+    };
+    let added = edit(&mut card.depends_on_codes)?;
+    card.updated_at_utc_ms = now;
+    // The cycle first: inside a linked group it is named, not answered as a group error.
+    check_card_dependencies(&session.cards, &added)?;
+    let linked_folders =
+        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    validate_and_resolve_cards(
+        &mut session.cards,
+        session.folder_bindings.as_deref(),
+        &linked_folders,
+    )?;
+    session.updated_at_utc_ms = now;
+    let Some(saved) = store.db().update_session(&session, read).await? else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    wake_driver(state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
@@ -3255,11 +3411,11 @@ async fn delete_session_card(
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
     let read = session.updated_at_utc_ms;
 
-    let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
+    if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
-    };
+    }
 
     // A session without a flow has no driver and its cards no branches: only the board changes.
     if session.launch_snapshot.is_some() {
@@ -3295,7 +3451,8 @@ async fn delete_session_card(
             | None => Err(crate::delivery_routes::unexpected()),
         };
     }
-    session.cards.remove(card_idx);
+    // No card is left waiting for the card that is gone.
+    remove_card(&mut session.cards, &card_id);
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
@@ -3371,132 +3528,6 @@ fn find_unfinished_dependencies(
         }
     }
     unfinished
-}
-
-fn validate_acyclic_card_dependencies(
-    existing_cards: &[SessionCard],
-    drafts: &[flow_contracts::StructuredCardDraft],
-) -> Result<(), Vec<FieldValidationError>> {
-    let mut dep_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut known_codes: HashSet<String> = HashSet::new();
-    let mut max_c_num: u32 = 0;
-
-    for card in existing_cards {
-        known_codes.insert(card.code.clone());
-        if let Some(num) = card
-            .code
-            .strip_prefix("C-")
-            .and_then(|s| s.parse::<u32>().ok())
-        {
-            max_c_num = max_c_num.max(num);
-        }
-        let cleaned_deps = card
-            .depends_on_codes
-            .iter()
-            .map(|d| d.trim().to_owned())
-            .filter(|d| !d.is_empty())
-            .collect();
-        dep_map.insert(card.code.clone(), cleaned_deps);
-    }
-
-    for (idx, draft) in drafts.iter().enumerate() {
-        let target_code = match draft
-            .code
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            Some(explicit) => {
-                if let Some(num) = explicit
-                    .strip_prefix("C-")
-                    .and_then(|s| s.parse::<u32>().ok())
-                {
-                    max_c_num = max_c_num.max(num);
-                }
-                known_codes.insert(explicit.to_owned());
-                explicit.to_owned()
-            }
-            None => {
-                let mut candidate_num = max_c_num.saturating_add(1).max(1);
-                loop {
-                    let candidate = format!("C-{candidate_num}");
-                    if known_codes.insert(candidate.clone()) {
-                        max_c_num = candidate_num;
-                        break candidate;
-                    }
-                    candidate_num = candidate_num.saturating_add(1);
-                }
-            }
-        };
-
-        let mut cleaned_deps = Vec::new();
-        for raw_dep in &draft.depends_on_codes {
-            let dep = raw_dep.trim();
-            if dep.is_empty() {
-                continue;
-            }
-            if dep == target_code {
-                return Err(vec![FieldValidationError {
-                    field: format!("cards.{idx}.depends_on_codes"),
-                    code: "dependency_cycle".to_owned(),
-                    message: format!("Card '{target_code}' cannot depend on itself"),
-                }]);
-            }
-            cleaned_deps.push(dep.to_owned());
-        }
-        dep_map.insert(target_code, cleaned_deps);
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum VisitState {
-        Visiting,
-        Visited,
-    }
-
-    fn dfs(
-        node: &str,
-        dep_map: &HashMap<String, Vec<String>>,
-        states: &mut HashMap<String, VisitState>,
-    ) -> Option<(String, String)> {
-        states.insert(node.to_owned(), VisitState::Visiting);
-        if let Some(deps) = dep_map.get(node) {
-            for dep in deps {
-                match states.get(dep.as_str()).copied() {
-                    Some(VisitState::Visiting) => {
-                        return Some((node.to_owned(), dep.clone()));
-                    }
-                    Some(VisitState::Visited) => {}
-                    None => {
-                        if dep_map.contains_key(dep.as_str())
-                            && let Some(cycle) = dfs(dep, dep_map, states)
-                        {
-                            return Some(cycle);
-                        }
-                    }
-                }
-            }
-        }
-        states.insert(node.to_owned(), VisitState::Visited);
-        None
-    }
-
-    let mut keys: Vec<String> = dep_map.keys().cloned().collect();
-    keys.sort();
-    let mut states: HashMap<String, VisitState> = HashMap::with_capacity(keys.len());
-
-    for key in keys {
-        if !states.contains_key(&key)
-            && let Some((from, to)) = dfs(&key, &dep_map, &mut states)
-        {
-            return Err(vec![FieldValidationError {
-                field: "cards".to_owned(),
-                code: "dependency_cycle".to_owned(),
-                message: format!("Card dependency cycle detected involving '{from}' -> '{to}'"),
-            }]);
-        }
-    }
-
-    Ok(())
 }
 
 async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Option<FlowGraph> {
@@ -3613,13 +3644,6 @@ pub(crate) fn apply_card_drafts(
     now: i64,
     issued: u32,
 ) -> Result<(), Spec002ApiError> {
-    if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &drafts) {
-        return Err(Spec002ApiError::unprocessable(
-            "Card dependencies contain a cycle",
-            cycle_errors,
-        ));
-    }
-
     let session_id = session.id.clone();
     let author_name = {
         let trimmed = author_name.trim();
@@ -3711,6 +3735,8 @@ pub(crate) fn apply_card_drafts(
         session.cards.push(SessionCard {
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -3747,6 +3773,7 @@ pub(crate) fn apply_card_drafts(
         session.folder_bindings.as_deref(),
         linked_folders,
     )?;
+    check_card_dependencies(&session.cards, &[])?;
 
     let synced_count = synced_summaries.len();
     let label = format!("{synced_count} Kanban cards synchronized");

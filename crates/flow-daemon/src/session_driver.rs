@@ -55,6 +55,7 @@ use flow_engine::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
         take_back::cards_to_mark,
+        waves::remove_card,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
@@ -1027,6 +1028,7 @@ impl Driver {
             plan_limit_hold: self.plan_limit_held().await?,
             waiting_delivery: false,
             gone: self.gone.clone(),
+            pick: flow_engine::session_engine::waves::yolo_pick(&session.cards),
         };
         self.limit_held = ctx.plan_limit_hold;
         'again: loop {
@@ -1093,6 +1095,22 @@ impl Driver {
                     held.for_each(|c| c.qa_not_passed_flag = Some(true));
                 })
                 .await?;
+            }
+            // Only cards put off for later are left: the select gate's turn says so, once.
+            let select = (self.state.gates.iter())
+                .find(|g| g.decision.is_none() && g.gate.kind == GateKind::SelectItems);
+            let turn =
+                select.and_then(|g| Some((g.gate.turn_id.clone()?, g.gate.opened_at_utc_ms)));
+            if let (Some(summary), Some((turn, opened))) = (out.later_summary, turn) {
+                // Said since the gate opened (any line after it, not only the last).
+                let said = |t: &SessionTurn| {
+                    (t.activity.iter()).any(|a| a.timestamp_utc_ms >= opened && a.text == summary)
+                };
+                if !session.turns.iter().any(|t| t.id == turn && said(t)) {
+                    let item = |now| make_turn_activity_item(summary.clone(), now);
+                    self.edit_turn(&turn, |t, now| t.activity.push(item(now)))
+                        .await?;
+                }
             }
             return Ok(out.commands);
         }
@@ -2022,8 +2040,16 @@ impl Driver {
                 }
             }
         }
-        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        // No card is left waiting for the card that is gone.
+        let mut gone = None;
+        self.edit(|s| gone = remove_card(&mut s.cards, card_id))
+            .await?;
         self.state.cards.retain(|c| &c.id != card_id);
+        if let Some(gone) = gone {
+            for card in &mut self.state.cards {
+                card.depends_on_codes.retain(|code| code != &gone);
+            }
+        }
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))
     }
@@ -5454,6 +5480,8 @@ async fn add_fix_card(
             stopped_by: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
         });
         Ok(true)
     })
