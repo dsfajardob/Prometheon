@@ -10,7 +10,6 @@ import type {
   GateDecision,
   LinkedFolder,
   OpenGate,
-  RouteTarget,
   Session,
   SessionCard,
   SessionStatus,
@@ -34,6 +33,7 @@ import {
   formatBoardColumnLabel,
   formatRelativeTime,
   formatTokensCompact,
+  ownerLabel,
 } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 
@@ -44,11 +44,6 @@ function recordedName(): string {
 }
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
-
-/** An owner route as a picker shows it: the agent, and the tag that leads there. */
-export function ownerLabel(route: RouteTarget): string {
-  return route.tag != null ? `${route.agent_name} (${route.tag})` : route.agent_name;
-}
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);

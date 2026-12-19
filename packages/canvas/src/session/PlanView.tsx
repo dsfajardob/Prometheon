@@ -4,8 +4,7 @@ import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCar
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
 import { Button, cn } from '@prometheon/ui';
-import { formatBoardColumnLabel } from './sessionFormatters';
-import { ownerLabel } from './BoardView';
+import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 

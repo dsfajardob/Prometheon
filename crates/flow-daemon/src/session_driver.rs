@@ -16,23 +16,22 @@ use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
     BoardColumn, CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode,
     ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
-    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
-    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
-    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
-    RoundTeamSummary, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
-    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings,
+    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
+    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
+    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
+    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
+    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
-    CodeOutputCheck, PathChange, TurnRoundFlowEngine, bypass_disabled_nodes,
+    CodeOutputCheck, PathChange,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
@@ -47,8 +46,10 @@ use flow_engine::{
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         routing::{
-            card_run_graph, compute_round_team, merge_round_team, resolve_fix_card_owner, route_of,
+            card_run_graph, checks_owners, compute_round_team, merge_round_team,
+            resolve_fix_card_owner, route_of,
         },
+        run_graph::{session_run_graph, turn_steps},
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
@@ -1208,47 +1209,14 @@ impl Driver {
         let Some(snap) = session.launch_snapshot else {
             return Ok(None);
         };
-        let overrides = snap.node_overrides.unwrap_or_default();
         // Nodes off for this session never run: their downstream is handed what they would
-        // have been handed. The set START froze at launch is exact (the flow's own off flags
-        // are already in it, less the nodes the session turned back on); older snapshots
-        // fall back to the session's own switches on top of the flow's flags.
-        let mut compiled = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
-        let off: BTreeSet<NodeId> = match snap.disabled_node_ids {
-            Some(exact) => {
-                compiled.nodes.iter_mut().for_each(clear_off_flags);
-                exact.into_iter().collect()
-            }
-            None => (overrides.iter())
-                .filter(|o| o.changes.enabled == Some(false))
-                .map(|o| o.node_id.clone())
-                .collect(),
-        };
-        let mut graph = bypass_disabled_nodes(&compiled, &off);
-        // Launch values of text inputs, keyed by the Input node's id.
-        let named = snap.named_inputs.unwrap_or_default();
-        for node in &mut graph.nodes {
-            if let (NodeKind::Input { value }, Some(text)) =
-                (&mut node.kind, named.get(node.id.as_str()))
-                && matches!(value, FlowValue::Text(_))
-            {
-                *value = FlowValue::Text(text.clone());
-            }
-        }
-        // Each turn runs the step it was launched for, found by the step's id. A session
-        // launched before turns named their step (no turn names one) pairs them by position.
+        // have been handed. Card planning builds the same graph ([`session_run_graph`]).
+        let graph = session_run_graph(&snap)?;
+        let overrides = snap.node_overrides.unwrap_or_default();
+        // Each turn runs the step it was launched for ([`turn_steps`]).
         let steps = &snap.flow.turns;
-        let by_position = session.turns.iter().all(|t| t.step_id.is_none());
-        let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
-        ordered.sort_by_key(|s| s.order_index);
-        let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
-        turns.sort_by_key(|t| t.order_index);
         let mut planned = Vec::new();
-        for (index, turn) in turns.into_iter().enumerate() {
-            let step = match &turn.step_id {
-                Some(id) => steps.iter().find(|s| &s.id == id),
-                None => ordered.get(index).copied().filter(|_| by_position),
-            };
+        for (turn, step) in turn_steps(&session.turns, steps) {
             match step {
                 None => {
                     tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped")
@@ -1548,9 +1516,10 @@ impl Driver {
             .spawn(async move { (key, wait_for_run(&runs, &run_id).await) });
     }
 
-    /// Who works in this round: the team of each per-card step over the round's selected
-    /// cards ([`compute_round_team`]), with the roster of every per-card step. A step no
-    /// selected card reaches is left out of the members: none of its nodes is off-round yet.
+    /// Who works in this round: the team of each per-card step whose owners are checked
+    /// ([`checks_owners`], the steps card planning checks) over the round's selected cards
+    /// ([`compute_round_team`]), with the roster of every per-card step. A step no selected
+    /// card reaches is left out of the members: none of its nodes is off-round yet.
     fn round_team(&self, session: &Session) -> RoundTeamSummary {
         let open: BTreeSet<&CardId> = self.state.open_cards().map(|c| &c.id).collect();
         let selected: Vec<SessionCard> = (session.cards.iter())
@@ -1567,7 +1536,7 @@ impl Driver {
         for turn in self.state.turns.iter().filter(|t| t.per_card()) {
             let step = compute_round_team(&self.graph, &turn.step.id, round, &selected);
             team.roster.extend(step.roster);
-            if !step.members.is_empty() {
+            if !step.members.is_empty() && checks_owners(&self.graph, &turn.step.id) {
                 team.members.extend(step.members);
                 team.off_round_node_ids.extend(step.off_round_node_ids);
             }
@@ -3006,8 +2975,9 @@ impl Driver {
             }
             None => Ok(None),
         };
-        // A card step runs on its card only that card's owners, chosen by its own owner tag,
-        // and the agents that check them; the others hand nothing on ([`card_run_graph`]). The
+        // A card step whose owners are checked ([`checks_owners`]) runs on its card only that
+        // card's owners, chosen by its own owner tag, and the agents that check them; the
+        // others hand nothing on ([`card_run_graph`]); any other card step runs whole. The
         // round team kept, worked out over the cards still open, merges into the round's
         // earlier dispatches, so a card that finished keeps its owner and checkers on it
         // ([`merge_round_team`]). A card no longer in the session is not started.
@@ -3021,13 +2991,14 @@ impl Driver {
                 self.edit(|s| s.round_team = Some(kept.clone())).await?;
             }
             match context.card.as_ref() {
+                Some(_) if !checks_owners(&self.graph, &step.id) => {}
                 Some(card) => {
                     let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
                     if route_of(&self.graph, &step.id, tag, folder).is_empty() {
                         // The flow changed after the card was routed: no agent takes it now.
                         gone = Some(format!(
-                            "No agent takes card {} in this folder any more",
-                            card.code
+                            "No agent of step '{}' takes card {} in this folder any more",
+                            step.title, card.code
                         ));
                     } else {
                         writers = card_run_graph(&self.graph, &step.id, card);
@@ -5308,23 +5279,6 @@ fn settle_running(session: &mut Session) {
     running.for_each(|t| apply_turn_status_transition(t, TurnStatus::Pending, now));
 }
 
-/// Clears a node's own off flags: the launch snapshot's set decides which nodes are off.
-fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
-    if let Some(meta) = node.ui_meta.as_mut() {
-        meta.enabled = None;
-        if let Some(patch) = meta.override_patch.as_mut() {
-            patch.enabled = None;
-        }
-    }
-    if let NodeKind::Agent {
-        overrides: Some(ov),
-        ..
-    } = &mut node.kind
-    {
-        ov.enabled = None;
-    }
-}
-
 /// A Git folder of the session ready for a delivery: its session branch was made from the
 /// target branch the session was launched with, the only branch its work is delivered to.
 struct DeliveryFolder {
@@ -5578,14 +5532,14 @@ async fn add_fix_card(
 ) -> Result<(CardId, String), DaemonError> {
     let owner_tag = match card_routing(session) {
         None => None,
-        Some((graph, step)) => {
+        Some(routing) => {
             // A card with no folder is in the session's one writable folder, so in this one.
             let mut cards = session.cards.clone();
             for card in cards.iter_mut().filter(|c| c.folder_id.is_none()) {
                 card.folder_id = Some(folder.id.clone());
             }
             let folder_id = Some(folder.id.as_str());
-            let owner = resolve_fix_card_owner(&graph, &step, folder_id, &[], &cards);
+            let owner = resolve_fix_card_owner(&routing.graph, &routing.steps, folder_id, &cards);
             let Some(owner) = owner else {
                 return Err(DaemonError::Unprocessable(format!(
                     "No agent can take a card that fixes the conflicts with {} in this folder, \

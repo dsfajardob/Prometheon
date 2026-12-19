@@ -40,6 +40,7 @@ import type {
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
   RoundTeamSummary,
+  RoundTeamRole,
   RouteTarget,
   AvailableRoutesResponse,
   ReviseSessionSpecResponse,
@@ -848,6 +849,16 @@ function parseRouteTarget(value: unknown, field: string): RouteTarget {
   };
 }
 
+function parseRoundTeamRole(value: unknown, field: string): RoundTeamRole {
+  switch (value) {
+    case 'owner':
+    case 'verifier':
+      return value;
+    default:
+      throw new Error(`Invalid RoundTeamRole for ${field}`);
+  }
+}
+
 function parseRoundTeam(value: unknown, field: string): RoundTeamSummary {
   const rec = expectRecord(value, field);
   return {
@@ -857,7 +868,7 @@ function parseRoundTeam(value: unknown, field: string): RoundTeamSummary {
       return {
         node_id: expectString(m['node_id'], `${field}.members[${String(i)}].node_id`),
         agent_name: expectString(m['agent_name'], `${field}.members[${String(i)}].agent_name`),
-        role: m['role'] === 'verifier' ? 'verifier' : 'owner',
+        role: parseRoundTeamRole(m['role'], `${field}.members[${String(i)}].role`),
         ...(m['step_id'] !== undefined ? { step_id: expectNullableString(m['step_id'], `${field}.members[${String(i)}].step_id`) } : {}),
         ...(m['card_ids'] !== undefined ? { card_ids: expectStringArray(m['card_ids'], `${field}.members[${String(i)}].card_ids`) } : {}),
       };

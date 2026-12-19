@@ -363,8 +363,12 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
             assert_eq!(field["code"], "no_owner_route", "{err}");
             let message = field["message"].as_str().unwrap_or_default();
             assert!(message.starts_with("No agent takes card "), "{err}");
+            // `docs` owns no route of the folder: the name is what to change.
             assert!(
-                message.ends_with(" in this folder. Tag it with one of: any tag → web_dev."),
+                message.ends_with(
+                    " in this folder. Name one of the listed owners (web_dev) or leave the name \
+                     empty."
+                ),
                 "{err}"
             );
         }
@@ -373,17 +377,8 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
     Ok(())
 }
 
-/// Runs a session over the Git repository `<root>/ws`: a Cards step makes `cards` (no gate)
-/// and a per-card step `build` where router `rt` takes `routes` (`r_web` to `web_dev`, which
-/// hands its worktree to `qa`, and `r_docs` to `docs`; with `lint`, `r_lint` to the code node
-/// `lint`, which logs `lint`). Returns once every card is Done, with the session then and the
-/// sorted `<agent> <card>` lines of the agents that ran.
-async fn run_cards(
-    root: &Path,
-    cards: &str,
-    routes: Value,
-    lint: bool,
-) -> TestResult<(Session, Vec<String>)> {
+/// Makes `<root>/ws` a Git repository with one empty commit.
+fn init_repo(root: &Path) -> TestResult<std::path::PathBuf> {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws)?;
     for args in [
@@ -393,39 +388,35 @@ async fn run_cards(
         let id = ["-c", "user.name=T", "-c", "user.email=t@x.invalid"];
         git(&ws, &[&id[..], args].concat())?;
     }
-    let (d, project, _) = boot_with(root, cards).await?;
+    Ok(ws)
+}
+
+/// A flow of a session: its steps, its agents (`(node, step, prompt)`, output `any`), its
+/// routers, connections and code nodes, and what the session request adds (`session`).
+struct Setup {
+    cards: &'static str,
+    turns: Value,
+    agents: Vec<(&'static str, &'static str, &'static str)>,
+    routers: Value,
+    connections: Value,
+    code_nodes: Value,
+    session: Value,
+}
+
+/// Boots a daemon over the Git repository `<root>/ws`, saves `setup`'s flow and starts a
+/// session of it; returns the daemon and the session's id.
+async fn launch(root: &Path, setup: Setup) -> TestResult<(RunningDaemon, String)> {
+    init_repo(root)?;
+    let (d, project, _) = boot_with(root, setup.cards).await?;
     let mut agents = Vec::new();
-    for (node, step, prompt) in [
-        ("n_plan", "plan", "MAKE_CARDS"),
-        ("web_dev", "build", "WEB card={{card.code}}"),
-        ("qa", "build", "QA card={{card.code}}"),
-        ("docs", "build", "DOCS card={{card.code}}"),
-    ] {
+    for (node, step, prompt) in setup.agents {
         agents.push(agent(&d, node, step, prompt, "any").await?);
     }
-    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
-        {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}]);
-    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0}, "routes": routes}]);
-    let mut connections = vec![
-        link("start", "out", "n_plan", "prompt"),
-        link("n_plan", "text", "rt", "in"),
-        link("rt", "r_web", "web_dev", "feedback"),
-        link("rt", "r_docs", "docs", "feedback"),
-        link("web_dev", "workspace", "qa", "workspace"),
-    ];
-    let mut code_nodes = Vec::new();
-    if lint {
-        let script = format!(
-            "echo lint >> '{}/runs.log'; echo '{{\"ok\":true}}'",
-            root.display()
-        );
-        code_nodes.push(json!({"node_id": "lint", "label": "lint", "language": "Shell", "script": script, "output_kind": "Any", "turn_id": "build", "position": {"x": 3, "y": 0}}));
-        connections.push(link("rt", "r_lint", "lint", "feedback"));
-    }
-    let (connections, code_nodes) = (json!(connections), json!(code_nodes));
+    let (turns, routers) = (setup.turns, setup.routers);
+    let (connections, code_nodes) = (setup.connections, setup.code_nodes);
     save_flow(
         &d,
-        "flw_waves",
+        "flw_cards",
         turns,
         agents,
         routers,
@@ -433,18 +424,32 @@ async fn run_cards(
         code_nodes,
     )
     .await?;
-    let req = json!({"project_id": project["id"], "flow_id": "flw_waves", "title": "w", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    let mut req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "w", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    if let (Some(req), Some(extra)) = (req.as_object_mut(), setup.session.as_object()) {
+        req.extend(extra.clone());
+    }
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let sid = body["id"].as_str().ok_or("no id")?.to_owned();
-    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+    Ok((d, sid))
+}
+
+/// Waits until the session `sid` over `<root>/ws` has `count` cards, all Done; then shuts the
+/// daemon down and returns the session and the sorted `<agent> <card>` lines of runs.log.
+async fn finish(
+    d: RunningDaemon,
+    root: &Path,
+    sid: &str,
+    count: usize,
+) -> TestResult<(Session, Vec<String>)> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&root.join("ws")).await? else {
         return Err("workspace not open".into());
     };
     let mut done = None;
     for _ in 0..300 {
         let cps = store
             .db()
-            .list_checkpoints(&SessionId::new(sid.clone()))
+            .list_checkpoints(&SessionId::new(sid.to_owned()))
             .await?;
         let failed =
             (cps.iter()).any(|c| c.card_id.is_some() && c.state == CardExecutionState::Failed);
@@ -454,7 +459,7 @@ async fn run_cards(
         }
         let uri = format!("/api/sessions/{sid}");
         let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?.1)?;
-        let all_done = s.cards.len() == 2
+        let all_done = s.cards.len() == count
             && (s.cards.iter()).all(|c| c.column == flow_contracts::BoardColumn::Done);
         if all_done {
             done = Some(s);
@@ -467,6 +472,219 @@ async fn run_cards(
     let mut runs: Vec<String> = runs.lines().map(str::to_owned).collect();
     runs.sort();
     Ok((done.ok_or("the cards never ended")?, runs))
+}
+
+/// The `build` step's flow: a Cards step makes `cards` (no gate) and a per-card step `build`
+/// where router `rt` takes `routes` (`r_web` to `web_dev`, which hands its worktree to `qa`,
+/// and `r_docs` to `docs`; with `lint`, `r_lint` to the code node `lint`, which logs `lint`).
+fn build_setup(root: &Path, cards: &'static str, routes: Value, lint: bool) -> Setup {
+    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}]);
+    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0}, "routes": routes}]);
+    let mut connections = vec![
+        link("start", "out", "n_plan", "prompt"),
+        link("n_plan", "text", "rt", "in"),
+        link("rt", "r_web", "web_dev", "feedback"),
+        link("rt", "r_docs", "docs", "feedback"),
+        link("web_dev", "workspace", "qa", "workspace"),
+    ];
+    let mut code_nodes = Vec::new();
+    if lint {
+        code_nodes.push(lint_node(root, "build"));
+        connections.push(link("rt", "r_lint", "lint", "feedback"));
+    }
+    Setup {
+        cards,
+        turns,
+        agents: vec![
+            ("n_plan", "plan", "MAKE_CARDS"),
+            ("web_dev", "build", "WEB card={{card.code}}"),
+            ("qa", "build", "QA card={{card.code}}"),
+            ("docs", "build", "DOCS card={{card.code}}"),
+        ],
+        routers,
+        connections: json!(connections),
+        code_nodes: json!(code_nodes),
+        session: json!({}),
+    }
+}
+
+/// The code node `lint` of `step`, which logs `lint` in runs.log.
+fn lint_node(root: &Path, step: &str) -> Value {
+    let script = format!(
+        "echo lint >> '{}/runs.log'; echo '{{\"ok\":true}}'",
+        root.display()
+    );
+    json!({"node_id": "lint", "label": "lint", "language": "Shell", "script": script, "output_kind": "Any", "turn_id": step, "position": {"x": 3, "y": 0}})
+}
+
+/// Runs [`build_setup`] until both cards are Done.
+async fn run_cards(
+    root: &Path,
+    cards: &'static str,
+    routes: Value,
+    lint: bool,
+) -> TestResult<(Session, Vec<String>)> {
+    let (d, sid) = launch(root, build_setup(root, cards, routes, lint)).await?;
+    finish(d, root, &sid, 2).await
+}
+
+/// `web_dev` is off for the session: its `web` route now ends at `qa`, the agent it handed on
+/// to. Planning, the routes read and the run agree on that: `qa` owns K-1, a new card is never
+/// offered `web_dev`, and K-1's run starts `qa` alone.
+#[tokio::test]
+async fn an_owner_turned_off_for_the_session_is_never_offered_and_never_runs() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","tags":["web"]},{"code":"K-2","title":"Two","brief":"y","tags":["docs"]}]"#;
+    let rule = |id: &str, when: &str| json!({"id": id, "when": when, "is_default": false});
+    let rest = json!({"id": "rest", "is_default": true});
+    let routes = json!([
+        rule("r_web", "tag == 'web'"),
+        rule("r_docs", "tag == 'docs'"),
+        rest
+    ]);
+    let mut setup = build_setup(&root, cards, routes, false);
+    setup.session = json!({"disabled_node_ids": ["web_dev"]});
+    // `qa` reads `web_dev`'s text here: passed over, `web_dev` hands `qa` the router's input.
+    if let Some(edges) = setup.connections.as_array_mut() {
+        edges.retain(|e| e["id"] != "web_dev-qa");
+        edges.push(link("web_dev", "text", "qa", "feedback"));
+    }
+    let (d, sid) = launch(&root, setup).await?;
+    let uri = format!("/api/sessions/{sid}/routes");
+    let (status, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let owners: Vec<_> = (body["routes"].as_array().into_iter().flatten())
+        .map(|r| (r["tag"].clone(), r["agent_name"].clone()))
+        .collect();
+    assert_eq!(
+        (status, json!(owners)),
+        (StatusCode::OK, json!([["docs", "docs"], ["web", "qa"]])),
+        "{body}"
+    );
+    let card = json!({"title": "T", "brief": "b", "column": "Backlog", "tags": ["web"], "depends_on_codes": [], "assigned_agent_name": "web_dev"});
+    let uri = format!("/api/sessions/{sid}/cards");
+    let (status, err) = send(&d, Method::POST, &uri, card).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let message = err["fields"][0]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.ends_with("Name one of the listed owners (docs, qa) or leave the name empty."),
+        "{err}"
+    );
+    let (_, runs) = finish(d, &root, &sid, 2).await?;
+    assert_eq!(runs, ["docs K-2", "qa K-1"]);
+    Ok(())
+}
+
+/// A per-card step with no entry router checks no owners: an agent with nothing wired into it
+/// (the card reaches it through the card context) takes every card, and so does a step that
+/// holds only a code node.
+#[tokio::test]
+async fn a_card_step_without_a_router_takes_every_card() -> TestResult {
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","tags":["web"]},{"code":"K-2","title":"Two","brief":"y"}]"#;
+    for code_only in [false, true] {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}]);
+        let mut agents = vec![("n_plan", "plan", "MAKE_CARDS")];
+        let mut code_nodes = Vec::new();
+        if code_only {
+            code_nodes.push(lint_node(&root, "build"));
+        } else {
+            agents.push(("docs", "build", "DOCS card={{card.code}}"));
+        }
+        let setup = Setup {
+            cards,
+            turns,
+            agents,
+            routers: json!([]),
+            connections: json!([link("start", "out", "n_plan", "prompt")]),
+            code_nodes: json!(code_nodes),
+            session: json!({}),
+        };
+        let (d, sid) = launch(&root, setup).await?;
+        let uri = format!("/api/sessions/{sid}/routes");
+        let (_, routes) = send(&d, Method::GET, &uri, Value::Null).await?;
+        assert_eq!(routes.get("owners_checked"), None, "{routes}");
+        let (_, runs) = finish(d, &root, &sid, 2).await?;
+        let want = if code_only {
+            ["lint", "lint"]
+        } else {
+            ["docs K-1", "docs K-2"]
+        };
+        assert_eq!(runs, want, "code only: {code_only}");
+    }
+    Ok(())
+}
+
+/// Two per-card steps with routers: `build` sends `web` cards to `web_dev` and the rest to
+/// `docs`, `review` takes only `web` cards (to `qa`). A card is checked against both when it is
+/// written, so a card `review` would never take is refused there, the step named, instead of
+/// failing when its `review` run starts.
+#[tokio::test]
+async fn a_card_must_reach_an_owner_in_every_card_step() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards", "gate": {"kind": "select_items"}},
+        {"id": "build", "order_index": 2, "title": "Build", "description": "", "step_mode": "per_card_loop"},
+        {"id": "review", "order_index": 3, "title": "Review", "description": "", "step_mode": "per_card_loop"}]);
+    let web = json!({"id": "r_web", "when": "tag == 'web'", "is_default": false});
+    let routers = json!([
+        {"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0}, "routes": [web, {"id": "r_docs", "is_default": true}]},
+        {"node_id": "rv", "label": "rv", "turn_id": "review", "position": {"x": 4, "y": 0}, "routes": [web, {"id": "rest", "is_default": true}]}
+    ]);
+    let setup = Setup {
+        cards: r#"[{"code":"K-1","title":"One","brief":"x","tags":["web"]}]"#,
+        turns,
+        agents: vec![
+            ("n_plan", "plan", "MAKE_CARDS"),
+            ("web_dev", "build", "WEB card={{card.code}}"),
+            ("docs", "build", "DOCS card={{card.code}}"),
+            ("qa", "review", "QA card={{card.code}}"),
+        ],
+        routers,
+        connections: json!([
+            link("start", "out", "n_plan", "prompt"),
+            link("n_plan", "text", "rt", "in"),
+            link("rt", "r_web", "web_dev", "feedback"),
+            link("rt", "r_docs", "docs", "feedback"),
+            link("web_dev", "text", "rv", "in"),
+            link("docs", "text", "rv", "in"),
+            link("rv", "r_web", "qa", "feedback"),
+        ]),
+        code_nodes: json!([]),
+        session: json!({}),
+    };
+    let (d, sid) = launch(&root, setup).await?;
+    wait_select_gate(&d, &sid).await?;
+    let uri = format!("/api/sessions/{sid}/routes");
+    let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let owners: Vec<_> = (body["routes"].as_array().into_iter().flatten())
+        .map(|r| (r["tag"].clone(), r["agent_name"].clone()))
+        .collect();
+    assert_eq!(
+        json!(owners),
+        json!([["web", "web_dev"], ["web", "qa"]]),
+        "{body}"
+    );
+    let card = |tags: Value| json!({"title": "T", "brief": "b", "column": "Backlog", "tags": tags, "depends_on_codes": []});
+    let uri = format!("/api/sessions/{sid}/cards");
+    let (status, err) = send(&d, Method::POST, &uri, card(json!(["docs"]))).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let message = err["fields"][0]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("No agent of step 'Review' takes card "),
+        "{err}"
+    );
+    assert!(
+        message.ends_with(" in this folder. Tag it with one of: `web` → qa."),
+        "{err}"
+    );
+    let (status, body) = send(&d, Method::POST, &uri, card(json!(["web"]))).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    d.shutdown().await;
+    Ok(())
 }
 
 /// A round of two waves: K-2 (`web`, to `web_dev`, checked by `qa`) waits for K-1 (`docs`, to

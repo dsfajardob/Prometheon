@@ -16,7 +16,7 @@ use flow_contracts::{
 };
 use serde_json::{Value, json};
 
-use crate::session_engine::routing::{describe_routes, draft_owner};
+use crate::session_engine::routing::{draft_owner, owner_hint};
 pub use verdict_data::{check_consult_answer, verdict_approval};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -485,8 +485,9 @@ impl OutputCheck for CardsOutputCheck {
             }
             labels.push(lbl);
         }
-        // Each card must reach an owner of its folder (`route_of`), so planning gets its one
-        // repair retry instead of leaving a card no one can take.
+        // Each card must reach an owner of its folder at every checked card step (the routes
+        // are those tags only), so planning gets its one repair retry instead of leaving a card
+        // no one can take.
         for (c, lbl) in cards.iter().zip(&labels) {
             let Some(by_folder) = &ctx.evidence.owner_routes else {
                 break;
@@ -494,14 +495,14 @@ impl OutputCheck for CardsOutputCheck {
             let routes = (by_folder.iter())
                 .find(|f| f.folder_id == c.folder_id)
                 .map_or(&[][..], |f| f.routes.as_slice());
-            if draft_owner(&c.tags, c.assigned_agent_name.as_deref(), routes).is_none() {
-                findings.push(err(
-                    format!(
-                        "No owner route of the card's folder takes it; tag it with one of: {}.",
-                        describe_routes(routes)
-                    ),
-                    Some(lbl.clone()),
-                ));
+            let named = c.assigned_agent_name.as_deref();
+            if draft_owner(&c.tags, named, routes).is_none() {
+                let why = match owner_hint(named, routes) {
+                    Some(hint) => format!("No owner route of the card's folder takes it. {hint}"),
+                    None => "No owner route of the card's folder takes it, whatever its tags."
+                        .to_owned(),
+                };
+                findings.push(err(why, Some(lbl.clone())));
             }
         }
 
@@ -896,9 +897,16 @@ mod tests {
             owners_checked: Some(true),
         }]);
         // (owner routes, folder, tags, named owner, passes)
-        let cases: [OwnerCase<'_>; 6] = [
+        let cases: [OwnerCase<'_>; 7] = [
             (routes.clone(), Some("web"), &["x", "ui"], None, true),
             (routes.clone(), Some("web"), &["ui"], Some("Web Dev"), true),
+            (
+                routes.clone(),
+                Some("web"),
+                &["ui"],
+                Some(" web  DEV "),
+                true,
+            ),
             (routes.clone(), Some("web"), &["api"], None, false),
             (routes.clone(), Some("web"), &["ui"], Some("Docs"), false),
             (routes.clone(), Some("api"), &["ui"], None, false), // GAP-OWNER: other folder
@@ -921,6 +929,28 @@ mod tests {
                 "{folder:?} {tags:?}"
             );
         }
+        // A named owner that owns no route is to be named again or left out, not tagged.
+        let mut ev = mk_cards(&[("C-1", "T", "B", &[])]);
+        if let Some(draft) = ev.card_drafts.first_mut() {
+            draft.folder_id = Some("web".into());
+            draft.tags = vec!["ui".into()];
+            draft.assigned_agent_name = Some("QA".into());
+        }
+        ev.owner_routes = routes;
+        let cards = OutputContract::Cards {
+            placeholder_note: None,
+        };
+        let result = run(cards, None, ev);
+        let messages: Vec<&str> = (result.findings.iter())
+            .map(|f| f.message.as_str())
+            .collect();
+        assert!(
+            messages.contains(
+                &"No owner route of the card's folder takes it. Name one of the listed owners \
+                  (Web Dev) or leave the name empty."
+            ),
+            "{messages:?}"
+        );
     }
 
     fn code_ev(
