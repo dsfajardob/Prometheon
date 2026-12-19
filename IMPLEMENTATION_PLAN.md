@@ -3041,7 +3041,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 
 **EPC-007**
 - CHECKED: [x]CHECKED-01 [x]CHECKED-02 [x]CHECKED-03 [x]CHECKED-04
-- PLAN: [x]PLAN-01 [x]PLAN-02 [x]PLAN-03 [ ]PLAN-04
+- PLAN: [x]PLAN-01 [x]PLAN-02 [x]PLAN-03 [x]PLAN-04
 - OWNER: [x]OWNER-01 [x]OWNER-02 [ ]OWNER-03 [ ]OWNER-04
 - ESTIMATE: [ ]ESTIMATE-01 [ ]ESTIMATE-02 [ ]ESTIMATE-03 [ ]ESTIMATE-04 [ ]ESTIMATE-05
 - SIZE: [ ]SIZE-01 [ ]SIZE-02 [ ]SIZE-03
