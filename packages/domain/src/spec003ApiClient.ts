@@ -39,6 +39,9 @@ import type {
   ProjectId,
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
+  RoundTeamSummary,
+  RouteTarget,
+  AvailableRoutesResponse,
   ReviseSessionSpecResponse,
   RunId,
   Session,
@@ -233,6 +236,8 @@ export interface Spec003ApiClient {
   decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
   /** The session's plan (`GET /api/sessions/{id}/plan`), computed by the daemon on each read. */
   getSessionPlan?: (sessionId: SessionId) => Promise<SessionPlanResponse>;
+  /** The owners a card in the folder may get (`GET /api/sessions/{id}/routes?folder=`); no folder lets the daemon pick it. */
+  getSessionRoutes?: (sessionId: SessionId, folderId: string | null) => Promise<AvailableRoutesResponse>;
   /** Makes the card wait for `prerequisiteCode`; a cycle or an unknown code answers 422 with its message. */
   addCardDependency?: (sessionId: SessionId, cardId: CardId, prerequisiteCode: string) => Promise<Session>;
   /** The card no longer waits for the card `code`. */
@@ -829,6 +834,34 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
     ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+    ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
+  };
+}
+
+function parseRouteTarget(value: unknown, field: string): RouteTarget {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['tag'] !== undefined ? { tag: expectNullableString(rec['tag'], `${field}.tag`) } : {}),
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    ...(rec['step_id'] !== undefined ? { step_id: expectNullableString(rec['step_id'], `${field}.step_id`) } : {}),
+  };
+}
+
+function parseRoundTeam(value: unknown, field: string): RoundTeamSummary {
+  const rec = expectRecord(value, field);
+  return {
+    round: expectNumber(rec['round'], `${field}.round`),
+    members: expectArray(rec['members'], `${field}.members`).map((raw, i) => {
+      const m = expectRecord(raw, `${field}.members[${String(i)}]`);
+      return {
+        node_id: expectString(m['node_id'], `${field}.members[${String(i)}].node_id`),
+        agent_name: expectString(m['agent_name'], `${field}.members[${String(i)}].agent_name`),
+        role: m['role'] === 'verifier' ? 'verifier' : 'owner',
+        ...(m['step_id'] !== undefined ? { step_id: expectNullableString(m['step_id'], `${field}.members[${String(i)}].step_id`) } : {}),
+      };
+    }),
+    off_round_node_ids: expectStringArray(rec['off_round_node_ids'], `${field}.off_round_node_ids`),
   };
 }
 
@@ -1195,6 +1228,7 @@ export function parseSession(
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
+    ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
@@ -1795,6 +1829,18 @@ export function createSpec003ApiClient(
 
     getSessionPlan(sessionId: SessionId): Promise<SessionPlanResponse> {
       return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/plan`, { method: 'GET' }, (raw) => parseSessionPlan(raw));
+    },
+
+    getSessionRoutes(sessionId: SessionId, folderId: string | null): Promise<AvailableRoutesResponse> {
+      const query = folderId !== null ? `?folder=${encodeURIComponent(folderId)}` : '';
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/routes${query}`, { method: 'GET' }, (raw): AvailableRoutesResponse => {
+        const rec = expectRecord(raw, 'AvailableRoutesResponse');
+        return {
+          session_id: expectString(rec['session_id'], 'AvailableRoutesResponse.session_id'),
+          ...(rec['folder_id'] !== undefined ? { folder_id: expectNullableString(rec['folder_id'], 'AvailableRoutesResponse.folder_id') } : {}),
+          routes: expectArray(rec['routes'], 'AvailableRoutesResponse.routes').map((r, i) => parseRouteTarget(r, `AvailableRoutesResponse.routes[${String(i)}]`)),
+        };
+      });
     },
 
     addCardDependency(sessionId: SessionId, cardId: CardId, prerequisiteCode: string): Promise<Session> {
