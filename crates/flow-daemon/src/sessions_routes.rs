@@ -3041,7 +3041,6 @@ async fn create_session_card(
     };
 
     session.cards.push(card);
-    check_card_dependencies(&session.cards, &[])?;
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
@@ -3049,6 +3048,8 @@ async fn create_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    // A cycle inside a linked group keeps its own answer (group_dependency_cycle).
+    check_card_dependencies(&session.cards, &[])?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
@@ -3214,7 +3215,6 @@ async fn update_session_card(
         }
         card.updated_at_utc_ms = now;
     }
-    check_card_dependencies(&session.cards, &added)?;
 
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
@@ -3223,6 +3223,7 @@ async fn update_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    check_card_dependencies(&session.cards, &added)?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
