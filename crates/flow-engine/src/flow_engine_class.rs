@@ -343,6 +343,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let graph_ui = graph.ui_meta.as_ref();
 
         Ok(FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: graph.id.clone(),
             name: graph.name.clone(),
@@ -1082,6 +1083,7 @@ mod tests {
         let engine = default_flow_engine();
 
         let config = FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_start_agent_end"),
             name: "Start Agent End".to_owned(),
@@ -1345,6 +1347,7 @@ mod tests {
 
         let engine = default_flow_engine();
         let config = FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_v2_roundtrip"),
             name: "V2 Round Trip".to_owned(),
