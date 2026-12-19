@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -82,13 +84,13 @@ fn nz(value: u32) -> NonZeroU32 {
 
 async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             host: "127.0.0.1".to_owned(),
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
-        },
+        }),
         Arc::new(StubCliProviderDetector),
     )
     .await?;

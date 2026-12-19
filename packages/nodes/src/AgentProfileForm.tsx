@@ -69,7 +69,8 @@ export type {
 export interface CustomAgentActionsContextValue {
   readonly onLoadCustomCode?: ((agentId: AgentId) => Promise<CustomAgentCodeResponse>) | undefined;
   readonly onEnableCustomAgent?: ((agentId: AgentId, req: EnableCustomAgentRequest) => Promise<AgentProfile>) | undefined;
-  readonly onPrepareCustomAgent?: ((agentId: AgentId) => Promise<PrepareCustomAgentResponse>) | undefined;
+  /** Answers null when the host answered the refusal itself (a dialog): the panel shows nothing. */
+  readonly onPrepareCustomAgent?: ((agentId: AgentId) => Promise<PrepareCustomAgentResponse | null>) | undefined;
   readonly helperDownloadUrl?: string | undefined;
   readonly onCustomAgentUpdated?: ((agent: AgentProfile) => void) | undefined;
 }

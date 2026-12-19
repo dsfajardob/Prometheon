@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -1190,6 +1190,21 @@ describe('Session-wide pause banner and header controls', () => {
     fireEvent.click(screen.getByTestId('session-pause-resume'));
     await waitFor(() => expect(screen.queryByTestId('session-pause-banner')).toBeNull());
     expect(sentControls(fetchSpy)).toEqual(['POST http://127.0.0.1:4310/api/sessions/ses_pause/resume']);
+  });
+
+  it('a Resume refused for the disclaimer opens its dialog and shows no control error', async () => {
+    const paused = makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: { reason: 'disclaimer_required' }, paused_at_utc_ms: pausedAt, turns });
+    const refusal = new Response(JSON.stringify({ status: 409, detail: 'Read and accept the local execution disclaimer before agents run.', fields: [{ field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' }] }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+    stubDaemon({ resume: refusal });
+    useDisclaimerStore.setState({ client: null, view: null, loadError: null, promptOpen: false });
+    useSessionStore.getState().setSessions([paused]);
+    render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.getByTestId('session-pause-banner').textContent).toContain('Accept the disclaimer to continue.');
+    fireEvent.click(screen.getByTestId('session-pause-resume'));
+    await waitFor(() => { expect(useDisclaimerStore.getState().promptOpen).toBe(true); });
+    await waitFor(() => { expect(screen.getByTestId('session-pause-resume')).toHaveProperty('disabled', false); });
+    expect(screen.queryByTestId('session-control-error')).toBeNull();
+    useDisclaimerStore.getState().closePrompt();
   });
 
   it('reads a session the emergency stop paused from the daemon', async () => {

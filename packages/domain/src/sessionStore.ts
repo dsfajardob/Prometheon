@@ -42,6 +42,7 @@ import { GateConflictError } from './spec003ApiClient';
 import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
+import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
 import type { YoloFlip } from './sessionYolo';
 
 interface SessionStoreData {
@@ -568,7 +569,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return created;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            // A disclaimer refusal is answered by the disclaimer itself, never by an error line.
+            if (!isDisclaimerRequired(err)) set({ errorMessage: err.detail });
             throw err;
           }
           // Daemon offline: fall back seamlessly to local creation
@@ -1418,7 +1420,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }));
           return true;
         } catch (err: unknown) {
-          set({ errorMessage: extractErrorMessage(err) });
+          if (!useDisclaimerStore.getState().promptIfRequired(err)) set({ errorMessage: extractErrorMessage(err) });
           return false;
         }
       }
@@ -1589,7 +1591,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           : action === 'resume-triggers' ? c?.resumeTriggers
           : c?.getRecoveryBanner);
       } catch (err: unknown) {
-        return extractErrorMessage(err);
+        // The disclaimer dialog says it all; the strip adds no error line.
+        return useDisclaimerStore.getState().promptIfRequired(err) ? null : extractErrorMessage(err);
       }
       // Resumed sessions changed status: the lists everywhere show them again.
       if (action === 'resume-all') await get().loadSessions();

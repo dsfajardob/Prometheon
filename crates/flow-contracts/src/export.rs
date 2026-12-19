@@ -459,6 +459,9 @@ pub fn collect_types() -> Types {
         .register::<ReviseSessionSpecRequest>()
         .register::<ReviseSessionSpecResponse>()
         .register::<AppSettings>()
+        // STORE-01: storage version header and the versioned settings file
+        .register::<crate::StorageVersionHeader>()
+        .register::<crate::DaemonSettingsFile>()
         // SETTINGS-01: Preferences and the Settings screen
         .register::<crate::UserProfile>()
         .register::<crate::HourCycle>()
@@ -559,6 +562,13 @@ pub fn collect_types() -> Types {
         .register::<BuilderSavePreview>()
         .register::<BuilderSaveRequest>()
         .register::<BuilderSaveResponse>()
+        .register::<crate::disclaimer::DisclaimerTopic>()
+        .register::<crate::disclaimer::DisclaimerSection>()
+        .register::<crate::disclaimer::DisclaimerDefinitionFile>()
+        .register::<crate::disclaimer::DisclaimerAcceptance>()
+        .register::<crate::disclaimer::DisclaimerStatus>()
+        .register::<crate::disclaimer::DisclaimerView>()
+        .register::<crate::disclaimer::AcceptDisclaimerRequest>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

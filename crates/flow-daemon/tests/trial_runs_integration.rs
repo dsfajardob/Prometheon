@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -94,11 +96,11 @@ async fn boot_trial_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, TempDi
         ),
     )?;
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(TrialFakeDetector {
             claude_bin,
             codex_bin,

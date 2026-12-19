@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
   BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport, GitInitPreview,
-  LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
+  AgentProfile, LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
 } from '@prometheon/contracts';
 import type { CreateLinkedFolderRequest, Spec002ApiClient } from '@prometheon/domain';
 import {
@@ -16,6 +16,7 @@ import {
   CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
+import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -43,6 +44,8 @@ export interface FoldersTabProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly apiClient?: Spec002ApiClient | undefined;
+  /** The agents that can work in this project; those that can run shell commands are named. */
+  readonly agents?: readonly AgentProfile[] | undefined;
 }
 
 interface FolderDraft {
@@ -97,6 +100,8 @@ function findLinkedFolderGeneralError(
   return undefined;
 }
 
+const NO_AGENTS: readonly AgentProfile[] = [];
+
 export function FoldersTab(props: FoldersTabProps): ReactElement {
   const {
     project,
@@ -109,6 +114,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     onCheckDirectory,
     onCreateDirectory,
     apiClient,
+    agents = NO_AGENTS,
   } = props;
 
   const subdirSourceKey = `${project.id}\u0000${project.asset_output_subdir}`;
@@ -477,6 +483,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
             or output folders every agent is told about.
           </p>
         </div>
+
+        <ShellFolderWarning folders={displayedFolders} agents={agents} testId="folders-shell-warning" />
 
         <ErrorBanner
           title="Folder Configuration Error"

@@ -11,6 +11,8 @@
 //! gone) into a resumable record, finish lets the running step finish, a session left pausing
 //! by a restart is paused and resumes, and an ended session refuses to resume (409).
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -109,7 +111,7 @@ async fn start(dirs: &Dirs, secs: u32) -> TestResult<RunningDaemon> {
         port: 0,
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Launches a flow of `layout` whose fake CLI is slow until `<cli dir>/slow` goes away.

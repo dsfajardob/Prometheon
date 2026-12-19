@@ -12,7 +12,7 @@ import type {
   TriggerRunOutcome,
   TriggerRunRecord,
 } from '@prometheon/contracts';
-import { canEnableTrigger, useProjectStore } from '@prometheon/domain';
+import { canEnableTrigger, useDisclaimerStore, useProjectStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import {
   ActionMenu,
@@ -135,6 +135,8 @@ export function TriggersTab(props: TriggersTabProps): ReactElement {
       setNotes((n) => ({ ...n, [t.id]: note ?? '' }));
       await loadOne(t);
     } catch (err) {
+      // A start refused for the disclaimer opens its dialog; that is the whole answer.
+      if (useDisclaimerStore.getState().promptIfRequired(err)) return;
       setNotes((n) => ({ ...n, [t.id]: errorText(err) }));
     }
   }

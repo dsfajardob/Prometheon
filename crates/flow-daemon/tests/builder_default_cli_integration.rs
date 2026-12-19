@@ -8,6 +8,8 @@
 //! Builder chat with no agent picked runs on the default CLI (DEFAULTS-01, D-064, D-065).
 //! Fake `claude` and `pi` scripts only: each logs its arguments and prints one JSON line.
 
+mod support;
+
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -140,7 +142,7 @@ async fn run_child() -> TestResult {
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(TwoInstalled)).await?;
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(TwoInstalled)).await?;
     let (_, project) = call(
         &d,
         Method::POST,

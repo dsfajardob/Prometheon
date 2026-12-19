@@ -219,6 +219,9 @@ async fn run_trigger(
     Json(req): Json<RunTriggerRequest>,
 ) -> Result<Json<TriggerRunRecord>, Spec002ApiError> {
     only_this_computer(&peer)?;
+    // A start the person asks for is refused (409) before any firing or key is written; a
+    // scheduled firing is recorded as failed instead, when its session cannot start.
+    crate::disclaimer::require_accepted(&state).await?;
     if state.emergency_stop.triggers_suspended() {
         let held = "Triggers are held back since the emergency stop; turn them on again first.";
         return Err(Spec002ApiError::conflict(held, Vec::new()));

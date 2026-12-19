@@ -11,6 +11,8 @@
 //! the emergency stop within five seconds, the children gone; the banner lists them with
 //! triggers held back until they are turned on again.
 
+mod support;
+
 use std::{
     os::unix::fs::PermissionsExt,
     process::Command,
@@ -101,7 +103,8 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let agent: AgentProfile = serde_json::from_value(json!({
         "id": "agt_slow", "project_id": null, "name": "agt_slow", "role": "worker", "avatar_cas_hash": null,
         "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,

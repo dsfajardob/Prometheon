@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "text_version": 1,
+  "title": "Before agents run on this computer",
+  "summary": "Prometheon starts AI command-line tools on your computer. They act as you, in the folders you choose. Please read what that means.",
+  "sections": [
+    {
+      "topic": "user_permissions",
+      "heading": "They act as you",
+      "body": "Agents run as your user account, with your permissions. Anything you can open, change or run from a terminal, they can too."
+    },
+    {
+      "topic": "file_edits",
+      "heading": "They can change files",
+      "body": "Agents can create, change and delete files in the folders you give them, and sometimes outside them. Keep your work in Git or another backup."
+    },
+    {
+      "topic": "shell_commands",
+      "heading": "They can run commands",
+      "body": "Agents can run shell commands, install packages and start programs, as if you typed them yourself."
+    },
+    {
+      "topic": "network",
+      "heading": "They can use the network",
+      "body": "The tools they use can send your prompts and files to their providers and can reach other sites on the internet."
+    },
+    {
+      "topic": "plan_costs",
+      "heading": "They use your plans",
+      "body": "Runs use your own CLI subscriptions and accounts. They can use up your limits or cost money, according to those plans."
+    },
+    {
+      "topic": "review_duty",
+      "heading": "You review the results",
+      "body": "Agents make mistakes. Check what they produce before you rely on it, publish it or merge it."
+    },
+    {
+      "topic": "no_app_telemetry",
+      "heading": "Prometheon sends nothing",
+      "body": "Prometheon itself collects no telemetry and sends nothing about you or your work anywhere. What the tools you run send is up to them and their settings."
+    }
+  ],
+  "accept_label": "I understand, let agents run"
+}

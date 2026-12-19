@@ -12,6 +12,8 @@
 //! at the next start. A resume (by the person, or by the auto-resume policy) picks up from the
 //! cut run: the finished node never runs again and the cut one gets its changes back.
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -92,7 +94,7 @@ async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
         port: 0,
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Launches a one-step session of two chained nodes and waits until the second one sleeps.

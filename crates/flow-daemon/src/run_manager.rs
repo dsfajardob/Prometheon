@@ -987,6 +987,12 @@ impl RunManager {
         }
     }
 
+    /// The app data dir (settings and definitions), when there is one.
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.workspaces.data_dir()
+    }
+
     /// The CLI harness classes runs bind their agents to.
     #[must_use]
     pub fn harnesses(&self) -> &dyn HarnessRegistry {
@@ -1149,6 +1155,10 @@ impl RunManager {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
         let data_dir = self.workspaces.data_dir();
+        // Every run starts here: none starts before the current disclaimer is accepted.
+        crate::disclaimer::require_accepted_in(data_dir)
+            .await
+            .map_err(StartRunError::Spec002)?;
         let workspace = match &launch {
             RunLaunch::Config { workspace_root, .. } => {
                 validate_run_workspace(workspace_root, data_dir).await?

@@ -13,7 +13,7 @@ use flow_contracts::{
 };
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
-use crate::{db::WorkspaceDb, definitions::atomic_write_file, error::DaemonError};
+use crate::{db::WorkspaceDb, error::DaemonError, stored_files::prepare_project_settings_file};
 
 /// Scope key stored in `project_agent_overrides` for project-wide (`__all__`) agent defaults.
 pub const ALL_AGENTS_SCOPE_KEY: &str = "__all__";
@@ -206,11 +206,15 @@ impl WorkspaceDb {
     }
 
     /// Applies sparse or replacing updates transactionally with optimistic `expected_revision`
-    /// checks and returns the resulting `(__all__, per_agent)` snapshot.
+    /// checks and returns the resulting `(__all__, per_agent)` snapshot. The project settings
+    /// file at `settings_path` gets the same overrides: it is checked (a newer or broken file, a
+    /// secret) before anything is committed, written before the commit and put back when the
+    /// commit fails. The caller holds the workspace's `lock_settings_file`.
     pub async fn upsert_project_agent_overrides(
         &self,
         updates: &[ProjectAgentOverrideUpdate],
         now_ms: i64,
+        settings_path: &Path,
     ) -> Result<
         (
             Option<ProjectAgentOverrideRow>,
@@ -286,7 +290,18 @@ impl WorkspaceDb {
         let snapshot = fetch_all_overrides(&mut *tx)
             .await
             .map_err(UpsertOverrideError::Db)?;
-        tx.commit().await?;
+        let entries = settings_file_override_entries(snapshot.0.as_ref(), &snapshot.1);
+        let file = prepare_project_settings_file(settings_path, |settings| {
+            settings.agent_overrides = entries;
+            Ok(())
+        })
+        .await
+        .map_err(UpsertOverrideError::Db)?;
+        file.write().await.map_err(UpsertOverrideError::Db)?;
+        if let Err(err) = tx.commit().await {
+            file.restore().await;
+            return Err(err.into());
+        }
         Ok(snapshot)
     }
 }
@@ -325,39 +340,28 @@ pub async fn read_settings_file_overrides(
     Ok(split_override_rows(rows))
 }
 
-/// Atomically syncs `ProjectSettingsFile::agent_overrides` to `<workspace>/.prometheon/settings.json`
-/// while preserving all other fields of the project settings file.
-pub async fn sync_settings_file_overrides(
-    settings_path: &Path,
+/// The `agent_overrides` entries of the project settings file for the store's rows: `__all__`
+/// first, then one per agent; `None` when there are none.
+#[must_use]
+pub fn settings_file_override_entries(
     all_agents: Option<&ProjectAgentOverrideRow>,
     agent_overrides: &[ProjectAgentOverrideRow],
-) -> Result<(), DaemonError> {
-    let mut settings = match tokio::fs::read_to_string(settings_path).await {
-        Ok(raw) => serde_json::from_str::<ProjectSettingsFile>(&raw)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-    settings.schema_version = settings.schema_version.or(Some(1));
-
-    let mut items = Vec::new();
-    if let Some(all) = all_agents {
-        items.push(ProjectAgentOverride {
-            agent_id: AgentId::from(ALL_AGENTS_SCOPE_KEY),
-            changes: all.override_patch.clone(),
-        });
-    }
-    for row in agent_overrides {
-        let id = row
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| AgentId::from(row.scope_key.as_str()));
-        items.push(ProjectAgentOverride {
-            agent_id: id,
-            changes: row.override_patch.clone(),
-        });
-    }
-    settings.agent_overrides = (!items.is_empty()).then_some(items);
-    let pretty = format!("{}\n", serde_json::to_string_pretty(&settings)?);
-    atomic_write_file(settings_path, &pretty).await?;
-    Ok(())
+) -> Option<Vec<ProjectAgentOverride>> {
+    let all = all_agents.map(|all| ProjectAgentOverride {
+        agent_id: AgentId::from(ALL_AGENTS_SCOPE_KEY),
+        changes: all.override_patch.clone(),
+    });
+    let items: Vec<ProjectAgentOverride> = all
+        .into_iter()
+        .chain(agent_overrides.iter().map(|row| {
+            ProjectAgentOverride {
+                agent_id: row
+                    .agent_id
+                    .clone()
+                    .unwrap_or_else(|| AgentId::from(row.scope_key.as_str())),
+                changes: row.override_patch.clone(),
+            }
+        }))
+        .collect();
+    (!items.is_empty()).then_some(items)
 }
