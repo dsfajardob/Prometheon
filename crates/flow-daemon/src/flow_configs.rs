@@ -23,12 +23,13 @@ use flow_contracts::{
     FlowNode, FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
     ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract,
-    OutputKind, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError, WorkspacePaths,
-    YoloConfig, default_ports_for_kind, documents_of_record_paths, generate_prefixed_ulid,
-    now_utc_ms,
+    OutputKind, ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse,
+    ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
+    conditions::{ConditionError, parse_condition},
     plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
     validate_authored_flow, validate_flow_diagnostics,
 };
@@ -133,6 +134,16 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
     validate_authored_flow(graph).map_err(DaemonError::Validation)?;
+    check_router_routes(graph.nodes.iter().filter_map(|node| match &node.kind {
+        NodeKind::Router { routes, .. } => Some((&node.id, routes.as_slice())),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::LoopController { .. } => None,
+    }))?;
     let checked = graph.ui_meta.as_ref().is_some_and(|meta| {
         meta.turns.iter().any(|turn| {
             turn.check_by.is_some()
@@ -243,6 +254,41 @@ fn validate_protected_documents_declared(
                 "protected_documents",
                 &format!("path '{path}' is not a document of record this step declares"),
             );
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a router route condition that is off the condition whitelist or does not parse
+/// ([`parse_condition`]). The same prefix and whitelist text as the router check of
+/// `packages/domain/src/definitionRegistry.ts` and `scripts/sync-definitions.mjs`. A blank
+/// condition means "always" and passes. An owner route reads a card as the router reads an
+/// output: `tag` is the card's tag and `card.folder_id` its folder.
+fn check_router_routes<'a>(
+    routers: impl IntoIterator<Item = (&'a NodeId, &'a [RouterBranchRule])>,
+) -> Result<(), DaemonError> {
+    for (node_id, routes) in routers {
+        for route in routes {
+            let Some(raw) = route.when.as_deref().filter(|w| !w.trim().is_empty()) else {
+                continue;
+            };
+            let problem = match parse_condition(raw) {
+                Err(ConditionError::TooLong { len, max }) => {
+                    format!("is {len} characters long; at most {max}")
+                }
+                Err(ConditionError::UnknownIdentifier { name }) => {
+                    format!("uses unknown name '{name}'")
+                }
+                Err(ConditionError::UnknownOperator { op }) => {
+                    format!("uses unknown operator '{op}'")
+                }
+                Err(ConditionError::Syntax { message }) => format!("is not valid: {message}"),
+                Err(ConditionError::Empty) | Ok(_) => continue,
+            };
+            return Err(DaemonError::Unprocessable(format!(
+                "Router '{node_id}' route '{}' condition {problem}",
+                route.id
+            )));
         }
     }
     Ok(())
@@ -957,6 +1003,9 @@ fn validate_flow_config_structure(
         }
     }
 
+    check_router_routes(
+        (config.routers.iter().flatten()).map(|r| (&r.node_id, r.routes.as_slice())),
+    )?;
     validate_step_checks(config)?;
     ensure_flow_config_cli_ids(config)?;
     Ok(())
@@ -1645,6 +1694,7 @@ pub(crate) fn parse_create_flow_payload(
             Some(FlowGraphUiMeta {
                 default_yolo: None,
                 turns: vec![FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: step_id.clone(),
                     order_index: 1,
                     title: "Step 1".to_owned(),
@@ -2098,6 +2148,53 @@ mod tests {
                     );
                 }
                 (expected, other) => return Err(format!("{expected:?}: {other:?}").into()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn router_route_conditions_are_whitelisted_on_import_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shipped: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../definitions/flows/tpl_software_factory.json"
+        ))?;
+        // (route condition, the refusal it gets; `None` is accepted).
+        let cases: [(&str, Option<&str>); 6] = [
+            ("tag == 'a' && card.folder_id in ['web', 'api']", None),
+            ("verdict == 'approved' && iteration < 3", None),
+            ("tag == 'needs_fix' && iteration < 3", None),
+            ("card.folder_id == 'web' && card.title == 'x'", None),
+            (
+                "folder == 'web'",
+                Some("condition uses unknown name 'folder'"),
+            ),
+            ("tag ~= 'a'", Some("condition uses unknown operator '~'")),
+        ];
+        for (when, refusal) in cases {
+            let mut raw = shipped.clone();
+            raw["routers"] = serde_json::json!([{ "node_id": "router-owner", "label": "Owner",
+                "turn_id": raw["turns"][0]["id"].clone(), "position": { "x": 0.0, "y": 0.0 },
+                "routes": [{ "id": "r1", "when": when, "is_default": false },
+                    { "id": "rest", "is_default": true }] }]);
+            let imported = validate_and_compile_imported_flow(raw.clone(), true, true);
+            let config: FlowConfigFile = serde_json::from_value(raw)?;
+            let saved =
+                validate_flow_for_write(&TurnRoundFlowEngine.compile_config_to_graph(&config)?);
+            match refusal {
+                None => assert!(
+                    imported.is_ok() && saved.is_ok(),
+                    "{when}: {imported:?} {saved:?}"
+                ),
+                Some(expected) => {
+                    let text = "Router 'router-owner' route 'r1' condition ";
+                    for result in [imported.map(|_| ()), saved] {
+                        assert!(
+                            matches!(&result, Err(DaemonError::Unprocessable(m)) if m.starts_with(text) && m.contains(expected)),
+                            "{when}: {result:?}"
+                        );
+                    }
+                }
             }
         }
         Ok(())

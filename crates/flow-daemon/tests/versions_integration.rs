@@ -260,6 +260,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 0,
                 title: turn_title.to_owned(),

@@ -253,6 +253,8 @@ pub fn collect_types() -> Types {
         .register::<crate::CardDependencyEdge>()
         .register::<crate::PlanWave>()
         .register::<crate::SessionPlanResponse>()
+        .register::<crate::AvailableRoutesResponse>()
+        .register::<crate::RoundTeamSummary>()
         .register::<crate::AddCardDependencyRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
         .register::<AgentBackingKind>()

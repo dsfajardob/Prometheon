@@ -282,6 +282,61 @@ pub struct SessionPlanResponse {
     pub waiting_on_blocked_codes: Vec<String>,
 }
 
+/// An agent node a card may be given to: where a router edge of the session's flow leads for
+/// a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+/// `card.folder_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RouteTarget {
+    /// The owner tag that leads here (`SessionCard::owner_tag`).
+    pub tag: String,
+    pub node_id: NodeId,
+    /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// The owners a card in one folder of a session may get, computed from the flow's router edges
+/// on each read and never stored. `folder_id: None` is a card in no linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AvailableRoutesResponse {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub routes: Vec<RouteTarget>,
+}
+
+/// What a member of a round team does with the round's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundTeamRole {
+    /// Owns selected cards of the round and does their work.
+    Owner,
+    /// Checks the work of the round's owners.
+    Verifier,
+}
+
+/// One agent node working in the session's round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamMember {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    pub role: RoundTeamRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// Who works in one numbered round of a session: the agent nodes the round's selected cards
+/// use, and the round's step nodes that none of them uses (off-round, shown dimmed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamSummary {
+    /// The session's round (`Session::current_round` when it started).
+    pub round: u32,
+    pub members: Vec<RoundTeamMember>,
+    /// Nodes of the round's steps that no selected card uses.
+    pub off_round_node_ids: Vec<NodeId>,
+}
+
 /// Makes a card wait for another card of its session; refused when it would close a cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AddCardDependencyRequest {

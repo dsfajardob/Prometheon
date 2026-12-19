@@ -384,6 +384,10 @@ pub struct SessionCard {
     /// the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preselected: Option<bool>,
+    /// The tag that routes the card to its owner along the flow's router edges
+    /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_tag: Option<String>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -730,6 +734,10 @@ pub struct Session {
     /// Some turn's output went on without a passing check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
+    /// Who works in the round going on. Kept in the workspace store; the session driver writes
+    /// it when a round starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_team: Option<crate::RoundTeamSummary>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -1438,6 +1446,61 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<CopySessionDocsResponse>(&resp_json)?,
             resp
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn owner_route_fields_leave_old_sessions_unchanged_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let card = r#"{"id":"crd_1","session_id":"ses_1","code":"C-1","title":"T","brief":"",
+            "column":"Backlog","group_name":null,"folder_id":"fld_1","tags":[],
+            "depends_on_codes":[],"assigned_agent_name":null,"author_name":"PM","round":1,
+            "iteration":0,"max_iterations":3,"size":"M","branch_name":null,"commits_count":0,
+            "passed_qa_first_try":false,"sent_back_count":0,"total_tokens":0,
+            "updated_at_utc_ms":1}"#;
+        let old = format!(
+            r#"{{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[{card}],
+            "timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let mut session: Session = serde_json::from_str(&old)?;
+        assert_eq!(
+            serde_json::to_value(&session)?,
+            serde_json::from_str::<serde_json::Value>(&old)?
+        );
+        let team = r#"{"round":2,"members":[{"node_id":"dev","agent_name":"Dev","role":"owner","step_id":"code"},{"node_id":"qa","agent_name":"QA","role":"verifier"}],"off_round_node_ids":["docs"]}"#;
+        session.round_team = Some(serde_json::from_str(team)?);
+        if let Some(first) = session.cards.first_mut() {
+            first.owner_tag = Some("a".to_owned());
+        }
+        let wire = serde_json::to_value(&session)?;
+        assert_eq!(wire["cards"][0]["owner_tag"], "a");
+        assert_eq!(
+            wire["round_team"],
+            serde_json::from_str::<serde_json::Value>(team)?
+        );
+        assert_eq!(serde_json::from_value::<Session>(wire)?, session);
+        // (wire form): no folder, no round and no step write no key.
+        for json in [
+            r#"{"session_id":"ses_1","folder_id":"fld_1","routes":[{"tag":"a","node_id":"dev","agent_name":"Dev","step_id":"code"}]}"#,
+            r#"{"session_id":"ses_1","routes":[{"tag":"a","node_id":"dev","agent_name":"Dev"}]}"#,
+        ] {
+            let routes: crate::AvailableRoutesResponse = serde_json::from_str(json)?;
+            assert_eq!(serde_json::to_string(&routes)?, json);
+        }
+        let parsed: crate::RoundTeamSummary = serde_json::from_str(team)?;
+        assert_eq!(serde_json::to_string(&parsed)?, team);
+        let step = r#"{"id":"code","order_index":1,"title":"Code","description":""}"#;
+        let mut turn: crate::FlowTurnDef = serde_json::from_str(step)?;
+        assert_eq!(serde_json::to_string(&turn)?, step);
+        turn.allow_off_round_consults = Some(true);
+        let back = serde_json::to_string(&turn)?;
+        assert!(
+            back.ends_with(r#""allow_off_round_consults":true}"#),
+            "{back}"
         );
         Ok(())
     }

@@ -639,7 +639,8 @@ export function findConditionProblem(raw: string): string | null {
 
 /**
  * Checks the optional step fields `skippable_when`, `step_mode`, `prerequisite_outputs` and
- * `max_parallel_cards`, and the edge field `when`, on a raw flow definition.
+ * `max_parallel_cards`, the edge field `when` and router route conditions, on a raw flow
+ * definition.
  */
 export function validateStepTransitionFields(raw: unknown): string[] {
   const errors: string[] = [];
@@ -686,6 +687,18 @@ export function validateStepTransitionFields(raw: unknown): string[] {
     const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
     if (problem !== null) {
       errors.push(`Connection "${String(conn['id'])}" condition ${problem}.`);
+    }
+  }
+  for (const router of (Array.isArray(flow['routers']) ? flow['routers'] : []).filter(isRecord)) {
+    for (const route of (Array.isArray(router['routes']) ? router['routes'] : []).filter(isRecord)) {
+      const when = route['when'];
+      if (when === undefined || when === null) continue;
+      // The prefix and whitelist text of Rust `check_router_routes`. An owner route reads a card
+      // as the router reads an output: `tag` is the card's tag and `card.folder_id` its folder.
+      const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
+      if (problem !== null) {
+        errors.push(`Router '${String(router['node_id'])}' route '${String(route['id'])}' condition ${problem}`);
+      }
     }
   }
   return errors;

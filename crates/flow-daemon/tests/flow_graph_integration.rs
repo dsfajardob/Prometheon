@@ -254,6 +254,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             default_yolo: None,
             turns: vec![
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: step_1.clone(),
                     order_index: 1,
                     title: "Step 1".to_owned(),
@@ -277,6 +278,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
                     forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: step_2.clone(),
                     order_index: 2,
                     title: "Step 2".to_owned(),

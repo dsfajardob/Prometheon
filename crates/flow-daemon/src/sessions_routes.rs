@@ -1654,6 +1654,7 @@ pub(crate) async fn create_session_as(
         launched_at_utc_ms: now,
     });
     let mut session = Session {
+        round_team: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -2795,6 +2796,7 @@ async fn create_session_card(
 
     let now = now_utc_ms();
     let card = SessionCard {
+        owner_tag: None,
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
         later: None,
@@ -3503,6 +3505,7 @@ pub(crate) fn apply_card_drafts(
         synced_summaries.push(format!("{code}: {trimmed_title}"));
 
         session.cards.push(SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,

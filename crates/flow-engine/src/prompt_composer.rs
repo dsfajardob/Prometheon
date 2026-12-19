@@ -261,6 +261,7 @@ mod tests {
 
     fn card() -> SessionCard {
         SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
