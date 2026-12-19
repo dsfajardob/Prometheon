@@ -13,8 +13,9 @@ use crate::{
     definition_history::lock_definition_writes,
     definitions::*,
     error::*,
-    library_db::LibraryConfigStore,
+    library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::*,
+    plugins_routes,
     projects_db::*,
     projects_routes::*,
     routes::AppState,
@@ -154,22 +155,37 @@ fn find_src(
         LibraryConfigStore::new(&st.data_dir),
     );
     let msg = format!("Source '{sid}' not found");
-    let src = store
-        .load()?
+    let cfg = store.load()?;
+    refuse_installed_plugin_source(&cfg, &sid)?;
+    let src = cfg
         .sources
         .into_iter()
         .find(|s| s.id == sid)
         .ok_or(DaemonError::NotFound(msg))?;
     Ok((store, sid, src))
 }
+/// An installed plugin's source (EPC-024) is managed from `/api/plugins` only: the legacy source
+/// routes never update, replace or delete it.
+fn refuse_installed_plugin_source(
+    cfg: &LibrarySourcesConfigFile,
+    sid: &LibrarySourceId,
+) -> Res<()> {
+    let installed = InstalledPluginExclusions::of(cfg).source_ids;
+    if (installed.iter()).any(|s| s.as_str().eq_ignore_ascii_case(sid.as_str())) {
+        let detail = "this source belongs to an installed plugin; manage it from Plugins";
+        return Err(Spec002ApiError::conflict(detail, vec![]).into());
+    }
+    Ok(())
+}
 fn merged_srcs(st: &AppState) -> Res<(Vec<LocalMcpServerConfig>, Vec<LibrarySourceRecord>)> {
     let store = LibraryConfigStore::new(&st.data_dir);
     let (cfg, b) = (store.load()?, store.discover_builtin_plugin_sources());
     let bids: HashSet<_> = b.iter().map(|(s, _)| &s.id).collect();
+    let installed = InstalledPluginExclusions::of(&cfg);
     let mut out: Vec<_> = cfg
         .sources
         .into_iter()
-        .filter(|s| !bids.contains(&s.id))
+        .filter(|s| !bids.contains(&s.id) && !installed.source_ids.contains(&s.id))
         .collect();
     out.extend(b.into_iter().map(|(s, _)| s));
     Ok((cfg.local_mcp_servers, out))
@@ -328,6 +344,15 @@ async fn install_source(
     Json(req): Json<InstallLibrarySourceRequest>,
 ) -> Res<Json<LibrarySourceRecord>> {
     seg(&raw, "source_id", "bad_id")?;
+    if raw.to_ascii_lowercase().starts_with("src_plugin_") {
+        return Err(fv(
+            "source_id",
+            "reserved_id",
+            "src_plugin_ ids belong to installed plugins.",
+        ));
+    }
+    let sid = LibrarySourceId::new(raw.as_str());
+    refuse_installed_plugin_source(&LibraryConfigStore::new(&st.data_dir).load()?, &sid)?;
     ensure_no_secret(&req)?;
     let bad_c =
         |c: &str| c.trim().is_empty() || c.starts_with('-') || c.contains(char::is_whitespace);
@@ -562,6 +587,7 @@ async fn collect_items_ro(
         }
     }
     let (cfg_mcps, srcs) = merged_srcs(st)?;
+    let installed = InstalledPluginExclusions::of(&LibraryConfigStore::new(&st.data_dir).load()?);
     let mut items = Vec::new();
     for src in srcs {
         let Some(dir) = dir_ro(&src, &wss) else {
@@ -572,6 +598,9 @@ async fn collect_items_ro(
         };
         let en: HashSet<_> = src.enabled_item_ids.iter().collect();
         for mut it in scan_library_tree(&src.id, &files, &descs, &caps).0 {
+            if installed.excludes(&it.source_id, it.plugin_manifest.as_ref()) {
+                continue;
+            }
             it.enabled = en.contains(&it.id)
                 || it
                     .plugin_manifest
@@ -665,12 +694,12 @@ async fn put_local_mcp(
             return Err(DaemonError::FieldValidation(errs).into());
         }
     }
-    let store = LibraryConfigStore::new(&st.data_dir);
-    let mut cfg = store.load()?;
-    cfg.local_mcp_servers = servers;
-    store.save(&cfg)?;
+    let cfg = LibraryConfigStore::new(&st.data_dir).replace_local_mcps(servers)?;
     Ok(Json(cfg.local_mcp_servers))
 }
+/// The older settings route: settings and, for an installed plugin, enablement go through the
+/// same code as `/api/plugins/{id}/settings` and `/enablement`. For a plugin with no install
+/// record `enabled` is kept as a legacy entry, which never turns the plugin on by itself.
 async fn put_plugin_settings(
     State(st): State<AppState>,
     AxumPath(pid_s): AxumPath<String>,
@@ -678,41 +707,56 @@ async fn put_plugin_settings(
 ) -> Res<StatusCode> {
     seg(&pid_s, "plugin_id", "bad_plugin_id")?;
     ensure_no_secret(&req.settings)?;
-    if !req.settings.is_object() {
+    let Value::Object(map) = req.settings else {
         return Err(fv("settings", "bad", "Must be object"));
+    };
+    let scope = match &req.project_id {
+        Some(pid) => PluginEnablementScope::Project {
+            workspace: wss_for(&st, Some(pid)).await?[0].root_path.clone(),
+        },
+        None => PluginEnablementScope::App,
+    };
+    // A request that will be refused writes nothing: the turn-on check runs before the
+    // settings are saved.
+    if req.enabled == Some(true) && plugins_routes::is_installed(&st, &pid_s)? {
+        plugins_routes::ensure_can_turn_on(&st, &pid_s, &scope).await?;
     }
-    if let Some(pid) = req.project_id {
-        let entry = wss_for(&st, Some(&pid)).await?;
-        let ws = open_project_store_for_write(&st, &entry[0].root_path).await?;
-        crate::stored_files::update_project_settings_file(&ws, |ps| {
-            ps.plugin_settings.insert(pid_s.clone(), req.settings);
-            if let Some(en) = req.enabled {
-                ps.enabled_plugins.retain(|p| p != &pid_s);
-                if en {
-                    ps.enabled_plugins.push(pid_s);
-                }
+    let settings = map.into_iter().collect();
+    let set = SetPluginSettingsRequest {
+        scope: scope.clone(),
+        settings,
+    };
+    plugins_routes::set_plugin_settings(&st, &pid_s, set).await?;
+    let Some(en) = req.enabled else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    if plugins_routes::is_installed(&st, &pid_s)? {
+        let enabled = Some(en);
+        let req = SetPluginEnablementRequest { scope, enabled };
+        plugins_routes::set_plugin_enablement(&st, &pid_s, &req).await?;
+    } else if let PluginEnablementScope::Project { workspace } = scope {
+        plugins_routes::edit_project_settings(&st, &workspace, |ps| {
+            ps.enabled_plugins.retain(|p| p != &pid_s);
+            if en {
+                ps.enabled_plugins.push(pid_s);
             }
-            Ok(())
         })
         .await?;
     } else {
         let store = LibraryConfigStore::new(&st.data_dir);
-        store.set_plugin_settings(&pid_s, req.settings)?;
-        if let Some(en) = req.enabled {
-            for it in collect_items_ro(&st, None, None).await? {
-                let hit = it
-                    .plugin_manifest
-                    .as_ref()
-                    .is_some_and(|m| m.plugin_id == pid_s);
-                let mut srcs = store.discover_builtin_plugin_sources().into_iter();
-                if hit && let Some((mut s, _)) = srcs.find(|(s, _)| s.id == it.source_id) {
-                    s.enabled_item_ids.retain(|x| x != &it.id);
-                    if en {
-                        s.enabled_item_ids.push(it.id);
-                    }
-                    store.upsert_source(s)?;
-                    break;
+        for it in collect_items_ro(&st, None, None).await? {
+            let hit = it
+                .plugin_manifest
+                .as_ref()
+                .is_some_and(|m| m.plugin_id == pid_s);
+            let mut srcs = store.discover_builtin_plugin_sources().into_iter();
+            if hit && let Some((mut s, _)) = srcs.find(|(s, _)| s.id == it.source_id) {
+                s.enabled_item_ids.retain(|x| x != &it.id);
+                if en {
+                    s.enabled_item_ids.push(it.id);
                 }
+                store.upsert_source(s)?;
+                break;
             }
         }
     }

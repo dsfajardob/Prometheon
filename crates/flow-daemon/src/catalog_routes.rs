@@ -254,13 +254,11 @@ enum Refreshed {
 /// CLI and reads the first column of the tables it prints as model ids.
 async fn model_ids_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<String>> {
     let mut refreshed = BTreeMap::new();
-    for detection in state.detection_cache.get().await {
-        let Some(path) = detection.resolved_path.filter(|_| detection.installed) else {
-            continue;
-        };
+    let detections = state.detection_cache.get().await;
+    for (harness_id, path) in flow_engine::detected_binaries(&detections) {
         let Some(command) = state
             .harness_registry
-            .descriptor(&detection.harness_id)
+            .descriptor(&harness_id)
             .and_then(|descriptor| {
                 descriptor.commands.into_iter().find(|command| {
                     command
@@ -274,7 +272,7 @@ async fn model_ids_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<
         };
         let report = match run_harness_command(
             state.harness_registry.as_ref(),
-            &detection.harness_id,
+            &harness_id,
             &command.command,
             Some(&path),
             DEFAULT_COMMAND_TIMEOUT,
@@ -299,7 +297,7 @@ async fn model_ids_from_local_clis(state: &AppState) -> BTreeMap<HarnessId, Vec<
             .filter(|id| is_safe_model_id(id))
             .map(str::to_owned)
             .collect();
-        refreshed.insert(detection.harness_id, models);
+        refreshed.insert(harness_id, models);
     }
     refreshed
 }

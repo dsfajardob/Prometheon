@@ -10,6 +10,8 @@
 //! retries once with a hint, then moves to a fallback (never a judge) or ends as stuck. Silence
 //! stops only a harness whose stream shows tool calls when they start; `quiet` (agy-like) does not.
 
+mod support;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -303,7 +305,7 @@ async fn run_on(provider: &str, steps: &[Step], judge: bool) -> TestResult<(Fx, 
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: Some(data),
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake", "alt", "quiet"])),
     };
     let agent: AgentConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "agent_id": "agt_test", "name": "Test", "role": "Tester",
@@ -509,6 +511,7 @@ async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult
     let node = PlannedNode {
         snapshot: fx.plan.agent_snapshot.clone(),
         prompt: ComposedPromptBundle::default(),
+        consult_system_parts: None,
         grants: ToolGrantSet::default(),
     };
     let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);

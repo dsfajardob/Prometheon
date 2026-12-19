@@ -32,7 +32,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
-    start_daemon, start_daemon_with_detector,
+    start_daemon_with_detector,
 };
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
@@ -345,6 +345,7 @@ fn make_custom_flow_json(flow_id: &str, repo_root: &Path) -> serde_json::Value {
 fn make_custom_agent_config(agent_id: &str, name: &str) -> AgentConfigFile {
     AgentConfigFile {
         extra: Default::default(),
+        plugins: None,
         schema_version: 1,
         agent_id: flow_contracts::AgentId::new(agent_id),
         name: name.to_owned(),
@@ -441,6 +442,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
             git_config_global: support::test_git_config(),
         }),
         Arc::new(StubDetector { bin_dir }),
@@ -580,12 +582,13 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let repo_dir = tmp.path().join("repo");
     tokio::fs::create_dir_all(&repo_dir).await?;
 
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir,
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
         git_config_global: support::test_git_config(),
     }))
     .await?;
@@ -852,12 +855,13 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
 #[tokio::test]
 async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation() -> TestResult {
     let tmp = TempDir::new()?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
         git_config_global: support::test_git_config(),
     }))
     .await?;

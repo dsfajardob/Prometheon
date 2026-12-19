@@ -6,7 +6,7 @@ use specta::Type;
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
     FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind, OutputValidationRecord,
-    PauseReason, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
+    PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
     generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
@@ -988,6 +988,9 @@ pub struct SessionTemplateDocument {
     pub has_cards_contract: bool,
     pub config: SessionTemplateConfigFile,
     pub raw_json: String,
+    /// The plugin this template comes from, when a plugin contributes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plugin_id: Option<PluginId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

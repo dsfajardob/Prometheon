@@ -872,6 +872,7 @@ mod tests {
                 message: "'gone' is not a local branch of 'Shop'".to_owned(),
             }],
             missing_git_identity: None,
+            plugin_refusal: None,
         };
         let detail = super::failure_detail(&err);
         assert!(

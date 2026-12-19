@@ -22,6 +22,7 @@ const ORIGIN_CASES: readonly { readonly origin: PromptPartOrigin; readonly label
   { origin: 'SkillsAndRules', label: 'Skills & rules' },
   { origin: 'LibrarySkills', label: 'Library skills' },
   { origin: 'PinnedContext', label: 'Pinned context' },
+  { origin: 'PluginContext', label: 'Plugin context' },
   { origin: 'MainTemplate', label: 'Main template' },
   { origin: 'HandoffBrief', label: 'Handoff brief' },
   { origin: 'CardContext', label: 'Card context' },

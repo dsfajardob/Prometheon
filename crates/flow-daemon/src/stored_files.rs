@@ -6,7 +6,11 @@
 //! writer does not own (a newer version's keys, at any depth inside objects); lay the new content
 //! over them; secret-scan the merged result; write it atomically.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock, PoisonError},
+};
 
 use flow_contracts::{
     AgentConfigFile, DaemonSettingsFile, FlowConfigFile, PROJECT_SETTINGS_SCHEMA_VERSION,
@@ -332,8 +336,21 @@ where
     })
 }
 
+type SettingsPathLocks = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+
+/// One lock per settings file path for the whole daemon (PLUGON-02): every workspace store takes
+/// it as its settings file lock, so two stores opened on the same workspace still never
+/// interleave a change of its settings file, whichever writer makes it.
+pub(crate) fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<SettingsPathLocks> = OnceLock::new();
+    let mut locks = (LOCKS.get_or_init(SettingsPathLocks::default).lock())
+        .unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(path.to_path_buf()).or_default())
+}
+
 /// Changes the project settings file of `store` with `change` when no store write goes with it
-/// (see [`prepare_project_settings_file`]), under the workspace's settings file lock.
+/// (see [`prepare_project_settings_file`]), under the workspace's settings file lock (daemon-wide
+/// for that file's path).
 pub(crate) async fn update_project_settings_file<F>(
     store: &WorkspaceStore,
     change: F,

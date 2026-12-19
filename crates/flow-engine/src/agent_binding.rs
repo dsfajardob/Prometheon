@@ -5,13 +5,39 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, PortSpec,
-    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path,
+    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, HarnessDetection,
+    HarnessId, HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType,
+    PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError,
+    is_safe_relative_path,
 };
 use serde::Deserialize;
 
 use crate::project_rules::render_template_with_lookup;
+
+/// The program a harness runs as: the absolute path detection found for it, and only when
+/// detection says it is installed. The one rule for every CLI the daemon starts (flow nodes,
+/// invocations, the limit probe, the builder, slash commands): a harness without one does not
+/// run, and a bare binary name is never looked up on the daemon's own `PATH`.
+#[must_use]
+pub fn detected_binary(detections: &[HarnessDetection], harness_id: &HarnessId) -> Option<PathBuf> {
+    detections
+        .iter()
+        .find(|d| &d.harness_id == harness_id)
+        .and_then(detected_path)
+}
+
+/// [`detected_binary`] for every detected harness at once.
+#[must_use]
+pub fn detected_binaries(detections: &[HarnessDetection]) -> BTreeMap<HarnessId, PathBuf> {
+    detections
+        .iter()
+        .filter_map(|d| Some((d.harness_id.clone(), detected_path(d)?)))
+        .collect()
+}
+
+fn detected_path(detection: &HarnessDetection) -> Option<PathBuf> {
+    (detection.resolved_path.clone()).filter(|path| detection.installed && path.is_absolute())
+}
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
 /// recording in [`SettingOrigins`] which [`OverrideLayer`] each field came from. Later layers win
@@ -498,6 +524,37 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_cli_runs_only_from_an_absolute_path_detection_found_installed() {
+        let at = |installed: bool, path: Option<&str>| HarnessDetection {
+            harness_id: HarnessId::new("ClaudeCode"),
+            installed,
+            version: None,
+            resolved_path: path.map(PathBuf::from),
+            login: flow_contracts::LoginState::Unknown,
+            checked_versions: None,
+            checked_version_notice: None,
+        };
+        let id = HarnessId::new("ClaudeCode");
+        let found = [at(true, Some("/opt/fake/claude"))];
+        assert_eq!(
+            detected_binary(&found, &id),
+            Some(PathBuf::from("/opt/fake/claude"))
+        );
+        assert_eq!(detected_binaries(&found).len(), 1);
+        // A bare name would be looked up on the daemon's PATH; a relative path, in a run's folder.
+        for none in [
+            at(true, Some("claude")),
+            at(true, Some("bin/claude")),
+            at(false, Some("/opt/fake/claude")),
+            at(true, None),
+        ] {
+            assert_eq!(detected_binary(std::slice::from_ref(&none), &id), None);
+            assert!(detected_binaries(&[none]).is_empty());
+        }
+        assert_eq!(detected_binary(&found, &HarnessId::new("Codex")), None);
+    }
 
     fn nz(val: u32) -> NonZeroU32 {
         NonZeroU32::new(val).unwrap_or(NonZeroU32::MIN)

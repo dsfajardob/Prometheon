@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseInvocationRecord } from './invocationsApiClient';
+import { parseInvocationRecord, parseToolCallRecords } from './invocationsApiClient';
 
 const BASE = {
   id: 'inv_1', run_id: 'run_1', node_id: 'n1', agent_id: 'a1', iteration: 1, is_demo: false, succeeded: false,
@@ -19,5 +19,22 @@ describe('parseInvocationRecord', () => {
     expect(record.moved?.model).toBe('m2');
     expect(parseInvocationRecord({ ...BASE, error_class: 'local_server_unreachable' }).error_class)
       .toBe('local_server_unreachable');
+  });
+});
+
+describe('parseToolCallRecords', () => {
+  it('leaves out a call whose tool it does not know and keeps the module and plugin names', () => {
+    const row = (seq: number, tool: string, extra: Record<string, string>): Record<string, unknown> => ({
+      id: `tc_${String(seq)}`, invocation_id: 'inv_1', seq, tool, args_json: '{}', result_preview: '',
+      is_error: false, started_at_utc_ms: 1, duration_ms: 2, ...extra,
+    });
+    const records = parseToolCallRecords([
+      row(1, 'plugin_tool', { plugin_tool: 'echo-plugin/echo' }),
+      row(2, 'from_a_newer_daemon', {}),
+      row(3, 'host_module_tool', { module_tool: 'records/list' }),
+    ]);
+    expect(records.map((r) => r.seq)).toEqual([1, 3]);
+    expect(records[0]?.plugin_tool).toBe('echo-plugin/echo');
+    expect(records[1]?.module_tool).toBe('records/list');
   });
 });

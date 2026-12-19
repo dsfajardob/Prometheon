@@ -90,6 +90,7 @@ async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
             git_config_global: support::test_git_config(),
         }),
         Arc::new(StubCliProviderDetector),
@@ -383,6 +384,8 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         env_names: None,
         sort_index: None,
         avatar_file: None,
+        plugins: None,
+        source_plugin_id: None,
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -454,6 +457,8 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         env_names: None,
         sort_index: None,
         avatar_file: None,
+        plugins: None,
+        source_plugin_id: None,
     };
 
     let update_req = UpdateAgentProfileRequest {

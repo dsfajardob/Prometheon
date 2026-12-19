@@ -8,6 +8,8 @@
 //! `ask_agent` through the tool service and the consultation service, over a scripted fake
 //! adapter: never a real CLI, never a real server.
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -205,7 +207,7 @@ async fn fixture(mode: Mode) -> TestResult<Fx> {
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake"])),
     };
     Ok(Fx {
         ws: ws.path().to_path_buf(),
@@ -257,6 +259,7 @@ fn asker(
             PlannedNode {
                 snapshot,
                 prompt,
+                consult_system_parts: None,
                 grants: ToolGrantSet::default(),
             },
         );
@@ -280,6 +283,7 @@ fn asker(
         invocation_id: inv.into(),
         run_id: RunId::new("run_1"),
         node_id: NodeId::new(me),
+        kind: InvocationKind::Work,
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,

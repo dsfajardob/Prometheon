@@ -15,6 +15,7 @@ import {
   createAgentCardsApiClient,
   useAgentCardsStore,
   useFlowGraphStore,
+  usePluginsStore,
 } from '@prometheon/domain';
 import { AgentPerformanceCardPreview } from '@prometheon/ui';
 import {
@@ -27,6 +28,7 @@ import {
   Repeat,
   Search,
 } from 'lucide-react';
+import { groupPluginAgents } from './paletteHelpers';
 
 export const FLOW_PALETTE_MIME_TYPE: string =
   'application/prometheon-flow-palette';
@@ -289,6 +291,7 @@ export function FlowGraphPaletteSidebar(
   const graphNodes = useFlowGraphStore((state) => state.nodes);
   const cardsByAgentId = useAgentCardsStore((state) => state.cardsByAgentId);
   const loadAgentCards = useAgentCardsStore((state) => state.loadAgentCards);
+  const installedPlugins = usePluginsStore((state) => state.installed);
 
   useEffect(() => {
     const trimmedBase = apiBaseUrl?.trim() ?? '';
@@ -360,14 +363,25 @@ export function FlowGraphPaletteSidebar(
     });
   }, [availableAgents, normalizedQuery]);
 
-  const cliHarnesses = useMemo<readonly AgentProfile[]>(
-    () => filteredAgents.filter((agent) => agent.ui_meta?.category === 'Cli'),
+  // A plugin's agents are listed under the plugin's name, not with the shipped and user agents.
+  const ownAgents = useMemo<readonly AgentProfile[]>(
+    () => filteredAgents.filter((agent) => (agent.ui_meta?.source_plugin_id ?? null) === null),
     [filteredAgents],
   );
 
+  const pluginGroups = useMemo(
+    () => groupPluginAgents(filteredAgents, installedPlugins),
+    [filteredAgents, installedPlugins],
+  );
+
+  const cliHarnesses = useMemo<readonly AgentProfile[]>(
+    () => ownAgents.filter((agent) => agent.ui_meta?.category === 'Cli'),
+    [ownAgents],
+  );
+
   const roleAndCustomAgents = useMemo<readonly AgentProfile[]>(
-    () => filteredAgents.filter((agent) => agent.ui_meta?.category !== 'Cli'),
-    [filteredAgents],
+    () => ownAgents.filter((agent) => agent.ui_meta?.category !== 'Cli'),
+    [ownAgents],
   );
 
   const renderAgentRow = (agent: AgentProfile): ReactElement => {
@@ -587,7 +601,18 @@ export function FlowGraphPaletteSidebar(
             </div>
           ) : null}
 
-          {cliHarnesses.length === 0 && roleAndCustomAgents.length === 0 ? (
+          {pluginGroups.map((group) => (
+            <div key={group.pluginId} data-testid={`palette-plugin-group-${group.pluginId}`} className="space-y-0.5">
+              <div className="truncate px-2 pt-1 text-[11px] text-muted-foreground/80">
+                {group.title}
+              </div>
+              <div>
+                {group.agents.map((agent) => renderAgentRow(agent))}
+              </div>
+            </div>
+          ))}
+
+          {filteredAgents.length === 0 ? (
             <p className="px-2 py-2 text-[13px] text-muted-foreground">
               {availableAgents.length === 0
                 ? 'No agents defined yet.'

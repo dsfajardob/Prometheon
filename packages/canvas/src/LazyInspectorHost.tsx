@@ -3,6 +3,7 @@ import {
   createElement,
   lazy,
   useCallback,
+  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -18,6 +19,8 @@ import type {
   InspectorPlugin,
   NodeId,
   PluginRegistry,
+  PluginSurfaceScope,
+  PluginTraceList,
 } from '@prometheon/contracts';
 import {
   evaluateNodeReplacements,
@@ -25,15 +28,19 @@ import {
   selectNodeRuntime,
   useAgentRosterStore,
   useFlowGraphStore,
+  usePluginsStore,
+  useProjectStore,
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { InvocationsApiClient } from '@prometheon/domain';
+import type { InvocationsApiClient, PluginsApiClient } from '@prometheon/domain';
 import { getOfflineBundledAgents } from './offlineDefinitions';
 import {
   NodeReplacementPanel,
   countAgentTurnsInGraph,
+  loadPluginTracePanel,
 } from '@prometheon/inspectors';
+import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
@@ -60,6 +67,8 @@ export interface LazyInspectorHostProps {
     | undefined;
   /** Reads an invocation's logged tool calls; null in tests, which then fetch nothing. */
   readonly invocationsClient?: InvocationsApiClient | null | undefined;
+  /** The folder the shown run works in; plugin traces and panels follow its project. */
+  readonly runWorkspace?: string | null | undefined;
 }
 
 type InspectorHostMode = 'inspect' | 'config' | 'replace';
@@ -106,6 +115,69 @@ function InspectorSuspenseFallback(props: {
   );
 }
 
+const LazyPluginTracePanel = lazy(loadPluginTracePanel);
+
+const trimSlash = (path: string): string => path.replace(/[\\/]+$/, '');
+type LoadedTrace = { readonly pluginId: string; readonly label: string; readonly list: PluginTraceList };
+
+/**
+ * What plugins that are on in the run's project add under the inspector: the run's trace of
+ * each one that declares a trace (the panel's code loads only once a trace is there), then their
+ * panels. The project is the one whose folder the run worked in; with none, nothing is shown.
+ */
+export function PluginInspectorExtras(props: {
+  readonly nodeId: NodeId;
+  readonly runWorkspace: string | null;
+  readonly client?: PluginsApiClient | undefined;
+}): ReactElement | null {
+  const { nodeId, runWorkspace } = props;
+  const project = useProjectStore((s) => (runWorkspace === null ? undefined
+    : s.projects.find((p) => trimSlash(p.root_path) === trimSlash(runWorkspace))));
+  const projectId = project?.id ?? null;
+  const runId = useRunTelemetryStore((s) => s.activeRunId);
+  // The node's status is part of what the traces are read for: a node opened while it runs
+  // writes its trace later, so the traces are read again when its status changes.
+  const nodeStatus = useRunTelemetryStore((s) => selectNodeRuntime(nodeId)(s)?.status ?? '');
+  const installed = usePluginsStore((s) => s.installed);
+  const client = useMemo(() => props.client ?? defaultPluginsClient(), [props.client]);
+  const { entries } = usePluginScopes(client, projectId);
+  const sources = useMemo(() => pluginRows(installed, entries).flatMap(({ entry, scope }) => {
+    const trace = entry.manifest.inspector_trace;
+    return trace != null && scope.effective.enabled ? [{ pluginId: entry.manifest.plugin_id, label: trace.label }] : [];
+  }), [installed, entries]);
+  // Kept with the run, node and plugins it was read for, so another run's trace never shows.
+  const traceKey = `${projectId ?? ''}:${runId ?? ''}:${nodeId}:${nodeStatus}:${sources.map((s) => s.pluginId).join(',')}`;
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly traces: readonly LoadedTrace[] } | null>(null);
+  useEffect(() => {
+    if (projectId === null || runId === null || sources.length === 0) return undefined;
+    let live = true;
+    // A plugin that refuses (off in this project, no trace) simply shows nothing.
+    void Promise.all(sources.map(async (s): Promise<LoadedTrace | null> => {
+      try {
+        return { ...s, list: await client.traces(s.pluginId, { project_id: projectId, run_id: runId, node_id: nodeId }) };
+      } catch {
+        return null;
+      }
+    })).then((all) => {
+      if (live) setLoaded({ key: traceKey, traces: all.flatMap((t) => (t !== null && t.list.traces.length > 0 ? [t] : [])) });
+    });
+    return (): void => { live = false; };
+  }, [client, projectId, runId, nodeId, sources, traceKey]);
+  const traces = loaded !== null && loaded.key === traceKey ? loaded.traces : [];
+  const scope = useMemo<PluginSurfaceScope | null>(
+    () => (project === undefined ? null : { kind: 'inspector', workspace: project.root_path, nodeId }), [project, nodeId],
+  );
+  if (scope === null) return null;
+  return (
+    <>
+      {traces.length > 0 ? (
+        <Suspense fallback={null}><LazyPluginTracePanel key={`${runId ?? ''}:${nodeId}`} traces={traces} /></Suspense>
+      ) : null}
+      <ScopedPluginSlot slot="inspector_panel" scope={scope} projectId={projectId} entries={entries} className="max-h-72 overflow-y-auto border-t border-border bg-background px-3 py-3" />
+    </>
+  );
+}
+
 export function LazyInspectorHost(
   props: LazyInspectorHostProps,
 ): ReactElement | null {
@@ -121,6 +193,7 @@ export function LazyInspectorHost(
     rosterAgents,
     onReplaceNode,
     invocationsClient,
+    runWorkspace,
   } = props;
 
   // Subscribes exclusively to the selected node's runtime snapshot and logs.
@@ -496,6 +569,7 @@ export function LazyInspectorHost(
           </DrawerShell>
         )}
       </div>
+      <PluginInspectorExtras nodeId={node.id} runWorkspace={runWorkspace ?? null} />
     </div>
   );
 }

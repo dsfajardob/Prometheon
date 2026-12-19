@@ -10,7 +10,11 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use flow_contracts::RunTriggerRequest;
 use flow_daemon::{
-    DaemonConfig, emergency_stop::request_stop, start_daemon, storage_compat::default_data_dir,
+    DaemonConfig,
+    emergency_stop::request_stop,
+    plugin_check::{CheckFailure, run_plugin_check},
+    start_daemon,
+    storage_compat::default_data_dir,
     triggers_routes::request_trigger_run,
 };
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -67,10 +71,58 @@ enum Command {
         #[arg(long)]
         input: Option<String>,
     },
+    /// Plugin authoring tools; they start no daemon.
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// Check a plugin folder offline as install would: compatibility and the trust review.
+    /// Exits 1 naming the refused field, 2 on bad usage.
+    Check {
+        /// The plugin folder (holding prometheon-plugin.json).
+        folder: PathBuf,
+        /// Also start its server in a temporary workspace: initialize, tools/list and each
+        /// declared action once, under the host's limits.
+        #[arg(long)]
+        smoke: bool,
+    },
+}
+
+/// `plugin check`: binds no port and never reads `--data-dir`. Ctrl-C drops the check, which
+/// ends the plugin's process tree and removes the temporary folder, and exits 130.
+async fn plugin_check(command: &PluginCommand) -> ExitCode {
+    let PluginCommand::Check { folder, smoke } = command;
+    let checked = tokio::select! {
+        checked = run_plugin_check(folder, *smoke) => checked,
+        // Only a real Ctrl-C ends the check; a handler that cannot be installed lets it run on.
+        Ok(()) = tokio::signal::ctrl_c() => return ExitCode::from(130),
+    };
+    match checked {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(CheckFailure::Refused(report)) => {
+            eprintln!("{report}");
+            ExitCode::from(1)
+        }
+        Err(CheckFailure::Usage(reason)) => {
+            eprintln!("{reason}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(Command::Plugin { command }) = &cli.command {
+        return plugin_check(command).await;
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new("flow_daemon=info,flow_engine=info,flow_git_cas=info,flow_harnesses=info,tower_http=info")
     });
@@ -80,7 +132,6 @@ async fn main() -> ExitCode {
         .with(fmt::layer())
         .init();
 
-    let cli = Cli::parse();
     let Some(data_dir) = cli.data_dir.or_else(default_data_dir) else {
         eprintln!(
             "No data folder: pass --data-dir or set FLOW_DATA_DIR (the OS data home is unknown)."
@@ -96,7 +147,7 @@ async fn main() -> ExitCode {
             };
             Some(request_trigger_run(&data_dir, &id, &req).await)
         }
-        None => None,
+        Some(Command::Plugin { .. }) | None => None,
     };
     if let Some(answer) = request {
         return match answer {
@@ -117,6 +168,7 @@ async fn main() -> ExitCode {
         static_dir: cli.static_dir,
         allowed_origins: cli.allowed_origins,
         git_config_global: None,
+        plugin_clone_dir: std::env::temp_dir(),
     };
 
     let daemon = match start_daemon(config).await {
