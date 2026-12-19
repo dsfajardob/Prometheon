@@ -2,10 +2,10 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   LibraryScannedItem, LibrarySourceRecord, LibrarySupportLevel,
-  PluginSettingField, ProjectId, Value,
+  ProjectId, Value,
 } from '@prometheon/contracts';
 import type { UpdatePluginSettingsPayload } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, Input } from '@prometheon/ui';
+import { Badge, Button, DrawerShell, PluginSettingsForm, pluginSettingDefaults } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 
 export interface LibraryItemDetailDrawerProps {
@@ -19,28 +19,12 @@ export interface LibraryItemDetailDrawerProps {
 
 const SUPPORT_TONE: Record<LibrarySupportLevel, BadgeTone> = { Native: 'success', PromptFallback: 'warning', None: 'neutral' };
 
-function buildInitialSettings(schema: readonly PluginSettingField[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const f of schema) {
-    out[f.key] = f.default_value !== undefined && f.default_value !== null
-      ? f.default_value : f.field_type === 'boolean' ? false : f.field_type === 'integer' ? (f.min ?? 0) : '';
-  }
-  return out;
-}
-
-const readStr = (val: unknown, fb: Value | null | undefined): string =>
-  typeof val === 'string' ? val : typeof fb === 'string' ? fb : '';
-const readNum = (val: unknown, fb: Value | null | undefined): number =>
-  typeof val === 'number' && Number.isFinite(val) ? val : typeof fb === 'number' && Number.isFinite(fb) ? fb : 0;
-const readBool = (val: unknown, fb: Value | null | undefined): boolean =>
-  typeof val === 'boolean' ? val : typeof fb === 'boolean' ? fb : false;
-
 function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'> & { readonly item: LibraryScannedItem }): ReactElement {
   const { item, sources, activeProjectId, saving, onClose, onSavePluginSettings } = props;
   const manifest = item.plugin_manifest ?? null;
   const [pluginEnabled, setPluginEnabled] = useState<boolean>(item.enabled);
-  const [settings, setSettings] = useState<Record<string, unknown>>(
-    () => (manifest !== null ? buildInitialSettings(manifest.settings_schema) : {}),
+  const [settings, setSettings] = useState<Record<string, Value>>(
+    () => (manifest !== null ? pluginSettingDefaults(manifest.settings_schema) : {}),
   );
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const pinnedCommit = sources.find((s) => s.id === item.source_id)?.pinned_commit ?? null;
@@ -101,47 +85,10 @@ function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'>
             ) : null}
             {manifest.settings_schema.length > 0 ? (
               <div className="space-y-2.5">
-                {manifest.settings_schema.map((field) => (
-                  <div key={field.key} className="space-y-1">
-                    {field.field_type === 'boolean' ? (
-                      <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground select-none">
-                        <input
-                          type="checkbox" data-testid={`plugin-setting-${field.key}`}
-                          checked={readBool(settings[field.key], field.default_value)}
-                          onChange={(e): void => { const v = e.currentTarget.checked; setSettings((p) => ({ ...p, [field.key]: v })); setSavedNotice(false); }}
-                          className="size-3.5 rounded-xs border-input bg-card accent-primary"
-                        />
-                        <span>{field.label}</span>
-                      </label>
-                    ) : field.field_type === 'integer' ? (
-                      <label className="block space-y-1">
-                        <span className="text-xs font-medium text-foreground">{field.label}</span>
-                        <Input
-                          type="number" step={1} min={field.min ?? undefined} max={field.max ?? undefined}
-                          testId={`plugin-setting-${field.key}`} ariaLabel={field.label}
-                          value={readNum(settings[field.key], field.default_value)}
-                          onChange={(e): void => {
-                            const parsed = Number.parseInt(e.currentTarget.value, 10);
-                            let next = Number.isNaN(parsed) ? 0 : parsed;
-                            if (field.min !== undefined && field.min !== null) next = Math.max(field.min, next);
-                            if (field.max !== undefined && field.max !== null) next = Math.min(field.max, next);
-                            setSettings((p) => ({ ...p, [field.key]: next })); setSavedNotice(false);
-                          }}
-                        />
-                      </label>
-                    ) : (
-                      <label className="block space-y-1">
-                        <span className="text-xs font-medium text-foreground">{field.label}</span>
-                        <Input
-                          type="text" testId={`plugin-setting-${field.key}`} ariaLabel={field.label}
-                          value={readStr(settings[field.key], field.default_value)}
-                          onChange={(e): void => { const v = e.currentTarget.value; setSettings((p) => ({ ...p, [field.key]: v })); setSavedNotice(false); }}
-                        />
-                      </label>
-                    )}
-                    {field.description ? <p className="text-[11px] text-muted-foreground">{field.description}</p> : null}
-                  </div>
-                ))}
+                <PluginSettingsForm
+                  schema={manifest.settings_schema} values={settings}
+                  onChange={(key, value): void => { setSettings((p) => ({ ...p, [key]: value })); setSavedNotice(false); }}
+                />
               </div>
             ) : null}
             <div className="flex items-center justify-between gap-2 pt-1">
