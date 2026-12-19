@@ -8,7 +8,7 @@ import type { GitDeliveryApiClient, Spec002ApiClient } from '@prometheon/domain'
 import {
   ActionMenu, Badge, Button,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-  DropdownMenuItem, ErrorBanner, FieldErrorText, FolderPickerModal, NativeSelect, PageContainer,
+  DropdownMenuItem, ErrorBanner, FIELD_CLASS, FieldErrorText, FolderPickerModal, NativeSelect, PageContainer,
   Panel, SectionHeading, SettingRow,
 } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
@@ -19,7 +19,7 @@ import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
 import { GitInitConfirmModal } from './GitInitConfirmModal';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
-import { DeliveryTimingSelect, TargetBranchPicker, branchReadError } from './TargetBranchPicker';
+import { DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from './TargetBranchPicker';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -106,6 +106,8 @@ function findLinkedFolderGeneralError(
 }
 
 const NO_AGENTS: readonly AgentProfile[] = [];
+/** The daemon's `DEFAULT_DOCUMENTS_PATH`: where synced documents go when the project names no path. */
+const DEFAULT_DOCUMENTS_PATH = 'docs/';
 
 export function FoldersTab(props: FoldersTabProps): ReactElement {
   const {
@@ -165,12 +167,18 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [preflightLoadingId, setPreflightLoadingId] = useState<string | null>(null);
   const [preflightError, setPreflightError] = useState<string | null>(null);
 
-  // Delivery settings shown while their save is under way; dropped once the project changes.
-  const [deliveryOverride, setDeliveryOverride] = useState<{ readonly propSettings: Project['settings']; readonly policy: DeliveryPolicy; readonly tidyUp: boolean } | null>(null);
-  const deliveryEdited = deliveryOverride !== null && deliveryOverride.propSettings === project.settings;
-  const deliveryShown = deliveryEdited
-    ? deliveryOverride
-    : { policy: project.settings?.delivery_policy ?? 'AfterEachCard', tidyUp: project.settings?.tidy_up ?? false };
+  // Project settings shown while their save is under way; dropped once the project changes.
+  const [settingsOverride, setSettingsOverride] = useState<{ readonly propSettings: Project['settings']; readonly settings: ProjectSettings } | null>(null);
+  const shownSettings: ProjectSettings = settingsOverride !== null && settingsOverride.propSettings === project.settings
+    ? settingsOverride.settings
+    : (project.settings ?? {});
+  const deliveryShown = { policy: shownSettings.delivery_policy ?? 'AfterEachCard', tidyUp: shownSettings.tidy_up ?? false };
+  // Documents stay out of the repository unless the project turns sync on (CON-002).
+  const docsSync = shownSettings.documents_of_record ?? false;
+  const docsFolders = displayedFolders.filter((f) => f.access === 'ReadWrite' && folderHasGit(f));
+  const [docsPathDraft, setDocsPathDraft] = useState<string | null>(null);
+  const docsPathShown = docsPathDraft ?? shownSettings.documents_folder ?? DEFAULT_DOCUMENTS_PATH;
+  const [docsPathError, setDocsPathError] = useState<string | null>(null);
 
   const [localErrorMessage, setLocalErrorMessage] = useState<string | null>(
     null,
@@ -243,18 +251,31 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     });
   }
 
-  // Timing and tidy-up are project settings: they save on change, the rest of the settings unchanged.
-  async function saveDelivery(change: { readonly policy?: DeliveryPolicy; readonly tidyUp?: boolean }): Promise<void> {
-    const next = { policy: change.policy ?? deliveryShown.policy, tidyUp: change.tidyUp ?? deliveryShown.tidyUp };
-    setDeliveryOverride({ propSettings: project.settings, ...next });
-    const { git_name: _ignoredName, git_email: _ignoredEmail, ...kept } = project.settings ?? {};
-    const settings: ProjectSettings = { ...kept, delivery_policy: next.policy, tidy_up: next.tidyUp };
+  // Delivery and document settings save on change, the rest of the settings unchanged.
+  async function saveSettings(change: ProjectSettings): Promise<void> {
+    const { git_name: _ignoredName, git_email: _ignoredEmail, ...kept } = shownSettings;
+    const settings: ProjectSettings = { ...kept, ...change };
+    setSettingsOverride({ propSettings: project.settings, settings });
     try {
       await onUpdateFolders({ settings });
     } catch (err: unknown) {
-      setDeliveryOverride(null);
+      setSettingsOverride(null);
       setLocalErrorMessage(extractSubmissionError(err).errorMessage);
     }
+  }
+
+  async function saveDelivery(change: { readonly policy?: DeliveryPolicy; readonly tidyUp?: boolean }): Promise<void> {
+    await saveSettings({ delivery_policy: change.policy ?? deliveryShown.policy, tidy_up: change.tidyUp ?? deliveryShown.tidyUp });
+  }
+
+  // The path is checked here as on the server: relative, inside the folder, never .git or .prometheon.
+  function commitDocsPath(): void {
+    if (docsPathDraft === null) return;
+    const error = validateIgnoredCopyPath(docsPathDraft);
+    setDocsPathError(error);
+    if (error !== null) return;
+    setDocsPathDraft(null);
+    if (docsPathDraft.trim() !== (shownSettings.documents_folder ?? DEFAULT_DOCUMENTS_PATH)) void saveSettings({ documents_folder: docsPathDraft.trim() });
   }
 
   function handleDismissError(): void {
@@ -673,7 +694,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <SettingRow
                 label="When work is delivered"
                 description="When a session's finished work goes into each folder's target branch. A session can change it when it starts."
-                source={project.settings?.delivery_policy != null || deliveryEdited ? 'project' : 'app_default'}
+                source={shownSettings.delivery_policy != null ? 'project' : 'app_default'}
                 inProject
                 testId="folders-delivery-timing"
               >
@@ -684,7 +705,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <SettingRow
                 label="Tidy up the app's branches after delivery"
                 description="Deletes card and session branches once Git shows they are merged into the target."
-                source={project.settings?.tidy_up != null || deliveryEdited ? 'project' : 'app_default'}
+                source={shownSettings.tidy_up != null ? 'project' : 'app_default'}
                 inProject
                 testId="folders-tidy-up"
               >
@@ -702,6 +723,73 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   />
                 )}
               </SettingRow>
+              <SettingRow
+                label="Sync spec documents to the repository"
+                description="Off: a session's documents stay in its own storage and the repository gets only the work. On: declared spec documents are copied into the folder below and back."
+                source={shownSettings.documents_of_record != null ? 'project' : 'app_default'}
+                inProject
+                testId="folders-documents-sync"
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    type="checkbox"
+                    role="switch"
+                    aria-checked={docsSync}
+                    checked={docsSync}
+                    disabled={isBusy}
+                    data-testid="folders-documents-sync-toggle"
+                    className="size-4 accent-primary"
+                    onChange={(e: ChangeEvent<HTMLInputElement>): void => { void saveSettings({ documents_of_record: e.currentTarget.checked }); }}
+                  />
+                )}
+              </SettingRow>
+              {docsSync ? (
+                <>
+                  <SettingRow
+                    label="Documents go to"
+                    description="A writable Git folder of this project."
+                    source={shownSettings.documents_folder_id != null ? 'project' : 'app_default'}
+                    inProject
+                    testId="folders-documents-folder"
+                  >
+                    {(control) => (
+                      <select
+                        {...control}
+                        data-testid="folders-documents-folder-select"
+                        value={shownSettings.documents_folder_id ?? ''}
+                        disabled={isBusy}
+                        className={FIELD_CLASS}
+                        onChange={(e): void => { const v = e.currentTarget.value; void saveSettings({ documents_folder_id: v.length > 0 ? v : null }); }}
+                      >
+                        <option value="">First writable folder</option>
+                        {docsFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+                      </select>
+                    )}
+                  </SettingRow>
+                  <SettingRow
+                    label="Path inside the folder"
+                    source={shownSettings.documents_folder != null ? 'project' : 'app_default'}
+                    inProject
+                    error={docsPathError}
+                    testId="folders-documents-path"
+                  >
+                    {(control) => (
+                      <input
+                        {...control}
+                        type="text"
+                        data-testid="folders-documents-path-input"
+                        value={docsPathShown}
+                        disabled={isBusy}
+                        className={FIELD_CLASS}
+                        onChange={(e): void => { setDocsPathDraft(e.currentTarget.value); setDocsPathError(null); }}
+                        onBlur={commitDocsPath}
+                        onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); commitDocsPath(); } }}
+                      />
+                    )}
+                  </SettingRow>
+                </>
+              ) : null}
             </div>
           </div>
         </Panel>

@@ -1159,12 +1159,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         registry={resolvedRegistry}
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
+        documentsClient={resolvedIdentityClient}
       />
     ),
     [
       activeSessionTab,
       closeSession,
       knownFlows,
+      resolvedIdentityClient,
       resolvedRegistry,
       rosterAgents,
       setActiveSessionTab,

@@ -10,14 +10,15 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
-import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab } from '@prometheon/contracts';
-import { createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
+import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, GitDeliveryApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
+import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
@@ -58,11 +59,13 @@ function Harness(props: {
   readonly initialSessionId: string;
   readonly initialTab?: SessionViewTab;
   readonly onBackToHome?: () => void;
+  readonly documentsClient?: GitDeliveryApiClient;
 }): ReactElement {
   const {
     initialSessionId,
     initialTab = 'summary',
     onBackToHome = () => {},
+    documentsClient,
   } = props;
   const [activeTab, setActiveTab] = useState<SessionViewTab>(initialTab);
   const sessions = useSessionStore((state) => state.sessions);
@@ -81,6 +84,7 @@ function Harness(props: {
       agents={agents}
       onChangeTab={setActiveTab}
       onBackToHome={onBackToHome}
+      documentsClient={documentsClient}
     />
   );
 }
@@ -776,11 +780,11 @@ describe('SessionWorkspace & 9 Views', () => {
     useSessionStore.getState().setSessions([session]);
 
     const copySpy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
-      .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/spec.md'] });
-    const client: Spec003ApiClient = { ...createSpec003ApiClient('http://127.0.0.1:4310'), copySessionToProject: copySpy };
-    useSessionStore.getState().setClient(client);
+      .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/factory/spec.md'] });
+    const docsClient = docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'spec.md' }], copySpy);
+    useSessionStore.getState().setClient(createSpec003ApiClient('http://127.0.0.1:4310'));
 
-    render(<Harness initialSessionId="ses_multi_cards" initialTab="board" />);
+    render(<Harness initialSessionId="ses_multi_cards" initialTab="board" documentsClient={docsClient} />);
     expect((await screen.findByTestId('board-card-folder-C-1')).textContent).toContain('API Repo');
     expect(screen.getByTestId('board-card-group-id-C-1').textContent).toContain('grp_checkout');
 
@@ -807,8 +811,9 @@ describe('SessionWorkspace & 9 Views', () => {
     const copyDialog = screen.getByTestId('copy-to-project-dialog');
     expect(copyDialog.textContent).not.toContain('Ref Docs');
     fireEvent.change(screen.getByTestId('copy-to-project-folder-select'), { target: { value: 'fld_web' } });
+    await screen.findByTestId('copy-to-project-item-spec.md');
     fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
-    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web' }));
+    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('ses_multi_cards', { folder_id: 'fld_web', relative_paths: ['spec.md'], target_subdir: 'docs/factory/' }));
 
     useProjectStore.getState().reset();
   });
@@ -1347,10 +1352,11 @@ describe('Session delivery status bar', () => {
     });
     render(<Harness initialSessionId="ses_dlv" />);
     const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
-    expect(line.textContent).toContain(`1 waiting: ${reason}`);
+    expect(line.textContent).toContain('1 waiting: files in the way: src/app.ts');
     expect(screen.queryByTestId('delivery-try-again-fld_starter_primary')).toBeNull();
     fireEvent.click(line);
     expect(screen.getByTestId('delivery-folder-details-fld_starter_primary').textContent).toContain('src/app.ts');
+    expect(screen.getByTestId('delivery-refused-reason-fld_starter_primary').textContent).toBe(reason);
     expect(screen.queryByTestId('delivery-bring-target-fld_starter_primary')).toBeNull();
     fireEvent.click(screen.getByTestId('delivery-try-again-fld_starter_primary'));
     expect((await screen.findByTestId('delivery-status-error')).textContent).toContain('The session is busy delivering');
@@ -1405,6 +1411,140 @@ describe('Session delivery status bar', () => {
       for (const answer of pending.splice(0).reverse()) answer();
       expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
     });
+  });
+
+  it.each([
+    ['uncommitted', 'uncommitted changes would be overwritten', ['docs/plan.md'], 'files in the way: docs/plan.md'],
+    ['ignored', 'uncommitted changes would be overwritten; Git ignores docs/spec.md, so move them away', ['docs/spec.md', 'a.md', 'b.md', 'c.md'], 'files in the way: docs/spec.md, a.md, b.md and 1 more'],
+  ])('a document wait for %s files names their paths on the line', async (_kind, reason, files, shown) => {
+    stubDaemon({ 'GET /delivery-status': () => json(folder({ wait: 'refused', reason, files })) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    const line = await screen.findByTestId('delivery-folder-fld_starter_primary');
+    expect(line.textContent).toContain(shown);
+    fireEvent.click(line);
+    expect(screen.getByTestId('delivery-refused-reason-fld_starter_primary').textContent).toBe(reason);
+  });
+});
+
+function docsClientOf(
+  items: readonly SessionDocumentItem[],
+  copy: (sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>,
+): GitDeliveryApiClient {
+  return {
+    getIdentity: () => Promise.reject(new Error('not used')),
+    readIdentity: () => Promise.reject(new Error('not used')),
+    listSessionDocuments: () => Promise.resolve(items),
+    copySessionDocuments: copy,
+  };
+}
+
+describe('Documents: Copy to project and the repository sync setting', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+  });
+
+  it('copies the ticked documents to docs/factory/ and re-asks with the exact list the daemon names', async () => {
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_docs', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    const answers: CopySessionDocsResponse[] = [
+      { folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md'] },
+      { folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] },
+      { folder_id: 'fld_starter_primary', written_paths: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] },
+    ];
+    const copy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockImplementation(() => Promise.resolve(answers.shift() ?? { folder_id: 'fld_starter_primary', written_paths: [] }));
+    const client = docsClientOf([
+      { relative_path: 'spec.md', kind: 'spec', title: 'Spec' },
+      { relative_path: 'cards/K-1.md', kind: 'card', title: 'K-1: Login' },
+      { relative_path: 'reports/review.md', kind: 'report', title: 'Review report' },
+    ], copy);
+    render(<Harness initialSessionId="ses_docs" documentsClient={client} />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    const checklist = await screen.findByTestId('copy-to-project-checklist');
+    expect(checklist.textContent).toContain('Documents');
+    expect(checklist.textContent).toContain('Cards');
+    expect(checklist.textContent).toContain('Reports');
+    expect(screen.getByTestId<HTMLInputElement>('copy-to-project-subdir-input').value).toBe('docs/factory/');
+    fireEvent.click(screen.getByTestId('copy-to-project-item-reports/review.md'));
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    const want = { folder_id: 'fld_starter_primary', relative_paths: ['spec.md', 'cards/K-1.md'], target_subdir: 'docs/factory/' };
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(1, 'ses_docs', want));
+    expect((await screen.findByTestId('copy-to-project-overwrite')).textContent).toContain('docs/factory/spec.md');
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(2, 'ses_docs', { ...want, confirm_overwrite: ['docs/factory/spec.md'] }));
+    // A file appeared meanwhile: the new list is asked again, never sent unconfirmed.
+    await waitFor(() => expect(screen.getByTestId('copy-to-project-overwrite').textContent).toContain('docs/factory/cards/K-1.md'));
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenNthCalledWith(3, 'ses_docs', { ...want, confirm_overwrite: ['docs/factory/spec.md', 'docs/factory/cards/K-1.md'] }));
+    await waitFor(() => expect(screen.queryByTestId('copy-to-project-dialog')).toBeNull());
+    for (const call of copy.mock.calls) expect(call[1]).not.toHaveProperty('overwrite');
+  });
+
+  it('keeps documents out of the repository by default; turning sync on keeps the other settings, and an unsafe path is refused', async () => {
+    const project: Project = { ...makeStarterProject(), settings: { delivery_policy: 'Manual', env_names: ['HOME'] } };
+    const update = vi.fn<(req: UpdateProjectRequest) => Promise<null>>().mockResolvedValue(null);
+    render(<FoldersTab project={project} onUpdateFolders={update} />);
+    const toggle = screen.getByTestId<HTMLInputElement>('folders-documents-sync-toggle');
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId('folders-documents-path-input')).toBeNull();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ settings: { delivery_policy: 'Manual', env_names: ['HOME'], documents_of_record: true } }));
+    const path = screen.getByTestId<HTMLInputElement>('folders-documents-path-input');
+    expect(path.value).toBe('docs/');
+    for (const [bad, why] of [['../outside', '..'], ['/etc/docs', 'Absolute'], ['.git/docs', '.git'], ['notes/.prometheon', '.prometheon']] as const) {
+      fireEvent.change(path, { target: { value: bad } });
+      fireEvent.blur(path);
+      expect(screen.getByTestId('folders-documents-path-error').textContent).toContain(why);
+    }
+    expect(update).toHaveBeenCalledTimes(1);
+    fireEvent.change(path, { target: { value: 'docs/specs' } });
+    fireEvent.blur(path);
+    await waitFor(() => expect(update).toHaveBeenLastCalledWith({ settings: { delivery_policy: 'Manual', env_names: ['HOME'], documents_of_record: true, documents_folder: 'docs/specs' } }));
+  });
+
+  it('an empty conflict list says the folder changed instead of a copy; an empty subfolder is refused; closing waits for the copy', async () => {
+    useProjectStore.setState({ projects: [makeStarterProject()] });
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_docs2', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    let answer: (r: CopySessionDocsResponse) => void = () => {};
+    const copy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
+      .mockResolvedValueOnce({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: ['docs/factory/spec.md'] })
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    render(<Harness initialSessionId="ses_docs2" documentsClient={docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'Spec' }], copy)} />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-copy-to-project'));
+    await screen.findByTestId('copy-to-project-item-spec.md');
+    const subdir = screen.getByTestId('copy-to-project-subdir-input');
+    fireEvent.change(subdir, { target: { value: ' ' } });
+    expect(screen.getByTestId('copy-to-project-subdir-hint').textContent).toContain('.');
+    expect(screen.getByTestId<HTMLButtonElement>('copy-to-project-confirm').disabled).toBe(true);
+    fireEvent.change(subdir, { target: { value: 'docs/factory/' } });
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await screen.findByTestId('copy-to-project-overwrite');
+    fireEvent.click(screen.getByTestId('copy-to-project-confirm'));
+    await waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId<HTMLInputElement>('copy-to-project-item-spec.md').disabled).toBe(true);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.getByTestId('copy-to-project-dialog')).toBeDefined();
+    answer({ folder_id: 'fld_starter_primary', written_paths: [], existing_paths: [] });
+    expect((await screen.findByTestId('copy-to-project-error')).textContent).toBe('The folder changed; copy again.');
+    expect(screen.queryByTestId('copy-to-project-overwrite')).toBeNull();
+    expect(screen.queryByTestId('session-delivery-notice')).toBeNull();
+  });
+
+  it('a 409 without existing_paths is the daemon error, with its reason', async () => {
+    const answers = [
+      new Response(JSON.stringify({ status: 409, detail: 'The workspace store is locked by another daemon', fields: [] }), { status: 409 }),
+      new Response(JSON.stringify({ folder_id: 'fld', written_paths: [], existing_paths: ['docs/a.md'] }), { status: 409 }),
+    ];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(() => Promise.resolve(answers.shift() ?? new Response('{}'))));
+    const client = createGitDeliveryApiClient('http://127.0.0.1:4310');
+    const req = { folder_id: 'fld', target_subdir: 'docs/factory/' };
+    await expect(client.copySessionDocuments?.('ses_x', req)).rejects.toThrow('The workspace store is locked by another daemon');
+    await expect(client.copySessionDocuments?.('ses_x', req)).resolves.toMatchObject({ existing_paths: ['docs/a.md'] });
+    vi.unstubAllGlobals();
   });
 });
 
