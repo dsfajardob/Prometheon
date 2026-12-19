@@ -10,6 +10,7 @@ import type {
   GateDecision,
   LinkedFolder,
   OpenGate,
+  RouteTarget,
   Session,
   SessionCard,
   SessionStatus,
@@ -21,6 +22,7 @@ import {
   getUnmetCardDependencies,
   hasRoundLeft,
   isWaitingToResume,
+  ownerRoutesKey,
   useAppSettingsStore,
   useProjectStore,
   useSessionStore,
@@ -42,6 +44,11 @@ function recordedName(): string {
 }
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
+
+/** An owner route as a picker shows it: the agent, and the tag that leads there. */
+export function ownerLabel(route: RouteTarget): string {
+  return route.tag != null ? `${route.agent_name} (${route.tag})` : route.agent_name;
+}
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -107,6 +114,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
+  const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
@@ -121,6 +129,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [roundFilter, setRoundFilter] = useState<string>('ALL');
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [takenBackOnly, setTakenBackOnly] = useState<boolean>(false);
+  // A missing owner route shows by the open add form, else in the banner.
+  const bannerMessage = errorMessage ?? (showAddForm ? null : ownerRouteRefusal);
   // Back to Backlog: what is being sent (a card id, or 'all') and the refusal it got.
   const [backlogBusy, setBacklogBusy] = useState<string | null>(null);
   const [backlogError, setBacklogError] = useState<{ readonly key: string; readonly text: RefusalText } | null>(null);
@@ -150,7 +160,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [newTags, setNewTags] = useState<string>('');
   const [newAcceptanceCriteria, setNewAcceptanceCriteria] = useState<string>('');
   const [newDependsOn, setNewDependsOn] = useState<string>('');
-  const [newAgent, setNewAgent] = useState<string>('');
+  // The folder ('' lets the daemon pick it) and the owner route, by its place in that folder's routes.
+  const [newFolder, setNewFolder] = useState<string>('');
+  const [newOwner, setNewOwner] = useState<string>('');
+  const folderRoutes = useSessionStore((state) => state.ownerRoutes[ownerRoutesKey(session.id, newFolder || null)]) ?? [];
+  useEffect(() => {
+    if (showAddForm) void useSessionStore.getState().loadOwnerRoutes(session.id, newFolder || null);
+  }, [showAddForm, session.id, newFolder]);
   const [newColumn, setNewColumn] = useState<BoardColumn>('Backlog');
   const [newSize, setNewSize] = useState<CardSize>('M');
   const [renderClockMs] = useState<number>(() => Date.now());
@@ -266,7 +282,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
     });
   }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
 
-  const handleCreateCard = (event: FormEvent<HTMLFormElement>): void => {
+  const handleCreateCard = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     const trimmed = newTitle.trim();
     if (trimmed.length === 0) {
@@ -281,6 +297,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
       .map((code) => code.trim())
       .filter((code) => code.length > 0);
     const acceptanceCriteria = newAcceptanceCriteria.trim();
+    const owner = folderRoutes[Number(newOwner)];
+    if (newOwner !== '' && owner?.tag != null && !tags.includes(owner.tag)) tags.push(owner.tag);
     const req: CreateSessionCardRequest = {
       title: trimmed,
       brief: trimmed,
@@ -290,18 +308,21 @@ export function BoardView(props: SessionViewProps): ReactElement {
       group_name: newGroup.trim().length > 0 ? newGroup.trim() : null,
       tags,
       depends_on_codes: dependsOnCodes,
-      assigned_agent_name: newAgent.length > 0 ? newAgent : null,
+      assigned_agent_name: newOwner !== '' && owner !== undefined ? owner.agent_name : null,
+      ...(newFolder !== '' ? { folder_id: newFolder } : {}),
       author_name: recordedName(),
       round: session.current_round,
       size: newSize,
     };
+    // A refused card keeps the form open with the daemon's words by the owner.
+    if ((await useSessionStore.getState().addCard(session.id, req)) === null) return;
     setNewTitle('');
     setNewGroup('');
     setNewTags('');
     setNewAcceptanceCriteria('');
     setNewDependsOn('');
+    setNewOwner('');
     setShowAddForm(false);
-    void useSessionStore.getState().addCard(session.id, req);
   };
 
   const handlePromoteReadyWave = async (): Promise<void> => {
@@ -424,14 +445,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
       {backlogErrorLine('all')}
 
-      {errorMessage !== null ? (
+      {bannerMessage !== null ? (
         <div
           data-testid="board-error-banner"
           className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-3.5 shrink-0 text-status-error" />
-            <span>{errorMessage}</span>
+            <span>{bannerMessage}</span>
           </div>
           <button
             type="button"
@@ -474,7 +495,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
       {showAddForm ? (
         <form
-          onSubmit={handleCreateCard}
+          onSubmit={(e) => { void handleCreateCard(e); }}
           className="grid grid-cols-12 gap-2 rounded-lg border border-border bg-card p-3 shadow-card"
         >
           <input
@@ -505,20 +526,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
             placeholder="Tags (comma-separated)"
             className={`${FIELD_CLASS} col-span-2`}
           />
-          <select
-            aria-label="Assigned agent"
-            value={newAgent}
-            onChange={(e) => {
-              setNewAgent(e.target.value);
-            }}
-            className={`${FIELD_CLASS} col-span-1 px-2`}
-          >
-            <option value="">Unassigned</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.name}>
-                {a.name}
-              </option>
-            ))}
+          <select aria-label="Owner" data-testid="board-add-card-owner" value={newOwner} onChange={(e) => { setNewOwner(e.target.value); }} className={`${FIELD_CLASS} col-span-1 px-2`}>
+            <option value="">Any owner</option>
+            {folderRoutes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
           </select>
           <select
             aria-label="Column"
@@ -575,8 +585,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
               setNewDependsOn(e.target.value);
             }}
             placeholder="Depends on codes (e.g. C-1, C-2)"
-            className={`${FIELD_CLASS} col-span-5`}
+            className={`${FIELD_CLASS} ${writableScopedFolders.length > 0 ? 'col-span-3' : 'col-span-5'}`}
           />
+          {writableScopedFolders.length > 0 ? (
+            <select aria-label="Folder" data-testid="board-add-card-folder" value={newFolder} onChange={(e) => { setNewFolder(e.target.value); setNewOwner(''); }} className={`${FIELD_CLASS} col-span-2 px-2`}>
+              <option value="">Default folder</option>
+              {writableScopedFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+            </select>
+          ) : null}
+          {ownerRouteRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-12 text-[11px] text-status-error">{ownerRouteRefusal}</p> : null}
         </form>
       ) : null}
 

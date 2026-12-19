@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardDependencyEdge, CardId, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import { findPartialGroupSelections, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { CardDependencyEdge, CardId, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
 import { Button, cn } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
+import { ownerLabel } from './BoardView';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 
@@ -45,6 +46,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
   const gates = useSessionStore((state) => state.gates);
+  const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
   const projects = useProjectStore((state) => state.projects);
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
   const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
@@ -66,6 +68,12 @@ export function PlanView(props: SessionViewProps): ReactElement {
   // One read per change of the session (a dependency edit answers with the session), never polled.
   useEffect(() => { void useSessionStore.getState().loadPlan(session.id).then(setPlanError); }, [session]);
   useEffect(() => { void useSessionStore.getState().loadGates(); }, []);
+  // The owners each folder of the session's cards may give, read once per change of the session.
+  useEffect(() => {
+    for (const folder of new Set(session.cards.map((c) => c.folder_id ?? null))) void useSessionStore.getState().loadOwnerRoutes(session.id, folder);
+  }, [session]);
+  const routesOf = (card: SessionCard): readonly RouteTarget[] => ownerRoutes[ownerRoutesKey(session.id, card.folder_id ?? null)] ?? [];
+  const routeIndex = (card: SessionCard): number => routesOf(card).findIndex((r) => (r.tag ?? null) === (card.owner_tag ?? null) && (card.assigned_agent_name == null || r.agent_name === card.assigned_agent_name));
 
   const edges: readonly CardDependencyEdge[] = useMemo(() => plan?.edges ?? [], [plan]);
   const byCode = useMemo(() => new Map(session.cards.map((c) => [c.code, c])), [session.cards]);
@@ -127,6 +135,25 @@ export function PlanView(props: SessionViewProps): ReactElement {
     return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
   };
 
+  // The round's team, with the cards each member works on: the ticked ones while a select gate
+  // is open, else the round's own cards. Counted here as ticks change, with no daemon call.
+  const team = session.round_team ?? null;
+  const ownerNodeOf = (card: SessionCard): string | undefined =>
+    routesOf(card)[routeIndex(card)]?.node_id ?? team?.members.find((m) => m.agent_name === card.assigned_agent_name)?.node_id;
+  const counted = team === null ? [] : (gateId !== null ? chosen.flatMap((id) => byId.get(id) ?? []) : session.cards.filter((c) => c.round === team.round));
+  const owners = new Set(team?.members.filter((m) => m.role === 'owner').map((m) => m.node_id));
+  const cardCount = (nodeId: string, role: 'owner' | 'verifier'): number =>
+    counted.filter((c) => { const owner = ownerNodeOf(c); return role === 'owner' ? owner === nodeId : owner !== undefined && owners.has(owner); }).length;
+
+  const setOwner = (card: SessionCard, route: RouteTarget | undefined): void => {
+    if (route === undefined) return;
+    const tags = route.tag != null && !card.tags.includes(route.tag) ? [...card.tags, route.tag] : card.tags;
+    void useSessionStore.getState().updateCard(session.id, card.id, { assigned_agent_name: route.agent_name, tags }).then((saved) => {
+      const { ownerRouteRefusal, errorMessage } = useSessionStore.getState();
+      setCardError(saved !== null ? null : { code: card.code, message: ownerRouteRefusal ?? errorMessage ?? 'The owner was not changed.' });
+    });
+  };
+
   const editDependency = (card: SessionCard, code: string, remove: boolean): void => {
     const pending = pendingEdits.current;
     if (pending.has(card.id)) return;
@@ -161,7 +188,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
         onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
-        onClick={(e) => { if (!(e.target instanceof HTMLInputElement)) setOpenCardId(card.id); }}
+        onClick={(e) => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) setOpenCardId(card.id); }}
         className={cn('cursor-pointer rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow]',
           state === 'blocked' && 'ring-1 ring-status-error', state === 'waiting' && HATCH,
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
@@ -183,7 +210,13 @@ export function PlanView(props: SessionViewProps): ReactElement {
           </span>
         ) : null}
         <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
+          <span className="flex min-w-0 items-center gap-1 truncate">Size {card.size} &middot; {card.column === 'Backlog' && routesOf(card).length > 0 ? (
+            <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={String(routeIndex(card))}
+              onChange={(e) => { setOwner(card, routesOf(card)[Number(e.target.value)]); }} className="min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-[11px] text-foreground">
+              {routeIndex(card) < 0 ? <option value="-1">{card.assigned_agent_name ?? 'no owner'}</option> : null}
+              {routesOf(card).map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
+            </select>
+          ) : card.assigned_agent_name ?? 'no owner'}</span>
           {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
         </div>
         {state === 'waiting' ? (
@@ -246,6 +279,18 @@ export function PlanView(props: SessionViewProps): ReactElement {
             }}>
             Implement selected
           </Button>
+        </div>
+      ) : null}
+
+      {team !== null && team.members.length > 0 ? (
+        <div data-testid="plan-round-team" className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">Round <span className="tabular-nums">{String(team.round)}</span> team</span>
+          {team.members.map((m) => (
+            <span key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+              <span className="text-foreground">{m.agent_name}</span>{m.role === 'owner' ? 'Owner' : 'Checks the work'}
+              <span className="tabular-nums text-foreground">{String(cardCount(m.node_id, m.role))}</span>
+            </span>
+          ))}
         </div>
       ) : null}
 
