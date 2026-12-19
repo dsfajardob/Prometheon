@@ -211,10 +211,18 @@ export interface GateNotice {
   readonly text: string;
 }
 
-/** The failed check a turn waits on for a person, or null when it waits on none. */
+/** What the daemon says on a turn when a person let its output go on without a passing check
+ * (`WENT_ON_UNCHECKED` in `crates/flow-daemon/src/sessions_db.rs`). */
+const WENT_ON_UNCHECKED = 'Went on without a passing check';
+
+/** The failed check a turn waits on for a person, or null when it waits on none. A failed check
+ * the person let go on after it (in an earlier round, say) no longer waits, as the daemon's
+ * Needs you reads it (`check_failed`). */
 export function failedSpecCheck(turn: SessionTurn | undefined): SpecCheckAttempt | null {
   const last = turn?.spec_checks?.at(-1);
-  return turn?.status === 'WaitingForYou' && last !== undefined && !last.passed ? last : null;
+  if (turn?.status !== 'WaitingForYou' || last === undefined || last.passed) return null;
+  const wentOn = turn.activity.some((a) => a.text === WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
+  return wentOn ? null : last;
 }
 
 export type AttentionResolutionDecision =

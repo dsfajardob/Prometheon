@@ -91,11 +91,13 @@ function FindingGroups(props: { readonly findings: readonly OutputFinding[]; rea
   );
 }
 
-function CheckAttempt(props: { readonly check: SpecCheckAttempt }): ReactElement {
+/** One check, numbered by its place in the turn's list: attempt numbers start again after a
+ * revise, and a turn keeps its checks across rounds. */
+function CheckAttempt(props: { readonly check: SpecCheckAttempt; readonly position: number }): ReactElement {
   const { check } = props;
   const blocking = check.findings.filter((f) => f.severity === 'error');
   const followUps = check.findings.filter((f) => f.severity === 'warning');
-  const n = String(check.attempt);
+  const n = String(props.position);
   return (
     <li data-testid={`spec-check-${n}`} className="space-y-2 px-3.5 py-2.5">
       <p className="flex items-center gap-2">
@@ -125,7 +127,7 @@ export function SpecChecksPanel(props: { readonly turn: SessionTurn }): ReactEle
     <section data-testid="spec-checks-panel" aria-label="Check the spec" className="space-y-2 text-xs">
       <SectionHeading title="Check the spec" count={checks.length} />
       <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-        {checks.map((check) => <CheckAttempt key={check.attempt} check={check} />)}
+        {checks.map((check, i) => <CheckAttempt key={`${String(i)}:${String(check.checked_at_utc_ms)}`} check={check} position={i + 1} />)}
       </ul>
       {waiting ? (
         <div className="space-y-1.5">

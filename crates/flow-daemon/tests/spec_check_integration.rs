@@ -566,3 +566,127 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     d.shutdown().await;
     Ok(())
 }
+
+/// A fake CLI whose writer logs its prompts and whose checker runs `checker` (shell).
+fn checker_script(dirs: &Dirs, checker: &str) -> String {
+    format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo x >> \"$d/checks\"; {checker} ;;\n\
+         *WRITE_SPEC*) echo \"$*\" | tr '\\n' ' ' >> \"$d/spec.log\"; echo >> \"$d/spec.log\"; printf '# Spec\\n' > spec.md; echo written ;;\n\
+         *BUILD*) echo built ;;\nesac\n",
+        dirs.2.path().display()
+    )
+}
+
+fn spec_of(s: &Session) -> TestResult<&flow_contracts::SessionTurn> {
+    Ok(s.turns
+        .iter()
+        .find(|t| t.title == "spec")
+        .ok_or("no spec turn")?)
+}
+
+#[tokio::test]
+async fn stop_now_during_a_check_records_no_check_and_resume_runs_the_checker_again() -> TestResult
+{
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let state = dirs.2.path();
+    std::fs::write(state.join("slow"), "")?;
+    let checker = "if [ -f \"$d/slow\" ]; then touch \"$d/checking\"; sleep 30; fi; echo approved";
+    let d = boot_with(&dirs, &checker_script(&dirs, checker)).await?;
+    let sid = launch(&d, &dirs, None, false).await?;
+    for _ in 0..300 {
+        if state.join("checking").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(state.join("checking").exists(), "the checker never started");
+    let stop = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/stop-now"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(stop.0, StatusCode::ACCEPTED);
+    let stopped = wait_for(&d, &sid, |s| {
+        s.status == SessionStatus::Paused
+            && spec_of(s).is_ok_and(|t| {
+                t.spec_checks.is_some()
+                    || t.activity
+                        .iter()
+                        .any(|a| a.text.starts_with("The check stopped"))
+            })
+    })
+    .await?;
+    let spec = spec_of(&stopped)?;
+    assert_eq!(spec.spec_checks, None, "no failed check was recorded");
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (1, 1));
+    std::fs::remove_file(state.join("slow"))?;
+    let resume = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/resume"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(resume.0, StatusCode::ACCEPTED);
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let passed: Vec<bool> = (spec_of(&s)?.spec_checks.iter().flatten())
+        .map(|c| c.passed)
+        .collect();
+    assert_eq!(passed, [true]);
+    // The checker ran again; the writers did not revise.
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (2, 1));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_checker_that_crashes_or_runs_out_of_quota_puts_the_step_in_needs_you_without_a_revise()
+-> TestResult {
+    for checker in [
+        "echo 'the checker crashed' >&2; exit 3",
+        "echo 'quota exhausted' >&2; exit 3",
+    ] {
+        checker_fails(checker).await?;
+    }
+    Ok(())
+}
+
+async fn checker_fails(checker: &str) -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let state = dirs.2.path();
+    let d = boot_with(&dirs, &checker_script(&dirs, checker)).await?;
+    let sid = launch(&d, &dirs, None, false).await?;
+    let s = wait_for(&d, &sid, waits_for_check).await?;
+    let spec = spec_of(&s)?;
+    assert_eq!(spec.spec_checks, None, "no failed check was recorded");
+    assert!(
+        spec.activity
+            .iter()
+            .any(|a| a.text.starts_with("The check could not run: ")),
+        "{:?}",
+        spec.activity
+    );
+    // Give a wrongly revising driver the time to start the writers again.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (1, 1));
+    // Still waiting after a restart, until a person goes on anyway.
+    d.shutdown().await;
+    let d = boot_with(&dirs, &checker_script(&dirs, checker)).await?;
+    wait_for(&d, &sid, waits_for_check).await?;
+    let tid = spec_turn(&s)?;
+    let turn = format!("/api/sessions/{sid}/turns/{tid}");
+    ok(
+        &d,
+        Method::POST,
+        &format!("{turn}/go-on-anyway"),
+        Value::Null,
+    )
+    .await?;
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    assert_eq!(spec_of(&s)?.spec_unchecked, Some(true));
+    assert_eq!((count(state, "checks"), count(state, "spec.log")), (1, 1));
+    d.shutdown().await;
+    Ok(())
+}
