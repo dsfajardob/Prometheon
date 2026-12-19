@@ -223,8 +223,8 @@ pub fn describe_routes(routes: &[RouteTarget]) -> String {
 }
 
 /// Who works in `round` of `step_id`: the owners the `selected` cards route to, the other
-/// agents of the step those owners hand work to (verifiers), and the step's remaining agents
-/// (off-round).
+/// agents of the step downstream of those owners through agents of the step (verifiers, the
+/// whole chain), and the step's remaining agents (off-round).
 #[must_use]
 pub fn compute_round_team(
     graph: &FlowGraph,
@@ -244,11 +244,20 @@ pub fn compute_round_team(
         })
         .map(|t| t.node_id)
         .collect();
-    let verifiers: BTreeSet<&NodeId> = (graph.edges.iter())
-        .filter(|e| hands_on(e) && owners.contains(&e.source_node))
-        .filter(|e| agents.contains_key(&e.target_node))
-        .map(|e| &e.target_node)
-        .collect();
+    // Every agent of the step downstream of an owner, through agents of the step only.
+    let mut verifiers: BTreeSet<&NodeId> = BTreeSet::new();
+    let mut frontier: Vec<&NodeId> = owners.iter().collect();
+    while let Some(from) = frontier.pop() {
+        let next = (graph.edges.iter())
+            .filter(|e| hands_on(e) && &e.source_node == from)
+            .map(|e| &e.target_node)
+            .filter(|to| agents.contains_key(*to) && !owners.contains(*to));
+        for to in next {
+            if verifiers.insert(to) {
+                frontier.push(to);
+            }
+        }
+    }
     let (mut members, mut off_round_node_ids) = (Vec::new(), Vec::new());
     for (id, node) in agents {
         let role = if owners.contains(id) {
@@ -594,6 +603,23 @@ mod tests {
             roles,
             [("backend", owner), ("frontend", owner), ("qa", verifier)]
         );
+
+        // A chain inside a routerless step: every agent after the owner verifies.
+        let nodes = ["own", "a", "b", "idle"]
+            .map(|id| agent(id, "chain"))
+            .to_vec();
+        let edges = vec![
+            edge("start", "out", "own"),
+            edge("own", "workspace", "a"),
+            edge("a", "result", "b"),
+        ];
+        let chain = StepId::from("chain");
+        let team = compute_round_team(&flow(nodes, edges), &chain, 1, &[card(None, "fld")]);
+        let roles: Vec<_> = (team.members.iter())
+            .map(|m| (m.node_id.as_str(), m.role))
+            .collect();
+        assert_eq!(roles, [("a", verifier), ("b", verifier), ("own", owner)]);
+        assert_eq!(team.off_round_node_ids, [NodeId::from("idle")]);
 
         let strict = graph(false);
         let round = [
