@@ -132,6 +132,7 @@ pub fn export_agent_config_file(
         .unwrap_or_else(|| backend.capabilities());
 
     Some(AgentConfigFile {
+        plugins: None,
         schema_version: 1,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),
@@ -198,6 +199,7 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
     };
     let ui = profile.ui_meta.as_ref();
     Some(AgentConfigFile {
+        plugins: None,
         schema_version: 1,
         agent_id: profile.id.clone(),
         name: profile.name.clone(),

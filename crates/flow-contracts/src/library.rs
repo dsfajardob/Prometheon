@@ -1,8 +1,8 @@
 //! Library & open plugin contracts (HC2 zero-credential, HC8 workspace-scoped runtime data).
 
 use crate::{
-    HarnessId, InstalledPluginRecord, PluginContributions, PluginHostApiRange, PluginPermissions,
-    PluginSettingScope, impl_branded_id,
+    HarnessId, InstalledPluginRecord, PluginContributions, PluginHostApiRange, PluginHostModuleId,
+    PluginPermissions, PluginSettingScope, impl_branded_id,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -71,11 +71,12 @@ pub struct PluginSettingField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Bounds of `Integer` and `Number` fields; fractions are kept as written.
     #[specta(type = Option<specta_typescript::Number>)]
-    pub min: Option<i64>,
+    pub min: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
-    pub max: Option<i64>,
+    pub max: Option<serde_json::Number>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Allowed values of an `Enum` field.
@@ -85,9 +86,10 @@ pub struct PluginSettingField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<PluginSettingScope>>,
     /// A permission setting: `default_value` is its safe value, which it starts at and is
-    /// forced to on consult and trial runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission: Option<bool>,
+    /// forced to on consult and trial runs. Requires `default_value` (PLUGMAN-02 refuses the
+    /// manifest otherwise); the trust review lists permission settings with their safe values.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginMcpServerDef {
@@ -113,6 +115,8 @@ pub struct PrometheonPluginManifest {
     pub homepage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// Typed, so an unknown capability fails this parse: the PLUGMAN-02 validator reads the raw
+    /// capability strings first and reports `PluginIncompatibility::UnknownCapability`.
     pub capabilities: Vec<PluginCapabilityKind>,
     pub env_names: Vec<String>,
     pub settings_schema: Vec<PluginSettingField>,
@@ -131,7 +135,7 @@ pub struct PrometheonPluginManifest {
     pub contributes: Option<PluginContributions>,
     /// First-party only: a feature compiled into the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_module: Option<String>,
+    pub host_module: Option<PluginHostModuleId>,
     /// First-party only: a screen module compiled into the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_module: Option<String>,

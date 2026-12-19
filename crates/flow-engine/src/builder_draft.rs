@@ -840,6 +840,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            plugins: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),

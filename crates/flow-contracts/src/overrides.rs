@@ -14,7 +14,8 @@ use specta::Type;
 
 use crate::{
     AgentId, CommitAuthorMode, DeliveryPolicy, EffortId, FallbackList, FlowId, HarnessId,
-    InvocationBudgets, LibraryItemId, NodeId, OutputContract, PluginOverride, ToolPermissions,
+    InvocationBudgets, LibraryItemId, NodeId, OutputContract, PluginId, PluginOverride,
+    ToolPermissions,
 };
 
 /// Where a setting can be changed, from the least to the most specific. A more specific layer
@@ -93,7 +94,7 @@ pub struct AgentOverride {
     pub enabled: Option<bool>,
     /// Plugins this layer turns on or off, or whose settings it changes, by plugin id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugins: Option<BTreeMap<String, PluginOverride>>,
+    pub plugins: Option<BTreeMap<PluginId, PluginOverride>>,
 }
 
 /// The layer each setting of a resolved agent came from. One field per setting an
@@ -181,10 +182,16 @@ pub struct ProjectSettingsFile {
     /// `AgentOverride::env_names`), added to each agent's own list. Names only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_names: Option<Vec<String>>,
+    /// Legacy input (plugin v1): plugins this project turned on. Read, never written by v2
+    /// routes; `plugins` replaces it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enabled_plugins: Vec<String>,
+    /// Legacy input (plugin v1): settings by plugin id. `plugins` replaces it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, serde_json::Value>,
+    /// This project's change to each plugin (turn it on or off, settings, context providers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<PluginId, PluginOverride>>,
 }
 
 /// Origin and harness-support status for a single resolved agent setting.

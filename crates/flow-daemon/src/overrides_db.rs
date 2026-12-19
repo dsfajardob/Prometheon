@@ -5,11 +5,11 @@
     clippy::wildcard_enum_match_arm
 )]
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
-    AgentId, AgentOverride, ProjectAgentOverride, ProjectAgentOverrideRow,
-    ProjectAgentOverrideUpdate, ProjectSettingsFile,
+    AgentId, AgentOverride, PluginId, PluginOverride, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectSettingsFile,
 };
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
@@ -83,8 +83,33 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         context_mode: patch.context_mode.or(base.context_mode),
         env_names: pick!(env_names),
         enabled: patch.enabled.or(base.enabled),
-        plugins: pick!(plugins),
+        plugins: merge_plugin_overrides(base.plugins.as_ref(), patch.plugins.as_ref()),
     }
+}
+
+/// Merges plugin changes per plugin id: `enabled` and `context_providers` from the patch, else
+/// from the base; settings key by key.
+fn merge_plugin_overrides(
+    base: Option<&BTreeMap<PluginId, PluginOverride>>,
+    patch: Option<&BTreeMap<PluginId, PluginOverride>>,
+) -> Option<BTreeMap<PluginId, PluginOverride>> {
+    let (Some(base), Some(patch)) = (base, patch) else {
+        return patch.or(base).cloned();
+    };
+    let mut out = base.clone();
+    for (id, p) in patch {
+        let b = out.entry(id.clone()).or_default();
+        b.enabled = p.enabled.or(b.enabled);
+        if let Some(settings) = &p.settings {
+            b.settings
+                .get_or_insert_with(BTreeMap::new)
+                .extend(settings.clone());
+        }
+        if p.context_providers.is_some() {
+            b.context_providers.clone_from(&p.context_providers);
+        }
+    }
+    Some(out)
 }
 
 /// Returns `true` when every field on `ov` is `None`.
@@ -363,4 +388,38 @@ pub async fn sync_settings_file_overrides(
     let pretty = format!("{}\n", serde_json::to_string_pretty(&settings)?);
     atomic_write_file(settings_path, &pretty).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod plugin_merge_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plugin_overrides_merge_per_plugin_and_setting() {
+        let map = |v: serde_json::Value| serde_json::from_value(v).ok();
+        let base = AgentOverride {
+            plugins: map(json!({
+                "a": { "enabled": true, "settings": { "x": 1, "y": 2 }, "context_providers": ["c"] },
+                "b": { "enabled": false }
+            })),
+            ..AgentOverride::default()
+        };
+        let patch = AgentOverride {
+            plugins: map(json!({ "a": { "settings": { "y": 3 } }, "c": { "enabled": true } })),
+            ..AgentOverride::default()
+        };
+        let merged = merge_agent_override(&base, &patch);
+        let expected = map(json!({
+            "a": { "enabled": true, "settings": { "x": 1, "y": 3 }, "context_providers": ["c"] },
+            "b": { "enabled": false },
+            "c": { "enabled": true }
+        }));
+        assert_eq!(merged.plugins, expected);
+        assert!(expected.is_some());
+        assert_eq!(
+            merge_agent_override(&base, &AgentOverride::default()).plugins,
+            base.plugins
+        );
+    }
 }

@@ -68,13 +68,17 @@ pub use overrides::{
     UpsertProjectAgentOverridesRequest,
 };
 pub use plugins::{
-    EffectivePlugin, InstalledPluginRecord, PLUGIN_HOST_API_VERSION, PluginActionDef,
-    PluginApproval, PluginCompatibility, PluginContextProviderDef, PluginContributions,
-    PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginIncompatibility,
-    PluginInvocationKind, PluginKeyValue, PluginLayer, PluginOverride, PluginPermissions,
-    PluginPin, PluginSessionView, PluginSettingScope, PluginSlot, PluginState, PluginSurfaceDef,
+    EffectivePlugin, InstallPluginRequest, InstalledPluginRecord,
+    PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PLUGIN_HOST_API_VERSION, PluginActionDef,
+    PluginActionLogEntry, PluginApproval, PluginCallReason, PluginCompatibility,
+    PluginContextProviderDef, PluginContributions, PluginDataUsage, PluginEnablementScope,
+    PluginEnvVarStatus, PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginHostModuleId,
+    PluginId, PluginIncompatibility, PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride,
+    PluginPermissions, PluginPin, PluginPreview, PluginRefusal, PluginRunKind, PluginSessionView,
+    PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef,
     PluginToolOutcome, PluginToolResult, PluginTraceStep, PluginTrustDiff, PluginTrustReview,
-    PluginViewCard, PluginViewData, PluginViewKind,
+    PluginUpdatePreview, PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
+    SetPluginEnablementRequest, UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
