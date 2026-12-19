@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
@@ -98,8 +98,8 @@ impl Env {
         ))
     }
 
-    /// Installs the fixture plugin (one MCP server, one integer setting) from `dir`, off.
-    async fn install(&self, dir: &Path) -> TestResult {
+    /// Writes the fixture plugin (one MCP server, an integer and a permission setting) to `dir`.
+    fn write_package(dir: &Path) -> TestResult {
         let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/plugins")
             .join(ID);
@@ -107,11 +107,17 @@ impl Env {
         let mut m: Value = serde_json::from_str(&std::fs::read_to_string(
             src.join("prometheon-plugin.json"),
         )?)?;
-        m["settings_schema"] = json!([{ "key": "limit", "label": "Limit", "field_type": "integer",
-            "default_value": 5, "min": 1, "max": 9 }]);
+        m["settings_schema"] = json!([
+            { "key": "limit", "label": "Limit", "field_type": "integer", "default_value": 5, "min": 1, "max": 9 },
+            { "key": "write", "label": "Write", "field_type": "boolean", "default_value": false, "permission": true }
+        ]);
         std::fs::write(dir.join("prometheon-plugin.json"), m.to_string())?;
         std::fs::copy(src.join("server.mjs"), dir.join("server.mjs"))?;
-        let source = json!({ "kind": "local_folder", "path": dir });
+        Ok(())
+    }
+
+    /// Installs the plugin from `source` with the reviewed hash and pin, off.
+    async fn install_source(&self, source: Value) -> TestResult {
         let (_, shown) = self
             .call(Method::POST, "/api/plugins/preview", Some(source.clone()))
             .await?;
@@ -123,36 +129,32 @@ impl Env {
         Ok(())
     }
 
+    /// Installs the fixture plugin from the local folder `dir`, off.
+    async fn install(&self, dir: &Path) -> TestResult {
+        Self::write_package(dir)?;
+        self.install_source(json!({ "kind": "local_folder", "path": dir }))
+            .await
+    }
+
+    async fn enable(&self, id: &str, scope: Value) -> TestResult<(StatusCode, Value)> {
+        let body = json!({ "scope": scope, "enabled": true });
+        let uri = format!("/api/plugins/{id}/enablement");
+        self.call(Method::PUT, &uri, Some(body)).await
+    }
+
     /// A project folder (a Git repository when `git`) and its canonical path.
-    async fn project(&self, name: &str, git: bool) -> TestResult<PathBuf> {
+    async fn project(&self, name: &str, is_git: bool) -> TestResult<PathBuf> {
         let ws = self.tmp.path().join(name);
         std::fs::create_dir_all(&ws)?;
         let ws = std::fs::canonicalize(ws)?;
-        if git {
+        if is_git {
             std::fs::write(ws.join("README.md"), "x\n")?;
             for args in [
                 &["init", "-b", "main"][..],
                 &["add", "."],
                 &["commit", "-m", "init"],
             ] {
-                let id = [
-                    "-c",
-                    "user.name=T",
-                    "-c",
-                    "user.email=t@t.local",
-                    "-c",
-                    "commit.gpgsign=false",
-                ];
-                assert!(
-                    Command::new("git")
-                        .arg("-C")
-                        .arg(&ws)
-                        .args(id)
-                        .args(args)
-                        .output()?
-                        .status
-                        .success()
-                );
+                git(&ws, args)?;
             }
         }
         let body = json!({ "name": name, "description": "", "root_path": ws });
@@ -257,10 +259,39 @@ impl Env {
     }
 }
 
-fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let id = [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@t.local",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(id)
+        .args(args)
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+/// Every entry under `dir` with its size and modification time.
+fn files_under(dir: &Path) -> BTreeSet<(PathBuf, u64, Option<SystemTime>)> {
     let mut out = BTreeSet::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        out.insert(e.path());
+        let meta = e.metadata().ok();
+        let (len, modified) = (
+            meta.as_ref().map_or(0, |m| m.len()),
+            meta.and_then(|m| m.modified().ok()),
+        );
+        out.insert((e.path(), len, modified));
         if e.path().is_dir() {
             out.extend(files_under(&e.path()));
         }
@@ -332,25 +363,39 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
-    // On for one project, and off there for one agent only.
-    let enable = json!({ "scope": project, "enabled": true });
-    let (status, _) = e
-        .call(
-            Method::PUT,
-            &format!("/api/plugins/{ID}/enablement"),
-            Some(enable),
-        )
+    // An imported agent file that asks for the plugin, with its permission setting on.
+    let (_, mut file) = e
+        .call(Method::GET, &format!("/api/agents/{kept}/export"), None)
         .await?;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    file["agent_id"] = json!("agt_imported");
+    file["name"] = json!("Imported");
+    file["plugins"] = json!({ ID: { "enabled": true, "settings": { "write": true } } });
+    let (status, body) = e
+        .call(Method::POST, "/api/agents/import", Some(file))
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let imported = "agt_imported";
+
+    // On for one project; there off for every agent ("__all__") but two.
+    assert_eq!(
+        e.enable(ID, project.clone()).await?.0,
+        StatusCode::NO_CONTENT
+    );
     let settings = WorkspacePaths::of(&on_ws).settings_file;
     let mut ps: Value = serde_json::from_str(&std::fs::read_to_string(&settings)?)?;
-    ps["agent_overrides"] =
-        json!([{ "agent_id": dropped, "changes": { "plugins": { ID: { "enabled": false } } } }]);
+    let on = json!({ "plugins": { ID: { "enabled": true } } });
+    ps["agent_overrides"] = json!([
+        { "agent_id": "__all__", "changes": { "plugins": { ID: { "enabled": false } } } },
+        { "agent_id": kept, "changes": on }, { "agent_id": imported, "changes": on }
+    ]);
     std::fs::write(&settings, ps.to_string())?;
 
-    let (run_id, got) = e
-        .run(&on_ws, &[("kept", &kept), ("dropped", &dropped)])
-        .await?;
+    let nodes = [
+        ("kept", kept.as_str()),
+        ("dropped", dropped.as_str()),
+        ("imported", imported),
+    ];
+    let (run_id, got) = e.run(&on_ws, &nodes).await?;
     let tree = WorkspacePaths::of(&on_ws)
         .run_worktree(&run_id, &NodeId::from("kept"))
         .ok_or("worktree")?;
@@ -361,7 +406,7 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
     for line in [
         format!("PROMETHEON_WORKSPACE_ROOT={tree}"),
         format!("PROMETHEON_PLUGIN_DATA_DIR={}", data.display()),
-        r#"PROMETHEON_PLUGIN_SETTINGS_JSON={"limit":7}"#.to_owned(),
+        r#"PROMETHEON_PLUGIN_SETTINGS_JSON={"limit":7,"write":false}"#.to_owned(),
     ] {
         assert!(
             got[0].lines().any(|l| l == line),
@@ -373,13 +418,22 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         got[0].contains("server.mjs") && !got[1].contains("server.mjs"),
         "{got:?}"
     );
+    // The agent file's permission setting is kept at its safe value.
+    let safe = r#"PROMETHEON_PLUGIN_SETTINGS_JSON={"limit":7,"write":false}"#;
+    assert!(got[2].lines().any(|l| l == safe), "{}", got[2]);
 
-    let (_, other) = e.run(&off_ws, &[("kept", &kept)]).await?;
-    assert!(
-        !other[0].contains("server.mjs"),
-        "on in another project: {}",
-        other[0]
-    );
+    // Off for the app and this project: neither a user agent nor the imported file turns it on.
+    let (_, other) = e
+        .run(&off_ws, &[("kept", &kept), ("imported", imported)])
+        .await?;
+    assert!(other.iter().all(|r| !r.contains("server.mjs")), "{other:?}");
+
+    // A settings file that cannot be read: no plugin for the run.
+    let saved = std::fs::read_to_string(&settings)?;
+    std::fs::write(&settings, "{ not json")?;
+    let (_, unread) = e.run(&on_ws, &[("kept", &kept)]).await?;
+    assert!(!unread[0].contains("server.mjs"), "{}", unread[0]);
+    std::fs::write(&settings, saved)?;
 
     // Files changed after approval: listed as needing approval and never injected.
     std::fs::write(plugin.join("server.mjs"), "// changed\n")?;
@@ -389,6 +443,94 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         "drifted plugin injected: {}",
         drifted[0]
     );
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_git_plugin_runs_only_from_a_git_copy_and_cannot_be_turned_on_when_changed() -> TestResult
+{
+    let e = Env::boot().await?;
+    let (cloned, bare) = (
+        e.project("cloned", false).await?,
+        e.project("bare", false).await?,
+    );
+    let agent = e.agent("Worker").await?;
+    let work = e.tmp.path().join("work");
+    Env::write_package(&work)?;
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."],
+        &["commit", "-m", "v1"],
+    ] {
+        git(&work, args)?;
+    }
+    git(e.tmp.path(), &["clone", "--bare", "work", "plugin.git"])?;
+    let url = format!("file://{}", e.tmp.path().join("plugin.git").display());
+    e.install_source(json!({ "kind": "git", "url": url }))
+        .await?;
+    // No workspace has fetched it yet: it can be turned on for the app.
+    assert_eq!(
+        e.enable(ID, json!({ "kind": "app" })).await?.0,
+        StatusCode::NO_CONTENT
+    );
+
+    let copy =
+        |ws: &Path| WorkspacePaths::of(ws).library_source_dir(&format!("src_plugin_{ID}").into());
+    let (git_copy, plain) = (copy(&cloned).ok_or("dir")?, copy(&bare).ok_or("dir")?);
+    std::fs::create_dir_all(git_copy.parent().ok_or("parent")?)?;
+    git(e.tmp.path(), &["clone", &url, &git_copy.to_string_lossy()])?;
+    Env::write_package(&plain)?;
+
+    let (_, listed) = e.call(Method::GET, "/api/plugins", None).await?;
+    let entry = &listed["installed"][0];
+    assert_eq!(
+        (entry["state"].as_str(), entry["state_reason"].as_str()),
+        (Some("needs_approval"), Some("files changed since approved"))
+    );
+    let project = |ws: &Path| json!({ "kind": "project", "workspace": ws });
+    for (id, scope, status, refusal) in [
+        (
+            ID,
+            json!({ "kind": "app" }),
+            StatusCode::CONFLICT,
+            Some("not_approved"),
+        ),
+        (
+            ID,
+            project(&bare),
+            StatusCode::CONFLICT,
+            Some("not_approved"),
+        ),
+        (ID, project(&cloned), StatusCode::NO_CONTENT, None),
+        (
+            "not-installed",
+            json!({ "kind": "app" }),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            "bad$id",
+            json!({ "kind": "app" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+    ] {
+        let (got, body) = e.enable(id, scope).await?;
+        assert_eq!(
+            (
+                got,
+                body.pointer("/plugin_refusal/code").and_then(Value::as_str)
+            ),
+            (status, refusal),
+            "{id} {body}"
+        );
+    }
+
+    let (_, from_git) = e.run(&cloned, &[("work", &agent)]).await?;
+    assert!(from_git[0].contains("server.mjs"), "{}", from_git[0]);
+    let (_, from_plain) = e.run(&bare, &[("work", &agent)]).await?;
+    assert!(!from_plain[0].contains("server.mjs"), "{}", from_plain[0]);
     e.d.shutdown().await;
     Ok(())
 }

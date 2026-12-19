@@ -30,9 +30,9 @@ pub struct InstalledPluginInput<'a> {
     pub pin_matches: bool,
 }
 
-/// Every layer that can turn a plugin on or off or change its settings. The agent layer is
-/// passed in explicitly (the agent file's `plugins` merged with the project's change to that
-/// agent), never read from a profile.
+/// Every layer that can turn a plugin on or off or change its settings. User layers (app,
+/// project, `agent`, session) are the user's own choices; definition layers (`agent_file`,
+/// `flow_node`) come from agent and flow files, which may be imported.
 #[derive(Clone, Copy, Debug)]
 pub struct PluginLayerInputs<'a> {
     /// App settings by plugin id (`LibrarySourcesConfigFile::plugin_settings`).
@@ -40,7 +40,11 @@ pub struct PluginLayerInputs<'a> {
     /// The project's settings file. Its legacy `plugin_settings` still apply; its legacy
     /// `enabled_plugins` never turn a plugin on (the plugin must be approved and turned on again).
     pub project: &'a ProjectSettingsFile,
+    /// The agent file's `plugins` (a definition layer).
+    pub agent_file: Option<&'a PluginOverrides>,
+    /// The project's change to every agent and then to this agent (a user layer).
     pub agent: Option<&'a PluginOverrides>,
+    /// The flow node's `plugins` (a definition layer).
     pub flow_node: Option<&'a PluginOverrides>,
     pub session: Option<&'a PluginOverrides>,
 }
@@ -63,8 +67,14 @@ fn is_eligible(p: &InstalledPluginInput<'_>) -> bool {
         && p.record.plugin_id.as_str() == p.manifest.plugin_id
 }
 
-/// The layers for one plugin, from the broadest to the narrowest.
-fn layers_for<'a>(id: &PluginId, app_on: bool, l: &PluginLayerInputs<'a>) -> [Layer<'a>; 5] {
+/// The layers for one plugin, from the broadest to the narrowest. Unless `definitions_approved`,
+/// a definition layer may turn a plugin off but never on.
+fn layers_for<'a>(
+    id: &PluginId,
+    app_on: bool,
+    l: &PluginLayerInputs<'a>,
+    definitions_approved: bool,
+) -> [Layer<'a>; 6] {
     let entries = |v: Option<&'a Value>| -> Vec<(&'a String, &'a Value)> {
         v.and_then(Value::as_object).into_iter().flatten().collect()
     };
@@ -75,10 +85,11 @@ fn layers_for<'a>(id: &PluginId, app_on: bool, l: &PluginLayerInputs<'a>) -> [La
             .flatten()
             .collect()
     };
-    let narrow = |layer, o: Option<&'a PluginOverride>| Layer {
+    let narrow = |layer, o: Option<&'a PluginOverride>, definition: bool| Layer {
         layer,
         scope: PluginSettingScope::Agent,
-        enabled: o.and_then(|o| o.enabled),
+        enabled: (o.and_then(|o| o.enabled))
+            .filter(|on| !on || !definition || definitions_approved),
         settings: of(o),
     };
     let project = pick(l.project.plugins.as_ref());
@@ -97,9 +108,10 @@ fn layers_for<'a>(id: &PluginId, app_on: bool, l: &PluginLayerInputs<'a>) -> [La
             enabled: project.and_then(|o| o.enabled),
             settings: project_settings,
         },
-        narrow(PluginLayer::Agent, pick(l.agent)),
-        narrow(PluginLayer::FlowNode, pick(l.flow_node)),
-        narrow(PluginLayer::Session, pick(l.session)),
+        narrow(PluginLayer::Agent, pick(l.agent_file), true),
+        narrow(PluginLayer::Agent, pick(l.agent), false),
+        narrow(PluginLayer::FlowNode, pick(l.flow_node), true),
+        narrow(PluginLayer::Session, pick(l.session), false),
     ]
 }
 
@@ -183,7 +195,9 @@ fn resolve_settings(
 /// One [`EffectivePlugin`] per installed plugin. Settings resolve for every plugin (screens show
 /// them), but only an `enabled` entry may add anything to a run. Permission settings take their
 /// safe default on consult and trial runs and when `definitions_approved` is false (an imported
-/// agent or flow the user has not approved yet). A permission setting with no safe value
+/// agent or flow the user has not approved yet); then an agent file or flow node may also turn
+/// a plugin off or change its other settings, but never turn on one no user layer turned on. A
+/// permission setting with no safe value
 /// (`default_value`) cannot be forced safe, so whenever forcing applies the plugin is off with no
 /// deciding layer, and that key is listed in `forced_safe_keys` but absent from `settings`.
 #[must_use]
@@ -198,7 +212,7 @@ pub fn resolve_effective_plugins(
         .iter()
         .map(|p| {
             let id = &p.record.plugin_id;
-            let stack = layers_for(id, p.record.app_enabled, layers);
+            let stack = layers_for(id, p.record.app_enabled, layers, definitions_approved);
             let decided = stack
                 .iter()
                 .rev()
@@ -267,6 +281,7 @@ mod tests {
         compatible: bool,
         project: Value,
         legacy: bool,
+        file: Value,
         agent: Value,
         node: Value,
         session: Value,
@@ -298,7 +313,8 @@ mod tests {
             ..ProjectSettingsFile::default()
         };
         let app = BTreeMap::from([("p".to_owned(), json!({ "n": 0.2, "e": "b", "w": true }))]);
-        let (a, n, s) = (
+        let (f, a, n, s) = (
+            overrides(c.file.clone()),
             overrides(c.agent.clone()),
             overrides(c.node.clone()),
             overrides(c.session.clone()),
@@ -306,6 +322,7 @@ mod tests {
         let layers = PluginLayerInputs {
             app_settings: &app,
             project: &project,
+            agent_file: f.as_ref(),
             agent: a.as_ref(),
             flow_node: n.as_ref(),
             session: s.as_ref(),
@@ -324,6 +341,7 @@ mod tests {
         compatible: true,
         project: Value::Null,
         legacy: false,
+        file: Value::Null,
         agent: Value::Null,
         node: Value::Null,
         session: Value::Null,
@@ -455,6 +473,85 @@ mod tests {
                 (*enabled, *layer),
                 "row {i}"
             );
+        }
+    }
+
+    #[test]
+    fn an_unapproved_definition_layer_turns_plugins_off_but_never_on() {
+        use PluginLayer::{Agent, App, FlowNode};
+        let (on, off) = (json!({ "enabled": true }), json!({ "enabled": false }));
+        let perm = json!([{ "key": "w", "label": "W", "field_type": "boolean",
+            "default_value": false, "permission": true }]);
+        // (case, definitions approved, enabled, deciding layer)
+        let table = [
+            (
+                Case {
+                    file: json!({ "enabled": true, "settings": { "w": true } }),
+                    ..OFF
+                },
+                false,
+                false,
+                None,
+            ),
+            (
+                Case {
+                    node: on.clone(),
+                    ..OFF
+                },
+                false,
+                false,
+                None,
+            ),
+            (
+                Case {
+                    file: on.clone(),
+                    ..OFF
+                },
+                true,
+                true,
+                Some(Agent),
+            ),
+            (
+                Case {
+                    app: true,
+                    file: on.clone(),
+                    ..OFF
+                },
+                false,
+                true,
+                Some(App),
+            ),
+            (
+                Case {
+                    app: true,
+                    node: off.clone(),
+                    ..OFF
+                },
+                false,
+                false,
+                Some(FlowNode),
+            ),
+            (
+                Case {
+                    app: true,
+                    file: off.clone(),
+                    agent: on.clone(),
+                    ..OFF
+                },
+                false,
+                true,
+                Some(Agent),
+            ),
+        ];
+        for (i, (case, approved, enabled, layer)) in table.iter().enumerate() {
+            let got = run(case, perm.clone(), PluginRunKind::Work, *approved);
+            assert_eq!(
+                (got.enabled, got.deciding_layer),
+                (*enabled, *layer),
+                "row {i}"
+            );
+            // A permission setting keeps its safe value unless the definitions are approved.
+            assert_eq!(got.settings.get("w"), Some(&json!(*approved)), "row {i}");
         }
     }
 

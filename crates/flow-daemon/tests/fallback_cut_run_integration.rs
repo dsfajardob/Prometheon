@@ -457,6 +457,7 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
     let node = PlannedNode {
         snapshot,
         prompt: ComposedPromptBundle::default(),
+        consult_system_parts: None,
         grants: ToolGrantSet::default(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);

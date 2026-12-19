@@ -722,17 +722,13 @@ async fn put_plugin_settings(
         let req = SetPluginEnablementRequest { scope, enabled };
         plugins_routes::set_plugin_enablement(&st, &pid_s, &req).await?;
     } else if let PluginEnablementScope::Project { workspace } = scope {
-        let ws = open_project_store_for_write(&st, &workspace).await?;
-        let path = &ws.paths().settings_file;
-        let mut ps: ProjectSettingsFile = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|r| serde_json::from_str(&r).ok())
-            .unwrap_or_default();
-        ps.enabled_plugins.retain(|p| p != &pid_s);
-        if en {
-            ps.enabled_plugins.push(pid_s);
-        }
-        atomic_write_file(path, &format!("{}\n", serde_json::to_string_pretty(&ps)?)).await?;
+        plugins_routes::edit_project_settings(&st, &workspace, |ps| {
+            ps.enabled_plugins.retain(|p| p != &pid_s);
+            if en {
+                ps.enabled_plugins.push(pid_s);
+            }
+        })
+        .await?;
     } else {
         let store = LibraryConfigStore::new(&st.data_dir);
         for it in collect_items_ro(&st, None, None).await? {

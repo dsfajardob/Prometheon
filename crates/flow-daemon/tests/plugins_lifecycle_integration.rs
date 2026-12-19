@@ -487,14 +487,16 @@ async fn an_installed_plugin_named_in_enabled_plugins_is_not_injected_by_the_leg
         Some(PluginState::NeedsApproval)
     );
 
-    // The project names it in enabled_plugins through the legacy settings route.
+    // The project tries to turn it on through the legacy settings route.
     let project = json!({ "name": "Legacy", "description": "", "root_path": ws });
     let (status, project) = call(&d, Method::POST, "/api/projects", Some(project)).await?;
     assert_eq!(status, StatusCode::CREATED, "{project}");
     let enable = json!({ "enabled": true, "settings": {}, "project_id": project["id"] });
     let uri = "/api/library/plugins/fixture-notes/settings";
     let (status, body) = call(&d, Method::PUT, uri, Some(enable)).await?;
-    assert!(status.is_success(), "{status} {body}");
+    // Turning on a plugin that needs approval is refused (PLUGON-02).
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(refusal(&body), "not_approved");
 
     let agent = json!({ "project_id": null, "name": "Worker", "role": "Worker", "avatar_cas_hash": null,
         "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6",
