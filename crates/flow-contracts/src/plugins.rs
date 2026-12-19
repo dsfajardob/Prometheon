@@ -543,6 +543,14 @@ pub struct PluginListEntry {
     pub copy_failures: Option<Vec<PluginCopyFailure>>,
 }
 
+/// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+/// a turn-on with nothing to report answers `204` with no body).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginEnablementResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
 /// A project whose copy of a Git plugin's files could not be fetched or moved to its pin.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginCopyFailure {

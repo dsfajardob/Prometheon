@@ -24,12 +24,14 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentToolName, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, NodeId, NodeKind,
-    NodePosition, OutputContract, OutputKind, PortId, RunId, ToolGrantSet, WorkspacePaths,
-    default_ports_for_kind, ports, session_runtime::InvocationKind,
+    AgentId, AgentToolName, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode, LibrarySourceId,
+    NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PluginId, PluginRunKind, PortId,
+    RunId, ToolGrantSet, WorkspacePaths, default_ports_for_kind, ports,
+    session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext,
+    plugin_context::{SavedPluginLayers, plugin_still_allowed},
     plugin_modules::test_module::{MODULE_ID, TOOL},
     run_manager::RunLaunch,
     start_daemon_with_detector,
@@ -591,7 +593,8 @@ async fn a_git_plugin_runs_only_from_a_git_copy_and_cannot_be_turned_on_when_cha
     let url = format!("file://{}", e.tmp.path().join("plugin.git").display());
     e.install_source(json!({ "kind": "git", "url": url }))
         .await?;
-    // No workspace has fetched it yet: it can be turned on for the app.
+    // No workspace has fetched it yet: it can be turned on for the app, which makes its copy in
+    // every project that inherits it.
     assert_eq!(
         e.enable(ID, json!({ "kind": "app" })).await?.0,
         StatusCode::NO_CONTENT
@@ -600,8 +603,9 @@ async fn a_git_plugin_runs_only_from_a_git_copy_and_cannot_be_turned_on_when_cha
     let copy =
         |ws: &Path| WorkspacePaths::of(ws).library_source_dir(&format!("src_plugin_{ID}").into());
     let (git_copy, plain) = (copy(&cloned).ok_or("dir")?, copy(&bare).ok_or("dir")?);
-    std::fs::create_dir_all(git_copy.parent().ok_or("parent")?)?;
-    git(e.tmp.path(), &["clone", &url, &git_copy.to_string_lossy()])?;
+    assert!(git_copy.join(".git").is_dir() && plain.join(".git").is_dir());
+    // One project's copy replaced by a plain folder of the same files.
+    std::fs::remove_dir_all(&plain)?;
     Env::write_package(&plain)?;
 
     let (_, listed) = e.call(Method::GET, "/api/plugins", None).await?;
@@ -752,8 +756,7 @@ fn refused_call(b: &Value) -> bool {
 }
 
 #[tokio::test]
-async fn a_plugin_turned_off_or_changed_mid_run_is_refused_at_the_next_call_and_launch()
--> TestResult {
+async fn a_plugin_turned_off_mid_run_is_refused_at_the_next_call_and_launch() -> TestResult {
     let e = Env::boot().await?;
     let agent = e.agent("Worker").await?;
     let pkg = e.tmp.path().join("plugin");
@@ -796,11 +799,35 @@ async fn a_plugin_turned_off_or_changed_mid_run_is_refused_at_the_next_call_and_
         got[1]
     );
 
-    // The plugin's files edited while step a runs: step b starts without its server.
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plugin_whose_files_change_mid_run_is_refused_at_the_next_call_and_launch() -> TestResult
+{
+    let e = Env::boot().await?;
+    let agent = e.agent("Worker").await?;
+    let pkg = e.tmp.path().join("plugin");
+    Env::write_echo_package(&pkg)?;
+    e.install_source(json!({ "kind": "local_folder", "path": pkg }))
+        .await?;
+    let (status, body) = e.enable(ID, json!({ "kind": "app" })).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let nodes = [("a", agent.as_str()), ("b", agent.as_str())];
+
+    // The plugin's files edited while step a runs: the one "still allowed" check refuses it
+    // as changed, the next helper call is refused and step b starts without its server.
     let ws = e.project("edited", false).await?;
-    for f in ["hold", "go", "started"] {
-        let _ = std::fs::remove_file(e.rec("a", f));
-    }
+    let still_allowed = async || {
+        let (data, id) = (e.tmp.path().join("data"), PluginId::new(ID));
+        let source = LibrarySourceId::new(format!("src_plugin_{ID}"));
+        let layers = SavedPluginLayers::default();
+        plugin_still_allowed(&data, &ws, &id, &source, &layers, PluginRunKind::Work)
+            .await
+            .map(|_| ())
+    };
+    assert_eq!(still_allowed().await, Ok(()));
     std::fs::write(e.rec("a", "hold"), "")?;
     let run = e.start(&ws, &nodes, true).await?;
     e.wait_started("a").await?;
@@ -808,6 +835,13 @@ async fn a_plugin_turned_off_or_changed_mid_run_is_refused_at_the_next_call_and_
         .append(true)
         .open(pkg.join("server.mjs"))?;
     std::io::Write::write_all(&mut server, b"// changed\n")?;
+    let refused = still_allowed().await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("files changed since approved")),
+        "{refused:?}"
+    );
     let echo = e.tool_call(&e.ticket(&run, "a", &ws), Some("echo")).await?;
     assert!(refused_call(&echo), "{echo}");
     std::fs::write(e.rec("a", "go"), "")?;
@@ -951,6 +985,166 @@ async fn the_plugin_environment_is_the_same_through_mcp_wiring_the_helper_an_act
         p.insert("PROMETHEON_INVOCATION_KIND".to_owned(), json!("action"));
     }
     assert_eq!(acted, expected, "action");
+    e.d.shutdown().await;
+    Ok(())
+}
+
+impl Env {
+    /// The fixture plugin committed in `work`, pushed to a bare `plugin.git`, and installed from
+    /// its `file://` URL (off). Returns `work`, the bare repository and the copy path in `ws`.
+    async fn git_plugin(&self) -> TestResult<(PathBuf, PathBuf)> {
+        let (work, remote) = (
+            self.tmp.path().join("work"),
+            self.tmp.path().join("plugin.git"),
+        );
+        Env::write_package(&work)?;
+        for args in [
+            &["init", "-b", "main"][..],
+            &["add", "."],
+            &["commit", "-m", "v1"],
+        ] {
+            git(&work, args)?;
+        }
+        git(self.tmp.path(), &["clone", "--bare", "work", "plugin.git"])?;
+        let url = format!("file://{}", remote.display());
+        self.install_source(json!({ "kind": "git", "url": url }))
+            .await?;
+        Ok((work, remote))
+    }
+}
+
+/// The copy of the fixture Git plugin in `ws`.
+fn copy_in(ws: &Path) -> TestResult<PathBuf> {
+    let dir = WorkspacePaths::of(ws).library_source_dir(&format!("src_plugin_{ID}").into());
+    Ok(dir.ok_or("dir")?)
+}
+
+#[tokio::test]
+async fn a_git_plugin_turned_on_for_the_app_is_fetched_into_and_effective_in_an_inheriting_project()
+-> TestResult {
+    let e = Env::boot().await?;
+    let (ws, agent) = (
+        e.project("inherits", false).await?,
+        e.agent("Worker").await?,
+    );
+    e.git_plugin().await?;
+    let (status, body) = e.enable(ID, json!({ "kind": "app" })).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(copy_in(&ws)?.join(".git").is_dir());
+    let (_, got) = e.run(&ws, &[("work", &agent)]).await?;
+    assert!(got[0].contains("server.mjs"), "{}", got[0]);
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_symlinked_library_folder_is_refused_and_nothing_is_written_at_its_target() -> TestResult
+{
+    let e = Env::boot().await?;
+    let ws = e.project("linked", false).await?;
+    let outside = e.tmp.path().join("outside");
+    std::fs::create_dir_all(&outside)?;
+    let library = copy_in(&ws)?.parent().ok_or("parent")?.to_path_buf();
+    std::os::unix::fs::symlink(&outside, &library)?;
+    e.git_plugin().await?;
+
+    let (status, body) = e
+        .enable(ID, json!({ "kind": "project", "workspace": ws }))
+        .await?;
+    assert_eq!(
+        (status, body.pointer("/plugin_refusal/code")),
+        (
+            StatusCode::CONFLICT,
+            Some(&json!("symlinked_workspace_folder"))
+        ),
+        "{body}"
+    );
+    // An app-level turn-on names the project it could not make the copy in.
+    let reset = json!({ "scope": { "kind": "project", "workspace": ws }, "enabled": null });
+    let enablement = format!("/api/plugins/{ID}/enablement");
+    e.call(Method::PUT, &enablement, Some(reset)).await?;
+    let (status, body) = e.enable(ID, json!({ "kind": "app" })).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["copy_failures"][0]["workspace"], json!(ws), "{body}");
+    assert_eq!(
+        std::fs::read_dir(&outside)?.count(),
+        0,
+        "written through the link"
+    );
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_git_file_at_the_copy_is_refused_and_the_repository_it_names_is_untouched() -> TestResult
+{
+    let e = Env::boot().await?;
+    let ws = e.project("gitfile", false).await?;
+    let other = e.tmp.path().join("other");
+    std::fs::create_dir_all(&other)?;
+    std::fs::write(other.join("keep.txt"), "mine\n")?;
+    for args in [
+        &["init", "-b", "main"][..],
+        &["add", "."],
+        &["commit", "-m", "mine"],
+    ] {
+        git(&other, args)?;
+    }
+    let head = git_out(&other, &["rev-parse", "HEAD"])?;
+    let copy = copy_in(&ws)?;
+    std::fs::create_dir_all(&copy)?;
+    std::fs::write(
+        copy.join(".git"),
+        format!("gitdir: {}\n", other.join(".git").display()),
+    )?;
+    e.git_plugin().await?;
+
+    let (status, body) = e
+        .enable(ID, json!({ "kind": "project", "workspace": ws }))
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(git_out(&other, &["rev-parse", "HEAD"])?, head);
+    assert!(!other.join(".git/FETCH_HEAD").exists());
+    assert!(!other.join("prometheon-plugin.json").exists() && copy.join(".git").is_file());
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_config_planted_in_an_old_copy_never_runs_when_the_plugin_is_updated() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+    let e = Env::boot().await?;
+    let ws = e.project("monitored", false).await?;
+    let (work, remote) = e.git_plugin().await?;
+    let (status, body) = e
+        .enable(ID, json!({ "kind": "project", "workspace": ws }))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let copy = copy_in(&ws)?;
+    let (marker, hook) = (e.tmp.path().join("ran"), e.tmp.path().join("monitor.sh"));
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display()))?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    git(
+        &copy,
+        &["config", "core.fsmonitor", &hook.to_string_lossy()],
+    )?;
+
+    publish(&work, &remote, "2.0.0")?;
+    let update = format!("/api/plugins/{ID}/update");
+    let (_, diff) = e
+        .call(Method::POST, &update, Some(json!({ "apply": false })))
+        .await?;
+    let approve = json!({ "apply": true, "approved_review_hash": diff["review_hash"], "expected_pin": diff["to_pin"] });
+    let (status, applied) = e.call(Method::POST, &update, Some(approve)).await?;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert!(applied.get("copy_failures").is_none(), "{applied}");
+    assert!(!marker.exists(), "the planted fsmonitor ran");
+    let config = std::fs::read_to_string(copy.join(".git/config"))?;
+    assert!(!config.contains("fsmonitor"), "{config}");
+    let m: Value = serde_json::from_str(&std::fs::read_to_string(
+        copy.join("prometheon-plugin.json"),
+    )?)?;
+    assert_eq!(m["version"], json!("2.0.0"));
     e.d.shutdown().await;
     Ok(())
 }

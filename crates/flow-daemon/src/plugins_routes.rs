@@ -41,7 +41,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
-    library_fetch::{ensure_workspace_source_dir, shallow_clone_git},
+    library_fetch::{fetch_pinned_source, shallow_clone_git},
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_db::WorkspaceListEntry,
@@ -57,7 +57,7 @@ const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES: usize = 20_000;
 const FILES_CHANGED: &str = "files changed since approved";
-const NOT_FETCHED: &str = "not fetched into this project yet";
+pub(crate) const NOT_FETCHED: &str = "not fetched into this project yet";
 const WAS_ON: &str = "was on before plugins needed approval; approve it to turn it back on";
 
 struct ApiErr(Response);
@@ -1084,11 +1084,13 @@ pub(crate) async fn ensure_can_turn_on(
 
 /// Turns an installed plugin on or off for the app (its record) or one project (its settings
 /// file); `None` clears the project's choice. Turning on needs the plugin Off or On in the list.
+/// Turning a Git plugin on makes its copy in the project, or (app scope) in every known project
+/// where it is now on; returns the projects where that failed.
 pub(crate) async fn set_plugin_enablement(
     st: &AppState,
     id: &str,
     req: &SetPluginEnablementRequest,
-) -> Result<(), Spec002ApiError> {
+) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
     check_id(id)?;
     // Turning a Git plugin on for a project fetches its files there first; the check below then
     // reads that copy (HEAD at the pin, the approved hash) and refuses with why it is not.
@@ -1098,7 +1100,18 @@ pub(crate) async fn set_plugin_enablement(
         let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
         let (record, src) = installed_plugin(&cfg, id)?;
         if let Some(src) = src.filter(|s| s.kind == LibrarySourceKind::GitHub) {
-            fetch_failed = fetch_project_copy(st, &record, &src, &root).await.err();
+            match fetch_project_copy(st, &record, &src, &root).await {
+                Ok(()) => {}
+                Err(CopyError {
+                    detail,
+                    refusal: Some(refusal),
+                }) => {
+                    let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
+                    err.0.plugin_refusal = Some(refusal);
+                    return Err(err);
+                }
+                Err(e) => fetch_failed = Some(e.detail),
+            }
         }
     }
     if req.enabled == Some(true)
@@ -1127,53 +1140,209 @@ pub(crate) async fn set_plugin_enablement(
                     DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into(),
                 );
             }
-            Ok(())
+            if !on {
+                return Ok(vec![]);
+            }
+            let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+            let (record, _) = installed_plugin(&cfg, id)?;
+            sync_project_copies(st, &record).await
         }
         PluginEnablementScope::Project { workspace } => {
             edit_project_settings(st, workspace, |ps| {
                 project_override(ps, id).enabled = req.enabled;
             })
-            .await
+            .await?;
+            Ok(vec![])
         }
     }
 }
 
-/// Fetches a Git plugin's files into the project at `root` (or moves its copy there to the
-/// approved pin), under the project's write lock, then reads them again: `Ok` only when the
-/// project's plugin list shows the plugin Off or On (HEAD at the pin, the approved content hash).
-/// A folder there that is not a Git copy is left as it is and refused. The only caller of `ensure_workspace_source_dir` for an installed plugin's source.
+/// Why a project's copy of a Git plugin's files could not be made: in words, and with the
+/// refusal code when it is a precise one (a symlinked workspace folder).
+#[derive(Debug)]
+struct CopyError {
+    detail: String,
+    refusal: Option<PluginRefusal>,
+}
+
+impl CopyError {
+    fn new(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            refusal: None,
+        }
+    }
+
+    fn symlinked() -> Self {
+        Self {
+            detail: "A workspace's .prometheon folder or one inside it is a symlink: nothing is fetched there.".to_owned(),
+            refusal: Some(PluginRefusal::SymlinkedWorkspaceFolder),
+        }
+    }
+}
+
+/// One copy fetch at a time per project and plugin.
+static COPY_LOCKS: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<(PathBuf, PluginId), std::sync::Arc<tokio::sync::Mutex<()>>>,
+    >,
+> = std::sync::LazyLock::new(Default::default);
+
+fn copy_lock(root: &Path, id: &PluginId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut locks = COPY_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (root.to_path_buf(), id.clone());
+    std::sync::Arc::clone(locks.entry(key).or_default())
+}
+
+/// Pure over the file system's answers. Whether `dir` is a real folder (never a link); `Ok(false)`
+/// when nothing is there.
+fn real_dir(dir: &Path) -> Result<bool, CopyError> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(m) if m.file_type().is_symlink() => Err(CopyError::symlinked()),
+        Ok(_) => Err(CopyError::new(format!(
+            "'{}' is not a folder.",
+            dir.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CopyError::new(e.to_string())),
+    }
+}
+
+/// Makes the project's copy of a Git plugin's files at the approved pin
+/// (`<workspace>/.prometheon/library/<source>/`), one fetch at a time per project and plugin and
+/// under the project's write lock. A copy that the project's plugin list already shows Off or On
+/// is kept. Otherwise Git never runs inside the existing copy: the pinned commit is fetched fresh
+/// into `library/.tmp-<id>` (hooks off, no configuration from the environment), its HEAD and
+/// content hash are checked there, and it is renamed over the old copy. The old copy is deleted
+/// only when it is the project's own real folder with a real `.git` folder; anything else there
+/// (a plain folder, a `.git` file pointing elsewhere, a link) is refused and nothing is deleted.
+/// `.prometheon` and `.prometheon/library` must be real folders. The temporary folder is removed
+/// on any failure.
 async fn fetch_project_copy(
     st: &AppState,
     record: &InstalledPluginRecord,
     src: &LibrarySourceRecord,
     root: &Path,
-) -> Result<(), String> {
-    let _store = (open_project_store_for_write(st, root).await).map_err(|e| e.0.detail)?;
+) -> Result<(), CopyError> {
+    let lock = copy_lock(root, &record.plugin_id);
+    let _one = lock.lock().await;
+    let _store =
+        (open_project_store_for_write(st, root).await).map_err(|e| CopyError::new(e.0.detail))?;
+    let cfg = (LibraryConfigStore::new(&st.data_dir).load())
+        .map_err(|e| CopyError::new(e.to_string()))?;
+    let listed = |cfg: LibrarySourcesConfigFile| {
+        let (record, roots) = (record.clone(), [root.to_path_buf()]);
+        tokio::task::spawn_blocking(move || installed_entry(record, &cfg, &roots, true))
+    };
     let paths = WorkspacePaths::of(root);
-    // A folder there that is not a Git copy is never deleted: it is reported as changed below.
-    let dest = paths.library_source_dir(&src.id);
-    let foreign = dest.is_some_and(|d| d.exists() && !d.join(".git").exists());
-    if !foreign {
-        (ensure_workspace_source_dir(&paths, src, None).await).map_err(|e| e.to_string())?;
+    let dest =
+        (paths.library_source_dir(&src.id)).ok_or_else(|| CopyError::new("Bad source id."))?;
+    let library = dest
+        .parent()
+        .ok_or_else(|| CopyError::new("Bad source id."))?
+        .to_path_buf();
+    if !real_dir(&paths.root)? {
+        return Err(CopyError::new("The project has no .prometheon folder."));
     }
-    let cfg = (LibraryConfigStore::new(&st.data_dir).load()).map_err(|e| e.to_string())?;
-    let (record, roots) = (record.clone(), [root.to_path_buf()]);
-    let read = tokio::task::spawn_blocking(move || installed_entry(record, &cfg, &roots, true));
-    let e = read.await.map_err(|e| e.to_string())?;
+    if !real_dir(&library)? {
+        tokio::fs::create_dir(&library)
+            .await
+            .map_err(|e| CopyError::new(e.to_string()))?;
+    }
+    let dest_is_dir = real_dir(&dest)?;
+    let own_git = dest_is_dir && real_dir(&dest.join(".git")).unwrap_or(false);
+    if dest_is_dir && !own_git {
+        return Err(CopyError::new(FILES_CHANGED));
+    }
+    if own_git {
+        let e = listed(cfg.clone())
+            .await
+            .map_err(|e| CopyError::new(e.to_string()))?;
+        if matches!(e.state, PluginState::Off | PluginState::On) {
+            return Ok(());
+        }
+    }
+    let tmp = library.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
+    let made = make_copy(record, src, &tmp, &dest, own_git).await;
+    if made.is_err() {
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+    made?;
+    let e = listed(cfg)
+        .await
+        .map_err(|e| CopyError::new(e.to_string()))?;
     match e.state {
         PluginState::Off | PluginState::On => Ok(()),
-        PluginState::NeedsApproval | PluginState::Incompatible => Err(e
-            .state_reason
-            .unwrap_or_else(|| "its files are not the approved ones".to_owned())),
+        PluginState::NeedsApproval | PluginState::Incompatible => {
+            Err(CopyError::new(e.state_reason.unwrap_or_else(|| {
+                "its files are not the approved ones".to_owned()
+            })))
+        }
     }
 }
 
-/// After an update or a roll back moved a Git plugin to a new pin: moves its copy in every known
-/// project that has one or where the plugin is on (the app or the project turns it on) to that
-/// pin. Returns each project where that failed, with why; none is skipped in silence.
-async fn advance_project_copies(
+/// Fetches the pin into `tmp`, checks it there and renames it over `dest` (moving an `old` copy
+/// of our own aside and deleting it).
+async fn make_copy(
+    record: &InstalledPluginRecord,
+    src: &LibrarySourceRecord,
+    tmp: &Path,
+    dest: &Path,
+    old: bool,
+) -> Result<(), CopyError> {
+    let err = |e: DaemonError| CopyError::new(e.to_string());
+    fetch_pinned_source(src, tmp).await.map_err(err)?;
+    let (dir, rec) = (tmp.to_path_buf(), record.clone());
+    let checked = tokio::task::spawn_blocking(move || {
+        let head = git_head(&dir).map(|commit| PluginPin::Commit { commit });
+        let package = inspect(&dir).map_err(|u| u.reason)?;
+        let same = head.as_ref() == Some(&rec.pin)
+            && rec.content_hash.as_ref() == Some(&package.content_hash);
+        if same {
+            Ok(())
+        } else {
+            Err(FILES_CHANGED.to_owned())
+        }
+    });
+    let checked = checked.await.map_err(|e| CopyError::new(e.to_string()))?;
+    checked.map_err(CopyError::new)?;
+    let io = |e: std::io::Error| CopyError::new(e.to_string());
+    if old {
+        let aside = tmp.with_file_name(format!(".old-{}", uuid::Uuid::new_v4().simple()));
+        tokio::fs::rename(dest, &aside).await.map_err(io)?;
+        if let Err(e) = tokio::fs::rename(tmp, dest).await {
+            let _ = tokio::fs::rename(&aside, dest).await;
+            return Err(io(e));
+        }
+        let _ = tokio::fs::remove_dir_all(&aside).await;
+    } else {
+        tokio::fs::rename(tmp, dest).await.map_err(io)?;
+    }
+    Ok(())
+}
+
+/// Makes the copy of a Git plugin's files at its pin in every known project where the plugin
+/// is on (its project setting, else the app's) or that already has a copy: after an update, a
+/// roll back or an app-level turn-on. A project whose copy exists while a run or a call holds
+/// the plugin is left as it is. Returns each project where the copy is not made, with why; none
+/// is skipped in silence.
+pub(crate) async fn sync_project_copies(
     st: &AppState,
     record: &InstalledPluginRecord,
+) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
+    let workspaces = st.db.list_workspaces().await?;
+    let roots: Vec<PathBuf> = workspaces.into_iter().map(|w| w.root_path).collect();
+    sync_copies_in(st, record, &roots).await
+}
+
+/// [`sync_project_copies`] over `roots`.
+async fn sync_copies_in(
+    st: &AppState,
+    record: &InstalledPluginRecord,
+    roots: &[PathBuf],
 ) -> Result<Vec<PluginCopyFailure>, Spec002ApiError> {
     let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
     let src = (cfg.sources.iter()).find(|s| s.id == record.source_id);
@@ -1182,9 +1351,10 @@ async fn advance_project_copies(
     };
     let pid = record.plugin_id.clone();
     let mut failures = Vec::new();
-    for w in st.db.list_workspaces().await? {
-        let paths = WorkspacePaths::of(&w.root_path);
-        let has_copy = (paths.library_source_dir(&src.id)).is_some_and(|d| d.exists());
+    for root in roots {
+        let paths = WorkspacePaths::of(root);
+        let has_copy = (paths.library_source_dir(&src.id))
+            .is_some_and(|d| std::fs::symlink_metadata(d).is_ok());
         let raw = std::fs::read_to_string(&paths.settings_file).ok();
         let ps: Option<ProjectSettingsFile> = raw.and_then(|r| serde_json::from_str(&r).ok());
         let project = (ps.as_ref()).and_then(|ps| ps.plugins.as_ref()?.get(&pid)?.enabled);
@@ -1192,14 +1362,40 @@ async fn advance_project_copies(
         if !has_copy && !on {
             continue;
         }
-        if let Err(detail) = fetch_project_copy(st, record, &src, &w.root_path).await {
-            failures.push(PluginCopyFailure {
-                workspace: w.root_path,
-                detail,
-            });
+        let failed = |detail: String| PluginCopyFailure {
+            workspace: root.clone(),
+            detail,
+        };
+        if has_copy && st.tool_service.plugin_inflight.is_held(&pid) {
+            failures.push(failed("in use by a run".to_owned()));
+            continue;
+        }
+        if let Err(e) = fetch_project_copy(st, record, &src, root).await {
+            failures.push(failed(e.detail));
         }
     }
     Ok(failures)
+}
+
+/// A project was added or linked: makes the copies of the Git plugins on at app level there,
+/// best effort (a failure is logged; turning the plugin on again or updating it retries).
+pub(crate) async fn sync_copies_for_new_project(st: &AppState, root: &Path) {
+    let Ok(cfg) = LibraryConfigStore::new(&st.data_dir).load() else {
+        return;
+    };
+    let on = (cfg.installed_plugins.iter().flatten()).filter(|r| r.app_enabled);
+    for record in on {
+        match sync_copies_in(st, record, &[root.to_path_buf()]).await {
+            Ok(failures) => {
+                for f in failures {
+                    tracing::warn!(plugin = %record.plugin_id, workspace = %f.workspace.display(), detail = %f.detail, "plugin copy not made");
+                }
+            }
+            Err(e) => {
+                tracing::warn!(plugin = %record.plugin_id, error = %e.0.detail, "plugin copies not synced")
+            }
+        }
+    }
 }
 
 /// The settings schema of an installed plugin (its reviewed manifest) or a bundled one.
@@ -1270,11 +1466,18 @@ async fn put_enablement(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<SetPluginEnablementRequest>,
-) -> Res<StatusCode> {
-    set_plugin_enablement(&st, &id, &req)
+) -> Res<Response> {
+    let failures = set_plugin_enablement(&st, &id, &req)
         .await
         .map_err(spec_err)?;
-    Ok(StatusCode::NO_CONTENT)
+    if failures.is_empty() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    // An app-level turn-on that could not make a Git plugin's copy in some projects says where.
+    let body = PluginEnablementResult {
+        copy_failures: Some(failures),
+    };
+    Ok((StatusCode::OK, Json(body)).into_response())
 }
 
 /// `PUT /api/plugins/{id}/settings`.
@@ -1428,7 +1631,7 @@ async fn update_plugin(
         return Ok(Json(entry(p, Some(record), false)).into_response());
     }
     let next = switch(&store, &record, &p, pin)?;
-    let failures = advance_project_copies(&st, &next).await.map_err(spec_err)?;
+    let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
     Ok(Json(e).into_response())
@@ -1469,7 +1672,7 @@ async fn rollback_plugin(
         return Err(incompatible(reason.clone()));
     }
     let next = switch(&store, &record, &p, previous)?;
-    let failures = advance_project_copies(&st, &next).await.map_err(spec_err)?;
+    let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
     Ok(Json(e))
@@ -1681,10 +1884,6 @@ async fn uninstall_plugin(
     let (record, src) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
     let running = "A run or a call is using this plugin. Uninstall it when it ends.";
     let in_progress = || refused(StatusCode::CONFLICT, running, PluginRefusal::RunInProgress);
-    let inflight = &st.tool_service.plugin_inflight;
-    let Some(_removal) = inflight.begin_removal(&record.plugin_id) else {
-        return Err(in_progress());
-    };
     let workspaces = st.db.list_workspaces().await.map_err(api)?;
     let roots: Vec<PathBuf> = workspaces.iter().map(|w| w.root_path.clone()).collect();
     let delete_data = q.delete_data;
@@ -1730,6 +1929,11 @@ async fn uninstall_plugin(
         let refusal = PluginRefusal::InUse { agents, flows };
         return Err(refused(StatusCode::CONFLICT, detail, refusal));
     }
+    // The read-only checks are done: from here nothing can take a new hold until the end.
+    let inflight = &st.tool_service.plugin_inflight;
+    let Some(_removal) = inflight.begin_removal(&record.plugin_id) else {
+        return Err(in_progress());
+    };
     if st.run_manager.has_active_runs().await {
         return Err(in_progress());
     }

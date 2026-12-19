@@ -111,6 +111,16 @@ impl PluginInFlight {
             id: id.clone(),
         })
     }
+
+    /// Whether anything holds `id` now (or an uninstall claims it).
+    #[must_use]
+    pub fn is_held(&self, id: &PluginId) -> bool {
+        match self.lock().get(id) {
+            Some(Slot::Held(n)) => *n > 0,
+            Some(Slot::Removing) => true,
+            None => false,
+        }
+    }
 }
 
 impl Drop for PluginHold {
@@ -142,7 +152,7 @@ pub struct SavedPluginLayers {
 }
 
 /// A plugin that [`plugin_still_allowed`] let through, as it is now.
-pub(crate) struct StillAllowed {
+pub struct StillAllowed {
     pub cfg: LibrarySourcesConfigFile,
     pub entry: PluginListEntry,
     /// The resolver's result now, with the settings the plugin is effective with now.
@@ -172,7 +182,7 @@ async fn read_project_settings(workspace_root: &Path) -> Option<ProjectSettingsF
 /// other state is refused), and the resolver, run again with the app and project layers as they
 /// are now plus the run's saved definition layers, still turns it on for `kind`. `Err` is the
 /// reason in words.
-pub(crate) async fn plugin_still_allowed(
+pub async fn plugin_still_allowed(
     app_data_dir: &Path,
     workspace_root: &Path,
     plugin_id: &PluginId,

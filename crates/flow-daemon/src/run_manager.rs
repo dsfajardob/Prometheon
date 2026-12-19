@@ -2694,9 +2694,21 @@ async fn apply_workspace_library_injection(
     } else {
         plugins_some_layer_turns_on(&cfg, &ps, flow, agents, node_overrides)
     };
-    let holds: Vec<(PluginId, PluginHold)> = (candidates.into_iter())
-        .filter_map(|id| Some((id.clone(), tools.inflight.hold(&id)?)))
+    let mut holds: Vec<(PluginId, PluginHold)> = Vec::new();
+    let agent_nodes: Vec<&NodeId> = (flow.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Harness { .. } | NodeKind::Code { .. }))
+        .map(|n| &n.id)
         .collect();
+    for id in candidates {
+        match tools.inflight.hold(&id) {
+            Some(hold) => holds.push((id, hold)),
+            None => {
+                let text =
+                    format!("Plugin {id} is being uninstalled, so this run goes without it.");
+                notes.extend(agent_nodes.iter().map(|n| ((*n).clone(), text.clone())));
+            }
+        }
+    }
     let listed = if holds.is_empty() {
         Vec::new()
     } else {
@@ -2716,6 +2728,29 @@ async fn apply_workspace_library_injection(
             })
         })
         .collect();
+    // A Git plugin some node would have on, but whose files this project has no copy of yet:
+    // said in the run instead of dropped in silence.
+    let unfetched: Vec<InstalledPluginInput<'_>> = (listed.iter())
+        .filter(|e| e.state_reason.as_deref() == Some(plugins_routes::NOT_FETCHED))
+        .filter_map(|e| {
+            Some(InstalledPluginInput {
+                record: e.record.as_ref()?,
+                manifest: &e.manifest,
+                compatibility: &e.compatibility,
+                review_hash: &e.review_hash,
+                pin_matches: true,
+            })
+        })
+        .collect();
+    let mut note_unfetched = |node: &NodeId, layers: &PluginLayerInputs<'_>, approved: bool| {
+        for p in run_plugins_for(&unfetched, layers, PluginRunKind::Work, approved) {
+            let id = &p.plugin.plugin_id;
+            notes.push((
+                node.clone(),
+                format!("Plugin {id} is not fetched into this project yet; turn it on again or update it."),
+            ));
+        }
+    };
     // Per node: the plugins of its work invocations and, a subset, of the consults it answers.
     let mut run_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
     let mut consult_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
@@ -2733,6 +2768,7 @@ async fn apply_workspace_library_injection(
                 session: None,
             };
             let approved = flow_node.is_none_or(BTreeMap::is_empty);
+            note_unfetched(&node.id, &layers, approved);
             let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
             let saved = SavedPluginLayers {
                 agent_id: None,
@@ -2767,6 +2803,7 @@ async fn apply_workspace_library_injection(
         // can be approved, an agent file or flow node can turn plugins off but never on.
         let approved =
             agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
+        note_unfetched(&node.id, &layers, approved);
         let resolve = |kind| run_plugins_for(&installed, &layers, kind, approved);
         let work = resolve(PluginRunKind::Work);
         let consult = resolve(PluginRunKind::Consult);

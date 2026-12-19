@@ -703,11 +703,13 @@ async fn post_action(
     Json(req): Json<PluginActionRequest>,
 ) -> Res<Json<PluginToolResult>> {
     // Held from the check to the end of its task, so no uninstall deletes its data under it.
-    let hold = (st
-        .tool_service
-        .plugin_inflight
-        .hold(&PluginId::new(id.as_str())))
-    .ok_or_else(|| not_on(&id))?;
+    // A plugin being uninstalled cannot be held: 409, as for any other call it would race.
+    let being_removed = || {
+        let detail = "The plugin is being uninstalled.";
+        refused(StatusCode::CONFLICT, detail, PluginRefusal::RunInProgress)
+    };
+    let inflight = &st.tool_service.plugin_inflight;
+    let hold = (inflight.hold(&PluginId::new(id.as_str()))).ok_or_else(being_removed)?;
     let e = effective(&st, &id, &req.project_id).await?;
     let actions = (e.manifest.contributes.as_ref()).map_or(&[][..], |c| c.actions.as_slice());
     let (Some(action), Some(server)) = (

@@ -512,6 +512,13 @@ async fn create_project(
         }
     };
 
+    drop(store);
+    // A Git plugin on at app level gets its copy in the new project, best effort, in the
+    // background (a failure is logged; turning it on again or updating it retries).
+    let (st, root) = (state.clone(), entry.root_path.clone());
+    tokio::spawn(async move {
+        crate::plugins_routes::sync_copies_for_new_project(&st, &root).await;
+    });
     let mut project = build_project_from_parts(entry, record, true);
     refresh_project_folders_live(&mut project).await;
     Ok((StatusCode::CREATED, Json(project)))

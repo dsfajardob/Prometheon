@@ -3156,6 +3156,14 @@ export type PluginDataUsage = {
 	bytes: number,
 };
 
+/**
+ *  The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+ *  a turn-on with nothing to report answers `204` with no body).
+ */
+export type PluginEnablementResult = {
+	copy_failures?: PluginCopyFailure[] | null,
+};
+
 export type PluginEnablementScope = { kind: "app" } | { kind: "project"; workspace: string };
 
 /**  Whether a variable the plugin reads is set. Never its value. */
