@@ -467,13 +467,17 @@ pub trait DeliveryDriver: Send + Sync {
     /// created at `dest`. The caller names the branch with [`crate::card_branch_name`] (and
     /// handles a code that gives none) and takes `dest` from `WorkspacePaths::card_worktree`,
     /// so the driver never decides names or where work is kept. Returns the existing checkout
-    /// when `dest` has one.
+    /// when `dest` (keyed by the card's id) has one on `branch`. An existing `branch` with no
+    /// checkout at `dest` is adopted only with `own_branch`: the caller recorded that this card
+    /// made it earlier (`SessionCard::branch_name`); else it is refused, so a card never takes
+    /// over a branch another card (one deleted, with the same code) left behind.
     async fn card_worktree(
         &self,
         repo: &Path,
         session_branch: &SessionBranch,
         branch: &str,
         dest: &Path,
+        own_branch: bool,
     ) -> ContractResult<CardWorktree>;
 
     /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.

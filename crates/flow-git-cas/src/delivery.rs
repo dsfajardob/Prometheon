@@ -1,7 +1,8 @@
 //! Local Git delivery driver (GIT-03): session branches, card worktrees and card merges.
 //!
 //! Every ref it writes is under [`APP_BRANCH_PREFIX`] and is written with a compare-and-swap
-//! `git update-ref`; merges are computed in memory (`git merge-tree`, `git commit-tree`), so no
+//! `git update-ref --no-deref` (a symbolic ref is refused, never followed into the branch it
+//! names); merges are computed in memory (`git merge-tree`, `git commit-tree`), so no
 //! checkout of the user's is ever touched. Commits are made as the repository's own Git
 //! identity: the driver never writes Git config and has no identity of its own. The clean-code
 //! check before a merge runs in the daemon.
@@ -21,7 +22,10 @@ use flow_contracts::{
     MergeCardRequest, MergeOutcome, SessionBranch, SessionId, TakeBackOutcome, TakeBackPreview,
     TakeBackRequest, session_branch_name,
 };
-use tokio::{process::Command, sync::Mutex};
+use tokio::{
+    process::Command,
+    sync::{Mutex, OwnedMutexGuard},
+};
 
 use crate::worktree::{ISOLATED_GIT_ENV_KEYS, SharedRepoLocks, validate_branch_ref};
 
@@ -45,6 +49,16 @@ impl GitDeliveryDriver {
         let mut locks = self.repo_locks.lock().await;
         Ok(Arc::clone(locks.entry(common_dir).or_default()))
     }
+
+    /// Takes the repository's lock (the one every ref write of the app's drivers takes) for
+    /// work done outside this driver, such as checking a merge or moving a card's branch. Never
+    /// call a method of this driver while holding it: they take it themselves.
+    ///
+    /// # Errors
+    /// When `repo` is not in a Git repository.
+    pub async fn lock_repo(&self, repo: &Path) -> ContractResult<OwnedMutexGuard<()>> {
+        Ok(self.repo_lock(repo).await?.lock_owned().await)
+    }
 }
 
 /// `refs/heads/<branch>` of a branch the app owns, or an error for any other name.
@@ -61,10 +75,11 @@ fn short_name(full_ref: &str) -> &str {
     full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref)
 }
 
-struct GitOut {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+/// How one git process ended: its exit code and its trimmed output.
+pub struct GitOut {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// Runs one git process, bounded by [`GIT_TIMEOUT`], and returns how it ended; a non-zero exit
@@ -78,8 +93,17 @@ where
 }
 
 /// [`git_raw`]; with `ceiling`, Git never looks above that folder for a repository, so a
-/// checkout that lost its `.git` is never taken for the one around it.
-async fn git_raw_below<I, S>(cwd: &Path, args: I, ceiling: Option<&Path>) -> ContractResult<GitOut>
+/// checkout that lost its `.git` is never taken for the one around it. The one way the app's
+/// delivery work runs Git: stdin closed, no terminal prompt, none of the `GIT_*` variables that
+/// would point it at another repository, bounded in time.
+///
+/// # Errors
+/// When git cannot be started or takes too long; a non-zero exit is an answer, not an error.
+pub async fn git_raw_below<I, S>(
+    cwd: &Path,
+    args: I,
+    ceiling: Option<&Path>,
+) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -145,8 +169,11 @@ async fn common_dir(dir: &Path) -> ContractResult<PathBuf> {
 }
 
 /// Refuses unless `path` (canonical) is a checkout of `repo`, at its own top level, with
-/// `branch` open (Git never looks above it for a repository).
-async fn ensure_card_checkout(repo: &Path, path: &Path, branch: &str) -> ContractResult<()> {
+/// `branch` (its short name) open (Git never looks above it for a repository).
+///
+/// # Errors
+/// When it is not, or Git cannot tell.
+pub async fn ensure_card_checkout(repo: &Path, path: &Path, branch: &str) -> ContractResult<()> {
     let open = match tokio::fs::canonicalize(path).await {
         Ok(wt) if tokio::fs::try_exists(wt.join(".git")).await? => {
             let ceiling = wt.parent();
@@ -173,6 +200,51 @@ async fn ensure_card_checkout(repo: &Path, path: &Path, branch: &str) -> Contrac
         "'{}' is not the checkout of card branch '{branch}' in this repository",
         path.display()
     )))
+}
+
+/// Refuses `full_ref` when it is a symbolic ref (even a dangling one): a write through it would
+/// move, or create, the branch it names.
+async fn refuse_symbolic(repo: &Path, full_ref: &str) -> ContractResult<()> {
+    let out = git_raw(repo, ["symbolic-ref", "-q", full_ref]).await?;
+    if out.code == Some(0) {
+        return Err(ContractError::InvalidInput(format!(
+            "'{}' is a symbolic ref (to '{}'); the app never writes through it",
+            short_name(full_ref),
+            out.stdout
+        )));
+    }
+    Ok(())
+}
+
+/// Where `full_ref` is checked out, in any worktree of the repository (the user's own
+/// included), or `None`.
+async fn checked_out_at(repo: &Path, full_ref: &str) -> ContractResult<Option<String>> {
+    let listed = git(repo, ["worktree", "list", "--porcelain"]).await?;
+    Ok(listed
+        .split("\n\n")
+        .filter(|block| {
+            block
+                .lines()
+                .any(|l| l.strip_prefix("branch ") == Some(full_ref))
+        })
+        .find_map(|block| {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix("worktree "))
+                .map(str::to_owned)
+        }))
+}
+
+/// Refuses a branch the app is about to move when it is symbolic or open in any checkout.
+async fn refuse_symbolic_or_checked_out(repo: &Path, full_ref: &str) -> ContractResult<()> {
+    refuse_symbolic(repo, full_ref).await?;
+    if let Some(at) = checked_out_at(repo, full_ref).await? {
+        return Err(ContractError::InvalidInput(format!(
+            "'{}' is checked out at {at}; close that checkout or switch it to another branch",
+            short_name(full_ref)
+        )));
+    }
+    Ok(())
 }
 
 /// The commit a full ref points at, or `None` when the ref does not exist.
@@ -264,6 +336,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        refuse_symbolic(repo, &full).await?;
         if let Some(head_commit) = ref_head(repo, &full).await? {
             if known.map(str::trim) != Some(name.as_str()) {
                 return Err(ContractError::InvalidInput(format!(
@@ -278,11 +351,14 @@ impl DeliveryDriver for GitDeliveryDriver {
         }
         let head_commit = require_head(repo, &base_ref).await?;
         // An empty old value makes Git refuse when the branch appeared meanwhile.
-        git(
-            repo,
-            ["update-ref", full.as_str(), head_commit.as_str(), ""],
-        )
-        .await?;
+        let create = [
+            "update-ref",
+            "--no-deref",
+            full.as_str(),
+            head_commit.as_str(),
+            "",
+        ];
+        git(repo, create).await?;
         Ok(SessionBranch {
             name,
             head_commit,
@@ -296,6 +372,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         session_branch: &SessionBranch,
         branch: &str,
         dest: &Path,
+        own_branch: bool,
     ) -> ContractResult<CardWorktree> {
         let full = app_branch_ref(branch)?;
         let session_ref = app_branch_ref(&session_branch.name)?;
@@ -303,6 +380,7 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        // `dest` is keyed by the card's id: a checkout of the branch there is this card's own.
         if tokio::fs::try_exists(dest.join(".git")).await? {
             ensure_card_checkout(repo, dest, &name).await?;
             return Ok(CardWorktree {
@@ -310,11 +388,20 @@ impl DeliveryDriver for GitDeliveryDriver {
                 branch: name,
             });
         }
+        refuse_symbolic(repo, &full).await?;
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let add = OsStr::new("worktree");
         if ref_head(repo, &full).await?.is_some() {
+            // A branch of that name the caller does not know as this card's (left by a card that
+            // was deleted, or made by someone else) is never taken over.
+            if !own_branch {
+                return Err(ContractError::InvalidInput(format!(
+                    "branch '{name}' already exists and is not this card's; delete or rename it \
+                     to let the card start"
+                )));
+            }
             git(
                 repo,
                 [
@@ -389,6 +476,9 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
 
+        // Under the lock, for every caller: a session branch that is symbolic or open in any
+        // checkout (the user's included) is never moved.
+        refuse_symbolic_or_checked_out(repo, &session_ref).await?;
         let session_head = require_head(repo, &session_ref).await?;
         if let Some(expected) = &req.expected_session_head
             && expected != &session_head
@@ -502,6 +592,7 @@ impl DeliveryDriver for GitDeliveryDriver {
             repo,
             [
                 "update-ref",
+                "--no-deref",
                 session_ref.as_str(),
                 commit.as_str(),
                 session_head.as_str(),

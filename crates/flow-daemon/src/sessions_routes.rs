@@ -75,7 +75,7 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::RUN_GONE,
+    session_driver::{RUN_GONE, remove_session_card_worktrees},
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -1778,13 +1778,15 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let deleted = store.db().delete_session(&session_id).await?;
     if !deleted {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
+    // Its card checkouts go with it (their branches stay); one with changes is kept.
+    remove_session_card_worktrees(&store, &state.run_manager, &session).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2403,7 +2405,14 @@ async fn create_session_card(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map_or_else(|| next_card_code(&session.cards), str::to_owned);
+        .map(str::to_owned);
+    let code = match code {
+        Some(code) => code,
+        None => {
+            let issued = store.db().card_code_high(&session_id).await?;
+            next_card_code(&session.cards, issued)
+        }
+    };
 
     if req.column == BoardColumn::InProgress {
         let unfinished = find_unfinished_dependencies(&session.cards, &code, &req.depends_on_codes);
@@ -2933,7 +2942,8 @@ async fn turn_declares_cards_contract(
 
 /// Puts card drafts on the board the way a card sync does: a draft with the code of a card on
 /// the board updates that card, any other becomes a new Backlog card; the turn at `turn_idx`
-/// gets one Cards output that lists them.
+/// gets one Cards output that lists them. A new card without a code of its own gets the next
+/// code above `issued` ([`crate::db::WorkspaceDb::card_code_high`]).
 pub(crate) fn apply_card_drafts(
     session: &mut Session,
     turn_idx: usize,
@@ -2941,6 +2951,7 @@ pub(crate) fn apply_card_drafts(
     author_name: &str,
     linked_folders: &[LinkedFolder],
     now: i64,
+    issued: u32,
 ) -> Result<(), Spec002ApiError> {
     if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &drafts) {
         return Err(Spec002ApiError::unprocessable(
@@ -3034,7 +3045,7 @@ pub(crate) fn apply_card_drafts(
             continue;
         }
 
-        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards));
+        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
         synced_summaries.push(format!("{code}: {trimmed_title}"));
 
         session.cards.push(SessionCard {
@@ -3156,6 +3167,7 @@ async fn sync_turn_cards(
     let now = now_utc_ms();
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    let issued = store.db().card_code_high(&session_id).await?;
     apply_card_drafts(
         &mut session,
         turn_idx,
@@ -3163,6 +3175,7 @@ async fn sync_turn_cards(
         &req.author_name,
         &linked_folders,
         now,
+        issued,
     )?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);

@@ -74,6 +74,9 @@ async fn send(
     let response = daemon.router().oneshot(builder.body(body)?).await?;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024).await?;
+    if bytes.is_empty() {
+        return Ok((status, Value::Null));
+    }
     Ok((status, serde_json::from_slice(&bytes)?))
 }
 
@@ -858,31 +861,41 @@ async fn finished_cards_merge_into_the_session_branch_in_both_attribution_modes(
 /// A card is not merged, anywhere, when it adds a file the project's clean-code patterns
 /// forbid, its work conflicts with a card merged before it, the repository has no identity, or
 /// the session branch of another folder is checked out: no session branch holds its work, it
-/// is not Done, and its turn says why.
+/// is not Done, and its turn says why. Forbidden files and conflicts are its agent's to fix
+/// (the check fails, with a repair); the rest is the user's: the card's work stands (no repair,
+/// no rejection), and it waits in Blocked ("Needs you") until the merge can be made.
 #[tokio::test]
 async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
     if !isolated_git("a_refused_card_merges_nowhere_and_is_not_done")? {
         return Ok(());
     }
     let distinct = r#"*"Card K-1:"*) echo one > one.txt; sleep 2 ;; *"Card K-2:"*) echo two > two.txt; sleep 2 ;;"#;
-    // (case, what the cards write, cards refused, what their turn's note names)
+    // (case, what the cards write, cards refused, what their turn's note names, the agent's)
     let cases = [
         (
             "clean code",
             r#"*"Card K-1:"*) echo n > agent-notes.md ;; *"Card K-2:"*) echo two > two.txt ;;"#,
             1,
             "agent-notes.md (",
+            true,
         ),
         (
             "conflict",
             r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#,
             1,
             "shared.txt (conflicts with",
+            true,
         ),
-        ("no identity", distinct, 2, "has no Git identity"),
-        ("second folder busy", distinct, 2, "is checked out at"),
+        ("no identity", distinct, 2, "missing Git identity", false),
+        (
+            "second folder busy",
+            distinct,
+            2,
+            "is checked out at",
+            false,
+        ),
     ];
-    for (case, arms, refused, why) in cases {
+    for (case, arms, refused, why, agents) in cases {
         let tmp = TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
         let ws = user_repo(&root, case != "no identity")?;
@@ -901,7 +914,7 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
         if case == "second folder busy" {
             extra["folders"] = json!([other]);
         }
-        let (d, s, _, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+        let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
         let session_branch = session_branch_name(&s.id);
         if case == "second folder busy" {
             // Someone checks out the other folder's session branch while the cards work.
@@ -916,14 +929,45 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
             }
             assert!(added, "the other folder never got the session branch");
         }
-        let (per_card, session) = cards_ended(&d, &s, &store).await?;
-        let failed: Vec<_> = (per_card.iter())
-            .filter(|c| c.state == CardExecutionState::Failed)
-            .filter_map(|c| (session.cards.iter()).find(|k| Some(&k.id) == c.card_id.as_ref()))
-            .collect();
-        assert_eq!(failed.len(), refused, "{case}: {per_card:?}");
-        for card in failed {
+        let (per_card, mut session) = cards_ended(&d, &s, &store).await?;
+        let state = |c: &SessionCheckpoint| (c.state, c.output_validation.len());
+        let refused_cards: Vec<_> = if agents {
+            (per_card.iter())
+                .filter(|c| c.state == CardExecutionState::Failed)
+                .filter_map(|c| c.card_id.clone())
+                .collect()
+        } else {
+            // Its agent's work passed once and is never asked again.
+            assert!(
+                (per_card.iter()).all(|c| state(c) == (CardExecutionState::Succeeded, 1)),
+                "{case}: {per_card:?}"
+            );
+            for _ in 0..100 {
+                let (_, body) =
+                    send(&d, Method::GET, &format!("/api/sessions/{}", s.id), None).await?;
+                session = serde_json::from_value(body)?;
+                if session
+                    .cards
+                    .iter()
+                    .all(|c| c.column == BoardColumn::Blocked)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            session.cards.iter().map(|c| c.id.clone()).collect()
+        };
+        assert_eq!(refused_cards.len(), refused, "{case}: {per_card:?}");
+        for card in session
+            .cards
+            .iter()
+            .filter(|c| refused_cards.contains(&c.id))
+        {
             assert_ne!(card.column, BoardColumn::Done, "{case}");
+            if !agents {
+                assert_eq!(card.column, BoardColumn::Blocked, "{case}");
+                assert_eq!((card.qa_passed, card.sent_back_count), (None, 0), "{case}");
+            }
             let name = card_branch_name(&s.id, &card.code).ok_or("no name")?;
             let merged = git(
                 &ws,
@@ -936,6 +980,12 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
                 .any(|a| a.text.starts_with(&note) && a.text.contains(why));
             assert!(noted, "{case}: {:?}", session.turns);
         }
+        if !agents {
+            let repaired = (session.turns.iter())
+                .flat_map(|t| t.activity.iter())
+                .any(|a| a.text.starts_with("Asked for a repair"));
+            assert!(!repaired, "{case}: {:?}", session.turns);
+        }
         let merges = git(
             &ws,
             &["log", "--first-parent", "--format=%s", &session_branch],
@@ -947,7 +997,54 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
             assert_eq!(git(&other, &["rev-parse", &session_branch])?, main);
         }
         assert_eq!(checkout_state(&ws)?, before, "{case}");
+        if case == "no identity" {
+            deleting_the_session_removes_its_clean_card_worktrees(
+                &d, &s, &session, &project, &store, &ws,
+            )
+            .await?;
+        }
         d.shutdown().await;
+    }
+    Ok(())
+}
+
+/// The session is deleted while its two cards still have worktrees, K-1's with an edit: K-2's
+/// checkout is removed (Git no longer lists it), K-1's is kept with the edit, and both card
+/// branches stay.
+async fn deleting_the_session_removes_its_clean_card_worktrees(
+    d: &RunningDaemon,
+    s: &Session,
+    session: &Session,
+    project: &Project,
+    store: &WorkspaceStore,
+    ws: &Path,
+) -> TestResult {
+    let folder = &project.linked_folders.first().ok_or("no folder")?.id;
+    let wt = |code: &str| -> TestResult<PathBuf> {
+        let card = (session.cards.iter())
+            .find(|c| c.code == code)
+            .ok_or("no card")?;
+        let path = store.paths().card_worktree(&s.id, folder, &card.id);
+        Ok(path.ok_or("no path")?)
+    };
+    let (k1, k2) = (wt("K-1")?, wt("K-2")?);
+    assert!(k1.exists() && k2.exists());
+    std::fs::write(k1.join("mine.txt"), "edit\n")?;
+    let uri = format!("/api/sessions/{}", s.id);
+    let (status, body) = send(d, Method::DELETE, &uri, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!k2.exists());
+    assert_eq!(std::fs::read_to_string(k1.join("mine.txt"))?, "edit\n");
+    let listed = git(ws, &["worktree", "list", "--porcelain"])?;
+    let k2_name = k2
+        .file_name()
+        .ok_or("no name")?
+        .to_string_lossy()
+        .into_owned();
+    assert!(!listed.contains(&k2_name), "{listed}");
+    for code in ["K-1", "K-2"] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        git(ws, &["rev-parse", "--verify", &name])?;
     }
     Ok(())
 }
