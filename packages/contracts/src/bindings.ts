@@ -3185,6 +3185,11 @@ export type OutputEvidence = {
 	 *  no limit; every changed file must fall under one of them otherwise.
 	 */
 	owned_paths?: string[] | null,
+	/**
+	 *  The owners a card may get, one entry per folder. A Cards output with a card no route
+	 *  of its folder takes is refused. `None`: owners are not checked.
+	 */
+	owner_routes?: AvailableRoutesResponse[] | null,
 };
 
 /**  One thing an output check found. */

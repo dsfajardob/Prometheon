@@ -51,42 +51,21 @@ impl NodeExecutor for RouterExecutor {
         if routes.is_empty() {
             outputs.insert(PortId::from(ports::ROUTER_OUT), input_value);
         } else {
-            let mut any_conditional_matched = false;
-            let mut matched_flags = Vec::with_capacity(routes.len());
-
-            for rule in routes {
-                let matched = match rule
-                    .when
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(expr_raw) => {
-                        let res = eval_when(expr_raw, &eval_ctx).map_err(|err| {
-                            ContractError::InvalidInput(format!(
-                                "router '{}' rule '{}' invalid expression '{}': {err}",
-                                req.node.id, rule.id, expr_raw
-                            ))
-                        })?;
-                        if res {
-                            any_conditional_matched = true;
-                        }
-                        res
-                    }
-                    None => !rule.is_default,
-                };
-                matched_flags.push(matched);
-            }
-
-            for (rule, matched) in routes.iter().zip(matched_flags) {
-                let port_id = port_for_rule(rule);
-                let take_branch = matched || (rule.is_default && !any_conditional_matched);
+            let taken = taken_routes(routes, |rule, expr_raw| {
+                eval_when(expr_raw, &eval_ctx).map_err(|err| {
+                    ContractError::InvalidInput(format!(
+                        "router '{}' rule '{}' invalid expression '{}': {err}",
+                        req.node.id, rule.id, expr_raw
+                    ))
+                })
+            })?;
+            for (rule, take_branch) in routes.iter().zip(taken) {
                 let val = if take_branch {
                     input_value.clone()
                 } else {
                     FlowValue::Skip
                 };
-                outputs.insert(port_id, val);
+                outputs.insert(port_for_rule(rule), val);
             }
         }
 
@@ -101,8 +80,40 @@ impl NodeExecutor for RouterExecutor {
     }
 }
 
+/// Whether each of `routes` is taken: a route whose condition `holds`, a route with no
+/// condition that is not a default, and the default routes when no condition held.
+pub(crate) fn taken_routes<E>(
+    routes: &[RouterBranchRule],
+    mut holds: impl FnMut(&RouterBranchRule, &str) -> Result<bool, E>,
+) -> Result<Vec<bool>, E> {
+    let mut any_conditional_matched = false;
+    let mut matched = Vec::with_capacity(routes.len());
+    for rule in routes {
+        matched.push(
+            match rule
+                .when
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => {
+                    let res = holds(rule, raw)?;
+                    any_conditional_matched |= res;
+                    res
+                }
+                None => !rule.is_default,
+            },
+        );
+    }
+    Ok(routes
+        .iter()
+        .zip(matched)
+        .map(|(rule, m)| m || (rule.is_default && !any_conditional_matched))
+        .collect())
+}
+
 #[must_use]
-fn port_for_rule(rule: &RouterBranchRule) -> PortId {
+pub(crate) fn port_for_rule(rule: &RouterBranchRule) -> PortId {
     if let Some(port) = &rule.target_port {
         port.clone()
     } else if !rule.id.is_empty() {

@@ -104,6 +104,7 @@ impl OutputProbeAdapter {
             card_drafts: Vec::new(),
             git,
             owned_paths: req.owned_paths.clone(),
+            owner_routes: None,
         })
     }
 }

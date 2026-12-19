@@ -2,7 +2,7 @@
 //! state, human gates and decisions, pause and resume, recovery after a restart, the YOLO
 //! rules that decide gates without the user, delivery timing and tidy-up, and the first usable
 //! version and unfinished-card deletion guard, step checks with their document lock, and the
-//! plan's card waves (HC7, zero I/O).
+//! plan's card waves, and owner routing along the flow's router edges (HC7, zero I/O).
 
 pub mod breakpoints;
 pub mod decide;
@@ -13,6 +13,7 @@ pub mod launch;
 pub mod lifecycle;
 pub mod recovery;
 pub mod restore;
+pub mod routing;
 pub mod slice_compiler;
 pub mod spec_check;
 pub mod state;
