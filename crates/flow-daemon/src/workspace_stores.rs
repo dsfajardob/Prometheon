@@ -165,19 +165,21 @@ pub struct WorkspaceStore {
     worktree_driver: Arc<dyn WorktreeDriver>,
     dir_lock: Option<DirectoryLock>,
     /// Held across every read-modify-write of `.prometheon/settings.json`, and across the store
-    /// write that goes with it, so no two changes of the project settings interleave.
-    settings_file: Mutex<()>,
+    /// write that goes with it, so no two changes of the project settings interleave. One lock per
+    /// settings file path for the whole daemon, so two stores briefly open on the same workspace
+    /// (one evicted, still held by a request) share it too.
+    settings_file: Arc<Mutex<()>>,
 }
 
 impl WorkspaceStore {
     /// Takes the lock of this workspace's project settings file (see `settings_file`).
-    pub async fn lock_settings_file(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.settings_file.lock().await
+    pub async fn lock_settings_file(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.settings_file).lock_owned().await
     }
 
     /// The same lock, only when it is free at once.
-    pub fn try_lock_settings_file(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        self.settings_file.try_lock().ok()
+    pub fn try_lock_settings_file(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.settings_file).try_lock_owned().ok()
     }
 
     #[must_use]
@@ -676,13 +678,14 @@ impl WorkspaceStores {
             )
             .with_identity_env(self.identity_env.clone()),
         );
+        let settings_file = crate::stored_files::settings_path_lock(&workspace.settings_file);
         Arc::new(WorkspaceStore {
             paths: workspace,
             db,
             asset_store,
             worktree_driver,
             dir_lock,
-            settings_file: Mutex::new(()),
+            settings_file,
         })
     }
 

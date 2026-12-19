@@ -338,9 +338,10 @@ where
 
 type SettingsPathLocks = std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
 
-/// One lock per settings file path for the whole daemon (PLUGON-02), so two stores opened on the
-/// same workspace still never interleave a change of its settings file.
-fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+/// One lock per settings file path for the whole daemon (PLUGON-02): every workspace store takes
+/// it as its settings file lock, so two stores opened on the same workspace still never
+/// interleave a change of its settings file, whichever writer makes it.
+pub(crate) fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<SettingsPathLocks> = OnceLock::new();
     let mut locks = (LOCKS.get_or_init(SettingsPathLocks::default).lock())
         .unwrap_or_else(PoisonError::into_inner);
@@ -348,8 +349,8 @@ fn settings_path_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// Changes the project settings file of `store` with `change` when no store write goes with it
-/// (see [`prepare_project_settings_file`]), under the workspace's settings file lock and the
-/// daemon-wide lock of that file's path.
+/// (see [`prepare_project_settings_file`]), under the workspace's settings file lock (daemon-wide
+/// for that file's path).
 pub(crate) async fn update_project_settings_file<F>(
     store: &WorkspaceStore,
     change: F,
@@ -358,8 +359,6 @@ where
     F: FnOnce(&mut ProjectSettingsFile) -> Result<(), DaemonError>,
 {
     let _settings_file = store.lock_settings_file().await;
-    let path_lock = settings_path_lock(&store.paths().settings_file);
-    let _settings_path = path_lock.lock().await;
     prepare_project_settings_file(&store.paths().settings_file, change)
         .await?
         .write()
