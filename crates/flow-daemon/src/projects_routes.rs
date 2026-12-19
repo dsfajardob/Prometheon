@@ -2129,6 +2129,11 @@ async fn update_agent(
         }
         None => existing.ui_meta,
     };
+    // An edit of a plugin's agent is the user's own copy (PLUGDEF-01).
+    let ui_meta = ui_meta.map(|meta| AgentUiMetadata {
+        source_plugin_id: None,
+        ..meta
+    });
 
     let updated_profile = AgentProfile {
         id: existing.id,

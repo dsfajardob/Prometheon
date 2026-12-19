@@ -16,7 +16,7 @@
 //! refusal is one [`ApiErrorEnvelope`] (`status`, `detail`, `fields`, `plugin_refusal`).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -42,9 +42,9 @@ use crate::{
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::{fetch_pinned_source, shallow_clone_git},
+    plugin_definitions::{Contributed, check_contributed, live_ids, read_contributed, reindex},
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
-    projects_db::WorkspaceListEntry,
     projects_routes::open_project_store_for_write,
     routes::AppState,
     workspace_stores::WorkspaceLookup,
@@ -96,6 +96,8 @@ struct Package {
     review: PluginTrustReview,
     review_hash: Blake3Hash,
     content_hash: Blake3Hash,
+    /// The definition files it contributes, read when it is fetched (else empty).
+    contributed: Vec<Contributed>,
 }
 
 /// A package that cannot be installed or turned on, shown with what its manifest says where it
@@ -285,7 +287,7 @@ fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, Stri
 
 /// Opens a file of the package without following a symlink and without blocking on a FIFO, and
 /// refuses a handle that is not a regular file (the path may have been swapped after the walk).
-fn open_package_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_package_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -406,6 +408,7 @@ fn inspect(dir: &Path) -> Inspected {
         manifest,
         compatibility,
         review,
+        contributed: Vec::new(),
     })
 }
 
@@ -414,10 +417,18 @@ pub(crate) fn package_content_hash(dir: &Path) -> Option<Blake3Hash> {
     inspect(dir).ok().map(|p| p.content_hash)
 }
 
+/// [`inspect`] with the contributed definition files read.
 async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
-    tokio::task::spawn_blocking(move || inspect(&dir))
-        .await
-        .map_err(|e| DaemonError::Internal(e.to_string()).into())
+    tokio::task::spawn_blocking(move || {
+        let mut p = inspect(&dir)?;
+        p.contributed = read_contributed(&dir, &p.manifest).map_err(|(field, reason)| {
+            let id = p.manifest.plugin_id.clone();
+            unfit(None, &id, &field, "invalid_definition", reason)
+        })?;
+        Ok(p)
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(e.to_string()).into())
 }
 
 struct TempDir(PathBuf);
@@ -592,6 +603,7 @@ fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
         review,
         review_hash,
         content_hash,
+        contributed: Vec::new(),
     };
     entry(package, Some(record), false)
 }
@@ -857,13 +869,16 @@ async fn preview_plugin(
 ) -> Res<Json<PluginPreview>> {
     ensure_no_secret(&source)?;
     match fetch(&source, &st.plugin_clone_dir).await? {
-        Ok((p, pin, _)) => Ok(Json(PluginPreview {
-            manifest: p.manifest,
-            compatibility: p.compatibility,
-            trust_review: p.review,
-            review_hash: p.review_hash,
-            pin: Some(pin),
-        })),
+        Ok((p, pin, _)) => {
+            check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
+            Ok(Json(PluginPreview {
+                pin: Some(pin),
+                manifest: p.manifest,
+                compatibility: p.compatibility,
+                trust_review: p.review,
+                review_hash: p.review_hash,
+            }))
+        }
         Err(u) if !is_unreadable(&u.incompatibility) => {
             let review = PluginTrustReview::default();
             Ok(Json(PluginPreview {
@@ -961,6 +976,7 @@ async fn install_plugin(
         Ok(fetched) => fetched,
         Err(u) => return Err(unfit_refusal(*u)),
     };
+    check_contributed(&st, &p.manifest.plugin_id, &p.contributed)?;
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
     }
@@ -1136,6 +1152,12 @@ pub(crate) async fn set_plugin_enablement(
     match &req.scope {
         PluginEnablementScope::App => {
             let on = req.enabled == Some(true);
+            if !on {
+                let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+                let (record, _) = installed_plugin(&cfg, id)?;
+                let ids = live_ids(&st.data_dir, record.manifest.as_ref(), None);
+                ensure_unused(st, id, ids, false).await?;
+            }
             let found = LibraryConfigStore::new(&st.data_dir).mutate(|c| {
                 let list = c.installed_plugins.iter_mut().flatten();
                 match list.into_iter().find(|p| p.plugin_id.as_str() == id) {
@@ -1151,6 +1173,7 @@ pub(crate) async fn set_plugin_enablement(
                     DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into(),
                 );
             }
+            reindex(st).await?;
             if !on {
                 return Ok(vec![]);
             }
@@ -1599,6 +1622,7 @@ async fn update_plugin(
         let msg = "The new version has another plugin id.";
         return Err(field_err("manifest.plugin_id", "plugin_id_changed", msg));
     }
+    check_contributed(&st, &id, &p.contributed)?;
     let approved = match &record.approval {
         PluginApproval::Approved { review, .. } => review.clone(),
         PluginApproval::Pending => PluginTrustReview::default(),
@@ -1640,7 +1664,12 @@ async fn update_plugin(
     if current && pin == record.pin {
         return Ok(Json(entry(p, Some(record), false)).into_response());
     }
+    let gone = live_ids(&st.data_dir, record.manifest.as_ref(), Some(&p.manifest));
+    ensure_unused(&st, &id, gone, false)
+        .await
+        .map_err(spec_err)?;
     let next = switch(&store, &record, &p, pin)?;
+    reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
@@ -1681,7 +1710,13 @@ async fn rollback_plugin(
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
     }
+    check_contributed(&st, &id, &p.contributed)?;
+    let gone = live_ids(&st.data_dir, record.manifest.as_ref(), Some(&p.manifest));
+    ensure_unused(&st, &id, gone, false)
+        .await
+        .map_err(spec_err)?;
     let next = switch(&store, &record, &p, previous)?;
+    reindex(&st).await?;
     let failures = sync_project_copies(&st, &next).await.map_err(spec_err)?;
     let mut e = entry(p, Some(next), false);
     e.copy_failures = (!failures.is_empty()).then_some(failures);
@@ -1741,60 +1776,57 @@ async fn data_usage(
     ))
 }
 
-/// The ids of the agents the plugin's definition files define, read from its package.
-fn defined_agents(
-    src: Option<&LibrarySourceRecord>,
-    roots: &[PathBuf],
-    manifest: Option<&PrometheonPluginManifest>,
-) -> Vec<AgentId> {
-    let dir = src.and_then(|s| match s.kind {
-        LibrarySourceKind::GitHub => roots.iter().find_map(|r| {
-            let dir = WorkspacePaths::of(r).library_source_dir(&s.id)?;
-            dir.is_dir().then_some(dir)
-        }),
-        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-            Some(PathBuf::from(&s.location))
-        }
-        LibrarySourceKind::LocalMcp => None,
-    });
-    let files = manifest.and_then(|m| m.contributes.as_ref());
-    let read = |rel: &String| {
-        let mut raw = String::new();
-        let file = open_package_file(&dir.as_ref()?.join(rel)).ok()?;
-        file.take(MAX_FILE_BYTES).read_to_string(&mut raw).ok()?;
-        let v: Value = serde_json::from_str(&raw).ok()?;
-        Some(AgentId::new(v.get("agent_id")?.as_str()?))
-    };
-    let safe = files.into_iter().flat_map(|c| &c.agents);
-    safe.filter(|f| is_safe_relative_path(f))
-        .filter_map(read)
-        .collect()
+/// What still uses a plugin, as [`plugin_users`] finds it.
+#[derive(Default)]
+struct PluginUsers {
+    /// Agents whose file attaches the plugin.
+    attached: Vec<AgentId>,
+    /// Its contributed agents that something names.
+    named: BTreeSet<AgentId>,
+    flows: Vec<FlowId>,
+    sessions: Vec<PluginSessionUse>,
 }
 
-/// The agents whose file attaches the plugin, and the flows, flow templates and project flow
-/// bindings whose agents attach it or are agents it defines. 409 for a workspace whose store
-/// cannot be read: a delete never skips one.
+/// The flows, flow templates and project flow bindings that name one of `defined` (the plugin's
+/// contributed agents) and the unfinished sessions that name one of them or of `own_flows` (its
+/// contributed flows); with `attach` also the agents whose file attaches the plugin and the flows
+/// whose nodes attach it or use those agents. Reads only: workspace stores are opened read-only,
+/// and one that cannot be read answers 409 `project_unavailable` (a check never skips one).
 async fn plugin_users(
     st: &AppState,
     id: &str,
     defined: &[AgentId],
-    workspaces: &[WorkspaceListEntry],
-) -> Res<(Vec<AgentId>, Vec<FlowId>)> {
+    own_flows: &[FlowId],
+    attach: bool,
+) -> Result<PluginUsers, Spec002ApiError> {
     let pid = PluginId::new(id);
-    let attaches =
-        |m: Option<&BTreeMap<PluginId, PluginOverride>>| m.is_some_and(|m| m.contains_key(&pid));
-    let mut agents = st.db.list_agents().await.map_err(api)?;
+    let attaches = |m: Option<&BTreeMap<PluginId, PluginOverride>>| {
+        attach && m.is_some_and(|m| m.contains_key(&pid))
+    };
+    let mut u = PluginUsers::default();
+    let mut agents = st.db.list_agents().await?;
     let mut bindings = Vec::new();
-    for w in workspaces {
-        match st.workspaces.lookup(&w.root_path).await.map_err(api)? {
+    for w in st.db.list_workspaces().await? {
+        match st.workspaces.lookup(&w.root_path).await? {
             WorkspaceLookup::Open(ws) => {
-                agents.extend(ws.db().list_project_agents(&w.id).await.map_err(api)?);
-                bindings.extend(
-                    ws.db()
-                        .get_project_flow_bindings(&w.id)
-                        .await
-                        .map_err(api)?,
-                );
+                agents.extend(ws.db().list_project_agents(&w.id).await?);
+                bindings.extend(ws.db().get_project_flow_bindings(&w.id).await?);
+                for s in ws.db().list_sessions(None).await? {
+                    let snapshot = s.launch_snapshot.iter().flat_map(|l| &l.flow.agents);
+                    let hits = snapshot.filter_map(|a| a.agent_id.clone());
+                    let hits: Vec<AgentId> = hits.filter(|a| defined.contains(a)).collect();
+                    let names_flow = s.flow_id.as_ref().is_some_and(|f| own_flows.contains(f));
+                    if s.finished_by_user_at_utc_ms.is_none() && (names_flow || !hits.is_empty()) {
+                        u.named.extend(hits);
+                        let (workspace, session_id) = (w.root_path.clone(), s.id);
+                        let title = s.title;
+                        u.sessions.push(PluginSessionUse {
+                            workspace,
+                            session_id,
+                            title,
+                        });
+                    }
+                }
             }
             WorkspaceLookup::Uninitialized(_) => {}
             WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_) => {
@@ -1802,42 +1834,105 @@ async fn plugin_users(
                     "The project at '{}' cannot be checked for this plugin; open it first.",
                     w.root_path.display()
                 );
-                let refusal = PluginRefusal::ProjectUnavailable {
+                let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
+                err.0.plugin_refusal = Some(PluginRefusal::ProjectUnavailable {
                     workspace: w.root_path.clone(),
-                };
-                return Err(refused(StatusCode::CONFLICT, &detail, refusal));
+                });
+                return Err(err);
             }
         }
     }
-    let attached: Vec<AgentId> = (agents.into_iter())
+    u.attached = (agents.into_iter())
         .filter(|a| attaches(a.ui_meta.as_ref().and_then(|m| m.plugins.as_ref())))
         .map(|a| a.id)
         .collect();
-    let uses_agent = |a: &AgentId| defined.contains(a) || attached.contains(a);
-    let uses = |n: &FlowNode| {
-        matches!(&n.kind, NodeKind::Agent { agent_id, overrides, .. }
-            if attaches(overrides.as_ref().and_then(|o| o.plugins.as_ref()))
-                || agent_id.as_ref().is_some_and(uses_agent))
+    // Whether `agent` is one this check counts, noting the contributed ones it names.
+    let mut uses_agent = |a: &AgentId| {
+        let ours = defined.contains(a);
+        if ours {
+            u.named.insert(a.clone());
+        }
+        ours || u.attached.contains(a)
     };
-    let mut flows = Vec::new();
+    let mut uses = |g: &FlowGraph| {
+        let mut hit = false;
+        for n in &g.nodes {
+            if let NodeKind::Agent {
+                agent_id,
+                overrides,
+                ..
+            } = &n.kind
+            {
+                hit |= attaches(overrides.as_ref().and_then(|o| o.plugins.as_ref()));
+                hit |= agent_id.as_ref().is_some_and(&mut uses_agent);
+            }
+        }
+        hit
+    };
+    let mut graphs = Vec::new();
     for f in st.db.list_flows().await? {
-        if (st.db.get_flow(&f.id).await?).is_some_and(|g| g.nodes.iter().any(uses)) {
-            flows.push(f.id);
+        graphs.extend(st.db.get_flow(&f.id).await?);
+    }
+    // The plugin's own templates name its agents: they leave with it.
+    let templates = list_flow_template_graphs(&st.data_dir).await?;
+    graphs.extend(templates.into_iter().filter(|g| !own_flows.contains(&g.id)));
+    let mut flows: Vec<FlowId> = graphs
+        .into_iter()
+        .filter(|g| uses(g))
+        .map(|g| g.id)
+        .collect();
+    for b in bindings {
+        // Every slot is looked at, so each contributed agent named is noted.
+        let mut hit = false;
+        for a in b.slot_assignments.values() {
+            hit |= uses_agent(a);
+        }
+        if hit {
+            flows.push(FlowId::new(b.flow_template_id.as_str()));
         }
     }
-    let templates = list_flow_template_graphs(&st.data_dir).await?;
-    flows.extend(
-        (templates.into_iter())
-            .filter(|g| g.nodes.iter().any(uses))
-            .map(|g| g.id),
-    );
-    let bound = bindings
-        .into_iter()
-        .filter(|b| b.slot_assignments.values().any(uses_agent));
-    flows.extend(bound.map(|b| FlowId::new(b.flow_template_id.as_str())));
     flows.sort();
     flows.dedup();
-    Ok((attached, flows))
+    u.flows = flows;
+    Ok(u)
+}
+
+/// The one in-use check of turning off, uninstall, update and roll back: 409 `in_use` naming
+/// what still uses the plugin's contributed agents `defined` and flows `own_flows` (and, with
+/// `attach`, what attaches it), with the agents actually named; nothing changes. Reads only.
+pub(crate) async fn ensure_unused(
+    st: &AppState,
+    id: &str,
+    (defined, own_flows): (Vec<AgentId>, Vec<FlowId>),
+    attach: bool,
+) -> Result<(), Spec002ApiError> {
+    // Nothing to look for: never scan the projects, so a missing project folder cannot block
+    // turning a plugin off (the safety switch) or an update that drops nothing.
+    if !attach && defined.is_empty() && own_flows.is_empty() {
+        return Ok(());
+    }
+    let u = plugin_users(st, id, &defined, &own_flows, attach).await?;
+    if u.attached.is_empty() && u.flows.is_empty() && u.sessions.is_empty() {
+        return Ok(());
+    }
+    let mut agents = u.attached;
+    agents.extend(u.named);
+    agents.sort();
+    agents.dedup();
+    let mut names: Vec<String> = agents.iter().map(ToString::to_string).collect();
+    names.extend(u.flows.iter().map(ToString::to_string));
+    names.extend(u.sessions.iter().map(|s| format!("session '{}'", s.title)));
+    let detail = format!(
+        "Still in use by {}. Take the plugin off them first.",
+        names.join(", ")
+    );
+    let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
+    err.0.plugin_refusal = Some(PluginRefusal::InUse {
+        agents,
+        flows: u.flows,
+        sessions: (!u.sessions.is_empty()).then(|| Box::new(u.sessions)),
+    });
+    Err(err)
 }
 
 /// Drops every entry a project keeps for the plugin (`item` is its library item prefix).
@@ -1891,23 +1986,16 @@ async fn uninstall_plugin(
 ) -> Res<StatusCode> {
     check_id(&id).map_err(spec_err)?;
     let store = LibraryConfigStore::new(&st.data_dir);
-    let (record, src) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
+    let (record, _) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
     let running = "A run or a call is using this plugin. Uninstall it when it ends.";
     let in_progress = || refused(StatusCode::CONFLICT, running, PluginRefusal::RunInProgress);
     let workspaces = st.db.list_workspaces().await.map_err(api)?;
     let roots: Vec<PathBuf> = workspaces.iter().map(|w| w.root_path.clone()).collect();
     let delete_data = q.delete_data;
-    let (rs, ss, rm, pid, source_id) = (
-        roots.clone(),
-        src.clone(),
-        record.manifest.clone(),
-        id.clone(),
-        record.source_id.clone(),
-    );
+    let (rs, pid, source_id) = (roots.clone(), id.clone(), record.source_id.clone());
     // Every folder this delete would remove, by project, and the projects whose settings name
     // the plugin.
-    let (defined, dirs, mentioned) = blocking(move || {
-        let defined = defined_agents(ss.as_ref(), &rs, rm.as_ref());
+    let (dirs, mentioned) = blocking(move || {
         let mut dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
         for root in &rs {
             let paths = WorkspacePaths::of(root);
@@ -1930,15 +2018,11 @@ async fn uninstall_plugin(
             raw.is_ok_and(|raw| raw.contains(pid.as_str()))
         };
         let mentioned: Vec<PathBuf> = rs.iter().filter(names).cloned().collect();
-        Ok((defined, dirs, mentioned))
+        Ok((dirs, mentioned))
     })
     .await?;
-    let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces).await?;
-    if !agents.is_empty() || !flows.is_empty() {
-        let detail = "Agents or flows still use this plugin. Take it off them first.";
-        let refusal = PluginRefusal::InUse { agents, flows };
-        return Err(refused(StatusCode::CONFLICT, detail, refusal));
-    }
+    let ids = live_ids(&st.data_dir, record.manifest.as_ref(), None);
+    ensure_unused(&st, &id, ids, true).await.map_err(spec_err)?;
     // The read-only checks are done: from here nothing can take a new hold until the end.
     let inflight = &st.tool_service.plugin_inflight;
     let Some(_removal) = inflight.begin_removal(&record.plugin_id) else {
@@ -1980,6 +2064,7 @@ async fn uninstall_plugin(
     .await?;
     drop(locked);
     store.remove_plugin(&record.plugin_id)?;
+    reindex(&st).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
