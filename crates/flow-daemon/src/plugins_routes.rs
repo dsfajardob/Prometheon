@@ -135,7 +135,7 @@ fn unfit(
     let incompatibility = match checked {
         Some(PluginCompatibility::Incompatible { reason }) => reason,
         Some(PluginCompatibility::Compatible) | None => PluginIncompatibility::PackageUnreadable {
-            reason: reason.clone(),
+            detail: reason.clone(),
         },
     };
     let manifest = stand_in(raw, id);

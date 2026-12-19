@@ -3161,8 +3161,7 @@ export type PluginIncompatibility = { reason: "unsupported_schema_version"; sche
 { reason: "unknown_capability"; capability: string } | 
 /**
  *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
- *  secret, a file over the caps, a manifest that does not validate), in words. On the wire the
- *  words are `detail`, since `reason` is this enum's tag.
+ *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
  */
 { reason: "package_unreadable"; detail: string };
 
