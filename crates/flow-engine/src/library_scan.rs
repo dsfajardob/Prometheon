@@ -1,7 +1,7 @@
 //! Pure URL/path parser, bounded file-tree scanner, and capability-derived CLI support.
 
 use flow_contracts::{LibraryItemKind::*, LibrarySourceKind::*, LibraryWarningKind::*, *};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_LIBRARY_SCAN_FILES: usize = 5_000;
@@ -23,7 +23,12 @@ pub struct ScannedFileEntry {
     pub size_bytes: u64,
     pub content: Option<String>,
 }
-fn check_id(s: &str, max: usize, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool) -> bool {
+pub(crate) fn check_id(
+    s: &str,
+    max: usize,
+    first: impl Fn(u8) -> bool,
+    rest: impl Fn(u8) -> bool,
+) -> bool {
     let ok_head = s.as_bytes().first().copied().is_some_and(first);
     !s.is_empty() && s.len() <= max && ok_head && s.bytes().skip(1).all(rest)
 }
@@ -152,37 +157,8 @@ fn parse_md_meta(text: &str, def_name: &str, def_desc: &str) -> (String, String)
     (n, desc.unwrap_or_else(|| def_desc.into()))
 }
 fn parse_plugin_manifest(raw: &str, dir: &str) -> Option<PrometheonPluginManifest> {
-    let mut obj: Map<String, Value> = serde_json::from_str(raw).ok()?;
-    (!obj.contains_key("env")).then_some(())?;
-    for k in ["env_names", "settings_schema"] {
-        obj.entry(k).or_insert_with(|| json!([]));
-    }
-    if let Some(Value::Object(m)) = obj.get_mut("mcp_server") {
-        m.entry("args").or_insert_with(|| json!([]));
-        m.entry("transport").or_insert_with(|| json!("stdio"));
-    }
-    let mut m: PrometheonPluginManifest = serde_json::from_value(Value::Object(obj)).ok()?;
-    let mut keys = BTreeSet::new();
-    let ph = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    let kh = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let ne = |s: &str| !s.trim().is_empty();
-    let fields_ok = m.settings_schema.iter().all(|f| {
-        let k_ok = check_id(&f.key, 64, kh, |b| kh(b) || b == b'-') && keys.insert(&f.key);
-        k_ok && ne(&f.label)
-            && f.min
-                .as_ref()
-                .zip(f.max.as_ref())
-                .is_none_or(|(a, b)| a.as_f64() <= b.as_f64())
-    });
-    let tr = m.inspector_trace.as_ref();
-    let tr_ok = tr.is_none_or(|t| ne(&t.label) && is_safe_relative_path(&t.relative_glob));
-    let pid_ok = check_id(&m.plugin_id, 64, ph, |b| ph(b) || matches!(b, b'_' | b'-'));
-    let sk_ok = m.skill_file.as_deref().is_none_or(is_safe_relative_path);
-    let ok1 = m.schema_version == 1 && pid_ok && fields_ok && tr_ok && sk_ok;
-    let ok = ok1 && ne(&m.name) && ne(&m.version) && ne(&m.description);
-    (ok && m.env_names.iter().all(|n| is_env_ident(n))).then_some(())?;
+    let mut m = crate::plugin_manifest::validate_plugin_manifest(raw).ok()?;
     if let Some(mcp) = &mut m.mcp_server {
-        (ne(&mcp.command) && ne(&mcp.transport)).then_some(())?;
         mcp.command = resolve_roots(&mcp.command, dir);
         mcp.args.iter_mut().for_each(|a| *a = resolve_roots(a, dir));
     }
