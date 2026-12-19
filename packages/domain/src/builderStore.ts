@@ -22,6 +22,7 @@ import type {
   CreateBuilderChatRequest,
 } from './builderApiClient';
 import { Spec002ApiError } from './wireHelpers';
+import { useDisclaimerStore } from './disclaimerApiClient';
 
 export interface BuilderStoreData {
   readonly chats: readonly BuilderChat[];
@@ -137,6 +138,8 @@ export function createBuilderStore(): UseBoundStore<StoreApi<BuilderStoreState>>
       try {
         return await work();
       } catch (err: unknown) {
+        // A Builder turn refused for the disclaimer opens it; the person sends again after.
+        useDisclaimerStore.getState().promptIfRequired(err);
         set({ loading: false, isStreaming: false, ...failurePatch(err) });
         return fallback;
       }

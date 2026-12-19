@@ -21,7 +21,7 @@ function waitsAfter(reason: PauseReason): string {
   switch (reason.reason) {
     case 'restart': return ' after a restart';
     case 'emergency_stop': return ' after an emergency stop';
-    case 'user': case 'quota': case 'limit': case 'failure': return '';
+    case 'user': case 'quota': case 'limit': case 'failure': case 'disclaimer_required': return '';
     default: return reason satisfies never;
   }
 }

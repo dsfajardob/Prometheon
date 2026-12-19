@@ -2035,16 +2035,14 @@ impl Driver {
         Ok(Some(guard))
     }
 
-    /// Pauses the session with [`crate::disclaimer::DISCLAIMER_PAUSE`] when the current
+    /// Pauses the session with [`PauseReason::DisclaimerRequired`] when the current
     /// disclaimer is not accepted, the turn left as it is; a resume after accepting goes on.
     /// True when nothing may start.
     async fn paused_for_disclaimer(&mut self) -> Result<bool, DaemonError> {
         if crate::disclaimer::is_accepted(self.runs.data_dir()).await {
             return Ok(false);
         }
-        let reason = PauseReason::Failure {
-            message: crate::disclaimer::DISCLAIMER_PAUSE.to_owned(),
-        };
+        let reason = PauseReason::DisclaimerRequired;
         let finishing_runs = u32::try_from(self.running.len()).unwrap_or(u32::MAX);
         let mut moved = None;
         self.try_edit(|s| {

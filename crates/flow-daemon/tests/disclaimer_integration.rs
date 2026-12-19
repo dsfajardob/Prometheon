@@ -386,9 +386,7 @@ async fn a_gate_decided_without_acceptance_pauses_the_session_and_starts_nothing
     );
     let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
     assert_eq!(send(&d, Method::POST, &decide, approve).await?.0, 202);
-    let notice = Some(PauseReason::Failure {
-        message: "Accept the disclaimer to continue.".to_owned(),
-    });
+    let notice = Some(PauseReason::DisclaimerRequired);
     let paused = wait_session(&d, &s.id, |x| x.pause_reason == notice).await?;
     assert_eq!(paused.status, SessionStatus::Paused);
     let calls = dirs.2.path().join("calls.log");
