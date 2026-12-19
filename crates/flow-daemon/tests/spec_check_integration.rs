@@ -196,7 +196,7 @@ async fn launch(
     )
     .await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_chk", "title": "c", "brief": "Goal",
-        "yolo_enabled": yolo, "turns": [], "max_rounds": 1});
+        "yolo_enabled": yolo, "yolo": {"auto_resolve_gates": ["approve_card"]}, "turns": [], "max_rounds": 1});
     let s = ok(d, Method::POST, "/api/sessions", req).await?;
     Ok(s["id"].as_str().ok_or("no session id")?.to_owned())
 }
@@ -292,6 +292,7 @@ async fn exhausted_checks_hold_yolo_and_go_on_anyway_after_a_restart() -> TestRe
     let d = boot(&dirs).await?;
     let sid = launch(&d, &dirs, None, true).await?;
     let s = wait_for(&d, &sid, waits_for_check).await?;
+    assert!(s.yolo_enabled, "YOLO is on, and still the session waits");
     assert_eq!(
         count(dirs.2.path(), "checks"),
         3,
@@ -379,7 +380,7 @@ async fn a_revised_step_that_fails_again_still_waits_after_a_restart() -> TestRe
         &d,
         Method::PATCH,
         &format!("/api/sessions/{sid}/yolo"),
-        json!({"yolo": {"auto_resolve_gates": []}}),
+        json!({"yolo": {"auto_resolve_gates": ["approve_card"]}}),
     )
     .await?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
