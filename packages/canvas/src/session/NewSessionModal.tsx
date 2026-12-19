@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -73,7 +73,7 @@ import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launc
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
-import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, folderHasGit } from '../workspace/TargetBranchPicker';
+import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -112,7 +112,8 @@ function defaultCheckedFolderIds(project: Project | undefined): Set<string> {
 }
 
 function defaultBranchMap(project: Project | undefined): Record<string, string> {
-  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? f.git_branch ?? '']));
+  // A detached checkout reports "HEAD", which is no branch to deliver into.
+  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? (f.git_branch === 'HEAD' ? null : f.git_branch) ?? '']));
 }
 
 interface EditableTurnDraft {
@@ -347,6 +348,7 @@ function NewSessionModalBody(
   // "Where the work goes": the launch's own timing (none keeps the project's) and whether the block is open.
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
   const [workOpen, setWorkOpen] = useState<boolean>(false);
+  const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
   const [flowLaunch, setFlowLaunch] = useState<boolean>(false);
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
@@ -550,6 +552,23 @@ function NewSessionModalBody(
   const hasChosenProject = chosenProject !== undefined;
   const folderIdentity = useProjectIdentity(identityClient, chosenProject?.id ?? null);
 
+  // Reads one folder's branches; a failed read is kept per folder so its picker can offer Retry.
+  const readBranches = useCallback((folderId: string, isCancelled: () => boolean = () => false): void => {
+    if (chosenProject === undefined) return;
+    const chosenId = chosenProject.id;
+    const listForProject = identityClient?.listFolderBranches;
+    const fetchBranches = listFolderBranches ??
+      (listForProject !== undefined ? (id: string): Promise<readonly string[]> => listForProject(chosenId, id) : undefined);
+    if (fetchBranches === undefined) return;
+    void fetchBranches(folderId)
+      .then((b) => {
+        if (isCancelled()) return;
+        setLocalBranchesByFolderId((p) => ({ ...p, [folderId]: b }));
+        setBranchErrorByFolderId(({ [folderId]: _cleared, ...rest }) => rest);
+      })
+      .catch((err: unknown) => { if (!isCancelled()) setBranchErrorByFolderId((p) => ({ ...p, [folderId]: branchReadError(err) })); });
+  }, [chosenProject, listFolderBranches, identityClient]);
+
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
     if (seededProjectIdRef.current !== chosenProject.id) {
@@ -557,18 +576,12 @@ function NewSessionModalBody(
       setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
       setTargetBranchByFolderId(defaultBranchMap(chosenProject));
     }
-    const listForProject = identityClient?.listFolderBranches;
-    const fetchBranches = listFolderBranches ??
-      (listForProject !== undefined ? (folderId: string): Promise<readonly string[]> => listForProject(chosenProject.id, folderId) : undefined);
-    if (fetchBranches === undefined) return undefined;
     let cancelled = false;
     for (const f of chosenProject.linked_folders) {
-      if (folderHasGit(f)) {
-        void fetchBranches(f.id).then((b) => { if (!cancelled) setLocalBranchesByFolderId((p) => ({ ...p, [f.id]: b })); }).catch(() => undefined);
-      }
+      if (folderHasGit(f)) readBranches(f.id, () => cancelled);
     }
     return () => { cancelled = true; };
-  }, [chosenProject, listFolderBranches, identityClient]);
+  }, [chosenProject, readBranches]);
 
   useEffect(() => {
     if (chosenProject === undefined || propSpecs !== undefined || spec002Client?.listProjectSpecs === undefined) return undefined;
@@ -1288,6 +1301,8 @@ function NewSessionModalBody(
                             folder={folder}
                             value={targetBranchByFolderId[folder.id] ?? ''}
                             branches={[...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? [])]}
+                            error={branchErrorByFolderId[folder.id]}
+                            onRetry={(): void => readBranches(folder.id)}
                             placeholder="Default branch"
                             align="end"
                             testIdPrefix="new-session-folder-branch"

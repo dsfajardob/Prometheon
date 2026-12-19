@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeliveryPolicy, LinkedFolder } from '@prometheon/contracts';
 import {
-  Command, CommandEmpty, CommandInput, CommandItem, CommandList, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger,
+  Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger,
 } from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 
@@ -46,6 +46,11 @@ export function DeliveryTimingSelect(props: DeliveryTimingSelectProps): ReactEle
   );
 }
 
+/** The text of a failed branch read, for the picker's `error`. */
+export function branchReadError(err: unknown): string {
+  return err instanceof Error && err.message.length > 0 ? err.message : 'the daemon did not answer';
+}
+
 /** A folder Git can deliver into: a repository that is on disk. */
 export function folderHasGit(folder: LinkedFolder): boolean {
   return folder.is_git_repo !== false && folder.link_status !== 'NonGit' && folder.link_status !== 'NotFound';
@@ -59,6 +64,9 @@ export interface TargetBranchPickerProps {
   readonly branches: readonly string[];
   readonly onChange: (branch: string) => void;
   readonly loading?: boolean | undefined;
+  /** Why the branches could not be read; shown with `onRetry` in place of the list. */
+  readonly error?: string | undefined;
+  readonly onRetry?: (() => void) | undefined;
   /** Offers clearing the choice under this label. */
   readonly noneLabel?: string | undefined;
   readonly placeholder?: string | undefined;
@@ -71,12 +79,22 @@ export interface TargetBranchPickerProps {
 
 /** Searches a linked folder's local branches; a folder that is not a Git repository gets one quiet line instead. */
 export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement {
-  const { folder, value, branches, onChange, loading = false, noneLabel, placeholder = 'Select branch...', align = 'start', className, testIdPrefix, testIdSuffix = '' } = props;
+  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder = 'Select branch...', align = 'start', className, testIdPrefix, testIdSuffix = '' } = props;
   const [open, setOpen] = useState(false);
   if (!folderHasGit(folder)) {
     return (
       <p data-testid={`${testIdPrefix}-not-git${testIdSuffix}`} className="text-[11px] text-muted-foreground">
         Not a Git repository, so there is no branch to deliver to.
+      </p>
+    );
+  }
+  if (error !== undefined) {
+    return (
+      <p data-testid={`${testIdPrefix}-error${testIdSuffix}`} className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="min-w-0 truncate">{`Couldn't read branches: ${error}`}</span>
+        {onRetry !== undefined ? (
+          <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-retry${testIdSuffix}`} onClick={onRetry}>Retry</Button>
+        ) : null}
       </p>
     );
   }

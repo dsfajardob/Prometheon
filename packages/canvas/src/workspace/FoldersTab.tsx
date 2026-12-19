@@ -19,7 +19,7 @@ import { FolderPreflightPanel } from './FolderPreflightPanel';
 import { FolderCommitsCell, useProjectIdentity } from '../home/CommitIdentityChip';
 import { GitInitConfirmModal } from './GitInitConfirmModal';
 import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
-import { DeliveryTimingSelect, TargetBranchPicker } from './TargetBranchPicker';
+import { DeliveryTimingSelect, TargetBranchPicker, branchReadError } from './TargetBranchPicker';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -157,6 +157,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [ignoredError, setIgnoredError] = useState<string | null>(null);
   const [branchesByFolderId, setBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
+  const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
 
   const [gitInitFolder, setGitInitFolder] = useState<LinkedFolder | null>(null);
   const [openPreflightId, setOpenPreflightId] = useState<string | null>(null);
@@ -410,10 +411,17 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   function openFolderDialog(folder?: LinkedFolder): void {
     handleDismissError(); setIgnoredDraft(''); setIgnoredError(null);
     setDialogDraft(makeEmptyDraft(folder)); setDialogOpen(true);
-    if (folder !== undefined && identityClient?.listFolderBranches !== undefined) {
-      setLoadingBranches(true);
-      void identityClient.listFolderBranches(project.id, folder.id).then((b) => setBranchesByFolderId((p) => ({ ...p, [folder.id]: b }))).catch(() => undefined).finally(() => setLoadingBranches(false));
-    }
+    if (folder !== undefined) loadBranches(folder.id);
+  }
+  function loadBranches(folderId: string): void {
+    const list = identityClient?.listFolderBranches;
+    if (list === undefined) return;
+    setLoadingBranches(true);
+    setBranchErrorByFolderId(({ [folderId]: _cleared, ...rest }) => rest);
+    void list(project.id, folderId)
+      .then((b) => setBranchesByFolderId((p) => ({ ...p, [folderId]: b })))
+      .catch((err: unknown) => setBranchErrorByFolderId((p) => ({ ...p, [folderId]: branchReadError(err) })))
+      .finally(() => setLoadingBranches(false));
   }
   function handleAddIgnoredPath(): void {
     const err = validateIgnoredCopyPath(ignoredDraft);
@@ -1071,6 +1079,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       value={dialogDraft.defaultTargetBranch}
                       branches={branchesByFolderId[editedFolder.id] ?? []}
                       loading={loadingBranches}
+                      error={branchErrorByFolderId[editedFolder.id]}
+                      onRetry={(): void => loadBranches(editedFolder.id)}
                       noneLabel="None (use repo default)"
                       testIdPrefix="branch-selector"
                       onChange={(b): void => setDialogDraft((p) => ({ ...p, defaultTargetBranch: b }))}

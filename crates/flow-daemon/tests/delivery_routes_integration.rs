@@ -452,7 +452,8 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
 
 /// DELIVERY-06: a target branch chosen at launch is kept when it is one of the folder's local
 /// branches; another branch, an app branch or a folder outside the session answers 422 naming
-/// `folder_target_branches.<folder>`.
+/// `folder_target_branches.<folder>`, and a binding's own unknown branch names
+/// `folder_bindings.<n>.target_branch`.
 #[tokio::test]
 async fn a_launch_target_branch_must_be_a_local_branch_of_a_session_folder() -> TestResult {
     let (tmp, data) = (TempDir::new()?, TempDir::new()?);
@@ -507,6 +508,17 @@ async fn a_launch_target_branch_must_be_a_local_branch_of_a_session_folder() -> 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body["fields"][0]["field"], field.as_str(), "{body}");
     }
+
+    // The folder's own binding is checked the same way (a trigger fire copies it).
+    let mut stale = launch(Value::Null);
+    stale["folder_bindings"][0]["target_branch"] = json!("gone");
+    let (status, body) = send(&daemon, Method::POST, "/api/sessions", stale).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["fields"][0]["field"], "folder_bindings.0.target_branch",
+        "{body}"
+    );
+    assert_eq!(body["fields"][0]["code"], "unknown_target_branch", "{body}");
     daemon.shutdown().await;
     Ok(())
 }

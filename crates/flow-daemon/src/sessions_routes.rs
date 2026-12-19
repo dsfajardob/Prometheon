@@ -576,11 +576,23 @@ fn resolve_and_validate_session_folders(
                                 format!("Scoped folder '{}' is missing on disk", f.label),
                             ));
                         }
-                        Some(_) => resolved.push(SessionFolderBinding {
-                            folder_id: fid,
-                            target_branch: trim_opt(binding.target_branch),
-                            session_branch: trim_opt(binding.session_branch),
-                        }),
+                        Some(f) => {
+                            let target_branch = trim_opt(binding.target_branch);
+                            match target_branch.as_deref() {
+                                Some(branch) if !is_target_branch_of(f, branch) => {
+                                    errors.push(unknown_target_branch(
+                                        format!("folder_bindings.{idx}.target_branch"),
+                                        f,
+                                        branch,
+                                    ));
+                                }
+                                Some(_) | None => resolved.push(SessionFolderBinding {
+                                    folder_id: fid,
+                                    target_branch,
+                                    session_branch: trim_opt(binding.session_branch),
+                                }),
+                            }
+                        }
                     }
                 }
             }
@@ -633,6 +645,28 @@ fn resolve_and_validate_session_folders(
     Ok(resolved)
 }
 
+/// A branch a session may deliver into in `folder`: the folder is a Git repository and the
+/// branch is one of its local branches (read from the repository's files), never an app branch.
+fn is_target_branch_of(folder: &LinkedFolder, branch: &str) -> bool {
+    folder.is_git_repo != Some(false)
+        && !branch.starts_with(APP_BRANCH_PREFIX)
+        && list_branches_readonly(&folder.path)
+            .iter()
+            .any(|b| b == branch)
+}
+
+fn unknown_target_branch(
+    field: String,
+    folder: &LinkedFolder,
+    branch: &str,
+) -> FieldValidationError {
+    field_err(
+        field,
+        "unknown_target_branch",
+        format!("'{branch}' is not a local branch of '{}'", folder.label),
+    )
+}
+
 /// The launch's target branches (`folder_target_branches`): each names one of the session's
 /// folders and one of that folder's local branches, never an app branch; it replaces the
 /// binding's default. Branches are read from the repository's files, as the branches route does.
@@ -658,18 +692,10 @@ fn apply_folder_target_branches(
             ));
             continue;
         };
-        let known = !branch.starts_with(APP_BRANCH_PREFIX)
-            && list_branches_readonly(&folder.path)
-                .iter()
-                .any(|b| b == branch);
-        if known {
+        if is_target_branch_of(folder, branch) {
             binding.target_branch = Some(branch.to_owned());
         } else {
-            errors.push(field_err(
-                field,
-                "unknown_target_branch",
-                format!("'{branch}' is not a local branch of '{}'", folder.label),
-            ));
+            errors.push(unknown_target_branch(field, folder, branch));
         }
     }
     if errors.is_empty() {

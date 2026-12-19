@@ -1737,6 +1737,31 @@ describe('Target delivery settings (DELIVERY-06)', () => {
     });
     expect(onCreated.mock.calls[0]?.[0]?.folder_bindings?.[0]?.target_branch).toBe('release/v2');
   });
+
+  it('shows a failed branch read with Retry and never offers a detached HEAD as the target', async () => {
+    const project = makeProject({
+      id: 'prj_detached',
+      available: true,
+      linked_folders: [
+        { id: 'fld_app', path: '/Users/dev/app', label: 'App', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'HEAD', is_git_repo: true, link_status: 'Ready', description: '' },
+      ],
+    });
+    const listFolderBranches = vi.fn<(projectId: ProjectId, folderId: string) => Promise<readonly string[]>>()
+      .mockRejectedValueOnce(new Error('repository is locked'))
+      .mockResolvedValue(['main']);
+    const identityClient = { getIdentity: vi.fn().mockResolvedValue({ global: null, stale: false, folders: [] }), readIdentity: vi.fn(), listFolderBranches };
+    render(<NewSessionModal isOpen projects={[project]} defaultProjectId={project.id} agents={[]} identityClient={identityClient} onClose={vi.fn()} onCreated={vi.fn()} />);
+
+    expect(screen.getByTestId('new-session-delivery-summary').textContent).toContain('App → its default branch');
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    const failed = await screen.findByTestId('new-session-folder-branch-error-fld_app');
+    expect(failed.textContent).toContain("Couldn't read branches: repository is locked");
+    expect(screen.queryByTestId('new-session-folder-branch-trigger-fld_app')).toBeNull();
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-retry-fld_app'));
+    fireEvent.click(await screen.findByTestId('new-session-folder-branch-trigger-fld_app'));
+    expect(screen.getByTestId('new-session-folder-branch-option-fld_app-main')).toBeTruthy();
+    expect(screen.queryByTestId('new-session-folder-branch-option-fld_app-HEAD')).toBeNull();
+  });
 });
 
 describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () => {
@@ -2048,16 +2073,15 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     expect(screen.queryByTestId('project-settings-git-name')).toBeNull();
     expect(screen.queryByTestId('project-settings-git-email')).toBeNull();
     fireEvent.click(screen.getByTestId('project-settings-yolo-defaults'));
-    fireEvent.change(screen.getByTestId('project-settings-delivery-policy'), {
-      target: { value: 'Manual' },
-    });
+    // Timing and tidy-up live in the Folders tab only.
+    expect(screen.queryByTestId('project-settings-delivery-policy')).toBeNull();
+    expect(screen.queryByTestId('project-settings-tidy-up')).toBeNull();
     const squash = screen.getByTestId('project-settings-commit-author-UseGitConfig');
     expect(squash.textContent).toBe('Squash under my name');
     expect(screen.getByTestId('project-settings-commit-author-KeepAgentName').getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(squash);
     expect(squash.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByTestId('project-settings-card-commits'));
-    fireEvent.click(screen.getByTestId('project-settings-tidy-up'));
     expect(screen.queryByTestId('project-settings-clean-code-default')).toBeNull();
     fireEvent.change(
       screen.getByTestId('project-settings-clean-code-patterns'),
@@ -2084,10 +2108,10 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       settings: {
         rag_strategy: 'none',
         yolo_defaults: true,
-        delivery_policy: 'Manual',
+        delivery_policy: 'AfterEachRoundIntegration',
         commit_author_mode: 'UseGitConfig',
         card_commits: true,
-        tidy_up: true,
+        tidy_up: false,
         clean_code_patterns: ['*.tmp', 'dist/'],
         note_limit: 42,
         documents_folder: 'specs/docs',
@@ -2104,6 +2128,16 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
         ?.settings?.documents_folder,
     ).toBe('specs/docs');
     expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+  });
+
+  it('keeps the delivery timing and tidy-up set in the Folders tab when another setting is saved', async () => {
+    const onUpdateProject = vi.fn<(req: UpdateProjectRequest) => Promise<Project | null>>().mockResolvedValue(null);
+    const project = makeProject({ id: 'prj_keep', settings: { delivery_policy: 'Manual', tidy_up: true } });
+    render(<ProjectSettingsTab project={project} errorMessage={null} fieldErrors={{}} onUpdateProject={onUpdateProject} onClearErrors={(): void => {}} />);
+    fireEvent.change(screen.getByTestId('project-settings-name'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByTestId('project-settings-save'));
+    await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
+    expect(onUpdateProject.mock.calls[0]?.[0].settings).toMatchObject({ delivery_policy: 'Manual', tidy_up: true });
   });
 
   it('saves an empty clean-code field as null so the built-in list applies, and keeps an explicit off', async () => {
