@@ -76,3 +76,5 @@ export { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
 export type { UnifiedDiffViewerProps } from './outputs/UnifiedDiffViewer';
 export { ArtifactPreviewDrawer } from './outputs/ArtifactPreviewDrawer';
 export type { ArtifactPreviewDrawerProps } from './outputs/ArtifactPreviewDrawer';
+export { PluginViewBody, PluginViewRenderer } from './pluginViews/PluginViewRenderer';
+export type { PluginViewRendererProps } from './pluginViews/PluginViewRenderer';
