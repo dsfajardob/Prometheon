@@ -799,6 +799,8 @@ export type CardEstimate = {
 	 *  definition file.
 	 */
 	usd?: UsdRange | null,
+	/**  Why `usd` is missing; set exactly when it is. */
+	usd_missing?: UsdMissing | null,
 	provenance: EstimateProvenance,
 };
 
@@ -6021,6 +6023,13 @@ export type UpsertProjectAgentOverridesRequest = {
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**  Why an estimate has no USD range. */
+export type UsdMissing = 
+/**  Token usage is missing: these runs of the history reported none. */
+{ reason: "usage_missing"; run_ids: RunId[] } | 
+/**  No price is known for the model: its harness definition file sets no `price_per_mtok`. */
+{ reason: "no_price"; model?: string | null };
 
 /**
  *  An API-equivalent cost range in US dollars, from the model prices in the harness definition

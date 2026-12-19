@@ -14,9 +14,10 @@
 //! - A history estimate never borrows default tokens: when a run reported no usage, its tokens
 //!   and cost are missing and the runs are named.
 //! - API-equivalent USD exists only when the model has a `price_per_mtok` in its harness file
-//!   (the shipped files carry none). The configured `cache_read_ratio` of the input tokens is
-//!   priced at the cached input price (0 when the harness has no defaults). Default token
-//!   ranges do not split input from output, so their cost range covers any split.
+//!   (the shipped files carry none); otherwise `usd_missing` says why. History is priced at
+//!   each sample's measured split (input, cache reads at the cached input price, output). The
+//!   harness's `cache_read_ratio` prices default ranges only; those do not split input from
+//!   output, so their cost range covers any split.
 
 use std::{collections::BTreeMap, num::NonZeroU32};
 
@@ -24,7 +25,8 @@ use flow_contracts::{
     AgentId, CardId, CardSize, FlowId, HarnessId, ModelPrice, ProjectId, RunId, SessionId,
     catalog::{EstimateRange, HarnessEstimateDefaults, SizeEstimateDefault},
     session_runtime::{
-        CardEstimate, EstimateProvenance, PreRunEstimateResponse, SessionEstimate, UsdRange,
+        CardEstimate, EstimateProvenance, PreRunEstimateResponse, SessionEstimate, UsdMissing,
+        UsdRange,
     },
 };
 
@@ -47,13 +49,20 @@ pub fn merge_overlapping_intervals(runs: &[Span], excluded: &[Span]) -> u64 {
     union(runs)
         .iter()
         .map(|span| {
-            let overlap: i64 = skipped
-                .iter()
-                .map(|gap| (span.end_ms.min(gap.end_ms) - span.start_ms.max(gap.start_ms)).max(0))
-                .sum();
-            u64::try_from(span.end_ms - span.start_ms - overlap).unwrap_or(0)
+            let overlap = skipped.iter().fold(0_i64, |sum, gap| {
+                let inside = span
+                    .end_ms
+                    .min(gap.end_ms)
+                    .saturating_sub(span.start_ms.max(gap.start_ms));
+                sum.saturating_add(inside.max(0))
+            });
+            let active = span
+                .end_ms
+                .saturating_sub(span.start_ms)
+                .saturating_sub(overlap);
+            u64::try_from(active).unwrap_or(0)
         })
-        .sum()
+        .fold(0_u64, u64::saturating_add)
 }
 
 /// The spans sorted and merged where they overlap or touch; empty spans dropped.
@@ -112,6 +121,8 @@ pub struct DoneCardSample {
     pub size: CardSize,
     /// [`merge_overlapping_intervals`] of its runs.
     pub active_ms: u64,
+    /// Input tokens not read from the provider's cache (cache reads are `cache_read_tokens`),
+    /// as on the TypeScript side.
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -122,7 +133,8 @@ pub struct DoneCardSample {
 /// The card to estimate, and what its harness definition file says.
 #[derive(Clone, Copy, Debug)]
 pub struct CardContext<'a> {
-    pub session_id: &'a SessionId,
+    /// `None` before a session exists (the new-session estimate).
+    pub session_id: Option<&'a SessionId>,
     pub project_id: Option<&'a ProjectId>,
     pub flow_id: Option<&'a FlowId>,
     pub agent_id: Option<&'a AgentId>,
@@ -134,28 +146,12 @@ pub struct CardContext<'a> {
     pub price: Option<ModelPrice>,
 }
 
-/// Why a card estimate has no USD range.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UsdMissing {
-    /// Token usage is missing: these runs of the history reported none.
-    UsageMissing { run_ids: Vec<RunId> },
-    /// No price is known for the model: its harness file sets no `price_per_mtok`.
-    NoPrice { model: Option<String> },
-}
-
-/// A card estimate, with the reason when it has no USD range.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CardForecast {
-    pub estimate: CardEstimate,
-    pub usd_missing: Option<UsdMissing>,
-}
-
 /// The card's estimate: history of the first tier with 3 Done samples of its size, else its
 /// harness's defaults (rough), else `None` (the card is unestimated).
 #[must_use]
-pub fn estimate_card(card: &CardContext<'_>, history: &[DoneCardSample]) -> Option<CardForecast> {
+pub fn estimate_card(card: &CardContext<'_>, history: &[DoneCardSample]) -> Option<CardEstimate> {
     let tiers: [&dyn Fn(&DoneCardSample) -> bool; 4] = [
-        &|sample| &sample.session_id == card.session_id,
+        &|sample| card.session_id.is_some() && Some(&sample.session_id) == card.session_id,
         &|sample| card.project_id.is_some() && sample.project_id.as_ref() == card.project_id,
         &|sample| card.flow_id.is_some() && sample.flow_id.as_ref() == card.flow_id,
         &|sample| card.agent_id.is_some() && sample.agent_id.as_ref() == card.agent_id,
@@ -181,17 +177,13 @@ pub fn estimate_card(card: &CardContext<'_>, history: &[DoneCardSample]) -> Opti
     Some(from_defaults(card, harness_id, defaults))
 }
 
-fn cache_read_ratio(card: &CardContext<'_>) -> f64 {
-    card.defaults
-        .map_or(0.0, |(_, defaults)| defaults.cache_read_ratio)
-}
-
-/// What `input` and `output` tokens cost at `price`, `cache_read_ratio` of the input at the
-/// cached input price.
-fn usd(input: f64, output: f64, price: ModelPrice, cache_read_ratio: f64) -> f64 {
+/// What one Done card cost at `price`, at its measured split of tokens.
+fn sample_usd(sample: &DoneCardSample, price: ModelPrice) -> f64 {
     let cached = price.cached_input.unwrap_or(price.input);
-    let input_rate = (1.0 - cache_read_ratio) * price.input + cache_read_ratio * cached;
-    (input * input_rate + output * price.output) / TOKENS_PER_MTOK
+    (sample.input_tokens as f64 * price.input
+        + sample.cache_read_tokens as f64 * cached
+        + sample.output_tokens as f64 * price.output)
+        / TOKENS_PER_MTOK
 }
 
 fn no_price(card: &CardContext<'_>) -> UsdMissing {
@@ -204,7 +196,7 @@ fn from_history(
     card: &CardContext<'_>,
     samples: &[&DoneCardSample],
     model: Option<String>,
-) -> Option<CardForecast> {
+) -> Option<CardEstimate> {
     let (q1, q3) = quartiles(
         samples
             .iter()
@@ -218,17 +210,18 @@ fn from_history(
     let (tokens, usd_range, usd_missing) = if missing.is_empty() {
         let totals: Vec<u64> = samples
             .iter()
-            .map(|sample| sample.input_tokens + sample.output_tokens + sample.cache_read_tokens)
+            .map(|sample| {
+                sample
+                    .input_tokens
+                    .saturating_add(sample.output_tokens)
+                    .saturating_add(sample.cache_read_tokens)
+            })
             .collect();
         match card.price {
             Some(price) => {
-                let ratio = cache_read_ratio(card);
                 let costs = samples
                     .iter()
-                    .map(|sample| {
-                        let input = (sample.input_tokens + sample.cache_read_tokens) as f64;
-                        usd(input, sample.output_tokens as f64, price, ratio)
-                    })
+                    .map(|sample| sample_usd(sample, price))
                     .collect();
                 let range = quartiles(costs).map(|(min, max)| UsdRange { min, max });
                 (interquartile_range(&totals), range, None)
@@ -242,21 +235,19 @@ fn from_history(
             Some(UsdMissing::UsageMissing { run_ids: missing }),
         )
     };
-    Some(CardForecast {
-        estimate: CardEstimate {
-            size: card.size,
-            duration_secs: EstimateRange {
-                min: q1.round() as u64,
-                max: q3.round() as u64,
-            },
-            tokens,
-            usd: usd_range,
-            provenance: EstimateProvenance::History {
-                sample_count: u32::try_from(samples.len()).unwrap_or(u32::MAX),
-                model,
-            },
+    Some(CardEstimate {
+        size: card.size,
+        duration_secs: EstimateRange {
+            min: q1.round() as u64,
+            max: q3.round() as u64,
         },
+        tokens,
+        usd: usd_range,
         usd_missing,
+        provenance: EstimateProvenance::History {
+            sample_count: u32::try_from(samples.len()).unwrap_or(u32::MAX),
+            model,
+        },
     })
 }
 
@@ -264,7 +255,7 @@ fn from_defaults(
     card: &CardContext<'_>,
     harness_id: &HarnessId,
     defaults: &HarnessEstimateDefaults,
-) -> CardForecast {
+) -> CardEstimate {
     let size: SizeEstimateDefault = match card.size {
         CardSize::S => defaults.s,
         CardSize::M => defaults.m,
@@ -272,9 +263,10 @@ fn from_defaults(
     };
     let (usd_range, usd_missing) = match card.price {
         Some(price) => {
-            let ratio = cache_read_ratio(card);
-            let input_rate = usd(1.0, 0.0, price, ratio);
-            let output_rate = usd(0.0, 1.0, price, ratio);
+            let ratio = defaults.cache_read_ratio;
+            let cached = price.cached_input.unwrap_or(price.input);
+            let input_rate = ((1.0 - ratio) * price.input + ratio * cached) / TOKENS_PER_MTOK;
+            let output_rate = price.output / TOKENS_PER_MTOK;
             let range = UsdRange {
                 min: size.tokens.min as f64 * input_rate.min(output_rate),
                 max: size.tokens.max as f64 * input_rate.max(output_rate),
@@ -283,17 +275,15 @@ fn from_defaults(
         }
         None => (None, Some(no_price(card))),
     };
-    CardForecast {
-        estimate: CardEstimate {
-            size: card.size,
-            duration_secs: size.duration_secs,
-            tokens: Some(size.tokens),
-            usd: usd_range,
-            provenance: EstimateProvenance::HarnessDefaults {
-                harness_id: harness_id.clone(),
-            },
-        },
+    CardEstimate {
+        size: card.size,
+        duration_secs: size.duration_secs,
+        tokens: Some(size.tokens),
+        usd: usd_range,
         usd_missing,
+        provenance: EstimateProvenance::HarnessDefaults {
+            harness_id: harness_id.clone(),
+        },
     }
 }
 
@@ -307,15 +297,16 @@ pub fn pre_run_estimate(
     let sizes = [CardSize::S, CardSize::M, CardSize::L]
         .into_iter()
         .filter_map(|size| estimate_card(&CardContext { size, ..*card }, history))
-        .map(|forecast| forecast.estimate)
         .collect();
     PreRunEstimateResponse { sizes }
 }
 
-/// The session's cards still to do, run wave after wave (`waves`: card ids of each plan wave
-/// in pick order). Inside a wave at most `max_parallel_cards` run at once and each card starts
-/// in the first free slot; min and max are simulated apart. Cards missing from `cards` are
-/// unestimated and left out of the totals.
+/// The session's cards still to do (`waves`: card ids of each plan wave in pick order). Inside
+/// a wave at most `max_parallel_cards` run at once and each card starts in the first free slot;
+/// min and max are simulated apart. The waves run one after another, so the duration is
+/// pessimistic: an upper bound, as a card of the next wave may in fact start before its wave's
+/// slowest card is done. The harness defaults' `integration` is left out. Cards missing from
+/// `cards` are unestimated and left out of the totals.
 #[must_use]
 pub fn estimate_session(
     waves: &[Vec<CardId>],
@@ -426,7 +417,7 @@ mod tests {
         defaults: &'a HarnessEstimateDefaults,
     ) -> CardContext<'a> {
         CardContext {
-            session_id: &ids.0,
+            session_id: Some(&ids.0),
             project_id: Some(&ids.1),
             flow_id: Some(&ids.2),
             agent_id: Some(&ids.3),
@@ -485,7 +476,7 @@ mod tests {
             (n_in(6, "ses_x", "prj_x", "flw_x", "agt_1"), Some(6)),
             (n_in(9, "ses_x", "prj_x", "flw_x", "agt_x"), None),
         ] {
-            let estimate = estimate_card(&card, &history).unwrap().estimate;
+            let estimate = estimate_card(&card, &history).unwrap();
             match expected {
                 Some(count) => assert_eq!(
                     estimate.provenance,
@@ -524,6 +515,7 @@ mod tests {
             },
             tokens: tokens.map(|t| EstimateRange { min: t, max: t }),
             usd: None,
+            usd_missing: None,
             provenance: EstimateProvenance::History {
                 sample_count: 3,
                 model: None,
@@ -557,7 +549,11 @@ mod tests {
     fn pre_run_lists_each_size_from_defaults() {
         let ids = ids();
         let defaults = defaults();
-        let card = context(&ids, &defaults);
+        // No session exists yet.
+        let card = CardContext {
+            session_id: None,
+            ..context(&ids, &defaults)
+        };
         let sizes = pre_run_estimate(&card, &[]).sizes;
         let got: Vec<(CardSize, u64)> = sizes
             .iter()
@@ -591,17 +587,14 @@ mod tests {
         let history: Vec<DoneCardSample> = (0..3)
             .map(|i| sample("ses_1", "p", "f", "a", 100 + i))
             .collect();
-        // 1M input tokens, 95% read from cache: 0.05 * $3 + 0.95 * $0.30.
-        let usd = estimate_card(&priced, &history)
-            .unwrap()
-            .estimate
-            .usd
-            .unwrap();
+        // History is priced at its measured split: 1M uncached input tokens at $3.
+        let usd = estimate_card(&priced, &history).unwrap().usd.unwrap();
         assert!(
-            (usd.min - 0.435).abs() < 1e-9 && (usd.max - 0.435).abs() < 1e-9,
+            (usd.min - 3.0).abs() < 1e-9 && (usd.max - 3.0).abs() < 1e-9,
             "{usd:?}"
         );
-        let rough = estimate_card(&priced, &[]).unwrap().estimate.usd.unwrap();
+        // Defaults: 95% cache reads, 0.05 * $3 + 0.95 * $0.30 per million input tokens.
+        let rough = estimate_card(&priced, &[]).unwrap().usd.unwrap();
         assert!(
             (rough.min - 0.87).abs() < 1e-9 && (rough.max - 60.0).abs() < 1e-9,
             "{rough:?}"
@@ -616,10 +609,7 @@ mod tests {
         let mut no_usage = history;
         no_usage[1].runs_missing_usage.push(RunId::new("run_7"));
         let forecast = estimate_card(&priced, &no_usage).unwrap();
-        assert_eq!(
-            (forecast.estimate.tokens, forecast.estimate.usd),
-            (None, None)
-        );
+        assert_eq!((forecast.tokens, forecast.usd), (None, None));
         assert_eq!(
             forecast.usd_missing,
             Some(UsdMissing::UsageMissing {
