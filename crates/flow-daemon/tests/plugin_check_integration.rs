@@ -249,17 +249,14 @@ fn the_prompt_lab_plugin_passes_the_check_and_is_available_not_installed() -> Te
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    if crate_dir.join("src/plugin_modules/prompt_lab").is_dir() {
-        assert_eq!(out.status.code(), Some(0), "{text}");
-        assert!(
-            text.contains("It starts CLI runs, which spend your CLI quota."),
-            "{text}"
-        );
-        assert!(!text.contains("It writes to:"), "{text}");
-    } else {
-        assert_eq!(out.status.code(), Some(1), "{text}");
-        assert!(text.ends_with("Refused: manifest.host_module\n"), "{text}");
-    }
+    // The check passes (so the plugin list would not call it incompatible): its host module is
+    // compiled in, its agents pass the agent checks and its trust review names the quota spend.
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("It starts CLI runs, which spend your CLI quota."),
+        "{text}"
+    );
+    assert!(!text.contains("It writes to:"), "{text}");
     let store = LibraryConfigStore::with_plugins_dir(tmp.path().join("fresh"), &plugins);
     let found = store
         .discover_builtin_plugin_sources()
