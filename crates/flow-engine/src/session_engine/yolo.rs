@@ -326,7 +326,8 @@ mod tests {
                 &[],
                 &[],
             ),
-            // Only a later card is left: the gate stays open and the session blocks on it.
+            // Only a later card is left: the gate stays open and the session blocks on it. The
+            // pick is given directly here (waves::yolo_pick decides it and is tested there).
             (GateKind::SelectItems, true, later, &[], None, &[], &[]),
             (
                 GateKind::SelectItems,

@@ -281,7 +281,8 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
             .get(i)
             .is_some_and(|c| c.column == BoardColumn::Backlog)
     };
-    g.codes(|i| first.contains(&i) && backlog(i))
+    // A card waiting on a missing card never runs, so it is never ticked in advance.
+    g.codes(|i| first.contains(&i) && backlog(i) && !g.missing_prerequisite(i))
 }
 
 /// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
@@ -508,6 +509,8 @@ mod tests {
         assert_eq!(transitive_prerequisites(&cards, "G"), strs(&["B", "C"]));
         assert_eq!(transitive_prerequisites(&cards, "E"), strs(&["D"]));
         assert_eq!(preselected_codes(&cards), strs(&["B"]));
+        let with_missing = vec![backlog("M", &["Z"])?, backlog("N", &[])?];
+        assert_eq!(preselected_codes(&with_missing), strs(&["N"]));
         let done = |code: &str, deps: &[&str]| card(code, "Done", deps, false);
         let only_later = vec![
             done("A", &[])?,
