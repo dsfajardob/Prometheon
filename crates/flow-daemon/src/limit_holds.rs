@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     DaemonDb, HarnessDetectionCache, WorkspaceLookup, WorkspaceStore, WorkspaceStores,
-    emergency_stop::LooseClis,
+    emergency_stop::{EmergencyStopCoordinator, LooseClis},
 };
 
 /// How long one probe may run.
@@ -164,6 +164,9 @@ struct Waiter {
 struct State {
     timers: HashMap<HarnessId, (i64, AbortHandle)>,
     probing: HashSet<HarnessId>,
+    /// CLIs whose automatic probe came due while the emergency stop held triggers back; each is
+    /// probed when the person turns triggers on again.
+    parked: HashSet<HarnessId>,
     waiters: HashMap<String, Waiter>,
     affected: Agents,
     moved: Agents,
@@ -268,6 +271,8 @@ pub struct LimitHoldScheduler {
     write_gate: Arc<tokio::sync::Mutex<()>>,
     /// Counts the holds cleared, so work parked on a hold can wake.
     cleared: Arc<tokio::sync::watch::Sender<u64>>,
+    /// While it holds triggers back, no automatic probe starts a CLI (Try now still does).
+    emergency_stop: Option<Arc<EmergencyStopCoordinator>>,
 }
 
 impl LimitHoldScheduler {
@@ -281,6 +286,28 @@ impl LimitHoldScheduler {
             state,
             write_gate,
             cleared,
+            emergency_stop: None,
+        }
+    }
+
+    /// Holds the automatic probes back while `stop` holds triggers back.
+    #[must_use]
+    pub fn held_by(self, stop: Arc<EmergencyStopCoordinator>) -> Self {
+        Self {
+            emergency_stop: Some(stop),
+            ..self
+        }
+    }
+
+    fn held_back(&self) -> bool {
+        (self.emergency_stop.as_ref()).is_some_and(|stop| stop.triggers_suspended())
+    }
+
+    /// Probes now every CLI whose automatic probe came due while triggers were held back.
+    pub fn resume_parked(&self) {
+        let parked: Vec<HarnessId> = self.lock().parked.drain().collect();
+        for harness in parked {
+            self.schedule(&harness, now_utc_ms());
         }
     }
 
@@ -342,7 +369,14 @@ impl LimitHoldScheduler {
         let delay = u64::try_from(at.saturating_sub(now_utc_ms())).unwrap_or(0);
         let task = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(delay)).await;
-            me.lock().timers.remove(&id);
+            let mut state = me.lock();
+            state.timers.remove(&id);
+            // Held back with triggers: it waits, with no CLI started, for them to be turned on.
+            if me.held_back() {
+                state.parked.insert(id);
+                return;
+            }
+            drop(state);
             drop(me.spawn_probe(&id));
         });
         let handle = (at, task.abort_handle());
@@ -401,7 +435,12 @@ impl LimitHoldScheduler {
 
     /// Probes `harness` now, unless a probe of it is already running.
     pub async fn try_now(&self, harness: &HarnessId) {
-        if let Some((_, timer)) = self.lock().timers.remove(harness) {
+        let timer = {
+            let mut state = self.lock();
+            state.parked.remove(harness);
+            state.timers.remove(harness)
+        };
+        if let Some((_, timer)) = timer {
             timer.abort();
         }
         if let Err(err) = self.spawn_probe(harness).await {

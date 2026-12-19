@@ -37,8 +37,8 @@ use crate::{
     sessions_routes::stop_session_now_as, settings, workspace_stores::WorkspaceStore,
 };
 
-/// The row of `app_holds` (state.db) where a daemon before the settings file kept the hold; read
-/// once at boot and moved into the settings file.
+/// The row of `app_holds` (state.db) that keeps the hold when the settings file cannot (and
+/// where a daemon before the settings file kept it); moved into the settings file at boot.
 const LEGACY_TRIGGERS_HOLD: &str = "triggers";
 
 /// How long the stop may take before it answers; a part still stopping then is named in the
@@ -82,78 +82,81 @@ impl EmergencyStopCoordinator {
         self.triggers_suspended.load(Ordering::SeqCst)
     }
 
-    /// Takes back the hold a stopped daemon left in the app settings: called at boot, before any
-    /// trigger can fire. A hold an older daemon kept in the app's state is moved there.
+    /// Takes back the hold a stopped daemon left: called at boot, before any trigger can fire.
+    /// The settings file keeps it; a hold kept in the app's state (by an older daemon, or by a
+    /// stop that could not write the settings file) is moved there, and stays where it is while
+    /// it cannot be. A settings file that cannot be read keeps triggers held back.
     pub async fn restore(&self, state: &AppState) {
-        let held = match settings::read_triggers_hold(&state.data_dir).await {
-            Ok(held) => held,
-            Err(err) => {
-                // Fails safe: a hold that cannot be read keeps triggers held back.
-                tracing::warn!(error = %err.0.detail, "the triggers hold could not be read");
-                Some(now_utc_ms())
-            }
-        };
-        let legacy: Result<Option<i64>, _> =
-            sqlx::query_scalar("SELECT since_utc_ms FROM app_holds WHERE name = ?1")
-                .bind(LEGACY_TRIGGERS_HOLD)
-                .fetch_optional(state.db.pool())
-                .await;
-        let legacy = legacy.unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "the old triggers hold could not be read");
-            None
-        });
-        if let Some(since) = legacy {
-            let moved = match held {
-                Some(_) => Ok(()),
-                None => settings::write_triggers_hold(state, Some(since)).await,
-            };
-            // Kept where it is until the settings file holds it.
-            if let Err(err) = moved {
-                tracing::warn!(error = %err.0.detail, "the old triggers hold was not moved");
-                self.triggers_suspended.store(true, Ordering::SeqCst);
-                return;
-            }
-            let dropped = sqlx::query("DELETE FROM app_holds WHERE name = ?1")
-                .bind(LEGACY_TRIGGERS_HOLD)
-                .execute(state.db.pool())
-                .await;
-            if let Err(err) = dropped {
-                tracing::warn!(error = %err, "the old triggers hold was not removed");
-            }
+        let _writing = state.settings_writes.lock().await;
+        let read = settings::read_triggers_hold(&state.data_dir).await;
+        if let Err(err) = &read {
+            tracing::warn!(error = %err.0.detail, "the triggers hold could not be read");
         }
-        if held.or(legacy).is_some() {
+        let legacy = read_legacy_hold(state).await;
+        let in_file = match (&read, legacy) {
+            (Ok(Some(_)), _) => true,
+            (Ok(None), Some(since)) => match settings::hold_triggers_locked(state, since).await {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::warn!(error = %err.0.detail, "the kept triggers hold was not moved");
+                    false
+                }
+            },
+            (Ok(None), None) | (Err(_), _) => false,
+        };
+        // Removed only once the settings file holds it.
+        if in_file
+            && legacy.is_some()
+            && let Err(err) = drop_legacy_hold(state).await
+        {
+            tracing::warn!(error = %err, "the kept triggers hold was not removed");
+        }
+        if read.is_err() || in_file || legacy.is_some() {
             self.triggers_suspended.store(true, Ordering::SeqCst);
             tracing::info!("triggers stay held back since an emergency stop");
         }
     }
 
-    /// Lets triggers fire again; the stored hold goes first, so a failed write keeps them held.
+    /// Lets triggers fire again, and the automatic limit probes held back with them; the stored
+    /// hold goes first, so a failed write keeps them held.
     ///
     /// # Errors
-    /// The app settings cannot be written.
+    /// The app settings or the app's state cannot be written.
     pub async fn resume_triggers(&self, state: &AppState) -> Result<(), Spec002ApiError> {
-        settings::write_triggers_hold(state, None).await?;
+        let writing = state.settings_writes.lock().await;
+        settings::release_triggers_locked(state).await?;
+        (drop_legacy_hold(state).await)
+            .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
         self.triggers_suspended.store(false, Ordering::SeqCst);
+        drop(writing);
+        state.limit_holds.resume_parked();
         Ok(())
     }
 
     /// Holds triggers back, then runs every hook at once and answers by the deadline with what
     /// they ended; a hook still running (or failed) is named in `unfinished_hooks`. The hold is
-    /// kept in the app settings, so a restart keeps it. No CLI outside a run starts until the
-    /// stop answers.
+    /// kept in the app settings (in the app's state when the settings file cannot be written),
+    /// so a restart keeps it. No CLI outside a run starts until the stop answers.
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
         let _stopping = self.loose_clis.stopping();
+        let writing = state.settings_writes.lock().await;
         self.triggers_suspended.store(true, Ordering::SeqCst);
-        // A hold already kept (an earlier stop not yet turned off) keeps its first time.
-        let kept = match settings::read_triggers_hold(&state.data_dir).await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => settings::write_triggers_hold(state, Some(now_utc_ms())).await,
-            Err(err) => Err(err),
-        };
-        if let Err(err) = kept {
-            tracing::warn!(error = %err.0.detail, "the triggers hold is not kept across a restart");
+        let now = now_utc_ms();
+        if let Err(err) = settings::hold_triggers_locked(state, now).await {
+            tracing::warn!(error = %err.0.detail, "the triggers hold is kept in the app's state");
+            let kept = sqlx::query(
+                "INSERT INTO app_holds (name, since_utc_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            )
+            .bind(LEGACY_TRIGGERS_HOLD)
+            .bind(now)
+            .execute(state.db.pool())
+            .await;
+            if let Err(err) = kept {
+                tracing::warn!(error = %err, "the triggers hold is not kept across a restart");
+            }
         }
+        drop(writing);
         let deadline = started + STOP_DEADLINE;
         let hooks = self
             .hooks
@@ -200,6 +203,27 @@ impl EmergencyStopCoordinator {
             unfinished_hooks: (!unfinished.is_empty()).then_some(unfinished),
         }
     }
+}
+
+/// The hold kept in the app's state (`app_holds`), when there is one.
+async fn read_legacy_hold(state: &AppState) -> Option<i64> {
+    let held: Result<Option<i64>, _> =
+        sqlx::query_scalar("SELECT since_utc_ms FROM app_holds WHERE name = ?1")
+            .bind(LEGACY_TRIGGERS_HOLD)
+            .fetch_optional(state.db.pool())
+            .await;
+    held.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "the kept triggers hold could not be read");
+        None
+    })
+}
+
+async fn drop_legacy_hold(state: &AppState) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM app_holds WHERE name = ?1")
+        .bind(LEGACY_TRIGGERS_HOLD)
+        .execute(state.db.pool())
+        .await
+        .map(drop)
 }
 
 /// The CLIs that run outside any run: Builder chat turns and limit probes (Try now and the

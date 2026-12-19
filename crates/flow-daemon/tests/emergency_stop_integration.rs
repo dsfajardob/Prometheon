@@ -642,3 +642,155 @@ async fn the_hold_on_triggers_lives_in_the_app_settings_and_survives_a_lost_stat
     d.shutdown().await;
     Ok(())
 }
+
+/// Boots a daemon over `data` that finds no CLI.
+async fn boot_plain(data: &std::path::Path) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: data.to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    Ok(support::start_daemon_without_clis(support::accepted(config)).await?)
+}
+
+/// Whether the app's state keeps the hold (`app_holds`).
+async fn kept_in_state(d: &RunningDaemon) -> TestResult<bool> {
+    let row: Option<i64> = sqlx::query_scalar("SELECT 1 FROM app_holds WHERE name = 'triggers'")
+        .fetch_optional(d.state().db.pool())
+        .await?;
+    Ok(row.is_some())
+}
+
+#[tokio::test]
+async fn a_settings_file_that_cannot_be_read_keeps_the_hold_and_its_row_at_boot() -> TestResult {
+    let data = TempDir::new()?;
+    let d = boot_plain(data.path()).await?;
+    sqlx::query("INSERT INTO app_holds (name, since_utc_ms) VALUES ('triggers', 5)")
+        .execute(d.state().db.pool())
+        .await?;
+    d.shutdown().await;
+    let settings = data.path().join("settings.json");
+    let good = std::fs::read_to_string(&settings)?;
+    std::fs::write(&settings, "{ not json")?;
+    // Booted as it is: `accepted` would write a fresh settings file over it.
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(config).await?;
+    assert!(d.state().emergency_stop.triggers_suspended());
+    assert!(kept_in_state(&d).await?, "boot dropped the only kept hold");
+    d.shutdown().await;
+
+    // Readable again, the hold moves into the settings file and leaves the app's state.
+    std::fs::write(&settings, good)?;
+    let d = boot_plain(data.path()).await?;
+    assert!(d.state().emergency_stop.triggers_suspended());
+    assert!(!kept_in_state(&d).await?);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&settings)?)?;
+    assert_eq!(file["triggers_held_since_utc_ms"], 5);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_settings_file_that_cannot_be_written_keeps_the_hold_in_the_app_state() -> TestResult {
+    let data = TempDir::new()?;
+    // Written by a newer Prometheon: this one never writes over it.
+    std::fs::write(
+        data.path().join("settings.json"),
+        r#"{"schema_version": 999}"#,
+    )?;
+    let d = boot_plain(data.path()).await?;
+    call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    d.shutdown().await;
+    let d = boot_plain(data.path()).await?;
+    assert!(
+        d.state().emergency_stop.triggers_suspended(),
+        "the restart turned triggers back on"
+    );
+    let uri = "/api/emergency-stop/resume-triggers";
+    let (status, banner) = call_status(&d, Method::POST, uri, json!({})).await?;
+    assert_eq!(
+        (status, banner["triggers_suspended"].clone()),
+        (200, json!(false))
+    );
+    d.shutdown().await;
+    let d = boot_plain(data.path()).await?;
+    assert!(!d.state().emergency_stop.triggers_suspended());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn automatic_limit_probes_wait_while_triggers_are_held_and_run_once_turned_on() -> TestResult
+{
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("claude");
+    let log = bin.path().join("runs");
+    let script = format!(
+        "#!/bin/sh\necho run >> '{}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"OK\"}}'\n",
+        log.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeClaude(cli))).await?;
+    let state = d.state().clone();
+    let root = std::fs::canonicalize(ws.path())?;
+    state.db.ensure_workspace_registered(&root).await?;
+    call(&d, Method::POST, "/api/emergency-stop", json!({})).await?;
+    let store = state.workspaces.open(&root).await?;
+    (state.limit_holds)
+        .record_hit(
+            &store,
+            &flow_contracts::AgentId::new("agt_held"),
+            &HarnessId::new("ClaudeCode"),
+            flow_engine::fallback::LimitWhy::Quota,
+            flow_contracts::now_utc_ms(),
+            None,
+        )
+        .await;
+    // Its automatic probe is due now.
+    sqlx::query("UPDATE limit_events SET next_try_at_utc_ms = 0")
+        .execute(store.db().pool())
+        .await?;
+    drop(store);
+    state.limit_holds.reload().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !log.exists(),
+        "an automatic probe ran while triggers were held"
+    );
+    assert_eq!(state.limit_holds.list().await.len(), 1);
+
+    call(
+        &d,
+        Method::POST,
+        "/api/emergency-stop/resume-triggers",
+        json!({}),
+    )
+    .await?;
+    for _ in 0..200 {
+        if log.exists() && state.limit_holds.list().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(log.exists(), "the probe did not run once triggers were on");
+    assert!(
+        state.limit_holds.list().await.is_empty(),
+        "the clear probe left the hold"
+    );
+    d.shutdown().await;
+    Ok(())
+}

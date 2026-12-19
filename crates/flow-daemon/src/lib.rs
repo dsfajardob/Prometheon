@@ -336,8 +336,8 @@ async fn start_daemon_inner(
         loose_clis: emergency_stop.loose_clis(),
     };
     let limit_holds =
-        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe));
-    limit_holds.reload().await;
+        limit_holds::LimitHoldScheduler::new(db.clone(), Arc::clone(&workspaces), Arc::new(probe))
+            .held_by(Arc::clone(&emergency_stop));
     let invocation_runner = InvocationRunner {
         holds: Some(limit_holds.clone()),
         detection: Some(detection_cache.clone()),
@@ -415,6 +415,8 @@ async fn start_daemon_inner(
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;
+    // After the hold is taken back, so a probe due at boot waits while triggers are held.
+    state.limit_holds.reload().await;
     state.emergency_stop.register(|state| {
         Arc::new(emergency_stop::SessionsStopHook {
             state: state.clone(),

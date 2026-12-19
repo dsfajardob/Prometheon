@@ -54,7 +54,8 @@ const DISCLAIMER_ACCEPTANCE_KEY: &str = "disclaimer_acceptance";
 
 /// The settings key of the emergency stop's hold on triggers
 /// (`DaemonSettingsFile::triggers_held_since_utc_ms`). Like the acceptance it is no setting:
-/// every write keeps the stored value, and only [`write_triggers_hold`] changes it.
+/// every write keeps the stored value, and only [`hold_triggers_locked`] and
+/// [`release_triggers_locked`] change it.
 const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
 
 /// Returns `{data_dir}/settings.json`.
@@ -378,7 +379,7 @@ async fn write_settings(
     let typed = serde_json::to_value(DaemonSettingsFile {
         schema_version: Some(SETTINGS_SCHEMA_VERSION),
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        // Carried over like the acceptance: only `write_triggers_hold` changes it.
+        // Carried over like the acceptance: only the emergency stop's hold changes it.
         triggers_held_since_utc_ms: held_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
@@ -412,8 +413,12 @@ async fn write_settings(
     Ok(Json(settings))
 }
 
+/// When the hold on triggers began, as `file` keeps it. A key that is there but is no whole
+/// number still holds triggers back (it fails safe), with an unknown start of `0`.
 fn held_in(file: &Map<String, Value>) -> Option<i64> {
-    file.get(TRIGGERS_HELD_KEY)?.as_i64()
+    file.get(TRIGGERS_HELD_KEY)
+        .filter(|value| !value.is_null())
+        .map(|value| value.as_i64().unwrap_or(0))
 }
 
 /// When the emergency stop's hold on triggers began, as the settings file keeps it; `None` when
@@ -431,16 +436,39 @@ pub(crate) async fn read_triggers_hold(data_dir: &Path) -> Result<Option<i64>, S
     Ok(held_in(&file))
 }
 
-/// Keeps the emergency stop's hold on triggers in the settings file (`Some(since)`), or removes
-/// it (`None`), through the one settings writer, every other stored key kept as it is.
+/// Keeps the emergency stop's hold on triggers in the settings file, `since_utc_ms` unless the
+/// file already holds them (the first time stays), through the one settings writer, every other
+/// stored key kept as it is. The caller holds `settings_writes`, so the read and the write are
+/// one step.
+///
+/// # Errors
+/// The settings file cannot be read or written (a newer file, say).
+pub(crate) async fn hold_triggers_locked(
+    state: &AppState,
+    since_utc_ms: i64,
+) -> Result<(), Spec002ApiError> {
+    if read_triggers_hold(&state.data_dir).await?.is_some() {
+        return Ok(());
+    }
+    write_triggers_key_locked(state, Some(since_utc_ms)).await
+}
+
+/// Removes the emergency stop's hold on triggers from the settings file, writing nothing when
+/// the file does not hold them. The caller holds `settings_writes`.
 ///
 /// # Errors
 /// The settings file cannot be read or written.
-pub(crate) async fn write_triggers_hold(
+pub(crate) async fn release_triggers_locked(state: &AppState) -> Result<(), Spec002ApiError> {
+    if read_triggers_hold(&state.data_dir).await?.is_none() {
+        return Ok(());
+    }
+    write_triggers_key_locked(state, None).await
+}
+
+async fn write_triggers_key_locked(
     state: &AppState,
     since_utc_ms: Option<i64>,
 ) -> Result<(), Spec002ApiError> {
-    let _writing = state.settings_writes.lock().await;
     let nothing = Map::new();
     let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
     match since_utc_ms {
@@ -612,6 +640,23 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn a_hold_key_that_is_no_whole_number_still_holds_triggers_back() {
+        for (file, held) in [
+            (serde_json::json!({}), None),
+            (serde_json::json!({ TRIGGERS_HELD_KEY: null }), None),
+            (serde_json::json!({ TRIGGERS_HELD_KEY: 7 }), Some(7)),
+            (
+                serde_json::json!({ TRIGGERS_HELD_KEY: "yesterday" }),
+                Some(0),
+            ),
+            (serde_json::json!({ TRIGGERS_HELD_KEY: 1.5 }), Some(0)),
+        ] {
+            let file = file.as_object().cloned().unwrap_or_default();
+            assert_eq!(held_in(&file), held, "{file:?}");
+        }
+    }
 
     #[test]
     fn known_keys_match_all_app_settings_fields() -> Result<(), Box<dyn std::error::Error>> {
