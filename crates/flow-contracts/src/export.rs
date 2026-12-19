@@ -573,6 +573,7 @@ pub fn collect_types() -> Types {
         .register::<SetPluginEnablementRequest>()
         .register::<SetPluginSettingsRequest>()
         .register::<PluginRefusal>()
+        .register::<PluginSessionUse>()
         // Custom Program Agents & Invocation Telemetry
         .register::<CustomAgentContractInput>()
         .register::<CustomAgentContractOutput>()

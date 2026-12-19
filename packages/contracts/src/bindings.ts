@@ -3307,7 +3307,9 @@ export type PluginProjectQuery = {
 };
 
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
-export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
+export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[]; 
+/**  Unfinished sessions that name the plugin's contributed agents or flows. */
+sessions?: PluginSessionUse[] | null } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
 /**  A declared data file is over the 2 MiB the host reads. */
 { code: "data_file_too_large" } | 
 /**  A run, a plugin call or a session hook is using the plugin right now. */
@@ -3327,6 +3329,13 @@ export type PluginRefusal = { code: "review_changed" } | { code: "incompatible";
  *  on consult and trial runs.
  */
 export type PluginRunKind = "work" | "consult" | "trial";
+
+/**  A session that still uses a plugin's contributed agent or flow (titles are not unique). */
+export type PluginSessionUse = {
+	workspace: string,
+	session_id: SessionId,
+	title: string,
+};
 
 /**  The nine fixed session views, for a `SessionViewSection` surface. */
 export type PluginSessionView = "summary" | "turn" | "board" | "plan" | "graph" | "usage" | "assets" | "timeline" | "replay";

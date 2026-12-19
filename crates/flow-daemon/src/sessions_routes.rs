@@ -3415,6 +3415,16 @@ async fn load_contract_lookup_maps(
     Ok((agents_by_id, flows_by_id))
 }
 
+/// The session templates plugins on at app level contribute (their packages are read and
+/// hashed off the async workers).
+async fn contributed_session_templates(state: &AppState) -> Vec<(String, String)> {
+    let data_dir = state.data_dir.clone();
+    let kind = crate::plugin_definitions::DefKind::SessionTemplates;
+    tokio::task::spawn_blocking(move || crate::plugin_definitions::layer(&data_dir, kind))
+        .await
+        .unwrap_or_default()
+}
+
 async fn list_session_templates(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<SessionTemplateDocument>>, Spec002ApiError> {
@@ -3439,10 +3449,7 @@ async fn list_session_templates(
         );
     }
 
-    let contributed = crate::plugin_definitions::layer(
-        &state.data_dir,
-        crate::plugin_definitions::DefKind::SessionTemplates,
-    );
+    let contributed = contributed_session_templates(&state).await;
     for (label, config, raw_json) in parse_json_defs(contributed, |_name, cfg| {
         validate_session_template_config(&cfg)
             .map(|()| cfg)
@@ -3557,10 +3564,7 @@ async fn export_session_template(
         return Ok(Json(config));
     }
 
-    let contributed = crate::plugin_definitions::layer(
-        &state.data_dir,
-        crate::plugin_definitions::DefKind::SessionTemplates,
-    );
+    let contributed = contributed_session_templates(&state).await;
     for (_file_name, raw_json) in load_session_definition_entries()
         .into_iter()
         .chain(contributed)

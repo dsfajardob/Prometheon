@@ -7,16 +7,19 @@
 
 //! Agents, flows and session templates a plugin contributes (PLUGDEF-01): validated at preview
 //! and install, a read-only layer between shipped and user files while the plugin is on, removed
-//! when it is turned off or uninstalled unless a flow still names them. No CLI is run.
+//! when it is turned off or uninstalled unless a flow or session still names them. No CLI is run.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{CliProviderDetector, HarnessDetection, HarnessId, LoginState};
+use flow_contracts::{CliProviderDetector, HarnessDetection, HarnessId, LoginState, Session};
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -126,37 +129,57 @@ async fn turn(d: &RunningDaemon, id: &str, on: bool) -> TestResult<(StatusCode, 
     .await
 }
 
+async fn boot(data: &Path) -> TestResult<RunningDaemon> {
+    let plugin_clone_dir = data.join("clones");
+    let config = DaemonConfig {
+        data_dir: data.to_path_buf(),
+        port: 0,
+        plugin_clone_dir,
+        ..DaemonConfig::default()
+    };
+    Ok(start_daemon_with_detector(config, Arc::new(FakeClaude)).await?)
+}
+
+/// The shipped single-agent flow as `id`, naming the agent `agent_id`.
+fn flow(id: &str, agent_id: &str) -> TestResult<Value> {
+    let mut f = shipped("flows/flw_single_agent.json")?;
+    f["flow_id"] = json!(id);
+    f["agents"][0]["agent_id"] = json!(agent_id);
+    Ok(f)
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    let all = list.as_array().into_iter().flatten();
+    all.filter_map(|v| {
+        v["id"]
+            .as_str()
+            .or(v["template_id"].as_str())
+            .map(str::to_owned)
+    })
+    .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() -> TestResult {
     let tmp = TempDir::new()?;
     let data = tmp.path().join("data");
-    let config = DaemonConfig {
-        data_dir: data.clone(),
-        port: 0,
-        plugin_clone_dir: data.join("clones"),
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(config, Arc::new(FakeClaude)).await?;
-
-    let mut flow = shipped("flows/flw_single_agent.json")?;
-    flow["flow_id"] = json!("flw_plug");
-    flow["agents"][0]["agent_id"] = json!("agt_plug");
+    let d = boot(&data).await?;
     let mut session = shipped("sessions/tpl_session_direct_harness.json")?;
     session["template_id"] = json!("tpl_plug");
     let files = [
         ("agents/agt_plug.json", agent("agt_plug")?),
-        ("flows/flw_plug.json", flow.clone()),
+        ("flows/flw_plug.json", flow("flw_plug", "agt_plug")?),
         ("sessions/tpl_plug.json", session),
     ];
     let source = package(&tmp.path().join("plug"), "plug", &files)?;
-    // Installs off: nothing is in the index yet.
+    // Installs off: nothing is in the definitions yet.
     assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
     assert_eq!(
         call(&d, Method::GET, "/api/agents/agt_plug", None).await?.0,
         StatusCode::NOT_FOUND
     );
 
-    // On: the agent, the flow and the template are there, with no grant and no YOLO.
+    // On: the agent, the flow (as a template) and the session template, with no grant, no YOLO.
     assert_eq!(turn(&d, "plug", true).await?.0, StatusCode::NO_CONTENT);
     let (status, a) = call(&d, Method::GET, "/api/agents/agt_plug", None).await?;
     assert_eq!(status, StatusCode::OK, "{a}");
@@ -167,9 +190,15 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
         ),
         (Some("plug"), Some(false))
     );
+    assert!(
+        ids(&call(&d, Method::GET, "/api/flow-graph-templates", None)
+            .await?
+            .1)
+        .contains(&"flw_plug".to_owned())
+    );
     assert_eq!(
         call(&d, Method::GET, "/api/flows/flw_plug", None).await?.0,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
     let (_, templates) = call(&d, Method::GET, "/api/session-templates", None).await?;
     let tpl = templates
@@ -181,21 +210,39 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
         .unwrap_or_default();
     assert_eq!(tpl["config"]["yolo_default"], json!(false));
 
-    // A created flow names the plugin's agent: turning off answers 409 and changes nothing.
-    flow["flow_id"] = json!("flw_mine");
+    // The template is not deleted in place; a duplicate is the user's own.
+    let tpl_uri = "/api/flow-graph-templates/flw_plug";
     assert_eq!(
-        call(&d, Method::POST, "/api/flows/import", Some(flow))
+        call(&d, Method::DELETE, tpl_uri, None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, copy) = call(&d, Method::POST, &format!("{tpl_uri}/duplicate"), None).await?;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    let copy_id = copy["id"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        data.join(format!("flow-templates/{copy_id}.json"))
+            .is_file()
+    );
+
+    // A created flow and the copied template name the plugin's agent: off answers 409 naming
+    // only that agent, and changes nothing.
+    let mine = flow("flw_mine", "agt_plug")?;
+    assert_eq!(
+        call(&d, Method::POST, "/api/flows/import", Some(mine))
             .await?
             .0,
         StatusCode::CREATED
     );
     let (status, body) = turn(&d, "plug", false).await?;
+    let r = &body["plugin_refusal"];
     assert_eq!(
-        (status, &body["plugin_refusal"]["code"]),
-        (StatusCode::CONFLICT, &json!("in_use")),
+        (status, &r["code"], &r["agents"]),
+        (StatusCode::CONFLICT, &json!("in_use"), &json!(["agt_plug"])),
         "{body}"
     );
-    assert_eq!(body["plugin_refusal"]["flows"], json!(["flw_mine"]));
+    let mut flows = vec![copy_id.clone(), "flw_mine".to_owned()];
+    flows.sort();
+    assert_eq!(r["flows"], json!(flows));
     assert_eq!(
         call(&d, Method::GET, "/api/agents/agt_plug", None).await?.0,
         StatusCode::OK
@@ -206,8 +253,13 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
             .0,
         StatusCode::NO_CONTENT
     );
+    let copy_uri = format!("/api/flow-graph-templates/{copy_id}");
+    assert_eq!(
+        call(&d, Method::DELETE, &copy_uri, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
 
-    // An edit writes the user's own copy, which wins by id; the plugin's file is untouched.
+    // Edits write the user's own copies, which win by id; the plugin's files are untouched.
     let mut edit = a.clone();
     edit["role"] = json!("Mine now");
     let (status, saved) = call(&d, Method::PUT, "/api/agents/agt_plug", Some(edit)).await?;
@@ -216,20 +268,35 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
         (StatusCode::OK, None),
         "{saved}"
     );
-    assert!(data.join("agents/agt_plug.json").is_file());
+    let mut tpl_edit = flow("flw_plug", "agt_plug")?;
+    tpl_edit["name"] = json!("My template");
+    let (status, body) = call(
+        &d,
+        Method::POST,
+        "/api/flow-graph-templates/import",
+        Some(tpl_edit),
+    )
+    .await?;
+    assert!(status.is_success(), "{body}");
+    assert!(
+        data.join("agents/agt_plug.json").is_file()
+            && data.join("flow-templates/flw_plug.json").is_file()
+    );
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("plug/agents/agt_plug.json"))?,
         files[0].1.to_string()
     );
-
-    // Off removes the layer; the user's own copy stays, also after uninstall.
-    assert_eq!(turn(&d, "plug", false).await?.0, StatusCode::NO_CONTENT);
     assert_eq!(
-        call(&d, Method::GET, "/api/flows/flw_plug", None).await?.0,
-        StatusCode::NOT_FOUND
+        std::fs::read_to_string(tmp.path().join("plug/flows/flw_plug.json"))?,
+        files[1].1.to_string()
     );
+
+    // Off removes the layer; the user's own copies stay, also after uninstall.
+    assert_eq!(turn(&d, "plug", false).await?.0, StatusCode::NO_CONTENT);
     let (_, templates) = call(&d, Method::GET, "/api/session-templates", None).await?;
-    assert!(!templates.to_string().contains("tpl_plug"));
+    assert!(!ids(&templates).contains(&"tpl_plug".to_owned()));
+    let (_, doc) = call(&d, Method::GET, &format!("{tpl_uri}/config-file"), None).await?;
+    assert_eq!(doc["config"]["name"], "My template");
     let (_, a) = call(&d, Method::GET, "/api/agents/agt_plug", None).await?;
     assert_eq!(a["role"], "Mine now");
     assert_eq!(
@@ -237,6 +304,60 @@ async fn contributed_definitions_are_a_read_only_layer_while_the_plugin_is_on() 
         StatusCode::NO_CONTENT
     );
     assert!(data.join("agents/agt_plug.json").is_file());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_session_naming_a_contributed_agent_blocks_off_and_uninstall() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data")).await?;
+    let source = package(
+        &tmp.path().join("plug"),
+        "plug",
+        &[("agents/agt_s.json", agent("agt_s")?)],
+    )?;
+    assert_eq!(install(&d, &source).await?.0, StatusCode::CREATED);
+    assert_eq!(turn(&d, "plug", true).await?.0, StatusCode::NO_CONTENT);
+    let root = tmp.path().join("project");
+    std::fs::create_dir_all(&root)?;
+    let req =
+        json!({ "name": "P", "description": "", "root_path": root, "asset_output_subdir": null });
+    let (status, project) = call(&d, Method::POST, "/api/projects", Some(req)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let session: Session = serde_json::from_value(json!({
+        "id": "ses_plug", "project_id": project["id"], "project_name": "P", "title": "Uses agt_s",
+        "brief": "", "status": "Running", "yolo_enabled": false, "delivered_round": 0,
+        "current_round": 1, "delivery_policy": "Manual", "commit_author_mode": "UseGitConfig",
+        "launch_snapshot": { "flow": flow("flw_x", "agt_s")?, "skipped_step_ids": [], "launched_at_utc_ms": 1 },
+        "turns": [], "cards": [], "timeline": [], "assets": [],
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1 }))?;
+    let root = PathBuf::from(project["root_path"].as_str().unwrap_or_default());
+    d.state()
+        .workspaces
+        .open(&root)
+        .await?
+        .db()
+        .create_session(&session)
+        .await?;
+
+    let refusal = json!({ "code": "in_use", "agents": ["agt_s"], "flows": [],
+        "sessions": [{ "workspace": root, "session_id": "ses_plug", "title": "Uses agt_s" }] });
+    let (status, body) = turn(&d, "plug", false).await?;
+    assert_eq!(
+        (status, &body["plugin_refusal"]),
+        (StatusCode::CONFLICT, &refusal),
+        "{body}"
+    );
+    let (status, body) = call(&d, Method::DELETE, "/api/plugins/plug", None).await?;
+    assert_eq!(
+        (status, &body["plugin_refusal"]),
+        (StatusCode::CONFLICT, &refusal),
+        "{body}"
+    );
+    assert_eq!(
+        call(&d, Method::GET, "/api/agents/agt_s", None).await?.0,
+        StatusCode::OK
+    );
     Ok(())
 }
 
@@ -249,15 +370,21 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
         data.join("agents/agt_mine.json"),
         agent("agt_mine")?.to_string(),
     )?;
-    let config = DaemonConfig {
-        data_dir: data.clone(),
-        port: 0,
-        plugin_clone_dir: data.join("clones"),
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(config, Arc::new(FakeClaude)).await?;
+    let d = boot(&data).await?;
+    let first = package(
+        &tmp.path().join("first"),
+        "first",
+        &[("agents/agt_shared.json", agent("agt_shared")?)],
+    )?;
+    assert_eq!(install(&d, &first).await?.0, StatusCode::CREATED);
     let mut secret = agent("agt_secret")?;
     secret["system_prompt"] = json!("use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+    let mut program = agent("agt_program")?;
+    let host_code = json!({ "runtime_kind": "custom_program", "source_path": "a.py", "approved_hash": "abc", "declaration_hash": "abc" });
+    program
+        .as_object_mut()
+        .into_iter()
+        .for_each(|o| o.extend(host_code.as_object().cloned().unwrap_or_default()));
     let cases = [
         (
             "shipped",
@@ -269,7 +396,13 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
             "user",
             "agents/agt_mine.json",
             agent("agt_mine")?,
-            "agt_mine",
+            "your own definition",
+        ),
+        (
+            "plugin",
+            "agents/agt_shared.json",
+            agent("agt_shared")?,
+            "the plugin 'first'",
         ),
         (
             "stem",
@@ -278,6 +411,12 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
             "agt_other",
         ),
         ("secret", "agents/agt_secret.json", secret, "secret"),
+        (
+            "program",
+            "agents/agt_program.json",
+            program,
+            "custom program",
+        ),
     ];
     for (name, rel, body, says) in cases {
         let source = package(&tmp.path().join(name), name, &[(rel, body)])?;
@@ -293,6 +432,6 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}: install");
     }
     let (_, list) = call(&d, Method::GET, "/api/plugins", None).await?;
-    assert_eq!(list["installed"], json!([]));
+    assert_eq!(list["installed"].as_array().map(Vec::len), Some(1));
     Ok(())
 }

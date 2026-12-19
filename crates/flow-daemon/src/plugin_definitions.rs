@@ -9,10 +9,12 @@
 //! `session_templates`): a read-only layer of the definitions between the shipped files and the
 //! user's (a user file wins by id), present while the plugin is installed, approved for its files
 //! as they are now and on at app level. The files are read from the plugin's package and never
-//! written: an edit through the API writes the user's own copy. Contributed flows join the
-//! created-flows index. A contributed file brings no host grant and no YOLO switch (those start
-//! at their safe value); the plugin changes it names stay an agent-file or flow-node layer, which
-//! the enablement resolver never lets turn a plugin on or raise a permission setting.
+//! written: an edit through the API writes the user's own copy. Contributed flows are flow
+//! templates, under the user's `flow-templates` files. A contributed file brings no host grant
+//! and no YOLO switch (those start at their safe value) and may not be a custom program; the
+//! plugin changes it names stay an agent-file or flow-node layer, which the enablement resolver
+//! never lets turn a plugin on or raise a permission setting. Only local and bundled packages
+//! contribute: a Git plugin's files exist only as copies inside projects.
 
 use std::{
     collections::BTreeSet,
@@ -20,27 +22,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use axum::http::StatusCode;
 use flow_contracts::{
     AgentConfigFile, AgentId, FieldValidationError, FlowId, HarnessRegistry, InstalledPluginRecord,
-    LibrarySourceKind, NodeKind, PluginContributions, PluginId, PluginRefusal, PluginState,
-    PrometheonPluginManifest, SessionTemplateConfigFile, is_safe_relative_path,
+    LibrarySourceKind, PluginContributions, PluginId, PluginState, PrometheonPluginManifest,
+    SessionTemplateConfigFile, is_safe_relative_path,
 };
 use serde_json::Value;
 
 use crate::{
-    agent_configs::{agent_profile_from_config_file, seed_preconfigured_agents},
+    agent_configs::agent_profile_from_config_file,
     definitions::{
         ensure_no_secret, json_stem, load_agent_definition_entries, load_flow_definition_entries,
         load_session_definition_entries,
     },
-    error::{DaemonError, Spec002ApiError},
-    flow_configs::{parse_valid_flow_config_value, sync_disk_flows_into_db},
+    error::DaemonError,
+    flow_configs::parse_valid_flow_config_value,
     library_db::LibraryConfigStore,
     plugins_routes::{listed_in, open_package_file},
     routes::AppState,
     sessions_routes::validate_session_template_config,
-    workspace_stores::WorkspaceLookup,
 };
 
 /// Labels of contributed sources start with this, then `<plugin id>/<file>`.
@@ -77,7 +77,7 @@ impl DefKind {
     fn user_dirs(self) -> &'static [&'static str] {
         match self {
             Self::Agents => &["agents"],
-            Self::Flows => &["flows", "flow-templates"],
+            Self::Flows => &["flow-templates", "flows"],
             Self::SessionTemplates => &["session-templates"],
         }
     }
@@ -92,11 +92,7 @@ impl DefKind {
 
     /// The kind whose index is rebuilt from the user folder `dir`, if any.
     pub(crate) fn of_user_dir(dir: &Path) -> Option<Self> {
-        match dir.file_name()?.to_str()? {
-            "agents" => Some(Self::Agents),
-            "flows" => Some(Self::Flows),
-            _ => None,
-        }
+        (dir.file_name()? == "agents").then_some(Self::Agents)
     }
 }
 
@@ -162,6 +158,10 @@ fn validate(c: &Contributed, registry: &dyn HarnessRegistry) -> Result<String, S
     let id = match c.kind {
         DefKind::Agents => {
             let cfg: AgentConfigFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            // A plugin may not bring host code, pre-approved or not.
+            if cfg.runtime_kind.as_deref() == Some("custom_program") {
+                return Err("a contributed agent may not be a custom program".to_owned());
+            }
             agent_profile_from_config_file(&cfg, registry, 0)?;
             cfg.agent_id.to_string()
         }
@@ -249,9 +249,9 @@ fn safe_defaults(kind: DefKind, raw: &str) -> String {
         match kind {
             DefKind::Agents => {
                 o.remove("brain_write");
-                o.remove("custom_program_enabled");
             }
             DefKind::Flows => {
+                o.insert("is_template".to_owned(), Value::Bool(true));
                 if let Some(s) = o.get_mut("settings").and_then(Value::as_object_mut) {
                     s.remove("auto_resolve_gates");
                     s.remove("auto_answer_questions");
@@ -306,86 +306,41 @@ pub(crate) fn source_plugin_id(label: &str) -> Option<PluginId> {
     Some(PluginId::new(rest.split_once('/')?.0))
 }
 
-/// Rebuilds the agent and created-flow index, so the layer follows the plugins' state.
+/// Rebuilds the agent index, so the layer follows the plugins' state.
 pub(crate) async fn reindex(st: &AppState) -> Result<(), DaemonError> {
     let _guard = crate::definition_history::lock_definition_writes().await;
-    seed_preconfigured_agents(&st.db, &st.data_dir, st.harness_registry.as_ref()).await?;
-    sync_disk_flows_into_db(&st.db, &st.data_dir).await
+    let registry = st.harness_registry.as_ref();
+    crate::agent_configs::seed_preconfigured_agents(&st.db, &st.data_dir, registry).await
 }
 
-/// The contributed agents and flows no user file overrides: what leaves the index with the
-/// plugin.
+fn contributed_ids(m: Option<&PrometheonPluginManifest>, kind: DefKind) -> Vec<String> {
+    let files = contributions(m).map_or(&[][..], |c| kind.files(c));
+    files
+        .iter()
+        .filter_map(|f| stem(f))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The contributed agents and flows of `m` no user file overrides and `next` (the version an
+/// update or roll back moves to) no longer brings: what leaves the definitions with them.
 pub(crate) fn live_ids(
     data_dir: &Path,
     m: Option<&PrometheonPluginManifest>,
+    next: Option<&PrometheonPluginManifest>,
 ) -> (Vec<AgentId>, Vec<FlowId>) {
     let ids = |kind: DefKind| -> Vec<String> {
-        let files = contributions(m).map_or(&[][..], |c| kind.files(c));
+        let kept = contributed_ids(next, kind);
         let user = |id: &str| {
             data_dir
                 .join(kind.user_dirs()[0])
                 .join(format!("{id}.json"))
         };
-        (files.iter().filter_map(|f| stem(f)))
-            .filter(|id| !user(id).exists())
-            .map(str::to_owned)
+        (contributed_ids(m, kind).into_iter())
+            .filter(|id| !kept.contains(id) && !user(id).exists())
             .collect()
     };
     let agents = ids(DefKind::Agents).into_iter().map(AgentId::new);
     let flows = ids(DefKind::Flows).into_iter().map(FlowId::new);
     (agents.collect(), flows.collect())
-}
-
-/// 409 `in_use` naming the created flows and unfinished sessions (in any known workspace) that
-/// still name one of the plugin's live contributed agents or flows. Reads only: workspace stores
-/// are opened read-only and one that cannot be read is skipped.
-pub(crate) async fn ensure_layer_unused(
-    st: &AppState,
-    m: Option<&PrometheonPluginManifest>,
-) -> Result<(), Spec002ApiError> {
-    let (agents, own_flows) = live_ids(&st.data_dir, m);
-    if agents.is_empty() && own_flows.is_empty() {
-        return Ok(());
-    }
-    let names_agent = |a: &Option<AgentId>| a.as_ref().is_some_and(|a| agents.contains(a));
-    let mut flows = Vec::new();
-    for f in st.db.list_flows().await? {
-        let graph = if own_flows.contains(&f.id) {
-            None
-        } else {
-            st.db.get_flow(&f.id).await?
-        };
-        let uses =
-            |k: &NodeKind| matches!(k, NodeKind::Agent { agent_id, .. } if names_agent(agent_id));
-        if graph.is_some_and(|g| g.nodes.iter().any(|n| uses(&n.kind))) {
-            flows.push(f.id);
-        }
-    }
-    let mut sessions = Vec::new();
-    for w in st.db.list_workspaces().await? {
-        let WorkspaceLookup::Open(ws) = st.workspaces.lookup(&w.root_path).await? else {
-            continue;
-        };
-        for s in ws.db().list_sessions(None).await? {
-            let names_flow = s.flow_id.as_ref().is_some_and(|f| own_flows.contains(f));
-            let snapshot = s.launch_snapshot.as_ref();
-            let named =
-                snapshot.is_some_and(|l| l.flow.agents.iter().any(|a| names_agent(&a.agent_id)));
-            if s.finished_by_user_at_utc_ms.is_none() && (names_flow || named) {
-                sessions.push(s.title);
-            }
-        }
-    }
-    if flows.is_empty() && sessions.is_empty() {
-        return Ok(());
-    }
-    let mut named: Vec<String> = flows.iter().map(ToString::to_string).collect();
-    named.extend(sessions);
-    let detail = format!(
-        "Flows or sessions still use this plugin's agents or flows: {}.",
-        named.join(", ")
-    );
-    let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
-    err.0.plugin_refusal = Some(PluginRefusal::InUse { agents, flows });
-    Err(err)
 }

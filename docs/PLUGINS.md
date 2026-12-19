@@ -167,7 +167,7 @@ Before sharing your repository on GitHub:
 | `contributes.actions` | Tools the user can run from a surface by an explicit click (a `POST`); bounded and logged. |
 | `contributes.context_providers` | Tools the host may call at run start to pin context into a prompt, only for agents or steps that chose it, cut to a token budget, and shown as a prompt source of their own. |
 | `contributes.data_globs` | The JSON files under the data folder that the host may read for surfaces. A `GET` reads these files only and never starts the plugin. |
-| `contributes.agents` / `flows` / `session_templates` | Definition files the plugin brings as a read-only layer between the shipped definitions and the user's (a user file wins by id), present while the plugin is on. |
+| `contributes.agents` / `flows` / `session_templates` | Definition files the plugin brings as a read-only layer between the shipped definitions and the user's (a user file wins by id), present while the plugin is on; flows are listed as templates. A Git plugin's contributions do not load yet: only local and bundled plugins contribute. |
 | `host_module`, `ui_module` | First-party only: the name of a feature compiled into the daemon, and of a screen module compiled into the app. A community manifest that names an unknown `host_module` is not compatible; an unknown `ui_module` falls back to the declared surfaces. |
 | `settings_schema[]` additions | `field_type` `number` and `enum` with `options` (documented in section 2 but **not accepted by the v1 validator today**), `scopes` (`app`, `project`, `agent`) and `permission` (a setting that starts at its safe value and is forced safe on consult and trial runs). |
 

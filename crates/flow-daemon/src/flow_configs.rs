@@ -41,11 +41,12 @@ use crate::{
     db::DaemonDb,
     definitions::{
         atomic_write_file, collect_definition_sources, content_hash, definition_sort_key,
-        ensure_flow_config_cli_ids, ensure_flow_graph_cli_ids, ensure_no_secret,
+        ensure_flow_config_cli_ids, ensure_flow_graph_cli_ids, ensure_no_secret, json_stem,
         load_agent_definition_entries_from, load_flow_definition_entries_from, parse_json_defs,
-        rollback_file, scan_json_defs, validate_definition_source, write_legacy_export_file,
+        rollback_file, validate_definition_source, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
+    plugin_definitions,
     routes::AppState,
     workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
@@ -979,14 +980,9 @@ pub async fn list_flow_template_graphs_from(
 /// Reads and compiles all `{data_dir}/flow-templates/*.json` files on disk via
 /// [`TurnRoundFlowEngine`], sorted deterministically without writing to disk.
 pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>, DaemonError> {
-    let templates_dir = data_dir.join(FLOW_TEMPLATES_SUBDIR);
-    let mut graphs: Vec<(Option<u32>, FlowGraph)> =
-        scan_json_defs(&templates_dir, json_flow_id, |raw_val| {
-            let (cfg, graph) = parse_valid_flow_config_value(raw_val, None)?;
-            Ok((cfg.sort_index, graph))
-        })
+    let mut graphs: Vec<(Option<u32>, FlowGraph)> = valid_flow_templates(data_dir)
         .into_iter()
-        .map(|(_, item, _)| item)
+        .map(|(cfg, graph)| (cfg.sort_index, graph))
         .collect();
 
     graphs.sort_by(|(sort_a, graph_a), (sort_b, graph_b)| {
@@ -996,6 +992,45 @@ pub async fn list_flow_template_graphs(data_dir: &Path) -> Result<Vec<FlowGraph>
     Ok(graphs.into_iter().map(|(_, graph)| graph).collect())
 }
 
+/// The flow template sources: the templates plugins on at app level contribute, then the
+/// `{data_dir}/flow-templates/*.json` files on top (a file wins by id), keyed by id.
+fn flow_template_sources(data_dir: &Path) -> BTreeMap<String, Option<(String, String)>> {
+    let contributed = plugin_definitions::layer(data_dir, plugin_definitions::DefKind::Flows);
+    collect_definition_sources(contributed, Some(&data_dir.join(FLOW_TEMPLATES_SUBDIR))).0
+}
+
+/// Every valid flow template of [`flow_template_sources`] (a file whose name is not its id, or
+/// that does not validate, is skipped with a warning).
+fn valid_flow_templates(data_dir: &Path) -> Vec<(FlowConfigFile, FlowGraph)> {
+    let sources = flow_template_sources(data_dir).into_iter();
+    let valid = sources.filter_map(|(stem, source)| {
+        let (label, raw) = source?;
+        validate_definition_source(&stem, &label, &raw, json_flow_id, |v| {
+            parse_valid_flow_config_value(v, None)
+        })
+    });
+    valid.collect()
+}
+
+/// The text of template `id` and the path it shows: its `{data_dir}/flow-templates` file, else
+/// the template a plugin on at app level contributes.
+async fn read_flow_template(data_dir: &Path, id: &FlowId) -> Result<(String, String), DaemonError> {
+    let safe_id = validate_safe_flow_id(id)
+        .map_err(map_safe_id_err)?
+        .to_owned();
+    match tokio::fs::read_to_string(flow_template_config_path(data_dir, id)).await {
+        Ok(text) => Ok((format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"), text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let contributed =
+                plugin_definitions::layer(data_dir, plugin_definitions::DefKind::Flows);
+            (contributed.into_iter())
+                .find(|(label, _)| json_stem(label) == Some(safe_id.as_str()))
+                .ok_or_else(|| DaemonError::NotFound(format!("flow template '{id}' not found")))
+        }
+        Err(err) => Err(DaemonError::Io(err)),
+    }
+}
+
 /// Lists all structurally and semantically valid [`FlowConfigFile`] definitions from seeded
 /// `{data_dir}/flow-templates/*.json` and the SQLite created-flows index without writing to disk.
 pub async fn list_valid_flow_configs(
@@ -1003,11 +1038,7 @@ pub async fn list_valid_flow_configs(
     data_dir: &Path,
 ) -> Result<Vec<FlowConfigFile>, DaemonError> {
     let mut by_id: HashMap<String, FlowConfigFile> = HashMap::new();
-    for (_, cfg, _) in scan_json_defs(
-        &data_dir.join(FLOW_TEMPLATES_SUBDIR),
-        json_flow_id,
-        |raw_val| parse_valid_flow_config_value(raw_val, None).map(|(c, _)| c),
-    ) {
+    for (cfg, _) in valid_flow_templates(data_dir) {
         by_id.insert(cfg.flow_id.as_str().to_owned(), cfg);
     }
     for summary in db.list_flows().await? {
@@ -1033,27 +1064,9 @@ pub async fn load_flow_template_config_document(
     data_dir: &Path,
     template_id: &FlowId,
 ) -> Result<FlowConfigFileDocument, DaemonError> {
-    let safe_id = validate_safe_flow_id(template_id)
-        .map_err(map_safe_id_err)?
-        .to_owned();
-    let path = flow_template_config_path(data_dir, template_id);
-    let raw_json = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(DaemonError::NotFound(format!(
-                "flow template '{template_id}' not found"
-            )));
-        }
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-
+    let (file_path, raw_json) = read_flow_template(data_dir, template_id).await?;
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
-    sanitize_flow_document(
-        template_id.clone(),
-        true,
-        format!("{FLOW_TEMPLATES_SUBDIR}/{safe_id}.json"),
-        config,
-    )
+    sanitize_flow_document(template_id.clone(), true, file_path, config)
 }
 
 /// Duplicates `{data_dir}/flow-templates/{id}.json` to `{data_dir}/flow-templates/{copy_id}.json`
@@ -1063,19 +1076,7 @@ pub async fn duplicate_flow_template_on_disk(
     template_id: &FlowId,
 ) -> Result<FlowGraph, DaemonError> {
     ensure_flow_templates_seeded(data_dir).await?;
-    let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
-    let source_path = flow_template_config_path(data_dir, template_id);
-
-    let raw_json = match tokio::fs::read_to_string(&source_path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(DaemonError::NotFound(format!(
-                "flow template '{template_id}' not found"
-            )));
-        }
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-
+    let (_, raw_json) = read_flow_template(data_dir, template_id).await?;
     let raw_val: serde_json::Value = serde_json::from_str(&raw_json)?;
     let raw_errors = detect_raw_command_nodes_in_json(&raw_val);
     if !raw_errors.is_empty() {
@@ -1713,16 +1714,7 @@ async fn instantiate_flow_template(
         .await
         .map_err(Spec002ApiError::from)?;
 
-    let source_path = flow_template_config_path(&state.data_dir, &template_id);
-    let raw_json = match tokio::fs::read_to_string(&source_path).await {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Spec002ApiError::not_found(format!(
-                "flow template '{template_id}' not found"
-            )));
-        }
-        Err(err) => return Err(DaemonError::Io(err).into()),
-    };
+    let (_, raw_json) = read_flow_template(&state.data_dir, &template_id).await?;
 
     let raw_val: serde_json::Value = serde_json::from_str(&raw_json)
         .map_err(DaemonError::from)
