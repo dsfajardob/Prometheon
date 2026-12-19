@@ -1173,3 +1173,49 @@ async fn delivery_status_counts_cards_and_says_why_they_wait() -> TestResult {
     d.shutdown().await;
     Ok(())
 }
+
+/// A timing change reaches the session's driver: under `Manual` the two Done cards wait for the
+/// user; switching the completed session to `AfterEachCard`, or to `AfterFinalTurn` (due because
+/// the session has completed), delivers them without Deliver now, and the status bar's read and
+/// the driver agree that nothing waits any more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_timing_delivers_the_cards_it_makes_due() -> TestResult {
+    for timing in ["AfterEachCard", "AfterFinalTurn"] {
+        new_timing_delivers(timing).await?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn new_timing_delivers(timing: &str) -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual"});
+    let done = completed_session(&d, &project, extra).await?;
+    let uri = format!("/api/sessions/{}", done["id"].as_str().ok_or("no id")?);
+    let status_uri = format!("{uri}/delivery-status");
+    let (_, before) = send(&d, Method::GET, &status_uri, Value::Null).await?;
+    assert_eq!(before[0]["waiting"], json!({"wait": "you"}), "{before}");
+
+    let patch = json!({"delivery_policy": timing});
+    let (status, body) = send(&d, Method::PATCH, &uri, patch).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut after = Value::Null;
+    for _ in 0..100 {
+        after = send(&d, Method::GET, &status_uri, Value::Null).await?.1;
+        if after[0]["delivered"].as_array().map(Vec::len) == Some(2) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let delivered = after[0]["delivered"].as_array().map(Vec::len);
+    assert_eq!(delivered, Some(2), "{timing}: {after}");
+    assert_eq!(after[0]["undelivered"], json!([]), "{timing}: {after}");
+    assert!(after[0].get("waiting").is_none(), "{timing}: {after}");
+    d.shutdown().await;
+    Ok(())
+}
