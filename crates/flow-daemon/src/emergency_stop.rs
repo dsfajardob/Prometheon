@@ -140,6 +140,9 @@ impl EmergencyStopCoordinator {
     pub async fn stop(&self, state: &AppState) -> EmergencyStopReport {
         let started = Instant::now();
         let _stopping = self.loose_clis.stopping();
+        // Held at once, before waiting on a settings writer; set again under the lock, so a
+        // resume that held the lock meanwhile cannot let triggers go.
+        self.triggers_suspended.store(true, Ordering::SeqCst);
         let writing = state.settings_writes.lock().await;
         self.triggers_suspended.store(true, Ordering::SeqCst);
         let now = now_utc_ms();
