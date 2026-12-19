@@ -435,3 +435,38 @@ async fn a_contributed_file_that_collides_or_fails_validation_refuses_the_instal
     assert_eq!(list["installed"].as_array().map(Vec::len), Some(1));
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_project_blocks_off_only_when_there_is_something_to_check() -> TestResult {
+    let tmp = TempDir::new()?;
+    let d = boot(&tmp.path().join("data")).await?;
+    std::fs::create_dir_all(tmp.path().join("bare"))?;
+    let bare = package(&tmp.path().join("bare"), "bare", &[])?;
+    let named = package(
+        &tmp.path().join("named"),
+        "named",
+        &[("agents/agt_n.json", agent("agt_n")?)],
+    )?;
+    for (id, source) in [("bare", &bare), ("named", &named)] {
+        assert_eq!(install(&d, source).await?.0, StatusCode::CREATED);
+        assert_eq!(turn(&d, id, true).await?.0, StatusCode::NO_CONTENT);
+    }
+    let root = tmp.path().join("gone");
+    std::fs::create_dir_all(&root)?;
+    let req =
+        json!({ "name": "G", "description": "", "root_path": root, "asset_output_subdir": null });
+    let (status, project) = call(&d, Method::POST, "/api/projects", Some(req)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    std::fs::remove_dir_all(&root)?;
+
+    // Nothing contributed: the safety switch never depends on the projects being readable.
+    assert_eq!(turn(&d, "bare", false).await?.0, StatusCode::NO_CONTENT);
+    // A contributed agent must be checked, and a project that cannot be read is never skipped.
+    let (status, body) = turn(&d, "named", false).await?;
+    assert_eq!(
+        (status, &body["plugin_refusal"]["code"]),
+        (StatusCode::CONFLICT, &json!("project_unavailable")),
+        "{body}"
+    );
+    Ok(())
+}

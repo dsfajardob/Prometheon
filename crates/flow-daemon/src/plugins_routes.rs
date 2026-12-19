@@ -1895,6 +1895,11 @@ pub(crate) async fn ensure_unused(
     (defined, own_flows): (Vec<AgentId>, Vec<FlowId>),
     attach: bool,
 ) -> Result<(), Spec002ApiError> {
+    // Nothing to look for: never scan the projects, so a missing project folder cannot block
+    // turning a plugin off (the safety switch) or an update that drops nothing.
+    if !attach && defined.is_empty() && own_flows.is_empty() {
+        return Ok(());
+    }
     let u = plugin_users(st, id, &defined, &own_flows, attach).await?;
     if u.attached.is_empty() && u.flows.is_empty() && u.sessions.is_empty() {
         return Ok(());
