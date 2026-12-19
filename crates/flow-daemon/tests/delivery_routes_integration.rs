@@ -7,7 +7,7 @@
 
 //! DOCUMENTS-04: a session's private documents, their sync with the repository (off unless the
 //! project turns it on) and the all-or-nothing copy to the project. Real git with a sandboxed
-//! global config; no CLI runs.
+//! global config; only a fake CLI runs.
 
 mod support;
 
@@ -17,16 +17,10 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{
-    CliProviderDetector, DeliveryDriver, FolderAccessMode, HarnessDetection, LinkedFolder,
-    OutputContract, ProjectSettings, SessionEvent, SessionFolderBinding, SessionId, WorkspacePaths,
-};
+use flow_contracts::{CliProviderDetector, HarnessDetection, SessionId, WorkspacePaths};
 use flow_daemon::{
-    DaemonConfig, RunningDaemon,
-    session_storage::{DocumentSync, SessionStorage},
-    start_daemon_with_detector,
+    DaemonConfig, RunningDaemon, session_storage::SessionStorage, start_daemon_with_detector,
 };
-use flow_git_cas::{GitDeliveryDriver, IdentityEnv, SharedRepoLocks};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -67,114 +61,238 @@ fn repo(dir: &Path) -> TestResult {
     Ok(())
 }
 
-/// What a session must never change in the user's repository with sync off.
-fn fingerprint(dir: &Path) -> TestResult<(String, String, String)> {
-    Ok((
-        git(dir, &["rev-parse", "main"])?,
+/// What a session must never change in the user's repository, the app's own refs aside (its
+/// `prometheon/` branches and the hidden `refs/flows/` run snapshots): every other ref,
+/// `.git/config`, the worktrees, the stash, HEAD and the status.
+#[cfg(unix)]
+fn fingerprint(dir: &Path) -> TestResult<Vec<String>> {
+    let refs = git(dir, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+    let ours = |r: &&str| r.starts_with("refs/heads/prometheon/") || r.starts_with("refs/flows/");
+    let refs = refs.lines().filter(|r| !ours(r));
+    Ok(vec![
+        refs.collect::<Vec<_>>().join("\n"),
+        std::fs::read_to_string(dir.join(".git/config"))?,
+        git(dir, &["worktree", "list", "--porcelain"])?,
+        git(dir, &["stash", "list"])?,
+        git(dir, &["rev-parse", "HEAD"])?,
         git(dir, &["status", "--porcelain", "--ignored"])?,
-        git(dir, &["for-each-ref", "--format=%(refname)"])?,
-    ))
+    ])
 }
 
-#[tokio::test]
-async fn documents_stay_private_when_off_and_round_trip_on_the_session_branch() -> TestResult {
-    let (tmp, sid) = (TempDir::new()?, SessionId::new("ses_docs"));
-    let (code, workspace) = (tmp.path().join("code"), tmp.path().join("ws"));
-    repo(&code)?;
-    let storage = SessionStorage::of(&WorkspacePaths::of(&workspace), &sid)?;
-    storage.write_doc("spec.md", b"v1").await?;
-    assert!(storage.write_doc("../escape.md", b"x").await.is_err());
-    let folder = LinkedFolder {
-        id: "fld_code".to_owned(),
-        path: code.clone(),
-        label: "code".to_owned(),
-        is_primary_output: true,
-        access: FolderAccessMode::ReadWrite,
-        is_writable_on_disk: true,
-        git_branch: Some("main".to_owned()),
-        description: String::new(),
-        default_target_branch: None,
-        check_command: None,
-        hooks_enabled: None,
-        allow_submodule_commits: None,
-        ignored_files_to_copy: None,
-        is_git_repo: Some(true),
-        link_status: None,
-    };
-    let contracts = vec![OutputContract::Text {
-        expected_files: vec!["spec.md".to_owned()],
-    }];
-    let driver = GitDeliveryDriver::new(SharedRepoLocks::default()).with_identity_env(
-        IdentityEnv::Sandbox {
-            global_config: support::test_git_config().ok_or("no sandbox config")?,
-        },
-    );
-    let branch = driver
-        .ensure_session_branch(&code, &sid, "main", None)
-        .await?;
-    let bindings = [SessionFolderBinding {
-        folder_id: folder.id.clone(),
-        target_branch: Some("main".to_owned()),
-        session_branch: Some(branch.name.clone()),
-    }];
-    let before = fingerprint(&code)?;
-    let head = before.0.clone();
+/// `git show <rev>`, or `None` when it does not exist.
+#[cfg(unix)]
+fn shown(dir: &Path, rev: &str) -> TestResult<Option<String>> {
+    let config = support::test_git_config().ok_or("no sandbox config")?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show", rev])
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
 
-    // Off (the default): nothing goes in, out or back.
-    let off = DocumentSync {
-        settings: ProjectSettings::default().documents()?,
-        folders: vec![folder.clone()],
-        contracts: contracts.clone(),
-    };
-    assert!(off.documents_in(&storage).await.is_none());
-    let out = off.documents_out(&storage, &driver, (&sid, &bindings[..]), "Docs");
-    assert!(out.await.is_none());
-    assert!(off.documents_back(&storage, &code, &head).await.is_none());
-    assert_eq!(fingerprint(&code)?, before);
+/// Detects Hermes at the given script, a fake CLI.
+#[cfg(unix)]
+struct FakeHermes(std::path::PathBuf);
 
-    // On: committed onto the session branch only; the checkout and `main` stay as they were.
-    let on = DocumentSync {
-        settings: ProjectSettings {
-            documents_of_record: Some(true),
-            ..ProjectSettings::default()
-        }
-        .documents()?,
-        ..off
-    };
-    let out = on.documents_out(&storage, &driver, (&sid, &bindings[..]), "Docs");
-    let Some(SessionEvent::DocumentsSynced {
-        written,
-        commit,
-        error,
-        ..
-    }) = out.await
-    else {
-        return Err("no sync event".into());
-    };
-    assert_eq!((written, error), (vec!["docs/spec.md".to_owned()], None));
-    let commit = commit.ok_or("no commit")?;
-    assert_eq!(
-        git(&code, &["show", &format!("{commit}:docs/spec.md")])?,
-        "v1"
-    );
-    assert_eq!(git(&code, &["rev-parse", "main"])?, head);
-    assert_eq!(git(&code, &["status", "--porcelain"])?, "");
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: flow_contracts::HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: flow_contracts::LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
 
-    // A card changes the document on the session branch: it comes back into the session.
-    let wt = tmp.path().join("card");
-    git(
-        &code,
-        &["worktree", "add", wt.to_str().ok_or("path")?, &branch.name],
+/// A daemon whose fake Hermes writes `notes.md`, a flow of one Text step whose agent declares
+/// `notes.md`, and the project over the repository `ws`.
+#[cfg(unix)]
+async fn writer_daemon(root: &Path, ws: &Path) -> TestResult<(RunningDaemon, Value)> {
+    use flow_contracts::FlowEngineBackend as _;
+    use std::os::unix::fs::PermissionsExt;
+    let cli = root.join("hermes");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\nprintf 'notes v1\\n' > notes.md\necho done\n",
     )?;
-    std::fs::write(wt.join("docs/spec.md"), "v2")?;
-    git(&wt, &["commit", "-am", "card"])?;
-    let merged = git(&wt, &["rev-parse", "HEAD"])?;
-    let (_, changed) = (on.documents_back(&storage, &code, &merged).await).ok_or("no change")?;
-    assert_eq!(changed, vec![("spec.md".to_owned(), Some(b"v2".to_vec()))]);
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let agent = flow_contracts::CreateAgentProfileRequest {
+        project_id: None,
+        name: "writer".to_owned(),
+        role: "Writer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
+            provider: flow_contracts::HarnessId::from("Hermes"),
+            model: "hermes-default".to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: "Write the notes.".to_owned(),
+            tools: flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: flow_contracts::OutputContract::Text {
+            expected_files: vec!["notes.md".to_owned()],
+        },
+        budgets: flow_contracts::InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::MIN.saturating_add(29),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        loop_guard: None,
+    };
+    let agent = serde_json::to_value(agent)?;
+    let (status, agent) = send(&d, Method::POST, "/api/agents", agent).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let flow: flow_contracts::FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_docs", "name": "docs", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "write", "order_index": 1, "title": "write", "description": "", "output_kind": "Text"}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "writer", "label": "writer", "agent_id": agent["id"], "turn_id": "write", "position": {"x": 1, "y": 0}}],
+        "connections": [{"id": "c", "from_node": "start", "from_port": "out", "to_node": "writer", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+    }))?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+    let graph = serde_json::to_value(graph)?;
+    let (status, body) = send(&d, Method::POST, "/api/flows", graph).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let project = json!({"name": "P", "description": "", "root_path": ws});
+    let (_, project) = send(&d, Method::POST, "/api/projects", project).await?;
+    Ok((d, project))
+}
+
+/// Launches a session of the flow targeting `main` (with `extra` fields) and waits until it
+/// has completed.
+#[cfg(unix)]
+async fn completed_session(d: &RunningDaemon, project: &Value, extra: Value) -> TestResult<Value> {
+    let folder = &project["linked_folders"][0]["id"];
+    let mut req = json!({"project_id": project["id"], "flow_id": "flw_docs", "title": "s", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    for (field, value) in extra.as_object().into_iter().flatten() {
+        req[field] = value.clone();
+    }
+    let (status, session) = send(d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let uri = format!("/api/sessions/{}", session["id"].as_str().ok_or("no id")?);
+    for _ in 0..300 {
+        let (_, now) = send(d, Method::GET, &uri, Value::Null).await?;
+        if now["status"] == "Completed" {
+            return Ok(now);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (_, now) = send(d, Method::GET, &uri, Value::Null).await?;
+    Err(format!("the session did not complete: {now}").into())
+}
+
+#[cfg(unix)]
+async fn set_sync(d: &RunningDaemon, project: &Value, on: bool) -> TestResult {
+    let uri = format!("/api/projects/{}", project["id"].as_str().ok_or("no id")?);
+    let patch = json!({"settings": {"documents_of_record": on}});
+    let (status, body) = send(d, Method::PATCH, &uri, patch).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// Sync off (the default): a session keeps its documents private and the repository is
+/// byte-identical. Sync on: a step's documents and a spec revision are committed onto the
+/// session's own branch only; every other ref, the checkout and the status stay as they were.
+#[cfg(unix)]
+#[tokio::test]
+async fn documents_stay_private_when_off_and_reach_only_the_session_branch_when_on() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = writer_daemon(&root, &ws).await?;
+    let before = fingerprint(&ws)?;
+
+    let off = completed_session(&d, &project, json!({})).await?;
+    let sid = SessionId::new(off["id"].as_str().ok_or("no id")?);
+    let storage = SessionStorage::of(&WorkspacePaths::of(&ws), &sid)?;
     assert_eq!(
-        storage.read_docs().await?.get("spec.md"),
-        Some(&b"v2".to_vec())
+        storage.read_docs().await?.get("notes.md"),
+        Some(&b"notes v1\n".to_vec())
     );
+    let branch = flow_contracts::session_branch_name(&sid);
+    assert_eq!(shown(&ws, &format!("{branch}:docs/notes.md"))?, None);
+    assert_eq!(fingerprint(&ws)?, before);
+
+    set_sync(&d, &project, true).await?;
+    let pid = project["id"].as_str().ok_or("no id")?;
+    let spec = json!({"title": "Spec", "markdown_body": "# Spec v1", "author_label": null, "documents": null});
+    let uri = format!("/api/projects/{pid}/specs");
+    let (status, spec) = send(&d, Method::POST, &uri, spec).await?;
+    assert_eq!(status, StatusCode::CREATED, "{spec}");
+    let extra = json!({"spec_id": spec["spec"]["id"], "skip_spec_turn": false});
+    let on = completed_session(&d, &project, extra).await?;
+    let on_id = on["id"].as_str().ok_or("no id")?;
+    let branch = flow_contracts::session_branch_name(&SessionId::new(on_id));
+    let show = |path: &str| shown(&ws, &format!("{branch}:docs/{path}"));
+    assert_eq!(show("notes.md")?.as_deref(), Some("notes v1"));
+    assert_eq!(show("product-spec.md")?.as_deref(), Some("# Spec v1"));
+    assert_eq!(fingerprint(&ws)?, before);
+
+    // A revised spec is committed onto the session branch by the session's driver.
+    let uri = format!("/api/sessions/{on_id}/spec/revise");
+    let revise = json!({"markdown_body": "# Spec v2"});
+    let (status, body) = send(&d, Method::POST, &uri, revise).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(show("product-spec.md")?.as_deref(), Some("# Spec v2"));
+    assert_eq!(fingerprint(&ws)?, before);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A sync that cannot work (the sessions folder is a link) is said on the turn and never stops
+/// the session.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_sync_is_said_on_the_turn_and_the_session_completes() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = writer_daemon(&root, &ws).await?;
+    set_sync(&d, &project, true).await?;
+    std::fs::create_dir_all(root.join("elsewhere"))?;
+    std::os::unix::fs::symlink(root.join("elsewhere"), ws.join(".prometheon/sessions"))?;
+    let session = completed_session(&d, &project, json!({})).await?;
+    let said = (session["turns"].as_array().into_iter().flatten())
+        .flat_map(|t| t["activity"].as_array().into_iter().flatten())
+        .filter_map(|a| a["text"].as_str())
+        .any(|text| text.starts_with("The documents were not synced"));
+    assert!(said, "{session}");
+    assert_eq!(std::fs::read_dir(root.join("elsewhere"))?.count(), 0);
+    d.shutdown().await;
     Ok(())
 }
 
@@ -268,6 +386,12 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
         head,
         "left uncommitted"
     );
+
+    // The app's own storage is never a copy target.
+    let body = json!({ "folder_id": folder_id, "target_subdir": ".Prometheon/x" });
+    let (status, _) = send(&daemon, Method::POST, &uri, body).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!root.join(".Prometheon/x").exists());
 
     // A link on the way is refused, and nothing is written through it.
     #[cfg(unix)]

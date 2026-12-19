@@ -1670,10 +1670,15 @@ impl RunManager {
                 }
             }
         }
-        // A session step reads its session's documents from a fresh copy; its writes are dropped.
-        if let Some(bridge) = &session {
-            let snapshot = run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await;
-            read_only_dirs.extend(snapshot);
+        // A session step reads its session's documents from a fresh copy (as stored and as the
+        // system resolves it), removed when the run ends; whatever it writes there is dropped.
+        let run_docs = match &session {
+            Some(bridge) => run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await,
+            None => None,
+        };
+        if let Some(docs) = &run_docs {
+            let canonical = tokio::fs::canonicalize(&docs.0).await.ok();
+            read_only_dirs.extend(std::iter::once(docs.0.clone()).chain(canonical));
         }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
@@ -1845,6 +1850,7 @@ impl RunManager {
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
+            let _run_docs = run_docs;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());

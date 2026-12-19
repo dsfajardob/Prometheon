@@ -112,7 +112,9 @@ async fn bring_target(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::BroughtIn(outcome)) => Ok(Json(outcome)),
-        Some(Answer::Delivered(_) | Answer::Tidied(_)) | None => Err(unexpected()),
+        Some(Answer::Delivered(_) | Answer::Tidied(_) | Answer::Committed) | None => {
+            Err(unexpected())
+        }
     }
 }
 
@@ -127,7 +129,9 @@ async fn tidy(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::Tidied(deleted)) => Ok(Json(deleted)),
-        Some(Answer::Delivered(_) | Answer::BroughtIn(_)) | None => Err(unexpected()),
+        Some(Answer::Delivered(_) | Answer::BroughtIn(_) | Answer::Committed) | None => {
+            Err(unexpected())
+        }
     }
 }
 

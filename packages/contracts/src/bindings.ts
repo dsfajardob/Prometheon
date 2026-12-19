@@ -3825,6 +3825,11 @@ export type SessionCommand =
 { type: "bring_target_in"; folder_id: string } | 
 /**  Delete the folder's app branches that are proven merged into its target. */
 { type: "tidy_branches"; folder_id: string } | 
+/**
+ *  Commit the session's changed documents of record onto its own branch, when the project
+ *  syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
+ */
+{ type: "commit_documents"; turn_id: TurnId; title: string } | 
 /**  Hand a question to whoever must answer it. */
 { type: "route_question"; question_id: QuestionId; to: QuestionTarget } | 
 /**  Tell the user that something needs them. */

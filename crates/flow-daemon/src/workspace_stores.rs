@@ -764,7 +764,11 @@ impl WorkspaceStores {
             .fail_orphaned_runs(&live, ORPHANED_RUN_REASON)
             .await;
         let interrupted = match orphans {
-            Ok(_) => {
+            Ok(failed) => {
+                // The documents copy a run a stopped daemon left behind still held (DOCUMENTS-04).
+                for run in &failed {
+                    crate::session_storage::remove_run_docs(&workspace, run).await;
+                }
                 (store.db)
                     .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
                     .await

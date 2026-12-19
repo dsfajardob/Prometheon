@@ -40,12 +40,12 @@ async fn refuse_links(root: &Path, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `root/rel` when `rel` stays inside `root`, out of `.git`, with no link on its way.
-async fn checked(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let git = rel
-        .split(['/', '\\'])
-        .any(|s| s.eq_ignore_ascii_case(".git"));
-    if git || !is_safe_relative_path(rel) {
+/// `root/rel` when `rel` stays inside `root`, out of `.git` and `.prometheon`, with no link on
+/// its way.
+pub(crate) async fn checked(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let reserved =
+        |s: &str| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon");
+    if rel.split(['/', '\\']).any(reserved) || !is_safe_relative_path(rel) {
         return Err(format!("'{rel}' must be a relative path inside the folder"));
     }
     let at = root.join(rel.trim());
@@ -102,6 +102,16 @@ impl SessionStorage {
         written.map_err(|e| format!("{}: {e}", at.display()))
     }
 
+    /// Removes a document; one that is not there is no error.
+    pub async fn remove_doc(&self, rel: &str) -> Result<(), String> {
+        refuse_links(&self.root, &self.docs).await?;
+        let at = checked(&self.docs, rel).await?;
+        match tokio::fs::remove_file(&at).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
     /// Writes `files` into `folder` uncommitted, all or nothing; `Ok(Err(existing))` writes
     /// nothing, as existing files are replaced only when `confirmed` lists exactly them.
     pub async fn copy_to_folder(
@@ -113,66 +123,128 @@ impl SessionStorage {
         let (mut targets, mut existing) = (Vec::new(), Vec::new());
         for (rel, _) in files {
             let at = checked(folder, rel).await?;
-            match tokio::fs::symlink_metadata(&at).await {
+            let had = match tokio::fs::symlink_metadata(&at).await {
                 Ok(meta) if !meta.is_file() => return Err(format!("{rel} is not a file")),
-                Ok(_) => existing.push(rel.clone()),
-                Err(_) => {}
+                Ok(_) => true,
+                Err(_) => false,
+            };
+            if had {
+                existing.push(rel.clone());
             }
-            targets.push(at);
+            targets.push((at, had));
         }
         if existing.iter().collect::<BTreeSet<_>>() != confirmed.iter().collect() {
             return Ok(Err(existing));
         }
         refuse_links(&self.root, &self.staging).await?;
         let stage = self.staging.join(generate_prefixed_ulid("copy"));
-        let placed = move_in(&stage, &targets, files).await;
-        let _ = tokio::fs::remove_dir_all(&stage).await;
-        placed.map(|()| Ok(files.iter().map(|(rel, _)| rel.clone()).collect()))
+        let written = || files.iter().map(|(rel, _)| rel.clone()).collect();
+        match move_in(folder, &stage, &targets, files).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_dir_all(&stage).await;
+                Ok(Ok(written()))
+            }
+            Err((why, true)) => {
+                let _ = tokio::fs::remove_dir_all(&stage).await;
+                Err(why)
+            }
+            Err((why, false)) => Err(format!(
+                "{why}; not every replaced file could be put back, they are kept in {}",
+                stage.display()
+            )),
+        }
     }
 }
 
-/// Stages the files, then renames each into place; a failure puts back what was moved.
-async fn move_in(stage: &Path, to: &[PathBuf], files: &[(String, Vec<u8>)]) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("The copy was not written: {e}");
+/// Stages the files, then renames each into place (a replaced one kept aside in `stage`). On a
+/// failure what was moved is put back and the folders the copy made are removed; the error
+/// says whether every original was restored.
+async fn move_in(
+    folder: &Path,
+    stage: &Path,
+    targets: &[(PathBuf, bool)],
+    files: &[(String, Vec<u8>)],
+) -> Result<(), (String, bool)> {
+    let fail = |e: std::io::Error| (format!("The copy was not written: {e}"), true);
     tokio::fs::create_dir_all(stage).await.map_err(fail)?;
     for (i, (_, bytes)) in files.iter().enumerate() {
         let staged = tokio::fs::write(stage.join(format!("{i}.new")), bytes).await;
         staged.map_err(fail)?;
     }
-    let mut done: Vec<(&PathBuf, Option<PathBuf>)> = Vec::new();
-    for (i, at) in to.iter().enumerate() {
-        let (aside, had) = (stage.join(format!("{i}.old")), at.exists());
-        let step = async {
-            tokio::fs::create_dir_all(at.parent().unwrap_or(stage)).await?;
-            if had {
-                tokio::fs::rename(at, &aside).await?;
-            }
-            let placed = tokio::fs::rename(stage.join(format!("{i}.new")), at).await;
-            if placed.is_err() && had {
-                let _ = tokio::fs::rename(&aside, at).await;
-            }
-            placed
-        };
-        if let Err(err) = step.await {
+    let (mut done, mut made) = (Vec::new(), Vec::new());
+    for (i, (at, had)) in targets.iter().enumerate() {
+        let (new, aside) = (
+            stage.join(format!("{i}.new")),
+            stage.join(format!("{i}.old")),
+        );
+        if let Err((why, mut restored)) = place(folder, at, *had, (&new, &aside), &mut made).await {
             for (at, aside) in done.into_iter().rev() {
-                let _ = tokio::fs::remove_file(at).await;
+                restored &= tokio::fs::remove_file(at).await.is_ok();
                 if let Some(aside) = aside {
-                    let _ = tokio::fs::rename(aside, at).await;
+                    restored &= tokio::fs::rename(&aside, at).await.is_ok();
                 }
             }
-            return Err(fail(err));
+            for dir in made.iter().rev() {
+                let _ = tokio::fs::remove_dir(dir).await;
+            }
+            return Err((format!("The copy was not written: {why}"), restored));
         }
         done.push((at, had.then_some(aside)));
     }
     Ok(())
 }
 
-/// A step run's fresh, read-only copy of its session's documents; `None` when none.
+/// Moves `new` to `at`, an existing `at` first to `aside`. Refused when a link appeared on the
+/// way or `at`'s existence is no longer `had`; the error says whether `at` is as it was.
+async fn place(
+    folder: &Path,
+    at: &Path,
+    had: bool,
+    (new, aside): (&Path, &Path),
+    made: &mut Vec<PathBuf>,
+) -> Result<(), (String, bool)> {
+    let parent = at.parent().unwrap_or(folder);
+    let mut missing = Vec::new();
+    let mut dir = parent;
+    while dir.starts_with(folder)
+        && dir != folder
+        && tokio::fs::symlink_metadata(dir).await.is_err()
+    {
+        missing.push(dir.to_path_buf());
+        dir = dir.parent().unwrap_or(folder);
+    }
+    let created = tokio::fs::create_dir_all(parent).await;
+    made.extend(missing.into_iter().rev());
+    created.map_err(|e| (e.to_string(), true))?;
+    refuse_links(folder, at).await.map_err(|why| (why, true))?;
+    if tokio::fs::symlink_metadata(at).await.is_ok() != had {
+        return Err((
+            format!("{} changed while it was copied", at.display()),
+            true,
+        ));
+    }
+    if had {
+        tokio::fs::rename(at, aside)
+            .await
+            .map_err(|e| (e.to_string(), true))?;
+    }
+    let placed = match refuse_links(folder, at).await {
+        Ok(()) => tokio::fs::rename(new, at).await.map_err(|e| e.to_string()),
+        Err(why) => Err(why),
+    };
+    match placed {
+        Ok(()) => Ok(()),
+        Err(why) => Err((why, !had || tokio::fs::rename(aside, at).await.is_ok())),
+    }
+}
+
+/// A step run's fresh, read-only copy of its session's documents, removed with the
+/// [`RunDocs`] guard once the run ends; `None` when there are none.
 pub async fn run_docs_snapshot(
     paths: &WorkspacePaths,
     sid: &SessionId,
     run: &RunId,
-) -> Option<PathBuf> {
+) -> Option<RunDocs> {
     let dest = paths.run_docs_dir(run)?;
     let copied = async {
         let storage = SessionStorage::of(paths, sid)?;
@@ -184,7 +256,30 @@ pub async fn run_docs_snapshot(
     let copied = copied.await;
     let warn =
         |why: &String| tracing::warn!(session = %sid, %why, "no session documents for the run");
-    copied.inspect_err(warn).unwrap_or(false).then_some(dest)
+    copied
+        .inspect_err(warn)
+        .unwrap_or(false)
+        .then_some(RunDocs(dest))
+}
+
+/// Removes what is left of a run's documents copy (a run a stopped daemon left behind), never
+/// through a link.
+pub async fn remove_run_docs(paths: &WorkspacePaths, run: &RunId) {
+    if let Some(dir) = paths.run_docs_dir(run)
+        && refuse_links(&paths.workspace_root, &dir).await.is_ok()
+    {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+}
+
+/// A run's copy of its session's documents; dropping it removes the copy.
+#[derive(Debug)]
+pub struct RunDocs(pub PathBuf);
+
+impl Drop for RunDocs {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The project's document settings, its linked folders and the flow's agents' contracts.

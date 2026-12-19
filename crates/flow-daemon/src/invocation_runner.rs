@@ -1169,6 +1169,9 @@ async fn persist(
     let Some(session_id) = session else {
         return Ok(());
     };
+    // A flow node's work asks for no output kind: its agent's own Text files are still the
+    // session's documents (DOCUMENTS-04).
+    let contract = contract.or(work.then_some(&plan.agent_snapshot.output_contract));
     if let (Some(turn_id), Some(OutputContract::Text { expected_files }), None) =
         (&plan.turn_id, contract, result.error_class)
     {

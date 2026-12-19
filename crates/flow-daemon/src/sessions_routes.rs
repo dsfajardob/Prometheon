@@ -19,6 +19,7 @@ use axum::{
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
+    SessionCommand,
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
@@ -67,7 +68,7 @@ use crate::{
         list_flow_template_graphs, load_flow_config_document, load_flow_template_config_document,
         read_disabled_nodes_for_flow,
     },
-    folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
+    folder_probe::probe_existing_folder,
     gates_routes::GateRouteError,
     git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
@@ -301,26 +302,32 @@ async fn materialize_session_spec_docs(
     previous_docs: Option<&[SpecDocument]>,
     next_docs: &[SpecDocument],
 ) -> Result<(), Spec002ApiError> {
-    let session_dir = session_dir_in_workspace(paths, session_id)?;
+    // Written into the session's storage, never through a link (DOCUMENTS-04).
+    let storage = SessionStorage::of(paths, session_id).map_err(Spec002ApiError::bad_request)?;
+    let failed = |why| Spec002ApiError::internal(format!("Session spec docs not kept: {why}"));
     let mapped_next = map_spec_documents_for_session(next_docs);
+    if mapped_next.is_empty() {
+        return Err(failed("spec must contain at least one document".to_owned()));
+    }
     if let Some(prev) = previous_docs {
         let keep: HashSet<String> = mapped_next
             .iter()
             .map(|d| normalize_spec_doc_path(&d.path))
             .collect();
-        let docs_dir = session_dir.join("docs");
         for old in map_spec_documents_for_session(prev) {
             let rel = normalize_spec_doc_path(&old.path);
-            if !keep.contains(&rel) && is_safe_relative_path(&rel) {
-                let _ = tokio::fs::remove_file(docs_dir.join(&rel)).await;
+            if !keep.contains(&rel) {
+                storage.remove_doc(&rel).await.map_err(failed)?;
             }
         }
     }
-    atomic_write_spec_documents_to_folder(&session_dir, &mapped_next)
-        .await
-        .map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to materialize session spec docs: {err}"))
-        })?;
+    for doc in &mapped_next {
+        let rel = normalize_spec_doc_path(&doc.path);
+        storage
+            .write_doc(&rel, doc.content.as_bytes())
+            .await
+            .map_err(failed)?;
+    }
     Ok(())
 }
 
@@ -3949,7 +3956,7 @@ async fn apply_spec_revision_version(
     detail: &ProjectSpecDetail,
     req: &ReviseSessionSpecRequest,
     now: i64,
-) -> Result<u32, Spec002ApiError> {
+) -> Result<(u32, bool), Spec002ApiError> {
     let project_id = session.project_id.as_ref().ok_or_else(|| {
         unprocessable_field(
             "project_id",
@@ -4014,11 +4021,12 @@ async fn apply_spec_revision_version(
         (current_ver, None)
     };
 
+    let rewritten = rematerialize.is_some();
     if let Some(docs_to_write) = rematerialize {
         materialize_session_spec_docs(store.paths(), &session.id, Some(&old_docs), &docs_to_write)
             .await?;
     }
-    Ok(next_ver)
+    Ok((next_ver, rewritten))
 }
 
 async fn revise_session_spec(
@@ -4074,7 +4082,7 @@ async fn revise_session_spec(
     }
 
     let now = now_utc_ms();
-    let next_spec_version =
+    let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
     session.spec_version = Some(next_spec_version);
 
@@ -4144,6 +4152,20 @@ async fn revise_session_spec(
         .update_session(&session, read)
         .await?
         .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    // With the project's sync on, the driver commits the new documents onto the session's own
+    // branch; a failure is said on the turn and never refuses the revision.
+    if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
+        let title = format!("Spec v{next_spec_version}");
+        let command = SessionCommand::CommitDocuments { turn_id, title };
+        let runs = Arc::clone(&state.run_manager);
+        let asked = (state.session_drivers).ask(
+            Arc::clone(&store),
+            runs,
+            session_id.clone(),
+            vec![command],
+        );
+        let _ = asked.await;
+    }
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
