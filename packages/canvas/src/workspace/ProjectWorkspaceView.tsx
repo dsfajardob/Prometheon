@@ -250,6 +250,7 @@ export function ProjectWorkspaceView(
             agents={agents}
             flows={flows}
             spec003Client={spec003Client}
+            identityClient={identityClient}
             onOpenSession={onOpenSession}
             onStartSession={onOpenNewSessionModal}
           />
