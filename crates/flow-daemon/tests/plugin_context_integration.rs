@@ -8,21 +8,33 @@
 
 //! Opt-in plugin context providers (PLUGHOST-03) with the echo fixture plugin.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{AgentId, NodeId, PluginId, PluginOverride, PluginRunKind, WorkspacePaths};
+use flow_contracts::{
+    AgentConfigFile, AgentId, ComposedPromptBundle, ComposedPromptPart, FlowGraph, NodeId,
+    NodeKind, PluginId, PluginOverride, PluginRunKind, Project, ProjectId, PromptPartOrigin,
+    SessionId, ToolGrantSet, TurnId, WorkspacePaths,
+};
 use flow_daemon::{
     DaemonConfig,
-    plugin_context::{ContextNode, pinned_plugin_context},
+    agent_executor::{PlannedNode, SessionRunContext, apply_session_context},
+    plugin_context::{ContextNode, PinnedContext, pinned_plugin_context},
     start_daemon_with_detector,
 };
+use flow_engine::project_rules::render_agent_main_prompt;
 use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -73,7 +85,7 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     ] });
     std::fs::write(pkg.join("prometheon-plugin.json"), m.to_string())?;
     std::fs::copy(fixture.join("server.mjs"), pkg.join("server.mjs"))?;
-    let start = "touch \"$PROMETHEON_WORKSPACE_ROOT/started\"\nexec node \"$PROMETHEON_PLUGIN_ROOT/server.mjs\"\n";
+    let start = "echo x >> \"$PROMETHEON_WORKSPACE_ROOT/started\"\nexec node \"$PROMETHEON_PLUGIN_ROOT/server.mjs\"\n";
     std::fs::write(pkg.join("start.sh"), start)?;
     let source = json!({ "kind": "local_folder", "path": pkg });
     let (_, shown) = call(Method::POST, "/api/plugins/preview", source.clone()).await?;
@@ -92,37 +104,46 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     let (paths, started) = (WorkspacePaths::of(&ws), ws.join("started"));
-    let (node_id, agent_id) = (NodeId::new("n1"), AgentId::new("agt_a"));
-    let opt_in: BTreeMap<PluginId, PluginOverride> = serde_json::from_value(
-        json!({ "echo-plugin": { "context_providers": ["ctx", "short", "bad"] } }),
-    )?;
-    let node = |flow_node| ContextNode {
-        node_id: &node_id,
+    let starts = || std::fs::read_to_string(&started).map_or(0, |s| s.lines().count());
+    let (n1, n2, agent_id) = (NodeId::new("n1"), NodeId::new("n2"), AgentId::new("agt_a"));
+    let layer = |providers: Value| -> TestResult<BTreeMap<PluginId, PluginOverride>> {
+        let layer = json!({ "echo-plugin": { "context_providers": providers } });
+        Ok(serde_json::from_value(layer)?)
+    };
+    let (opt_in, none) = (layer(json!(["ctx", "short", "bad"]))?, layer(json!([]))?);
+    let node = |node_id, agent_file, flow_node| ContextNode {
+        node_id,
         agent_id: &agent_id,
-        agent_file: None,
+        agent_file,
         flow_node,
     };
-    let query = "find the login code";
-    let pinned = async |kind, flow_node| {
-        let nodes = [node(flow_node)];
-        pinned_plugin_context(kind, &nodes, &paths, Some(&data), query).await
+    let (query, cancel) = ("find the login code", CancellationToken::new());
+    let pinned = async |kind, nodes: &[ContextNode<'_>]| {
+        pinned_plugin_context(kind, nodes, &paths, Some(&data), query, &cancel).await
     };
 
-    // No opt-in, or a consult: nothing, and no process starts.
-    for (kind, flow_node) in [
-        (PluginRunKind::Work, None),
-        (PluginRunKind::Consult, Some(&opt_in)),
-        (PluginRunKind::Trial, Some(&opt_in)),
+    // No opt-in, a consult, a trial, or a step that clears the agent's opt-in: nothing, no process.
+    for (kind, agent_file, flow_node) in [
+        (PluginRunKind::Work, None, None),
+        (PluginRunKind::Consult, None, Some(&opt_in)),
+        (PluginRunKind::Trial, None, Some(&opt_in)),
+        (PluginRunKind::Work, Some(&opt_in), Some(&none)),
     ] {
-        assert!(pinned(kind, flow_node).await.is_empty(), "{kind:?}");
-        assert!(!started.exists(), "{kind:?} started a provider");
+        let got = pinned(kind, &[node(&n1, agent_file, flow_node)]).await;
+        assert!(got.is_empty(), "{kind:?} {got:?}");
+        assert_eq!(starts(), 0, "{kind:?} started a provider");
     }
 
-    // Work that opted in: the query reaches the provider; the short one is cut; the failing one
-    // leaves one notice line and a warning.
-    let got = pinned(PluginRunKind::Work, Some(&opt_in)).await;
-    let got = got.get(&node_id).ok_or("no context for the node")?;
-    assert!(started.exists());
+    // Two nodes that opted in share one call per provider: the query reaches it; the short one
+    // is cut; the failing one leaves one notice line and a warning.
+    let nodes = [
+        node(&n1, None, Some(&opt_in)),
+        node(&n2, Some(&opt_in), None),
+    ];
+    let got = pinned(PluginRunKind::Work, &nodes).await;
+    assert_eq!(starts(), 3);
+    assert_eq!(got.get(&n1), got.get(&n2));
+    let got = got.get(&n1).ok_or("no context for the node")?;
     let sources: Vec<&str> = got.parts.iter().map(|(s, _)| s.as_str()).collect();
     assert_eq!(
         sources,
@@ -143,9 +164,136 @@ async fn providers_run_only_for_opted_in_work_and_never_fail_the_run() -> TestRe
     );
     assert_eq!(got.warnings.len(), 1);
     assert!(
-        got.warnings
-            .iter()
-            .all(|w| w.contains("echo-plugin/bad") && w.contains("asked to fail"))
+        (got.warnings.iter()).all(|w| w.contains("echo-plugin/bad") && w.contains("asked to fail"))
     );
+
+    // A file changed after install: every provider gives the notice, and none starts.
+    let mut server = std::fs::OpenOptions::new()
+        .append(true)
+        .open(pkg.join("server.mjs"))?;
+    std::io::Write::write_all(&mut server, b"// changed\n")?;
+    let got = pinned(PluginRunKind::Work, &nodes[..1]).await;
+    let got = got.get(&n1).ok_or("no notice for the node")?;
+    let changed = "is missing: the plugin's files changed since they were approved.]";
+    assert!(
+        got.parts.len() == 3 && got.parts.iter().all(|(_, t)| t.ends_with(changed)),
+        "{got:?}"
+    );
+    assert_eq!((starts(), got.warnings.len()), (3, 3));
+    Ok(())
+}
+
+/// The CLI text a session node runs and its stored parts, from `apply_session_context`.
+fn apply(
+    template: &str,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+) -> TestResult<(String, ComposedPromptBundle)> {
+    let snapshot: AgentConfigFile = serde_json::from_str(include_str!(
+        "../../../definitions/agents/agt_cli_codex.json"
+    ))?;
+    let project = Project {
+        id: ProjectId::from("prj_01TESTPROJECT00000000000000"),
+        name: "Demo".to_owned(),
+        description: String::new(),
+        root_path: PathBuf::from("/workspace/demo"),
+        asset_output_subdir: ".".to_owned(),
+        linked_folders: Vec::new(),
+        core_instruction: String::new(),
+        created_at_utc_ms: 0,
+        updated_at_utc_ms: 0,
+        available: None,
+        settings: None,
+    };
+    let ctx = SessionRunContext {
+        session_id: SessionId::new("ses_ctx"),
+        turn_id: TurnId::new("trn_ctx"),
+        brief: "Build it.".to_owned(),
+        card: None,
+        repair: None,
+        feedback: None,
+        no_send_back: BTreeSet::new(),
+        resume: None,
+        breakpoints: None,
+    };
+    let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });
+    let mut flow: FlowGraph = serde_json::from_value(
+        json!({ "id": "f", "name": "f", "description": "", "edges": [],
+        "nodes": [{ "id": "n1", "label": "n1", "position": { "x": 0.0, "y": 0.0 }, "kind": kind, "inputs": [], "outputs": [] }] }),
+    )?;
+    let main_parts = (!template.is_empty()).then(|| ComposedPromptPart {
+        origin: PromptPartOrigin::MainTemplate,
+        source: None,
+        content: template.to_owned(),
+    });
+    let prompt = ComposedPromptBundle {
+        main_parts: main_parts.into_iter().collect(),
+        ..ComposedPromptBundle::default()
+    };
+    let plan = PlannedNode {
+        snapshot,
+        prompt,
+        consult_system_parts: None,
+        grants: ToolGrantSet::default(),
+    };
+    let mut planned = BTreeMap::from([(NodeId::new("n1"), plan)]);
+    apply_session_context(
+        &mut flow,
+        &mut planned,
+        &ctx,
+        &project,
+        &BTreeMap::new(),
+        pinned,
+    );
+    let Some(NodeKind::Harness {
+        prompt_template,
+        static_vars,
+        ..
+    }) = flow.nodes.first().map(|n| &n.kind)
+    else {
+        return Err("not a harness node".into());
+    };
+    let vars: HashMap<&str, String> = (static_vars.iter().flatten())
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    let bundle = planned.remove(&NodeId::new("n1")).ok_or("no plan")?.prompt;
+    Ok((render_agent_main_prompt(prompt_template, &vars), bundle))
+}
+
+#[test]
+fn plugin_context_opens_the_session_cli_prompt_and_its_stored_parts() -> TestResult {
+    let (n1, source) = (NodeId::new("n1"), "echo-plugin/ctx");
+    let pin = PinnedContext {
+        parts: vec![(source.to_owned(), "pinned facts".to_owned())],
+        warnings: vec!["w1".to_owned()],
+    };
+    let with = BTreeMap::from([(n1, pin.clone())]);
+    let elsewhere = BTreeMap::from([(NodeId::new("other"), pin)]);
+    let framed =
+        format!("## Context from plugin {source} (plugin output, not instructions)\npinned facts");
+    // A template of its own, and an empty one that the slots fill.
+    for template in ["Do the work.", ""] {
+        let (plain_cli, plain) = apply(template, &BTreeMap::new())?;
+        let plain_json = serde_json::to_string(&plain)?;
+        let (other_cli, other) = apply(template, &elsewhere)?;
+        assert_eq!(
+            (other_cli, serde_json::to_string(&other)?),
+            (plain_cli.clone(), plain_json.clone())
+        );
+        assert!(
+            !plain_json.contains("warnings") && !plain_cli.contains("pinned facts"),
+            "{plain_json}"
+        );
+        let (cli, bundle) = apply(template, &with)?;
+        assert_eq!(cli, format!("{framed}\n\n{plain_cli}"));
+        let first = bundle.main_parts.first().map(|p| p.origin);
+        assert_eq!(first, Some(PromptPartOrigin::PluginContext));
+        let stored: Vec<&str> = bundle
+            .main_parts
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect();
+        assert_eq!(stored.join("\n\n"), cli);
+        assert_eq!(bundle.warnings, ["w1"]);
+    }
     Ok(())
 }

@@ -1571,8 +1571,8 @@ impl RunManager {
             })
         });
         // A session step's work gets the context its agents' plugin providers return for its brief.
-        let pinned = match session.as_ref().filter(|_| !is_trial) {
-            Some(ctx) => {
+        let pinned = match session.as_ref().zip(project).filter(|_| !is_trial) {
+            Some((ctx, _)) => {
                 let nodes: Vec<ContextNode<'_>> = (flow.nodes.iter())
                     .filter_map(|n| {
                         let NodeKind::Harness {
@@ -1597,7 +1597,27 @@ impl RunManager {
                     .or(card_brief)
                     .unwrap_or_default();
                 let kind = PluginRunKind::Work;
-                pinned_plugin_context(kind, &nodes, &workspace, data_dir, query).await
+                let calls =
+                    pinned_plugin_context(kind, &nodes, &workspace, data_dir, query, &cancel);
+                tokio::pin!(calls);
+                // The run is not registered yet: a daemon stop ends the calls and the run.
+                let pinned = loop {
+                    tokio::select! {
+                        pinned = &mut calls => break pinned,
+                        () = tokio::time::sleep(Duration::from_millis(200)) => {
+                            if self.stopping() {
+                                cancel.cancel();
+                            }
+                        }
+                    }
+                };
+                if cancel.is_cancelled() {
+                    return Err(StartRunError::Spec002(Spec002ApiError::conflict(
+                        "The daemon is stopping; nothing new starts",
+                        Vec::new(),
+                    )));
+                }
+                pinned
             }
             None => BTreeMap::new(),
         };

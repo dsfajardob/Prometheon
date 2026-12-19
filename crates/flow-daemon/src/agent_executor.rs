@@ -41,6 +41,9 @@ use crate::{
 /// engine's one rendering pass, so text written by the user is never expanded again.
 const SESSION_CONTEXT_VAR: &str = "session.context";
 
+/// The template value that opens a session node's prompt with its pinned plugin context.
+const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
+
 /// The template value that lists a node's consultable peers in a run without a session.
 const TALK_ROSTER_VAR: &str = "talk.peers";
 
@@ -390,9 +393,10 @@ pub fn apply_session_context(
             consultable_peers: &peers,
             output_contract: &plan.snapshot.output_contract,
         });
-        let mut extra: Vec<_> = (bundle.main_parts.into_iter())
+        // Plugin context opens the prompt through its own value, never through session.context.
+        let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
-            .collect();
+            .partition(|p| p.origin == PromptPartOrigin::PluginContext);
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
@@ -417,7 +421,13 @@ pub fn apply_session_context(
             *prompt_template = with_slot(prompt_template, "brief", prompt_in);
         }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
+        if !plugin_parts.is_empty() {
+            let text: Vec<_> = plugin_parts.iter().map(|p| p.content.as_str()).collect();
+            vars.insert(PLUGIN_CONTEXT_VAR.to_owned(), text.join("\n\n"));
+            *prompt_template = format!("{{{{{PLUGIN_CONTEXT_VAR}}}}}\n\n{prompt_template}");
+        }
         plan.prompt.main_parts.extend(extra);
+        plan.prompt.main_parts.splice(0..0, plugin_parts);
         (plan.prompt.warnings).extend(pin.iter().flat_map(|p| p.warnings.iter().cloned()));
     }
     BridgeSession {
