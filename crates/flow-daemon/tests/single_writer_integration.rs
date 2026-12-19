@@ -162,7 +162,10 @@ fn cli_names_the_holder_and_exits_without_creating_state_db() -> TestResult {
         "{said}"
     );
     assert!(!data_dir.join("state.db").exists());
-    assert_eq!(flow_daemon::lock::format_utc_ms(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
+    assert_eq!(
+        flow_daemon::lock::format_utc_ms(1_700_000_000_000),
+        "2023-11-14 22:13:20 UTC"
+    );
     Ok(())
 }
 
