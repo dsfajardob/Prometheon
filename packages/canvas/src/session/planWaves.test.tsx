@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, SessionPlanResponse, SessionViewProps } from '@prometheon/contracts';
 import { Spec002ApiError, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
@@ -104,6 +104,17 @@ describe('Plan view', () => {
       fireEvent.mouseLeave(screen.getByTestId(`${prefix}C-2`));
       expect(screen.getByTestId(`${prefix}C-5`).getAttribute('data-hover')).toBeNull();
     }
+  });
+
+  it('chooses cards only while a select gate is open, so the gate never replaces a choice', async () => {
+    useSessionStore.setState({ gates: [] });
+    render(<Live />);
+    await screen.findByTestId('plan-lane-wave-1');
+    const box = screen.getByTestId<HTMLInputElement>('plan-card-select-C-4');
+    expect(box.disabled).toBe(true);
+    fireEvent.click(box);
+    act(() => { useSessionStore.setState({ gates: [GATE] }); });
+    expect(ticked('C-2', 'C-4')).toEqual([true, false]);
   });
 
   it('selects wave 1, ticks prerequisites, explains later cards, opens the drawer and implements the selection', async () => {

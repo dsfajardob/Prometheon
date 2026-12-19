@@ -101,7 +101,10 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
   const byId = new Map(session.cards.map((c) => [c.id, c]));
   const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
+  // Cards are chosen only while a select gate is open, so a tick never outlives the gate it was
+  // made for and a gate's seed never replaces a choice the user made.
   const setSelected = (change: (prev: ReadonlySet<CardId>) => ReadonlySet<CardId>): void => {
+    if (gateId === null) return;
     setTicks((prev) => ({ gateId, ids: change(prev.gateId === gateId ? prev.ids : new Set()), touched: true, seededFrom: prev.seededFrom }));
   };
   // Seeded when a select gate is first seen with a plan, and again while untouched when the
@@ -164,7 +167,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={!selectable(card)}
+            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
             <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
