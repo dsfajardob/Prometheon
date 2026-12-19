@@ -255,6 +255,7 @@ pub fn collect_types() -> Types {
         .register::<crate::PlanWave>()
         .register::<crate::SessionPlanResponse>()
         .register::<crate::session_runtime::PreRunEstimateResponse>()
+        .register::<crate::session_runtime::SessionEstimateResponse>()
         .register::<crate::session_runtime::UsdMissing>()
         .register::<crate::AvailableRoutesResponse>()
         .register::<crate::RoundTeamSummary>()

@@ -370,6 +370,42 @@ pub struct SessionEstimate {
     pub computed_at_utc_ms: i64,
 }
 
+/// What a card's runs took so far, from this workspace's recorded spans of active work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CardActual {
+    /// Active work, in seconds: the card's runs, runs side by side counted once. Human Review,
+    /// a wait for an answer, a pause and the queue are not in it.
+    #[specta(type = specta_typescript::Number)]
+    pub active_secs: u64,
+    /// Input tokens not read from the provider's cache.
+    #[specta(type = specta_typescript::Number)]
+    pub input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub output_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub cache_read_tokens: u64,
+    /// API-equivalent cost of those tokens. Missing when a run reported no usage or the model
+    /// has no price; `usd_missing` says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub usd: Option<f64>,
+    /// Why `usd` is missing; set exactly when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_missing: Option<UsdMissing>,
+    /// Runs whose CLI reported no token usage: the tokens above are incomplete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs_missing_usage: Vec<RunId>,
+}
+
+/// `GET /api/sessions/{id}/estimate`: computed on a read-only store, nothing is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionEstimateResponse {
+    /// The cards still to do, computed now.
+    pub estimate: SessionEstimate,
+    /// What each card with recorded runs took so far, Done or not.
+    pub actuals: BTreeMap<CardId, CardActual>,
+}
+
 /// The estimate shown before a session starts, when it has no cards yet: one card of each
 /// size, S first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

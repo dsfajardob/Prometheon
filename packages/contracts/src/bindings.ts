@@ -774,6 +774,28 @@ export type CancelRunResponse = {
 	cancelled: boolean,
 };
 
+/**  What a card's runs took so far, from this workspace's recorded spans of active work. */
+export type CardActual = {
+	/**
+	 *  Active work, in seconds: the card's runs, runs side by side counted once. Human Review,
+	 *  a wait for an answer, a pause and the queue are not in it.
+	 */
+	active_secs: number,
+	/**  Input tokens not read from the provider's cache. */
+	input_tokens: number,
+	output_tokens: number,
+	cache_read_tokens: number,
+	/**
+	 *  API-equivalent cost of those tokens. Missing when a run reported no usage or the model
+	 *  has no price; `usd_missing` says which.
+	 */
+	usd?: number | null,
+	/**  Why `usd` is missing; set exactly when it is. */
+	usd_missing?: UsdMissing | null,
+	/**  Runs whose CLI reported no token usage: the tokens above are incomplete. */
+	runs_missing_usage?: RunId[],
+};
+
 /**
  *  One dependency between two cards of a session, by card code: `card_code` waits for
  *  `prerequisite_code` (an entry of the card's `depends_on_codes`).
@@ -4841,6 +4863,14 @@ export type SessionEstimate = {
 	 */
 	unestimated_card_ids?: CardId[],
 	computed_at_utc_ms: number,
+};
+
+/**  `GET /api/sessions/{id}/estimate`: computed on a read-only store, nothing is written. */
+export type SessionEstimateResponse = {
+	/**  The cards still to do, computed now. */
+	estimate: SessionEstimate,
+	/**  What each card with recorded runs took so far, Done or not. */
+	actuals: { [key in CardId]: CardActual },
 };
 
 /**

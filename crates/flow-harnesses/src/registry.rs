@@ -47,6 +47,7 @@ fn built_in_backends() -> Vec<Arc<dyn CliHarnessBackend>> {
 struct RegisteredHarness {
     backend: Arc<dyn CliHarnessBackend>,
     descriptor: HarnessDescriptor,
+    estimate_defaults: Option<flow_contracts::catalog::HarnessEstimateDefaults>,
 }
 
 impl RegisteredHarness {
@@ -67,6 +68,7 @@ impl RegisteredHarness {
         Self {
             backend,
             descriptor,
+            estimate_defaults: None,
         }
     }
 }
@@ -203,6 +205,7 @@ impl DefaultHarnessRegistry {
                             RegisteredHarness {
                                 backend,
                                 descriptor,
+                                estimate_defaults: def.estimate_defaults,
                             },
                         ));
                     }
@@ -237,6 +240,16 @@ impl HarnessRegistry for DefaultHarnessRegistry {
             .iter()
             .find(|entry| entry.descriptor.harness_id == *id)
             .map(|entry| entry.descriptor.clone())
+    }
+
+    fn estimate_defaults(
+        &self,
+        id: &HarnessId,
+    ) -> Option<flow_contracts::catalog::HarnessEstimateDefaults> {
+        self.entries
+            .iter()
+            .find(|entry| entry.descriptor.harness_id == *id)
+            .and_then(|entry| entry.estimate_defaults)
     }
 }
 
