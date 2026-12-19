@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -21,7 +21,7 @@ use flow_contracts::{
     session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
-    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, detect_missed_runs,
+    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets, detect_missed_runs,
     evaluate_trigger_fire, render_trigger_input, render_trigger_launch, schedule_idempotency_key,
     session_engine::lifecycle::is_ended,
 };
@@ -29,7 +29,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::WorkspaceDb,
+    db::{DaemonDb, WorkspaceDb},
     error::DaemonError,
     recovery,
     routes::AppState,
@@ -44,6 +44,8 @@ type FileSeen = (u64, i64, i64);
 type RunRow = (String, String, Option<String>, Option<String>, i64);
 
 const TICK: Duration = Duration::from_secs(1);
+const MINUTE_MS: i64 = 60_000;
+pub(crate) const DAY_MS: i64 = 86_400_000;
 /// A schedule slot older than this when the daemon looks is logged as missed, not started.
 const MISSED_GRACE_MS: i64 = 120_000;
 const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
@@ -52,9 +54,103 @@ const HELD_RETRY_MS: i64 = 60_000;
 /// Ticks between two looks at whether the computer should be kept awake.
 const AWAKE_EVERY_TICKS: u32 = 15;
 
+/// Where the triggers read the time and the local offset from UTC: the computer's clock in the
+/// daemon, one a test sets in tests.
+#[async_trait]
+pub trait TriggerClock: Send + Sync {
+    fn now_utc_ms(&self) -> i64;
+    /// The local time's offset from UTC at `at_utc_ms`, in minutes (summer time included).
+    async fn utc_offset_minutes(&self, at_utc_ms: i64) -> i32;
+}
+
+/// The computer's clock and time zone, the offset as SQLite's `localtime` has it from the OS.
+pub struct SystemClock {
+    db: DaemonDb,
+}
+
+impl SystemClock {
+    #[must_use]
+    pub const fn new(db: DaemonDb) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl TriggerClock for SystemClock {
+    fn now_utc_ms(&self) -> i64 {
+        now_utc_ms()
+    }
+
+    async fn utc_offset_minutes(&self, at_utc_ms: i64) -> i32 {
+        let sql = "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime') AS INTEGER) - ?1";
+        let secs: Result<i64, _> = sqlx::query_scalar(sql)
+            .bind(at_utc_ms.div_euclid(1000))
+            .fetch_one(self.db.pool())
+            .await;
+        secs.ok()
+            .and_then(|s| i32::try_from(s / 60).ok())
+            .unwrap_or(0)
+    }
+}
+
+/// A clock for tests: it starts at the time the test gives and runs on at the system's pace, in
+/// the offsets the test gives.
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestClock {
+    shift_ms: i64,
+    zone: ZoneOffsets,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestClock {
+    #[must_use]
+    pub fn new(now_utc_ms: i64, zone: ZoneOffsets) -> Self {
+        Self {
+            shift_ms: now_utc_ms - flow_contracts::now_utc_ms(),
+            zone,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[async_trait]
+impl TriggerClock for TestClock {
+    fn now_utc_ms(&self) -> i64 {
+        now_utc_ms() + self.shift_ms
+    }
+
+    async fn utc_offset_minutes(&self, at_utc_ms: i64) -> i32 {
+        self.zone.minutes_at(at_utc_ms)
+    }
+}
+
+/// The clock's offsets over `[from, to]`: one offset, or the change between them found to the
+/// minute (the clocks change on a whole minute). Two changes in the stretch read as the first.
+pub(crate) async fn zone_offsets(clock: &dyn TriggerClock, from: i64, to: i64) -> ZoneOffsets {
+    let (mut lo, mut hi) = (from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS) + 1);
+    let before = clock.utc_offset_minutes(lo * MINUTE_MS).await;
+    if clock.utc_offset_minutes(hi * MINUTE_MS).await == before {
+        return ZoneOffsets::Fixed(before);
+    }
+    // The offset at `lo` is `before`, the one at `hi` is not.
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if clock.utc_offset_minutes(mid * MINUTE_MS).await == before {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    ZoneOffsets::Change {
+        before_minutes: before,
+        after_minutes: clock.utc_offset_minutes(hi * MINUTE_MS).await,
+        at_utc_ms: hi * MINUTE_MS,
+    }
+}
+
 /// What the triggers keep between ticks; everything else is in the workspace stores.
-#[derive(Default)]
 pub struct TriggerService {
+    clock: RwLock<Arc<dyn TriggerClock>>,
     /// Per trigger: the last time its schedule was looked at.
     last_tick: Mutex<HashMap<TriggerId, i64>>,
     /// Per watched file: its size, its modified time and since when both are unchanged
@@ -70,6 +166,31 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl TriggerService {
+    #[must_use]
+    pub fn new(clock: Arc<dyn TriggerClock>) -> Self {
+        Self {
+            clock: RwLock::new(clock),
+            last_tick: Mutex::default(),
+            files: Mutex::default(),
+            firing: tokio::sync::Mutex::default(),
+            awake: Mutex::default(),
+        }
+    }
+
+    /// The clock the triggers read.
+    pub fn clock(&self) -> Arc<dyn TriggerClock> {
+        Arc::clone(&self.clock.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the clock (tests set a fixed one).
+    pub fn set_clock(&self, clock: Arc<dyn TriggerClock>) {
+        *self.clock.write().unwrap_or_else(PoisonError::into_inner) = clock;
+    }
+
+    pub fn now_utc_ms(&self) -> i64 {
+        self.clock().now_utc_ms()
+    }
+
     /// An edited trigger counts its schedule and its files afresh.
     pub fn forget(&self, id: &TriggerId) {
         locked(&self.last_tick).remove(id);
@@ -198,16 +319,9 @@ async fn write_run(
     Ok(done.rows_affected() == 1)
 }
 
-/// The local time's offset from UTC at `now`, as the OS has it (summer time included).
-pub(crate) async fn utc_offset_minutes(state: &AppState, now: i64) -> i32 {
-    let sql = "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime') AS INTEGER) - ?1";
-    let secs: Result<i64, _> = sqlx::query_scalar(sql)
-        .bind(now.div_euclid(1000))
-        .fetch_one(state.db.pool())
-        .await;
-    secs.ok()
-        .and_then(|s| i32::try_from(s / 60).ok())
-        .unwrap_or(0)
+/// The local time's offset from UTC at `at`, as the triggers' clock has it.
+pub(crate) async fn utc_offset_minutes(state: &AppState, at: i64) -> i32 {
+    state.triggers.clock().utc_offset_minutes(at).await
 }
 
 async fn active_sessions(store: &WorkspaceStore, id: &TriggerId) -> Result<u32, DaemonError> {
@@ -423,7 +537,7 @@ async fn drain_queue(
 
 /// The key of a schedule slot: a daily start by its local date, so the hour that repeats when
 /// summer time ends fires once. A daily start inside the hour skipped when summer time begins
-/// does not fire yet (slots use the offset at `now`); a follow-up for TRIGGER-04/05.
+/// fires at the change (`flow_engine::local_time_to_utc`).
 fn slot_key(schedule: &TriggerSchedule, slot: i64, utc_offset_minutes: i32) -> String {
     match schedule {
         TriggerSchedule::Daily { .. } => {
@@ -467,21 +581,26 @@ async fn tick_schedule(
         return Ok(());
     }
     locked(&state.triggers.last_tick).insert(config.id.clone(), now);
-    let (offset, anchor) = (
-        utc_offset_minutes(state, now).await,
-        config.updated_at_utc_ms,
-    );
+    let anchor = config.updated_at_utc_ms;
+    // The offsets around the slots looked at, each slot placed with those of its own day.
+    let clock = state.triggers.clock();
+    let due_from = last.max(now - MISSED_GRACE_MS);
+    let zone = zone_offsets(clock.as_ref(), due_from - DAY_MS, now + DAY_MS).await;
+    let missed_zone = if last < due_from {
+        zone_offsets(clock.as_ref(), last - DAY_MS, now + DAY_MS).await
+    } else {
+        zone
+    };
     let bad = |err: flow_engine::TriggerRuleError| DaemonError::Unprocessable(err.to_string());
     // Slots older than the grace were missed: one record per wake, at their own times.
-    let missed =
-        detect_missed_runs(schedule, anchor, last, now, offset, MISSED_GRACE_MS).map_err(bad)?;
-    let due_from = last.max(now - MISSED_GRACE_MS);
-    let due = detect_missed_runs(schedule, anchor, due_from, now, offset, 0).map_err(bad)?;
+    let missed = detect_missed_runs(schedule, anchor, last, now, missed_zone, MISSED_GRACE_MS)
+        .map_err(bad)?;
+    let due = detect_missed_runs(schedule, anchor, due_from, now, zone, 0).map_err(bad)?;
     if let (Some(&first), Some(&latest)) = (missed.first(), missed.last()) {
         let at = |t| {
             let ctx = TriggerRenderContext {
                 now_utc_ms: t,
-                utc_offset_minutes: offset,
+                utc_offset_minutes: missed_zone.minutes_at(t),
                 ..TriggerRenderContext::default()
             };
             render_trigger_input("{time}", &ctx)
@@ -499,7 +618,7 @@ async fn tick_schedule(
         }
     }
     for slot in due {
-        let offset = utc_offset_minutes(state, slot).await;
+        let offset = zone.minutes_at(slot);
         let ctx = TriggerRenderContext {
             now_utc_ms: slot,
             utc_offset_minutes: offset,
@@ -745,7 +864,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 () = stop.cancelled() => break,
                 _ = every.tick() => {}
             }
-            tick(&state, now_utc_ms()).await;
+            tick(&state, state.triggers.now_utc_ms()).await;
             if n % AWAKE_EVERY_TICKS == 0 {
                 keep_awake(&state).await;
             }

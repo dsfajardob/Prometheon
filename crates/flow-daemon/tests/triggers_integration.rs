@@ -11,7 +11,9 @@
 //! caller's key and a dropped file fire once, also across a restart and through the CLI; a
 //! launch whose checks fail waits in Needs you until the trigger is turned off; a file held by
 //! the ceiling starts the next day; only this computer runs a trigger; the emergency stop's
-//! hold outlives a restart; a session becomes a trigger without what was its own.
+//! hold outlives a restart; a session becomes a trigger without what was its own. The daemon
+//! reads a test clock at local noon (no summer time), so no test depends on the computer's day;
+//! one pins it at 23:59:30 and one at the start of summer time.
 
 mod support;
 
@@ -23,12 +25,14 @@ use axum::{
     extract::connect_info::MockConnectInfo,
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{CliProviderDetector, HarnessDetection, TriggerConfig, now_utc_ms};
+use flow_contracts::{
+    CliProviderDetector, HarnessDetection, TriggerConfig, TriggerRunOutcome, now_utc_ms,
+};
 use flow_daemon::{
     DaemonConfig, RunningDaemon, start_daemon_with_detector,
-    triggers_service::{fire, tick},
+    triggers_service::{TestClock, fire, tick},
 };
-use flow_engine::TriggerRenderContext;
+use flow_engine::{TriggerRenderContext, ZoneOffsets};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -90,14 +94,35 @@ async fn trigger_needs_you(d: &RunningDaemon) -> TestResult<bool> {
         .is_some_and(|a| a.iter().any(|i| i["kind"] == "BlockedTrigger")))
 }
 
+const DAY: i64 = 86_400_000;
+
+/// The computer's time in a fixed offset that makes it local noon, far from midnight and from
+/// any change of summer time.
+fn noon_clock() -> TestClock {
+    let now = now_utc_ms();
+    let minutes = (DAY / 2 - now.rem_euclid(DAY)).div_euclid(60_000);
+    TestClock::new(now, ZoneOffsets::Fixed(i32::try_from(minutes).unwrap_or(0)))
+}
+
 async fn boot(data: &Path) -> TestResult<RunningDaemon> {
+    boot_at(data, noon_clock()).await
+}
+
+async fn boot_at(data: &Path, clock: TestClock) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?)
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    d.state().triggers.set_clock(Arc::new(clock));
+    Ok(d)
+}
+
+/// The time the daemon's triggers read.
+fn clock_now(d: &RunningDaemon) -> i64 {
+    d.state().triggers.now_utc_ms()
 }
 
 /// A trigger of `project` with this kind, ceiling and overlap; `flow` launches a flow.
@@ -334,7 +359,7 @@ async fn calls_and_files_fire_once_across_restarts_and_blocked_launches_need_you
         .write(true)
         .open(ws.path().join("inbox/copied.txt"))?;
     copied.set_modified(an_hour_ago)?;
-    let now = now_utc_ms() + 60_000;
+    let now = clock_now(&d) + 60_000;
     for s in [0, 6_000] {
         tick(d.state(), now + s).await;
     }
@@ -342,7 +367,7 @@ async fn calls_and_files_fire_once_across_restarts_and_blocked_launches_need_you
     d.shutdown().await;
     // After a restart the same file, by its content, does not fire again.
     let d = boot(data.path()).await?;
-    let now = now_utc_ms() + 120_000;
+    let now = clock_now(&d) + 120_000;
     for s in [0, 6_000] {
         tick(d.state(), now + s).await;
     }
@@ -427,7 +452,7 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
         // bounded, so a slow cancel never reads as a launch that stayed queued.
         let mut run = Value::Null;
         for _ in 0..100 {
-            tick(d.state(), now_utc_ms()).await;
+            tick(d.state(), clock_now(&d)).await;
             let all = call(
                 &d,
                 Method::GET,
@@ -604,16 +629,10 @@ async fn a_file_held_by_the_ceiling_is_logged_once_a_day_and_starts_the_next_day
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     std::fs::write(ws.path().join("inbox/a.txt"), "a")?;
     std::fs::write(ws.path().join("inbox/b.txt"), "b")?;
-    // Local noon tomorrow, as the daemon reckons local time, so the day does not turn mid-test.
-    let (day, now_s) = (86_400_000_i64, now_utc_ms().div_euclid(1000));
-    let offset_s: i64 = sqlx::query_scalar(
-        "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime') AS INTEGER) - ?1",
-    )
-    .bind(now_s)
-    .fetch_one(d.state().db.pool())
-    .await?;
-    let offset = offset_s * 1000;
-    let noon = ((now_utc_ms() + offset).div_euclid(day) + 1) * day + day / 2 - offset;
+    // Local noon tomorrow, as the daemon's clock reckons local time.
+    let (day, now) = (DAY, clock_now(&d));
+    let offset = i64::from(d.state().triggers.clock().utc_offset_minutes(now).await) * 60_000;
+    let noon = ((now + offset).div_euclid(day) + 1) * day + day / 2 - offset;
     // One file starts; the other is held by the ceiling of one, retried, and logged once.
     for s in [0, 6, 70, 140] {
         tick(d.state(), noon + s * 1000).await;
@@ -717,6 +736,70 @@ async fn a_session_becomes_a_trigger_without_its_branches_or_stored_files() -> T
         bindings.iter().all(|b| b.session_branch.is_none()),
         "{bindings:?}"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_daily_ceiling_turns_at_the_clocks_local_midnight() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    // 2026-07-15 23:59:30 at UTC+2, whatever the computer's own time and zone.
+    let late = 20_649 * DAY + ((21 * 60 + 59) * 60 + 30) * 1000;
+    let d = boot_at(data.path(), TestClock::new(late, ZoneOffsets::Fixed(120))).await?;
+    let project = new_project(&d, ws.path()).await?;
+    let local = trigger(&d, &project, json!({"kind": "local_call"}), 1, None).await?;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let ctx = TriggerRenderContext::default();
+    // A ceiling of one: the second call before midnight is held, the one after it is not (it
+    // queues behind the first session, still going).
+    let mut outcomes = Vec::new();
+    for (key, at) in [("a", late), ("b", late + 10_000), ("c", late + 40_000)] {
+        let fired = fire(
+            d.state(),
+            &store,
+            &local,
+            format!("call:key:{key}"),
+            &ctx,
+            at,
+        )
+        .await?;
+        outcomes.push(fired.map(|r| r.outcome));
+    }
+    let want = [
+        TriggerRunOutcome::Started,
+        TriggerRunOutcome::BlockedCeiling,
+        TriggerRunOutcome::Queued,
+    ];
+    assert_eq!(outcomes, want.map(Some));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_daily_start_in_the_hour_summer_time_skips_fires_once_at_the_change() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    // 2027-03-28 01:00 UTC: 02:00 local at UTC+1 becomes 03:00 at UTC+2.
+    let change = 20_905 * DAY + 3_600_000;
+    let zone = ZoneOffsets::Change {
+        before_minutes: 60,
+        after_minutes: 120,
+        at_utc_ms: change,
+    };
+    let d = boot_at(data.path(), TestClock::new(change - 3 * 3_600_000, zone)).await?;
+    let project = new_project(&d, ws.path()).await?;
+    let daily = json!({"kind": "schedule", "schedule": {"every": "daily", "at_local": "02:30"}});
+    let t = trigger(&d, &project, daily, 5, None).await?;
+    // (now, runs so far): not before the change, once at it, not again in the hour after.
+    for (now, want) in [
+        (change - 1_000, 0),
+        (change + 1_000, 1),
+        (change + 3_600_000, 1),
+    ] {
+        tick(d.state(), now).await;
+        let got = runs(&d, &t).await?;
+        assert_eq!(got.len(), want, "{now}: {got:?}");
+    }
+    assert_eq!(runs(&d, &t).await?[0].0, "started");
     d.shutdown().await;
     Ok(())
 }

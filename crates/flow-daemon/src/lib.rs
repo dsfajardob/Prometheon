@@ -386,6 +386,7 @@ async fn start_daemon_inner(
         }
     });
 
+    let trigger_clock = Arc::new(triggers_service::SystemClock::new(db.clone()));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -405,7 +406,7 @@ async fn start_daemon_inner(
         emergency_stop: Arc::default(),
         concurrency,
         settings_writes: Arc::default(),
-        triggers: Arc::default(),
+        triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
