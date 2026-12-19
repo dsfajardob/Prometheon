@@ -4,7 +4,7 @@
   "harness_class": "AntigravityHarness",
   "display_name": "Antigravity",
   "binary_name": "agy",
-  "checked_versions": "1.5.31",
+  "checked_versions": "1.6.1",
   "default_model": "gemini-4-carbon",
   "sort_index": 30,
   "commands": [

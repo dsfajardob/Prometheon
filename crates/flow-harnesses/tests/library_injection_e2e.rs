@@ -94,7 +94,6 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
             "Read,Glob,Grep,WebFetch,WebSearch",
         ),
         ("Codex", "workspace-write", "read-only"),
-        ("Antigravity", "read,edit,shell,web", "read,web"),
         (
             "Pi",
             "read,grep,find,ls,edit,write,bash",

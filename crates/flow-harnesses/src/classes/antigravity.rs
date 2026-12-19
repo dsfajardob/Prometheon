@@ -6,9 +6,9 @@ use flow_contracts::{
 use serde_json::{Map, Value};
 
 use super::{
-    build_usage_event, collect_tool_permission_labels, combine_system_and_task, ev_conversation,
-    ev_reasoning, ev_session_started, ev_text, ev_unknown_event, finalize_result_events,
-    impl_cli_harness_backend, parse_structured_or_text_line, push_optional_flags,
+    build_usage_event, combine_system_and_task, ev_conversation, ev_reasoning, ev_session_started,
+    ev_text, ev_unknown_event, finalize_result_events, impl_cli_harness_backend,
+    parse_structured_or_text_line, push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events};
 
@@ -61,11 +61,8 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
-            let tools = collect_tool_permission_labels(&invocation.permissions, "shell");
-            if !tools.is_empty() {
-                args.push("--allowed-tools".to_owned());
-                args.push(tools.join(","));
-            }
+            // `agy 1.6.1 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
+            // not forwarded as a CLI option.
             // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
             // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
             // parsed as options.
@@ -362,12 +359,61 @@ fn parse_antigravity_json(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use flow_contracts::{
-        CliHarnessBackend, HarnessStreamEvent, StreamSource, TokenUsage, UsageScope,
+        AgentInvocation, CliHarnessBackend, ConversationMode, EffortId, HarnessStreamEvent,
+        StreamSource, TokenUsage, ToolPermissions, UsageScope,
     };
 
     use super::AntigravityHarness;
     use crate::classes::tests::assert_caps_match;
+
+    #[test]
+    fn antigravity_invocation_only_emits_confirmed_flags_without_allowed_tools() {
+        let invocation = AgentInvocation {
+            model: Some("gemini-4-neon".to_owned()),
+            effort: Some(EffortId::new("high")),
+            system_prompt: "sys".to_owned(),
+            prompt: "-dash".to_owned(),
+            conversation: ConversationMode::Fresh,
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: true,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: PathBuf::from("."),
+            extra_dirs: Vec::new(),
+            read_only_dirs: None,
+            mcp_servers: Vec::new(),
+            scratch_dir: PathBuf::from("scratch"),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: None,
+        };
+        let cmd = AntigravityHarness.build_invocation(&invocation);
+        assert_eq!(cmd.program, "agy");
+        assert!(
+            !cmd.args.iter().any(|arg| arg.contains("allowed-tools")),
+            "unexpected --allowed-tools flag in {:?}",
+            cmd.args
+        );
+        assert_eq!(
+            cmd.args,
+            vec![
+                "--output-format",
+                "json",
+                "--model",
+                "gemini-4-neon",
+                "--effort",
+                "high",
+                "--prompt=sys\n\n-dash",
+            ]
+        );
+    }
 
     #[test]
     fn antigravity_capabilities_match_behavior() {
