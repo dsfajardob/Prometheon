@@ -1,12 +1,15 @@
 //! The Prompt Lab runner: the confirmed plan, one step at a time, each run a trial run (a scratch
 //! repository under the workspace) of the arm's candidate agent, held in memory only. Lab runs take
 //! a place from the run pool like any run and are marked as lab in their trial record; a run its
-//! CLI's limit hold or quota cut pauses the experiment until the hold clears, then runs again. Only an explicit call starts it (D-088); a cancel ends the running
-//! step within 5 seconds and starts no further step. Plans, candidates, judge prompts, verdicts and
+//! CLI's limit hold or quota cut pauses the experiment until the hold clears, then runs again; every
+//! CLI start, a start again included, counts against the confirmed run count. Only an explicit
+//! call starts it (D-088); a cancel ends the running step within 5 seconds and starts no further
+//! step. It holds its plugin for its whole life (no uninstall meanwhile), and once the plugin is
+//! off for the project it starts no further step. Plans, candidates, judge prompts, verdicts and
 //! costs all come from the pure rules of `flow_engine::prompt_lab`.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     time::Duration,
 };
@@ -28,7 +31,12 @@ use tokio::{sync::broadcast, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::store::LabStore;
-use crate::{routes::AppState, run_manager::RunLaunch};
+use crate::{
+    plugin_context::PluginHold,
+    plugin_host_routes::{PluginScope, effective_for},
+    routes::AppState,
+    run_manager::RunLaunch,
+};
 
 const TICK: Duration = Duration::from_millis(100);
 
@@ -91,6 +99,8 @@ struct Lab {
     judge: Option<AgentProfile>,
     events: broadcast::Sender<LabRunEvent>,
     cancel: CancellationToken,
+    /// Its plugin, held until the last step and write are done.
+    _hold: PluginHold,
 }
 
 /// The judge with every tool but reading off, so its CLI gets its read-only or sandbox flag.
@@ -114,14 +124,15 @@ fn text_of(view: &TrialRunView) -> String {
     }
 }
 
-/// Plans the confirmed experiment and starts running it, or refuses with nothing started.
+/// Plans the confirmed experiment and starts running it, holding its plugin until it ends, or
+/// refuses with nothing started.
 ///
 /// # Errors
 /// A refusal of the plan, a variant or the target.
 pub fn start(
     state: AppState,
     job: LabJob,
-    events: broadcast::Sender<LabRunEvent>,
+    (events, hold): (broadcast::Sender<LabRunEvent>, PluginHold),
 ) -> Result<LabRunHandle, LabRefusal> {
     let steps = build_lab_execution_plan(&job.input(), &job.confirmed_hash)?;
     let (exp, saved, ov) = (
@@ -136,7 +147,13 @@ pub fn start(
         };
         arms.insert(arm, resolve_variant_agent(saved, &exp.target, v, ov)?);
     }
-    Ok(spawn(state, job, arms, events, (steps, HashMap::new())))
+    Ok(spawn(
+        state,
+        job,
+        arms,
+        (events, hold),
+        (steps, HashMap::new()),
+    ))
 }
 
 type Outputs = HashMap<(LabCaseId, LabArm), String>;
@@ -145,7 +162,7 @@ fn spawn(
     state: AppState,
     job: LabJob,
     arms: HashMap<LabArm, AgentProfile>,
-    events: broadcast::Sender<LabRunEvent>,
+    (events, hold): (broadcast::Sender<LabRunEvent>, PluginHold),
     (steps, outputs): (Vec<LabPlanStep>, Outputs),
 ) -> LabRunHandle {
     let cancel = CancellationToken::new();
@@ -157,6 +174,7 @@ fn spawn(
         arms,
         events,
         cancel: cancel.clone(),
+        _hold: hold,
     };
     let done = tokio::spawn(lab.execute(steps, outputs));
     LabRunHandle { cancel, done }
@@ -311,7 +329,7 @@ pub fn judge(
     state: AppState,
     job: LabJob,
     outputs: &[StoredOutput],
-    events: broadcast::Sender<LabRunEvent>,
+    events: (broadcast::Sender<LabRunEvent>, PluginHold),
 ) -> Result<LabRunHandle, LabRefusal> {
     let preflight = judge_preflight(&job, outputs)?;
     if preflight.preflight_hash != job.confirmed_hash {
@@ -383,6 +401,10 @@ struct Progress {
     outputs: Outputs,
     spent: TokenUsage,
     cost: Option<f64>,
+    /// Every CLI start so far, a start again after a limit hold included.
+    launched: u32,
+    /// The cells this run already kept once (and so cleared their old marks and verdicts).
+    kept: HashSet<(LabCaseId, LabArm)>,
     stopped: Option<LabStopReason>,
     failed: bool,
 }
@@ -393,14 +415,17 @@ impl Progress {
         self.cost = self.cost.zip(cost).map(|(a, b)| a + b);
     }
 
-    /// Past a token or known cost limit, nothing further starts.
+    /// Past a token or known cost limit, or with every confirmed run started, nothing further
+    /// starts.
     fn check(&mut self, limits: &LabLimits) {
         let tokens = (limits.max_estimated_tokens).is_some_and(|max| self.spent.total() > max);
         let cost = (limits.max_estimated_cost_usd.zip(self.cost)).is_some_and(|(max, c)| c > max);
-        let limit = match (tokens, cost) {
-            (true, _) => LabLimitKind::EstimatedTokens,
-            (false, true) => LabLimitKind::EstimatedCost,
-            (false, false) => return,
+        let runs = self.launched >= limits.max_runs.get();
+        let limit = match (tokens, cost, runs) {
+            (true, _, _) => LabLimitKind::EstimatedTokens,
+            (false, true, _) => LabLimitKind::EstimatedCost,
+            (false, false, true) => LabLimitKind::Runs,
+            (false, false, false) => return,
         };
         self.stopped.get_or_insert(LabStopReason::Limit { limit });
     }
@@ -420,13 +445,42 @@ fn cli(agent: &AgentProfile) -> Option<(&HarnessId, Option<&str>)> {
 }
 
 impl Lab {
-    async fn record(&self, cell: LabCell) {
-        if let Some(store) = &self.store
-            && let Err(err) = store.save_cell(&cell).await
-        {
-            tracing::warn!(error = %err, "a lab cell was not kept");
+    /// Keeps `cell`; its first write in this run also removes the marks and verdicts given for
+    /// the output it replaces.
+    async fn record(&self, cell: LabCell, p: &mut Progress) {
+        let first = p
+            .kept
+            .insert((cell.cell.case_id.clone(), cell.cell.arm.clone()));
+        if let Some(store) = &self.store {
+            let kept = if first {
+                store.save_rerun_cell(&cell).await
+            } else {
+                store.save_cell(&cell).await
+            };
+            if let Err(err) = kept {
+                tracing::warn!(error = %err, "a lab cell was not kept");
+            }
         }
         drop(self.events.send(LabRunEvent::CellChanged { cell }));
+    }
+
+    /// Whether the lab's plugin is still on for its project.
+    async fn plugin_on(&self) -> bool {
+        let scope = PluginScope::Project(&self.job.workspace_root);
+        let id = self.job.plugin_id.as_str();
+        effective_for(&self.state.data_dir, scope, id)
+            .await
+            .is_some()
+    }
+
+    /// Whether a next step may start: the plugin is still on (else a user stop) and no limit is
+    /// reached (else a limit stop).
+    async fn may_go_on(&self, p: &mut Progress) -> bool {
+        if p.stopped.is_none() && !self.plugin_on().await {
+            p.stopped = Some(LabStopReason::UserStopped);
+        }
+        p.check(&self.job.experiment.limits);
+        p.stopped.is_none()
     }
 
     /// Starts one lab trial of `agent` on `brief`; `None` when it could not start.
@@ -503,7 +557,6 @@ impl Lab {
         p: &mut Progress,
     ) -> Ran {
         let harness = cli(agent).map(|(h, _)| h);
-        let limits = &self.job.experiment.limits;
         loop {
             if self.cancel.is_cancelled() {
                 return Ran::Cancelled;
@@ -511,9 +564,10 @@ impl Lab {
             let Some(run) = self.launch(agent, brief.to_owned(), lab.clone()).await else {
                 return Ran::NotStarted;
             };
+            p.launched = p.launched.saturating_add(1);
             if let Some(cell) = cell.as_deref_mut() {
                 (cell.status, cell.run_id) = (LabCellStatus::Running, Some(run.clone()));
-                self.record(cell.clone()).await;
+                self.record(cell.clone(), p).await;
             }
             let view = match self.wait(&run).await {
                 Waited::Ended(view) => view,
@@ -554,11 +608,15 @@ impl Lab {
                     _ = cleared.changed() => {}
                     () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
+                if !self.plugin_on().await {
+                    p.stopped.get_or_insert(LabStopReason::UserStopped);
+                    return Ran::Ended(run, view);
+                }
             }
-            // No rerun past a token or cost limit the runs so far passed: the cell keeps its
-            // last run, and the cells after it are skipped for the limit.
-            p.check(limits);
-            if p.stopped.is_some() {
+            // No rerun once the plugin is off, past a token or cost limit the runs so far passed,
+            // or with every confirmed run started: the cell keeps its last run, and the cells
+            // after it are skipped.
+            if !self.may_go_on(p).await {
                 return Ran::Ended(run, view);
             }
         }
@@ -579,7 +637,7 @@ impl Lab {
         let (Some(agent), None) = (agent, &p.stopped) else {
             let reason = p.stopped.clone().unwrap_or(LabStopReason::UserStopped);
             cell.status = LabCellStatus::Skipped { reason };
-            return self.record(cell).await;
+            return self.record(cell, p).await;
         };
         let brief = trial_brief(agent, &self.job.case_input(&planned.cell.case_id));
         let view = match self
@@ -593,7 +651,7 @@ impl Lab {
                 cell.status = LabCellStatus::Skipped {
                     reason: LabStopReason::UserStopped,
                 };
-                return self.record(cell).await;
+                return self.record(cell, p).await;
             }
         };
         let ok = succeeded(view.as_deref());
@@ -616,7 +674,7 @@ impl Lab {
                 p.outputs.insert(key, text_of(&view));
             }
         }
-        self.record(cell).await;
+        self.record(cell, p).await;
     }
 
     async fn judge(&self, case_id: LabCaseId, compared: [LabArm; 2], p: &mut Progress) {
@@ -689,11 +747,13 @@ impl Lab {
             outputs,
             spent: TokenUsage::default(),
             cost: Some(0.0),
+            launched: 0,
+            kept: HashSet::new(),
             stopped: None,
             failed: false,
         };
         for step in steps {
-            p.check(&exp.limits);
+            self.may_go_on(&mut p).await;
             match step {
                 LabPlanStep::Cell(planned) => self.cell(planned, &mut p).await,
                 LabPlanStep::Judge { case_id, compared } => {

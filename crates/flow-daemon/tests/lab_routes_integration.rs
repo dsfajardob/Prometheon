@@ -28,9 +28,12 @@ use axum::{
 };
 use flow_contracts::{
     AgentId, CliProviderDetector, HarnessDetection, HarnessId, LabCellStatus, LabRunEvent,
-    LabStopReason, LoginState, RunStatus, WorkspacePaths, now_utc_ms,
+    LabStopReason, LoginState, PluginId, RunStatus, WorkspacePaths, now_utc_ms,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, plugin_modules::prompt_lab::store::LabStore,
+    start_daemon_with_detector,
+};
 use flow_engine::fallback::LimitWhy;
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
@@ -132,30 +135,32 @@ fn refusal(b: &Value) -> (&str, &str) {
     (code, b["fields"][0]["code"].as_str().unwrap_or(code))
 }
 
-#[tokio::test]
-async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_gate() -> TestResult
-{
-    let tmp = TempDir::new()?;
-    let bin = tmp.path().join("claude");
+/// A daemon with a fake `claude` that logs each start to `cli.log` (sleeping on `NAP` and `SLOW`,
+/// waiting for a `go` file on `WAIT`), the prompt-lab plugin installed (off), a Git project it
+/// knows and a saved agent: `(daemon, workspace, project id, agent id)`.
+async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, String, Value)> {
+    let bin = tmp.join("claude");
     let fx = std::fs::canonicalize(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
     )?;
     let script = format!(
-        "#!/bin/sh\necho start >> '{}'\nin=$(cat)\ncase \"$in\" in *NAP*) sleep 1;; esac\n\
-         printf '%s' \"$in\" | node '{}' --provider claude \"$@\"\n",
-        tmp.path().join("cli.log").display(),
-        fx.display()
+        "#!/bin/sh\necho start >> '{log}'\nin=$(cat)\ncase \"$in\" in *NAP*) sleep 1;; *SLOW*) sleep 30;; \
+         *WAIT*) until [ -e '{go}' ]; do sleep 0.1; done;; esac\n\
+         printf '%s' \"$in\" | node '{fx}' --provider claude \"$@\"\n",
+        log = tmp.join("cli.log").display(),
+        go = tmp.join("go").display(),
+        fx = fx.display()
     );
     std::fs::write(&bin, script)?;
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
-        data_dir: tmp.path().join("data"),
+        data_dir: tmp.join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(support::accepted(config), Arc::new(Fake(bin))).await?;
-    let pkg = tmp.path().join("pkg");
+    let pkg = tmp.join("pkg");
     std::fs::create_dir_all(&pkg)?;
     let manifest = json!({"schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
         "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab"});
@@ -169,7 +174,7 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
             .0,
         201
     );
-    let ws = tmp.path().join("ws");
+    let ws = tmp.join("ws");
     std::fs::create_dir_all(&ws)?;
     std::fs::write(ws.join("README.md"), "# mine\n")?;
     git(&ws, &["init", "-q"])?;
@@ -197,6 +202,22 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         "budgets": {"timeout_secs": 60}});
     let agent = call(&d, Method::POST, "/api/agents", agent).await?.1["id"].clone();
     let pid = p["id"].as_str().unwrap_or_default().to_owned();
+    Ok((d, ws, pid, agent))
+}
+
+/// Turns the plugin on or off in the project at `ws`.
+async fn set_on(d: &RunningDaemon, ws: &Path, enabled: bool) -> TestResult {
+    let body = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": enabled});
+    let (s, b) = call(d, Method::PUT, "/api/plugins/prompt-lab/enablement", body).await?;
+    assert_eq!(s, 204, "{b}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_gate() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
     let at = |path: &str| format!("/api/modules/prompt_lab{path}?project_id={pid}");
     let req = async |m: Method, path: &str, body: Value| call(&d, m, &at(path), body).await;
     let exp = |id: &str, case: &str, max_runs: u32| {
@@ -250,9 +271,7 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
         let (s, b) = req(m, path, body).await?;
         assert_eq!((s, refusal(&b).0), (404, "plugin_not_enabled"), "{path}");
     }
-    let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
-    let (s, _) = call(&d, Method::PUT, "/api/plugins/prompt-lab/enablement", on).await?;
-    assert_eq!(s, 204);
+    set_on(&d, &ws, true).await?;
 
     // Written texts pass the secret scan, ids are safe, a judge is never part of a create, and a
     // start needs the current preflight's hash and room within the limits.
@@ -562,6 +581,242 @@ async fn experiments_start_only_from_the_confirmed_preflight_behind_the_plugin_g
     );
     let user = Some((RunStatus::Cancelled, Some(LabStopReason::UserStopped)));
     assert_eq!(finished(events.last()), user);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The stored cells of `exp`, by case, once every one of `n` has ended (within 30 s).
+async fn ended_cells(ws: &Path, exp: &str, n: usize) -> TestResult<Vec<(String, LabCellStatus)>> {
+    let lab = LabStore::of(ws, &PluginId::new("prompt-lab")).ok_or("store")?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let cells: Vec<_> = (lab.cells(&exp.into()).await.unwrap_or_default().into_iter())
+            .map(|c| (c.cell.case_id.to_string(), c.status))
+            .collect();
+        let open = |s: &LabCellStatus| matches!(s, LabCellStatus::Queued | LabCellStatus::Running);
+        if cells.len() == n && !cells.iter().any(|(_, s)| open(s)) {
+            return Ok(cells);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{exp}: {cells:?}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn lab(
+    d: &RunningDaemon,
+    pid: &str,
+    m: Method,
+    path: &str,
+    body: Value,
+) -> TestResult<(u16, Value)> {
+    call(
+        d,
+        m,
+        &format!("/api/modules/prompt_lab{path}?project_id={pid}"),
+        body,
+    )
+    .await
+}
+
+fn lab_exp(agent: &Value, id: &str, cases: &[&str]) -> Value {
+    let cases: Vec<Value> = (cases.iter().enumerate())
+        .map(|(i, t)| json!({"case_id": format!("c{i}"), "label": "L", "input": {"kind": "written", "text": t}}))
+        .collect();
+    json!({"experiment_id": id, "name": "N", "target": {"kind": "agent_main_prompt", "agent_id": agent},
+        "variants": [], "cases": cases, "scoring": {"kind": "checks_only"}, "limits": {"max_runs": 10},
+        "created_at_utc_ms": 1})
+}
+
+/// Creates the experiment, then starts it from its current preflight.
+async fn create_and_start(d: &RunningDaemon, pid: &str, exp: Value) -> TestResult {
+    let id = exp["experiment_id"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(lab(d, pid, Method::POST, "/experiments", exp).await?.0, 201);
+    let (_, pf) = lab(
+        d,
+        pid,
+        Method::POST,
+        &format!("/experiments/{id}/preflight"),
+        Value::Null,
+    )
+    .await?;
+    let go = json!({"confirmed_preflight_hash": pf["preflight_hash"]});
+    let (s, b) = lab(
+        d,
+        pid,
+        Method::POST,
+        &format!("/experiments/{id}/start"),
+        go,
+    )
+    .await?;
+    assert_eq!(s, 202, "{b}");
+    Ok(())
+}
+
+fn cli_starts(tmp: &Path) -> usize {
+    std::fs::read_to_string(tmp.join("cli.log")).map_or(0, |l| l.lines().count())
+}
+
+async fn one_more_start(tmp: &Path, before: usize) -> TestResult {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while cli_starts(tmp) == before {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+const STOPPED: LabCellStatus = LabCellStatus::Skipped {
+    reason: LabStopReason::UserStopped,
+};
+
+#[tokio::test]
+async fn the_lab_never_writes_through_a_symlinked_folder() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere)?;
+    std::fs::create_dir_all(ws.join(".prometheon/plugins"))?;
+    std::os::unix::fs::symlink(&elsewhere, ws.join(".prometheon/plugins/prompt-lab"))?;
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments",
+        lab_exp(&agent, "lab_1", &["One"]),
+    )
+    .await?;
+    assert_eq!(
+        (s, refusal(&b).0),
+        (409, "symlinked_workspace_folder"),
+        "{b}"
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere)?.count(), 0);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_lab_stops_when_the_plugin_is_turned_off_and_cancel_still_works() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    // Turned off while its first cell runs: that cell ends, no further CLI starts, and the rest
+    // is skipped as stopped.
+    let before = cli_starts(tmp.path());
+    create_and_start(&d, &pid, lab_exp(&agent, "lab_off", &["WAIT", "Two"])).await?;
+    one_more_start(tmp.path(), before).await?;
+    set_on(&d, &ws, false).await?;
+    std::fs::write(tmp.path().join("go"), "")?;
+    let cells = ended_cells(&ws, "lab_off", 2).await?;
+    assert_eq!(
+        cells,
+        [
+            ("c0".to_owned(), LabCellStatus::Succeeded),
+            ("c1".to_owned(), STOPPED)
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(cli_starts(tmp.path()), before + 1);
+
+    // Turned off while a cell runs: Cancel still ends it within 5 seconds.
+    set_on(&d, &ws, true).await?;
+    let before = cli_starts(tmp.path());
+    create_and_start(&d, &pid, lab_exp(&agent, "lab_cancel", &["SLOW", "Two"])).await?;
+    one_more_start(tmp.path(), before).await?;
+    set_on(&d, &ws, false).await?;
+    let stopped = Instant::now();
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_cancel/cancel",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!((s, &b["cancelled"]), (200, &json!(true)), "{b}");
+    let cells = ended_cells(&ws, "lab_cancel", 2).await?;
+    assert!(stopped.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        cells,
+        [("c0".to_owned(), STOPPED), ("c1".to_owned(), STOPPED)]
+    );
+    assert_eq!(cli_starts(tmp.path()), before + 1);
+    // With nothing running and the plugin off, Cancel is behind the gate like every route.
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_cancel/cancel",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!((s, refusal(&b).0), (404, "plugin_not_enabled"));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn uninstalling_with_data_waits_for_a_running_lab_and_nothing_writes_after() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let data = ws.join(".prometheon/plugins/prompt-lab");
+    // The lab waits on a held CLI, where no run is live.
+    let store = d.state().workspaces.open(&ws).await?;
+    let agent_id = AgentId::new(agent.as_str().unwrap_or_default());
+    let claude = HarnessId::new("ClaudeCode");
+    (d.state().limit_holds)
+        .record_hit(
+            &store,
+            &agent_id,
+            &claude,
+            LimitWhy::Outage,
+            now_utc_ms(),
+            None,
+        )
+        .await;
+    create_and_start(&d, &pid, lab_exp(&agent, "lab_held", &["One"])).await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let ran = store.db().list_agent_trial_runs(&agent_id).await;
+            if ran.is_ok_and(|t| !t.is_empty()) && !d.state().run_manager.has_active_runs().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    let uninstall = "/api/plugins/prompt-lab?delete_data=true";
+    let (s, b) = call(&d, Method::DELETE, uninstall, Value::Null).await?;
+    assert_eq!((s, refusal(&b).0), (409, "run_in_progress"), "{b}");
+    assert!(data.join("lab.db").exists());
+    let (s, _) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_held/cancel",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(s, 200);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (s, b) = call(&d, Method::DELETE, uninstall, Value::Null).await?;
+        if s == 204 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{s} {b}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sqlx::query("UPDATE limit_events SET active = 0")
+        .execute(store.db().pool())
+        .await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!data.exists(), "the lab's folder came back");
     d.shutdown().await;
     Ok(())
 }

@@ -8,7 +8,8 @@
 //! Host modules (PLUGHOST-04, D-073): first-party features compiled into the daemon that stay
 //! dormant until an installed, approved and compatible plugin naming them (`host_module`) is on.
 //! The registry below is the one list of modules. Every request under `/api/modules/{module id}`
-//! passes one gate first; a module's tools reach an agent only through the tool service and only
+//! passes one gate first, except a module's stop routes, which only stop what it already started;
+//! a module's tools reach an agent only through the tool service and only
 //! where its plugin is on for that node; its session hook runs only where its plugin is on. A
 //! module keeps its records in files in its plugin's data folder, read here without creating
 //! anything or following a symlink; it adds no table to any store.
@@ -54,7 +55,8 @@ pub type DaemonHostModule = dyn PluginHostModule<Routes = Router<AppState>>;
 
 /// Every module compiled into this daemon (the test build adds one of its own).
 fn compiled_modules() -> Vec<Arc<DaemonHostModule>> {
-    let mut modules: Vec<Arc<DaemonHostModule>> = vec![Arc::new(prompt_lab::PromptLabModule)];
+    let mut modules: Vec<Arc<DaemonHostModule>> =
+        vec![Arc::new(prompt_lab::PromptLabModule::default())];
     modules.extend(test_modules());
     modules
 }
@@ -211,7 +213,7 @@ fn naming<'a>(
 
 /// The scope a call to `module` runs in, or `None` (the gate stays closed). With a project the
 /// plugin must be on for that project; without one only the app scope counts.
-async fn open_scope(
+pub(crate) async fn open_scope(
     st: &AppState,
     module: &str,
     project: Option<&ProjectId>,
@@ -244,7 +246,7 @@ struct ScopeQuery {
     project_id: Option<ProjectId>,
 }
 
-fn not_enabled(module: &str) -> Response {
+pub(crate) fn not_enabled(module: &str) -> Response {
     let detail = format!("No plugin naming module '{module}' is on here");
     let mut err = Spec002ApiError::new(StatusCode::NOT_FOUND, detail, vec![]);
     err.0.plugin_refusal = Some(Box::new(PluginRefusal::PluginNotEnabled));
@@ -287,14 +289,18 @@ async fn unknown_route(req: Request) -> Response {
     Spec002ApiError::not_found(detail).into_response()
 }
 
-/// `/modules/{module id}/…`: each module's routes behind its own [`gate`].
+/// `/modules/{module id}/…`: each module's routes behind its own [`gate`], and beside them its
+/// stop routes, which the gate does not close.
 pub fn modules_router(state: &AppState) -> Router<AppState> {
     let mut inner = Router::new().fallback(unknown_module);
     for m in &state.tool_service.host_modules.modules {
         let id = m.module_id().to_string();
         let gate = middleware::from_fn_with_state((state.clone(), id.clone()), gate);
-        let routes = m.router().fallback(unknown_route);
-        inner = inner.nest(&format!("/{id}"), routes.layer(gate));
+        let mut routes = m.router().fallback(unknown_route).layer(gate);
+        if let Some(stop) = m.stop_router() {
+            routes = routes.merge(stop);
+        }
+        inner = inner.nest(&format!("/{id}"), routes);
     }
     Router::new().nest("/modules", inner)
 }
@@ -401,7 +407,7 @@ mod tests {
     #[test]
     fn a_module_without_tools_is_never_offered() {
         let registry = HostModuleRegistry {
-            modules: vec![Arc::new(prompt_lab::PromptLabModule)],
+            modules: vec![Arc::new(prompt_lab::PromptLabModule::default())],
             offered: Mutex::default(),
         };
         let (run, node) = (RunId::new("run_1"), NodeId::new("n_1"));

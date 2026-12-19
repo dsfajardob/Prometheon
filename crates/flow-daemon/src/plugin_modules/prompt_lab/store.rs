@@ -1,7 +1,8 @@
 //! The Prompt Lab's own SQLite file, `<workspace>/.prometheon/plugins/<plugin id>/lab.db`:
 //! experiments (with their cases and variants), cells, the user's marks and the judges' verdicts,
 //! each as JSON under its key. Created on the first write; a read opens it read-only, takes no
-//! lock and creates nothing. Nothing goes in the data directory or the workspace store.
+//! lock and creates nothing. Nothing is written when a folder on its way, or the file itself, is a
+//! symlink. Nothing goes in the data directory or the workspace store.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,8 @@ const TABLES: [&str; 4] = ["experiments", "cells", "marks", "verdicts"];
 
 pub struct LabStore {
     path: PathBuf,
+    /// The workspace's `.prometheon` folder, where the no-symlink check starts.
+    prometheon: PathBuf,
 }
 
 fn cell_key(cell: &LabRunRef) -> Result<String, DaemonError> {
@@ -37,13 +40,41 @@ impl LabStore {
     /// The file of `plugin_id` in the workspace at `root`; `None` for an unsafe plugin id.
     #[must_use]
     pub fn of(root: &Path, plugin_id: &PluginId) -> Option<Self> {
-        let dir = WorkspacePaths::of(root).plugin_data_dir(plugin_id.as_str())?;
+        let paths = WorkspacePaths::of(root);
+        let dir = paths.plugin_data_dir(plugin_id.as_str())?;
         Some(Self {
             path: dir.join(FILE),
+            prometheon: paths.root,
         })
     }
 
+    /// Whether `.prometheon`, a folder below it on the way to the file, or the file itself is a
+    /// symlink (the check the plugin data paths get elsewhere); what is not there yet is not one.
+    pub async fn through_symlink(&self) -> bool {
+        let Ok(below) = self.path.strip_prefix(&self.prometheon) else {
+            return true;
+        };
+        let mut at = self.prometheon.clone();
+        let mut steps = vec![at.clone()];
+        for part in below.components() {
+            at.push(part);
+            steps.push(at.clone());
+        }
+        for step in steps {
+            match tokio::fs::symlink_metadata(&step).await {
+                Ok(meta) if meta.file_type().is_symlink() => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
     async fn write(&self) -> Result<SqliteConnection, DaemonError> {
+        if self.through_symlink().await {
+            let msg = format!("{} is reached through a symlink", self.path.display());
+            return Err(DaemonError::Unprocessable(msg));
+        }
         if let Some(dir) = self.path.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
@@ -140,6 +171,43 @@ impl LabStore {
         let key = cell_key(&cell.cell)?;
         self.put("cells", (&cell.cell.experiment_id, &key), cell)
             .await
+    }
+
+    /// Keeps a cell that runs again, and in the same write removes the user's mark on it and every
+    /// verdict that compared it: they were given for the output it replaces.
+    pub async fn save_rerun_cell(&self, cell: &LabCell) -> Result<(), DaemonError> {
+        let (key, json) = (cell_key(&cell.cell)?, serde_json::to_string(cell)?);
+        let experiment = cell.cell.experiment_id.as_str();
+        let mut conn = self.write().await?;
+        let mut tx = conn.begin().await?;
+        sqlx::query("DELETE FROM marks WHERE experiment_id = ?1 AND k = ?2")
+            .bind(experiment)
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+        let verdicts: Vec<(String, String)> =
+            sqlx::query_as("SELECT k, json FROM verdicts WHERE experiment_id = ?1")
+                .bind(experiment)
+                .fetch_all(&mut *tx)
+                .await?;
+        for (k, v) in verdicts {
+            let v: JudgeVerdict = serde_json::from_str(&v)?;
+            if v.case_id == cell.cell.case_id && v.compared.contains(&cell.cell.arm) {
+                sqlx::query("DELETE FROM verdicts WHERE experiment_id = ?1 AND k = ?2")
+                    .bind(experiment)
+                    .bind(k)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        sqlx::query("INSERT OR REPLACE INTO cells (experiment_id, k, json) VALUES (?1, ?2, ?3)")
+            .bind(experiment)
+            .bind(key)
+            .bind(json)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn cells(&self, id: &LabExperimentId) -> Result<Vec<LabCell>, DaemonError> {
