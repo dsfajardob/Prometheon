@@ -3302,7 +3302,8 @@ export type PluginTraceStep = {
 
 /**
  *  How a new trust review differs from the approved one. `widens` is true when anything was
- *  added, which needs a new approval.
+ *  added or changed, or a permission setting lost its flag, which needs a new approval; a
+ *  removal alone is neutral.
  */
 export type PluginTrustDiff = {
 	added: PluginTrustReview,
@@ -3310,7 +3311,10 @@ export type PluginTrustDiff = {
 	widens: boolean,
 };
 
-/**  What the plugin may do according to its manifest and its scanned files. */
+/**
+ *  What the plugin may do according to its manifest and its scanned files. `runs` holds full
+ *  command lines (the MCP server's command with its args).
+ */
 export type PluginTrustReview = {
 	runs: string[],
 	/**  Environment variable names. Names only. */
@@ -3319,8 +3323,22 @@ export type PluginTrustReview = {
 	network_hosts: string[],
 	uses_grants: string[],
 	spends_quota: boolean,
-	/**  Script files found in the plugin folder (relative paths). */
+	/**  Script and binary files found in the plugin folder (relative paths). */
 	script_files: string[],
+	/**
+	 *  Permission settings with their safe value: `label` is the setting key, `value` its
+	 *  `default_value` as JSON.
+	 */
+	permission_settings?: PluginKeyValue[],
+	host_module?: PluginHostModuleId | null,
+	ui_module?: string | null,
+	/**  Each action and context provider as `<kind>:<id>-><tool>`. */
+	tools?: string[],
+	/**  Contributed agent, flow and session template files. */
+	definition_files?: string[],
+	data_globs?: string[],
+	skill_file?: string | null,
+	capabilities?: PluginCapabilityKind[],
 };
 
 export type PluginUpdatePreview = {
