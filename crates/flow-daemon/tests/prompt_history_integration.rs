@@ -210,6 +210,14 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
             with(agent("s9", "claude-opus-4-6")?, restore.clone()),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
+        (
+            url.clone(),
+            with(
+                agent("s9", "claude-opus-4-6")?,
+                json!({"kind": "lab_experiment", "experiment_id": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}),
+            ),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (url.clone(), agent("s2", "claude-opus-4-6")?, StatusCode::OK),
         // Flow: v1, v2 renames the flow, v3 (an accepted proposal) changes the node's task.
         (FLOW_URL.to_owned(), flow("t1", "F")?, StatusCode::OK),
@@ -217,6 +225,14 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
         (
             FLOW_URL.to_owned(),
             with(flow("t9", "F2")?, restore),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            FLOW_URL.to_owned(),
+            with(
+                flow("t9", "F2")?,
+                json!({"kind": "accepted_proposal", "proposal_id": "../escape"}),
+            ),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
@@ -229,7 +245,7 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
         let (st, answer) = send(&d, Method::PUT, &uri, Some(body)).await?;
         assert_eq!(st, status, "{uri}: {answer}");
         if st == StatusCode::UNPROCESSABLE_ENTITY {
-            assert!(answer.to_string().contains("\"origin\""), "{answer}");
+            assert!(answer.to_string().contains("\"origin"), "{answer}");
         }
     }
     let (_, all) = send(&d, Method::GET, &format!("{url}/versions"), None).await?;

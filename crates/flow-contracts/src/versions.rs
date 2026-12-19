@@ -55,7 +55,7 @@ pub struct EntityVersionSummary {
 }
 
 /// The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
-/// from outside may name only `lab_experiment` or `accepted_proposal`; none is a manual edit.
+/// from outside may not name `restore`; none or `manual_edit` is a manual edit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct UpdateFlowRequest {
     #[serde(flatten)]

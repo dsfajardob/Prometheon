@@ -277,21 +277,50 @@ pub(crate) async fn record_version_with_origin(
 }
 
 /// The 422 field error for an origin a save sent from outside may not name: only the restore
-/// route records a restore, and a save that names none is a manual edit.
+/// route records a restore (a save that names none, or names a manual edit, is a manual edit),
+/// and an experiment or proposal id must be a safe id of at most 128 characters that carries no
+/// secret, because it is written into the version file.
 #[must_use]
 pub(crate) fn wire_origin_error(origin: Option<&VersionOrigin>) -> Option<FieldValidationError> {
-    match origin {
-        None
-        | Some(VersionOrigin::LabExperiment { .. } | VersionOrigin::AcceptedProposal { .. }) => {
-            None
+    let refuse = |field: &str, code: &str, message: &str| {
+        Some(FieldValidationError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message: message.to_owned(),
+        })
+    };
+    let (field, id) = match origin {
+        None | Some(VersionOrigin::ManualEdit) => return None,
+        Some(VersionOrigin::Restore) => {
+            return refuse(
+                "origin",
+                "invalid_origin",
+                "Only restoring a version records a restore; a save may name lab_experiment or accepted_proposal",
+            );
         }
-        Some(VersionOrigin::ManualEdit | VersionOrigin::Restore) => Some(FieldValidationError {
-            field: "origin".to_owned(),
-            code: "invalid_origin".to_owned(),
-            message: "A save may name only lab_experiment or accepted_proposal as its origin"
-                .to_owned(),
-        }),
+        Some(VersionOrigin::LabExperiment { experiment_id }) => {
+            ("origin.experiment_id", experiment_id.as_str())
+        }
+        Some(VersionOrigin::AcceptedProposal { proposal_id }) => {
+            ("origin.proposal_id", proposal_id.as_str())
+        }
+    };
+    let safe = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !safe {
+        return refuse(
+            field,
+            "invalid_id",
+            "An id may use only letters, digits, _ and -, at most 128 characters",
+        );
     }
+    if crate::secret_scan::detect_secret_pattern(id).is_some() {
+        return refuse(field, "secret_detected", "This id looks like a secret key");
+    }
+    None
 }
 
 /// Checks `If-Match` against `dir`; returns `Some(400/409 Response)` on malformed header or mismatch.

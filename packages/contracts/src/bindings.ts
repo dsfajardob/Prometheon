@@ -5790,8 +5790,8 @@ export type UpdateAgentProfileRequest = {
 	/**  The agent's loop guard. Kept as it was on update when missing. */
 	loop_guard?: LoopGuardConfig | null,
 	/**
-	 *  Where this save comes from: only `lab_experiment` or `accepted_proposal` may be named;
-	 *  none is a manual edit.
+	 *  Where this save comes from; none or `manual_edit` is a manual edit, and `restore` is
+	 *  refused (only restoring a version records one).
 	 */
 	origin?: VersionOrigin | null,
 };
@@ -5802,7 +5802,7 @@ export type UpdateFlowBindingRequest = {
 
 /**
  *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
- *  from outside may name only `lab_experiment` or `accepted_proposal`; none is a manual edit.
+ *  from outside may not name `restore`; none or `manual_edit` is a manual edit.
  */
 export type UpdateFlowRequest = {
 	origin?: VersionOrigin | null,
