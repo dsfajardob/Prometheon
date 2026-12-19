@@ -901,6 +901,11 @@ async fn get_scopes(
     let ws = (st.db.get_workspace(project).await?)
         .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{project}' not found")))?;
     let root = ws.root_path;
+    // A missing settings file means defaults, but a missing project folder means the project
+    // cannot be read: a run there would fail, so never answer with the app layer alone.
+    if !matches!(tokio::fs::metadata(&root).await, Ok(m) if m.is_dir()) {
+        return Err(project_unavailable(&root));
+    }
     let profile = match &q.agent_id {
         Some(aid) => Some(scope_agent(&st, project, &root, aid).await?),
         None => None,

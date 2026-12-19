@@ -244,6 +244,15 @@ async fn a_project_reads_back_each_layer_and_the_effective_result() -> TestResul
         (StatusCode::CONFLICT, &json!("project_unavailable")),
         "{body}"
     );
+
+    // A project folder that is gone: 409 too, never the app layer alone (a run there fails).
+    std::fs::remove_dir_all(&ws)?;
+    let (status, body) = e.scopes(&project, None).await?;
+    assert_eq!(
+        (status, &body["plugin_refusal"]["code"]),
+        (StatusCode::CONFLICT, &json!("project_unavailable")),
+        "{body}"
+    );
     Ok(())
 }
 
