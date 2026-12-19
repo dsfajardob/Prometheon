@@ -262,3 +262,81 @@ async fn confirmed_git_init_commits_the_accepted_gitignore_on_both_paths() -> Te
     daemon.shutdown().await;
     Ok(())
 }
+
+const NO_IDENTITY_CHILD: &str = "PROMETHEON_TEST_GIT_INIT_NO_IDENTITY_CHILD";
+
+/// Runs itself again with an isolated HOME, XDG config, global and system Git config, so no real
+/// identity is read: a confirmed init then answers 422 with the `missing_git_identity` code.
+#[tokio::test]
+async fn git_init_without_an_identity_answers_missing_git_identity() -> TestResult {
+    let tmp = TempDir::new()?;
+    if std::env::var_os(NO_IDENTITY_CHILD).is_none() {
+        let empty = tmp.path().join("empty-gitconfig");
+        tokio::fs::write(&empty, "").await?;
+        let mut child = tokio::process::Command::new(std::env::current_exe()?);
+        child
+            .args([
+                "--exact",
+                "git_init_without_an_identity_answers_missing_git_identity",
+            ])
+            .env(NO_IDENTITY_CHILD, "1")
+            .env("HOME", tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .env("GIT_CONFIG_GLOBAL", &empty)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null());
+        for key in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "EMAIL",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+        ] {
+            child.env_remove(key);
+        }
+        let out = child.output().await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return Ok(());
+    }
+    let root = tmp.path().join("proj");
+    tokio::fs::create_dir_all(&root).await?;
+    tokio::fs::write(root.join("main.rs"), "fn main() {}\n").await?;
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: tmp.path().join("data"),
+        port: 0,
+        ..DaemonConfig::default()
+    })
+    .await?;
+    let api = daemon.router();
+    let (_, bytes) = send(
+        &daemon,
+        api.clone(),
+        Method::POST,
+        "/api/projects",
+        &json!({ "name": "A", "description": "", "root_path": root }),
+    )
+    .await?;
+    let project: Project = serde_json::from_slice(&bytes)?;
+    let id = project
+        .linked_folders
+        .first()
+        .ok_or("no root folder")?
+        .id
+        .clone();
+    let body = json!({ "folder_id": id, "confirm": true });
+    let (st, bytes) = send(&daemon, api, Method::POST, "/api/folders/git-init", &body).await?;
+    let err: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    let field = err["fields"]
+        .as_array()
+        .and_then(|f| f.first())
+        .ok_or("no field error")?;
+    assert_eq!(field["field"], "identity");
+    assert_eq!(field["code"], "missing_git_identity");
+    assert!(!root.join(".git").exists());
+    daemon.shutdown().await;
+    Ok(())
+}

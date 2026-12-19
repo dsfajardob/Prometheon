@@ -464,7 +464,7 @@ pub async fn preview_git_init(
 
 /// Fails, naming what is missing, when Git has no configured identity to commit with in `path`.
 /// `user.useConfigOnly` (a flag, never a config write) stops Git from making one up.
-async fn require_git_identity(path: &Path) -> ContractResult<()> {
+pub async fn require_git_identity(path: &Path) -> ContractResult<()> {
     for var in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
         if run_git_probe(path, &["-c", "user.useConfigOnly=true", "var", var])
             .await

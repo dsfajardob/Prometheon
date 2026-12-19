@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
 import type {
-  BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport, GitInitPreview,
+  BrowseDirectoryResponse, CheckDirectoryResponse, FolderAccessMode, FolderPreflightReport,
   LinkedFolder, LinkedFolderInput, Project, ProjectId, UpdateProjectRequest,
 } from '@prometheon/contracts';
-import type { CreateLinkedFolderRequest, Spec002ApiClient } from '@prometheon/domain';
+import type { Spec002ApiClient } from '@prometheon/domain';
 import {
   ActionMenu, Badge, Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList,
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -16,6 +16,7 @@ import {
   CheckCircle2, ChevronDown, Folder, FolderPlus, GitBranch, HardDrive, Lock, Pencil, Plus, Save, ShieldCheck, Terminal, Trash2, Unlock, X,
 } from 'lucide-react';
 import { FolderPreflightPanel } from './FolderPreflightPanel';
+import { GitInitConfirmModal } from './GitInitConfirmModal';
 import {
   buildInputClassName, extractSubmissionError, getFolderAccessMeta, getFolderLinkStatusMeta, getPrimaryFolder,
   linkedFolderToInput, mergeFieldErrors, normalizeIgnoredCopyPath, parseFolderAccessMode, resolveOutputSinkPreview, validateIgnoredCopyPath,
@@ -49,12 +50,12 @@ interface FolderDraft {
   readonly editingId: string | null; readonly isPrimary: boolean; readonly path: string; readonly label: string;
   readonly access: FolderAccessMode; readonly description: string; readonly defaultTargetBranch: string;
   readonly checkCommand: string; readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean;
-  readonly ignoredFilesToCopy: readonly string[]; readonly initGit: boolean;
+  readonly ignoredFilesToCopy: readonly string[];
 }
 function makeEmptyDraft(f?: LinkedFolder): FolderDraft {
   return f === undefined
-    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [], initGit: false }
-    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [], initGit: false };
+    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
+    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
 }
 
 const FOLDER_ACCESS_OPTIONS: readonly NativeSelectOption[] = [
@@ -145,8 +146,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const [branchMenuOpen, setBranchMenuOpen] = useState<boolean>(false);
   const [branchesByFolderId, setBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   const [loadingBranches, setLoadingBranches] = useState<boolean>(false);
-  const [pendingGitInit, setPendingGitInit] = useState<{ readonly req: CreateLinkedFolderRequest; readonly preview: GitInitPreview } | null>(null);
 
+  const [gitInitFolder, setGitInitFolder] = useState<LinkedFolder | null>(null);
   const [openPreflightId, setOpenPreflightId] = useState<string | null>(null);
   const [preflightByFolderId, setPreflightByFolderId] = useState<Readonly<Record<string, FolderPreflightReport>>>({});
   const [preflightLoadingId, setPreflightLoadingId] = useState<string | null>(null);
@@ -301,11 +302,18 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     }
   }
 
-  async function createViaApiOrUpdate(req: CreateLinkedFolderRequest): Promise<'linked' | 'preview' | 'failed'> {
+  // Git init is offered only on a writable linked folder that is not a Git repository.
+  function offersGitInit(folder: LinkedFolder): boolean {
+    return apiClient?.initFolderGit !== undefined && folder.access === 'ReadWrite' && folder.is_writable_on_disk && getFolderLinkStatusMeta(folder).label === 'Non-Git';
+  }
+
+  async function createViaApiOrUpdate(req: LinkedFolderInput): Promise<'linked' | 'failed'> {
     if (apiClient?.createProjectFolder !== undefined) {
       const res = await apiClient.createProjectFolder(project.id, req);
-      if (res.kind === 'git_init_preview') { setPendingGitInit({ req, preview: res.preview }); setDialogOpen(true); return 'preview'; }
+      if (res.kind !== 'linked') return 'failed';
       setLocalFolders((prev) => [...prev, res.folder]);
+      // The one Git init path: a newly linked writable non-Git folder gets the guided modal.
+      if (offersGitInit(res.folder)) setGitInitFolder(res.folder);
       return 'linked';
     }
     const updated = await onUpdateFolders({ linked_folders: [...displayedFolders.map(linkedFolderToInput), req] });
@@ -368,7 +376,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   }
 
   function openFolderDialog(folder?: LinkedFolder): void {
-    handleDismissError(); setPendingGitInit(null); setIgnoredDraft(''); setIgnoredError(null); setBranchMenuOpen(false);
+    handleDismissError(); setIgnoredDraft(''); setIgnoredError(null); setBranchMenuOpen(false);
     setDialogDraft(makeEmptyDraft(folder)); setDialogOpen(true);
     if (folder !== undefined && apiClient?.listFolderBranches !== undefined) {
       setLoadingBranches(true);
@@ -382,21 +390,17 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     setDialogDraft((p) => ({ ...p, ignoredFilesToCopy: p.ignoredFilesToCopy.includes(norm) ? p.ignoredFilesToCopy : [...p.ignoredFilesToCopy, norm] }));
     setIgnoredDraft(''); setIgnoredError(null);
   }
-  async function submitDialog(confirmGitInit?: boolean): Promise<void> {
-    if (pendingGitInit === null) {
-      const errs: Record<string, string> = {};
-      if (dialogDraft.path.trim().length === 0) errs['path'] = 'Folder path is required.';
-      if (dialogDraft.label.trim().length === 0) errs['label'] = 'Folder label is required.';
-      if (Object.keys(errs).length > 0) { setLocalFieldErrors(errs); return; }
-    }
+  async function submitDialog(): Promise<void> {
+    const errs: Record<string, string> = {};
+    if (dialogDraft.path.trim().length === 0) errs['path'] = 'Folder path is required.';
+    if (dialogDraft.label.trim().length === 0) errs['label'] = 'Folder label is required.';
+    if (Object.keys(errs).length > 0) { setLocalFieldErrors(errs); return; }
     handleDismissError(); setDialogSaving(true);
-    const req: CreateLinkedFolderRequest = pendingGitInit !== null && confirmGitInit === true
-      ? { ...pendingGitInit.req, confirm_git_init: true }
-      : {
+    const req: LinkedFolderInput = {
           id: dialogDraft.editingId, path: dialogDraft.path.trim(), label: dialogDraft.label.trim(), is_primary_output: dialogDraft.isPrimary,
           access: dialogDraft.access, description: dialogDraft.description.trim(), default_target_branch: dialogDraft.defaultTargetBranch.trim() || null,
           check_command: dialogDraft.checkCommand.trim() || null, hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits,
-          ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy], ...(dialogDraft.initGit ? { init_git: true, confirm_git_init: confirmGitInit ?? false } : {}),
+          ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
         };
     try {
       if (dialogDraft.editingId !== null) {
@@ -407,8 +411,8 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
           await onUpdateFolders({ linked_folders: displayedFolders.map((f) => (f.id === dialogDraft.editingId ? req : linkedFolderToInput(f))) });
         }
         setDialogOpen(false);
-      } else if ((await createViaApiOrUpdate(req)) !== 'preview') {
-        setPendingGitInit(null); setDialogOpen(false);
+      } else if ((await createViaApiOrUpdate(req)) === 'linked') {
+        setDialogOpen(false);
       }
     } catch (err: unknown) {
       const extracted = extractSubmissionError(err); setLocalErrorMessage(extracted.errorMessage); setLocalFieldErrors(extracted.fieldErrors);
@@ -738,6 +742,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`preflight-trigger-${folder.id}`} onClick={(): void => { if (openPreflightId === folder.id) { setOpenPreflightId(null); } else { void runPreflight(folder.id); } }}>
                         <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /><span>Can agents work here?</span>
                       </Button>
+                      {offersGitInit(folder) ? (
+                        <Button type="button" variant="ghost" size="xs" disabled={isBusy} testId={`git-init-offer-${folder.id}`} onClick={(): void => setGitInitFolder(folder)}>
+                          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" /><span>Set up Git</span>
+                        </Button>
+                      ) : null}
                       {isRemoving ? (
                         <span className="text-[11px] text-muted-foreground">
                           Removing...
@@ -950,30 +959,24 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
         </Panel>
       </PageContainer>
 
-      <Dialog open={dialogOpen} onOpenChange={(open): void => { if (!open) setPendingGitInit(null); setDialogOpen(open); }}>
+      {gitInitFolder !== null && apiClient?.previewFolderGitInit !== undefined && apiClient.initFolderGit !== undefined ? (
+        <GitInitConfirmModal
+          key={gitInitFolder.id}
+          folder={gitInitFolder}
+          onPreview={apiClient.previewFolderGitInit}
+          onConfirm={apiClient.initFolderGit}
+          onInitialized={(updated): void => { setLocalFolders((prev) => prev.map((f) => (f.id === updated.id ? updated : f))); setGitInitFolder(null); }}
+          onClose={(): void => setGitInitFolder(null)}
+        />
+      ) : null}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent testId="folder-editor-dialog" className="max-w-xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{pendingGitInit !== null ? 'Initialize Git repository?' : dialogDraft.editingId !== null ? 'Edit linked folder' : 'Add linked folder'}</DialogTitle>
-            <DialogDescription>{pendingGitInit !== null ? 'Review what will be committed before initializing Git.' : 'Configure folder path, target branch, check command, hooks, and copied files.'}</DialogDescription>
+            <DialogTitle>{dialogDraft.editingId !== null ? 'Edit linked folder' : 'Add linked folder'}</DialogTitle>
+            <DialogDescription>Configure folder path, target branch, check command, hooks, and copied files.</DialogDescription>
           </DialogHeader>
-          {pendingGitInit !== null ? (
-            <div data-testid="git-init-preview-panel" className="space-y-3 px-5 py-4 text-xs">
-              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1.5">
-                <p className="font-mono text-[11px] break-all text-foreground">{pendingGitInit.preview.path}</p>
-                <div className="flex flex-wrap gap-4 text-[11px] text-muted-foreground">
-                  <span className="tabular-nums">Files: <strong className="text-foreground">{String(pendingGitInit.preview.file_count)}</strong></span>
-                  <span className="tabular-nums">Ignored: <strong className="text-foreground">{String(pendingGitInit.preview.ignored_count)}</strong></span>
-                  <span>Branch: <code className="font-mono text-foreground">{pendingGitInit.preview.proposed_branch}</code></span>
-                </div>
-              </div>
-              {pendingGitInit.preview.sample_files.length > 0 ? <ul className="max-h-32 overflow-y-auto rounded-md border border-border bg-card p-2 font-mono text-[11px] text-foreground space-y-0.5">{pendingGitInit.preview.sample_files.map((f) => <li key={f}>{f}</li>)}</ul> : null}
-              <DialogFooter className="border-t-0 px-0 pb-0">
-                <Button type="button" variant="secondary" size="sm" disabled={dialogSaving} testId="git-init-cancel-button" onClick={(): void => setPendingGitInit(null)}>Back</Button>
-                <Button type="button" variant="primary" size="sm" disabled={dialogSaving} testId="git-init-confirm-button" onClick={(): void => { void submitDialog(true); }}>{dialogSaving ? 'Initializing...' : 'Confirm & Initialize Git'}</Button>
-              </DialogFooter>
-            </div>
-          ) : (
-            <form data-testid="folder-editor-form" onSubmit={(e: FormEvent<HTMLFormElement>): void => { e.preventDefault(); void submitDialog(); }} className="space-y-3 px-5 py-4">
+          <form data-testid="folder-editor-form" onSubmit={(e: FormEvent<HTMLFormElement>): void => { e.preventDefault(); void submitDialog(); }} className="space-y-3 px-5 py-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1 sm:col-span-2">
                   <label htmlFor="dialog-folder-path" className="text-xs font-medium text-foreground">Folder path</label>
@@ -1020,7 +1023,6 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
               <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
                 <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.hooksEnabled} checked={dialogDraft.hooksEnabled} data-testid="dialog-folder-hooks-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, hooksEnabled: c })); }} /><span>Run Git hooks</span></label>
                 <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" role="switch" aria-checked={dialogDraft.allowSubmoduleCommits} checked={dialogDraft.allowSubmoduleCommits} data-testid="dialog-folder-submodules-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, allowSubmoduleCommits: c })); }} /><span>Allow submodule commits</span></label>
-                {dialogDraft.editingId === null ? <label className="inline-flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={dialogDraft.initGit} data-testid="dialog-folder-init-git-toggle" onChange={(e: ChangeEvent<HTMLInputElement>): void => { const c = e.currentTarget.checked; setDialogDraft((p) => ({ ...p, initGit: c })); }} /><span>Initialize Git repository</span></label> : null}
               </div>
               <div className="space-y-1.5 border-t border-border pt-3">
                 <label htmlFor="ignored-files-input" className="text-xs font-medium text-foreground">Ignored files to copy into worktrees</label>
@@ -1044,8 +1046,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 <Button type="button" variant="secondary" size="sm" disabled={dialogSaving} testId="folder-editor-cancel" onClick={(): void => setDialogOpen(false)}>Cancel</Button>
                 <Button type="submit" variant="primary" size="sm" disabled={dialogSaving} testId="folder-editor-submit">{dialogSaving ? 'Saving...' : dialogDraft.editingId !== null ? 'Save changes' : 'Add folder'}</Button>
               </DialogFooter>
-            </form>
-          )}
+          </form>
         </DialogContent>
       </Dialog>
 
