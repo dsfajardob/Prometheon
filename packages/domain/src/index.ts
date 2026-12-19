@@ -44,3 +44,4 @@ export * from './settingsStore';
 export * from './defaultCliRules';
 export * from './desktopNotifications';
 export * from './confirmationRules';
+export * from './gitDeliveryApiClient';

@@ -231,6 +231,7 @@ impl Spec002ApiError {
             status: status.as_u16(),
             detail: detail.into(),
             fields,
+            missing_git_identity: None,
         })
     }
 

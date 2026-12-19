@@ -109,6 +109,7 @@ async fn start(dirs: &Dirs, secs: u32) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)

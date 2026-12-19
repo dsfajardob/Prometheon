@@ -363,6 +363,7 @@ async fn run_e2e_child() -> TestResult {
         support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         }),
         Arc::new(AllInstalledDetector),

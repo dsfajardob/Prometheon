@@ -82,6 +82,7 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let cli = dirs.2.path().join("hermes");

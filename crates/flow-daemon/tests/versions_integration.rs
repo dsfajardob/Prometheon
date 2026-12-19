@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{collections::BTreeSet, num::NonZeroU32, path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -55,11 +57,12 @@ impl CliProviderDetector for StaticDetector {
 
 async fn boot_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(StaticDetector),
     )
     .await?;

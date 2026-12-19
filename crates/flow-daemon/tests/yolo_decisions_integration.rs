@@ -139,6 +139,7 @@ async fn boot_with(
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d =

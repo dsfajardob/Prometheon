@@ -8,6 +8,8 @@
 //! `GET /api/settings/export`, `POST /api/settings/import` and `GET /api/settings/storage` over a
 //! temporary data folder, through the daemon's own router.
 
+mod support;
+
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
@@ -53,11 +55,12 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
     let settings_file = data_dir.join("settings.json");
     // A key this version does not know stays in the user's file through every write.
     tokio::fs::write(&settings_file, r#"{"future_key":{"x":1}}"#).await?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
 
     let saved = json!({ "appearance": { "theme": "dark" }, "keep_awake_while_running": true });
@@ -165,11 +168,12 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
 async fn import_names_every_refused_key_and_writes_the_rest() -> TestResult {
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     let stored = json!({ "stall_warn_minutes": 10, "stall_stop_minutes": 60 });
     let (status, _) = send(&daemon, Method::PUT, "/api/settings", Some(stored)).await?;

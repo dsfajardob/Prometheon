@@ -10,7 +10,7 @@ use flow_contracts::{
     WORKSPACE_DIR_NAME, WorkspacePaths, WorktreeDriver,
 };
 use flow_git_cas::{
-    FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
+    FsAssetStore, GitWorktreeDriver, IdentityEnv, SharedRepoLocks, validate_blake3_hash,
     worktree::ensure_workspace_git_exclude,
 };
 use tokio::sync::{Mutex, RwLock};
@@ -397,6 +397,9 @@ pub struct WorkspaceStores {
     repo_locks: SharedRepoLocks,
     data_dir: Option<PathBuf>,
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (`DaemonConfig::git_config_global`).
+    identity_env: IdentityEnv,
 }
 
 impl WorkspaceStores {
@@ -408,7 +411,21 @@ impl WorkspaceStores {
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: None,
             active_runs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same stores whose Git drivers read and commit with `env`.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
+    }
+
+    /// The Git configuration of every identity read and commit of the daemon's Git drivers.
+    #[must_use]
+    pub fn identity_env(&self) -> &IdentityEnv {
+        &self.identity_env
     }
 
     #[must_use]
@@ -422,6 +439,12 @@ impl WorkspaceStores {
     #[must_use]
     pub fn data_dir(&self) -> Option<&Path> {
         self.data_dir.as_deref()
+    }
+
+    /// The per-repository locks every workspace's Git drivers share.
+    #[must_use]
+    pub fn repo_locks(&self) -> SharedRepoLocks {
+        Arc::clone(&self.repo_locks)
     }
 
     fn has_active_runs(&self, workspace_root: &Path) -> bool {
@@ -645,12 +668,14 @@ impl WorkspaceStores {
         dir_lock: Option<DirectoryLock>,
     ) -> Arc<WorkspaceStore> {
         let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
-        let worktree_driver: Arc<dyn WorktreeDriver> =
-            Arc::new(GitWorktreeDriver::with_repo_locks(
+        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
+            GitWorktreeDriver::with_repo_locks(
                 db.pool().clone(),
                 Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                 Arc::clone(&self.repo_locks),
-            ));
+            )
+            .with_identity_env(self.identity_env.clone()),
+        );
         Arc::new(WorkspaceStore {
             paths: workspace,
             db,
@@ -768,7 +793,11 @@ impl WorkspaceStores {
             .fail_orphaned_runs(&live, ORPHANED_RUN_REASON)
             .await;
         let interrupted = match orphans {
-            Ok(_) => {
+            Ok(failed) => {
+                // The documents copy a run a stopped daemon left behind still held (DOCUMENTS-04).
+                for run in &failed {
+                    crate::session_storage::remove_run_docs(&workspace, run).await;
+                }
                 (store.db)
                     .fail_interrupted_checkpoints(&live, ORPHANED_RUN_REASON)
                     .await

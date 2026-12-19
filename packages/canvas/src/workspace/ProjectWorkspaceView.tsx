@@ -15,6 +15,7 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import type {
+  GitDeliveryApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
   OverridesApiClient,
@@ -104,6 +105,8 @@ export interface ProjectWorkspaceViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly apiClient?: FlowsTabProps['apiClient'];
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** Reads who Git commits as in each folder; without one nothing is read. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
@@ -215,6 +218,7 @@ export function ProjectWorkspaceView(
     onOpenLibrary,
     apiClient,
     spec003Client,
+    identityClient,
     harnessClient,
     libraryClient,
     overridesClient,
@@ -246,6 +250,7 @@ export function ProjectWorkspaceView(
             agents={agents}
             flows={flows}
             spec003Client={spec003Client}
+            identityClient={identityClient}
             onOpenSession={onOpenSession}
             onStartSession={onOpenNewSessionModal}
           />
@@ -362,6 +367,7 @@ export function ProjectWorkspaceView(
             onBrowseDirectory={onBrowseDirectory}
             onCheckDirectory={onCheckDirectory}
             onCreateDirectory={onCreateDirectory}
+            identityClient={identityClient}
             agents={agents}
           />
         );

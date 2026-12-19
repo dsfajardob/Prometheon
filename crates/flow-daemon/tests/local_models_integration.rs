@@ -8,6 +8,8 @@
 //! FTR-LOCAL: app settings over PATCH, the local model server check, the per-run OpenCode
 //! config and the classification of a run whose local server does not answer.
 
+mod support;
+
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -47,9 +49,10 @@ async fn boot(data_dir: &Path) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(NoDetector)).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(NoDetector)).await?)
 }
 
 async fn send(

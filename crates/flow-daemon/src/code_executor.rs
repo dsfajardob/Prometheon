@@ -19,6 +19,7 @@ use flow_engine::{
     code_output::parse_code_output, custom_program::is_valid_env_var_name,
     executors::LeaseTrackingWorktreeDriver,
 };
+use flow_git_cas::IdentityEnv;
 use flow_harnesses::{
     DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
 };
@@ -45,6 +46,8 @@ pub struct CodeExecutor {
     workspace_git_head: Option<String>,
     uv_bin: PathBuf,
     grace_period_ms: u64,
+    /// The Git configuration of its hidden-ref commits.
+    identity_env: IdentityEnv,
 }
 
 impl CodeExecutor {
@@ -68,7 +71,16 @@ impl CodeExecutor {
             workspace_git_head,
             uv_bin,
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same executor committing with the configuration `env` names, never with an identity
+    /// from the daemon's environment.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
     }
 
     #[must_use]
@@ -449,6 +461,7 @@ impl CodeExecutor {
                 &req.node.label,
                 &hidden_ref,
                 self.asset_store.as_ref(),
+                &self.identity_env,
             )
             .await?;
             self.worktree_driver
@@ -585,6 +598,15 @@ async fn git<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
     cwd: &Path,
     args: I,
 ) -> ContractResult<Vec<u8>> {
+    git_env(cwd, args, &[]).await
+}
+
+/// [`git`] with environment changes: `Some` sets a variable, `None` removes it.
+async fn git_env<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
@@ -593,6 +615,12 @@ async fn git<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in GIT_ENV {
         cmd.env_remove(key);
+    }
+    for (key, value) in envs {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
     }
     let out = cmd
         .output()
@@ -624,6 +652,7 @@ async fn commit_attributed(
     label: &str,
     hidden_ref: &str,
     assets: &dyn AssetStore,
+    env: &IdentityEnv,
 ) -> ContractResult<GitSnapshot> {
     let top = PathBuf::from(
         String::from_utf8_lossy(&git(worktree, ["rev-parse", "--show-toplevel"]).await?).trim(),
@@ -658,7 +687,10 @@ async fn commit_attributed(
             format!("user.name={author}"),
             format!("code({author}): apply changes ({})", node_id.as_str()),
         );
-        git(
+        // IDENTITY-FALLBACK: the commit is attributed to the code node (its label and
+        // prometheon@local), never the user; whether to keep that is a separate product
+        // decision. The rest of the configuration is `env`'s, with no identity variables.
+        git_env(
             &top,
             [
                 "-c",
@@ -672,6 +704,7 @@ async fn commit_attributed(
                 "-m",
                 &msg,
             ],
+            &env.vars(),
         )
         .await?;
         asset
@@ -679,7 +712,7 @@ async fn commit_attributed(
     let commit_sha = String::from_utf8_lossy(&git(&top, ["rev-parse", "HEAD"]).await?)
         .trim()
         .to_owned();
-    git(&top, ["update-ref", hidden_ref, &commit_sha]).await?;
+    git(&top, ["update-ref", "--no-deref", hidden_ref, &commit_sha]).await?;
     Ok(GitSnapshot {
         repo_root: ws_root.to_path_buf(),
         commit_sha,

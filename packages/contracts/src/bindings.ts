@@ -373,6 +373,11 @@ export type ApiErrorEnvelope = {
 	status: number,
 	detail: string,
 	fields: FieldValidationError[],
+	/**
+	 *  A refused launch: the writable Git folders without an identity, each with the commands
+	 *  to copy (the `missing_git_identity` fields say which binding).
+	 */
+	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
 export type ApiErrorResponse = {
@@ -976,6 +981,8 @@ export type CopySessionDocsRequest = {
 	 *  that would replace any file writes nothing.
 	 */
 	overwrite?: boolean | null,
+	/**  The existing files the user confirmed replacing: exactly those, or 409 and no write. */
+	confirm_overwrite?: string[] | null,
 };
 
 /**  A copy is all or nothing; the copied files are left uncommitted for the user. */
@@ -1078,6 +1085,11 @@ export type CreateSessionRequest = {
 	 *  missing means yes. A session a trigger starts never has any.
 	 */
 	carry_over_breakpoints?: boolean | null,
+	/**
+	 *  The target branch chosen at launch, by folder id: one of the session's folders and one
+	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
+	 */
+	folder_target_branches?: { [key in string]: string } | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1248,6 +1260,11 @@ export type DeliverRequest = {
 	author_mode: CommitAuthorMode,
 };
 
+/**  The answer to delivering a session now: one result per folder of the session. */
+export type DeliverResponse = {
+	results: FolderDeliveryResult[],
+};
+
 export type DeliveryId = string;
 
 /**  How a delivery into the user's branch ended. */
@@ -1297,6 +1314,24 @@ export type DeliveryRecord = {
 	identity_source?: GitIdentitySource | null,
 	taken_back?: TakenBackMark | null,
 };
+
+/**
+ *  Why `Done` work of a folder has not reached its target branch (the session engine's
+ *  delivery wait, on the wire).
+ */
+export type DeliveryWaitInfo = 
+/**  The latest delivery conflicted on these files: bring the target in to fix them. */
+{ wait: "conflict"; files: string[] } | 
+/**  The latest delivery changed nothing, for this reason. */
+{ wait: "refused"; reason: string; files: string[] } | 
+/**  Due now: the timing calls for it and nothing blocks it. */
+{ wait: "due" } | 
+/**  Waits for a clean Integration pass of the round. */
+{ wait: "round_integration" } | 
+/**  Waits for the session's last turn. */
+{ wait: "final_turn" } | 
+/**  Waits for the user to deliver. */
+{ wait: "you" };
 
 export type DensityPreference = "comfortable" | "compact";
 
@@ -1895,6 +1930,50 @@ export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Work
 
 export type FolderAccessMode = "ReadWrite" | "ReadOnly";
 
+/**
+ *  How delivering one of the session's folders went. A folder that could not be delivered at
+ *  all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
+ *  reason and has no delivery id.
+ */
+export type FolderDeliveryResult = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	delivery_id?: DeliveryId | null,
+	outcome: DeliveryOutcome,
+};
+
+/**  What the session's delivery status bar shows for one folder. */
+export type FolderDeliveryStatus = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	delivered: CardId[],
+	undelivered: CardId[],
+	/**  Why the undelivered cards wait; absent when every card is delivered. */
+	waiting?: DeliveryWaitInfo | null,
+	/**  Some delivered work has not been through a clean Integration pass yet. */
+	unverified_by_integration: boolean,
+};
+
+/**
+ *  One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+ *  came from. Read when asked for, never stored.
+ */
+export type FolderIdentity = {
+	/**  The linked folder (`LinkedFolder::id`). */
+	folder_id: string,
+	path: string,
+	/**  `None`: Git has no identity there (`read`), or it was never read (not `read`). */
+	reading?: GitIdentityReading | null,
+	differs_from_global: boolean,
+	/**  Not read in the last minute, or never: `POST /api/git/identity/read` reads it again. */
+	stale: boolean,
+	/**
+	 *  Read at least once, however long ago: a `None` reading then means Git has no identity
+	 *  there, not that nobody looked.
+	 */
+	read?: boolean,
+};
+
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
 
 export type FolderPreflightCategory = "Layout" | "State" | "Rules" | "Names" | "Place";
@@ -2060,6 +2139,12 @@ export type GitInitPreview = {
 	sample_files: string[],
 	ignored_count: number,
 	proposed_branch: string,
+	/**
+	 *  `.gitignore` lines proposed for the build and environment folders found, written before
+	 *  the initial commit when accepted. Empty when the folder already has a `.gitignore`, which
+	 *  is never edited.
+	 */
+	proposed_gitignore?: string[] | null,
 };
 
 export type GitSnapshot = {
@@ -2424,6 +2509,24 @@ export type HeldBreakpointState = {
 
 /**  `system` follows the operating system's or the browser's locale. */
 export type HourCycle = "system" | "h24" | "h12";
+
+/**
+ *  `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+ *  project, each of its linked Git folders.
+ */
+export type IdentityOverview = {
+	global?: GitIdentityReading | null,
+	/**  As [`FolderIdentity::stale`], for the global reading. */
+	stale: boolean,
+	/**  As [`FolderIdentity::read`], for the global reading. */
+	read?: boolean,
+	folders: FolderIdentity[],
+	/**
+	 *  The commands to copy that set the global identity, quoted for the daemon's platform
+	 *  (placeholders, never values; the app never runs them).
+	 */
+	commands?: string[],
+};
 
 export type ImportCustomAgentRequest = {
 	source_path: string,
@@ -2822,6 +2925,11 @@ export type MergeCardRequest = {
 	author_mode: CommitAuthorMode,
 	/**  The agent's display name, used when `author_mode` keeps it on the commit. */
 	agent_name?: string | null,
+	/**
+	 *  The session head the caller checked this merge against: the merge is refused, and
+	 *  nothing moves, when the session branch is anywhere else now.
+	 */
+	expected_session_head?: string | null,
 };
 
 export type MergeOutcome = { outcome: "merged"; commit: string } | 
@@ -2848,8 +2956,8 @@ export type MissingGitIdentity = {
 	folder_id: string,
 	path: string,
 	/**
-	 *  `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
-	 *  placeholders, never values, to run in that folder.
+	 *  `git -C <folder> config user.name '<your name>'` and the same for `user.email`, quoted
+	 *  for the daemon's platform (`flow_engine::identity_commands`); placeholders, never values.
 	 */
 	commands: string[],
 };
@@ -3181,6 +3289,20 @@ export type ProjectAgentOverridesResponse = {
 	resolved_agents?: ResolvedAgentSettings[],
 };
 
+/**  A project's document settings with their defaults applied ([`ProjectSettings::documents`]). */
+export type ProjectDocumentsSettings = {
+	/**
+	 *  Copy the declared documents of record into the repository and back. Off unless the
+	 *  project turns it on, so a session leaves nothing in the repository but the work itself
+	 *  (CON-002).
+	 */
+	sync_documents_to_repo: boolean,
+	/**  The linked folder (`LinkedFolder::id`) they go to; the first writable one when missing. */
+	documents_folder_id?: string | null,
+	/**  Relative to that folder; [`DEFAULT_DOCUMENTS_PATH`] when the project names none. */
+	documents_path: string,
+};
+
 export type ProjectFlowBinding = {
 	project_id: ProjectId,
 	flow_template_id: FlowTemplateId,
@@ -3232,7 +3354,10 @@ export type ProjectSettings = {
 	 */
 	clean_code_patterns?: string[] | null,
 	note_limit?: number | null,
-	/**  Folder inside the repository for documents of record (`docs` when missing). */
+	/**
+	 *  Folder inside the repository for documents of record (`DEFAULT_DOCUMENTS_PATH` when
+	 *  missing); resolved and checked by `ProjectSettings::documents`.
+	 */
 	documents_folder?: string | null,
 	/**
 	 *  Keep the session's documents of record in the repository too. Off when missing, so a
@@ -3410,6 +3535,14 @@ export type ReportMeter = {
 
 /**  How a fact or meter should read at a glance. Maps to the `--status-*` tokens in the UI. */
 export type ReportTone = "neutral" | "good" | "warning" | "critical";
+
+/**
+ *  Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
+ *  `None`.
+ */
+export type RequeueTakenBackRequest = {
+	card_ids?: CardId[] | null,
+};
 
 /**  An agent with every layer applied: what actually runs. */
 export type ResolvedAgent = {
@@ -3817,6 +3950,35 @@ export type SessionCommand =
 { type: "bring_target_in"; folder_id: string } | 
 /**  Delete the folder's app branches that are proven merged into its target. */
 { type: "tidy_branches"; folder_id: string } | 
+/**
+ *  Delete the card with its own worktree and its own branch in every Git folder of the
+ *  session. Refused while the card runs or is about to, and while its branch holds commits
+ *  not yet in the session or its checkout holds uncommitted changes, unless the user
+ *  confirmed losing them (`confirm_delete_commits`).
+ */
+{ type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
+/**
+ *  Take the delivery back with one revert commit on its target and session branch, then
+ *  mark its Done cards taken back. Refused, with nothing changed, as
+ *  `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
+ */
+{ type: "take_back"; delivery_id: DeliveryId } | 
+/**
+ *  Put taken-back cards (every one when `card_ids` is `None`) from Done back on the
+ *  Backlog; a running session picks them up in its next round, never the one going on.
+ */
+{ type: "requeue_taken_back"; card_ids?: CardId[] | null } | 
+/**
+ *  The user changed the session's delivery timing: deliver each writable Git folder whose
+ *  new timing says its Done cards are due now (`DeliveryTrigger::TimingChanged`), as the
+ *  delivery status bar would show them waiting. Nothing else changes.
+ */
+{ type: "delivery_timing_changed" } | 
+/**
+ *  Commit the session's changed documents of record onto its own branch, when the project
+ *  syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
+ */
+{ type: "commit_documents"; turn_id: TurnId; title: string } | 
 /**  Hand a question to whoever must answer it. */
 { type: "route_question"; question_id: QuestionId; to: QuestionTarget } | 
 /**  Tell the user that something needs them. */
@@ -3872,7 +4034,15 @@ settings: FlowSettings } |
  *  Pause was asked for while CLI runs were going: no new run starts and these
  *  `finishing_runs_count` runs finish first, then `SessionPaused` follows.
  */
-{ type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
+{ type: "session_pausing"; reason: PauseReason; finishing_runs_count: number } | { type: "session_paused"; reason: PauseReason } | { type: "session_resumed"; by: Actor } | { type: "session_finished"; status: SessionStatus } | 
+/**
+ *  A `Completed` session goes on again, with `max_rounds` as its limit, for the reason
+ *  given: a conflict brought in from a target branch (one more round than before), or
+ *  cards put back on the Backlog after a take-back (`requeued_cards`: a round it had left,
+ *  the limit unchanged, runs them and waits for no selection gate). Logged before the session's status changes; a rebuild treats the
+ *  session as ended only when a `SessionFinished` follows it.
+ */
+{ type: "session_reopened"; session_id: SessionId; max_rounds: number; reason: string; requeued_cards?: CardId[] | null } | { type: "round_started"; round: number } | { type: "turn_started"; turn_id: TurnId; step_id: StepId; round: number } | { type: "turn_finished"; turn_id: TurnId; status: TurnStatus } | 
 /**
  *  A turn waits and has not finished: for the user, a prerequisite output, cards or a
  *  gate. `reason` says what it waits for.
@@ -3885,7 +4055,12 @@ prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecis
 /**  The gate version the decision was made against. */
 version?: number | null } | { type: "card_created"; card_id: CardId; turn_id: TurnId; 
 /**  The code the card was given (`C-7`). */
-code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
+code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: CardId; from: BoardColumn; to: BoardColumn; by: Actor; 
+/**
+ *  The head of the card's own branch, deleted as the card went back to the Backlog
+ *  after a take-back (it starts on a fresh branch from the session's head).
+ */
+previous_branch_head?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
 { type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
@@ -3901,7 +4076,12 @@ folder_id: string; target_branch: string } |
  *  `Refused` or `Conflict` leaves the work waiting on the session branch; trying again is
  *  a new delivery.
  */
-{ type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | { type: "delivery_taken_back"; delivery_id: DeliveryId; revert_commit?: string | null; 
+{ type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | 
+/**
+ *  Taking the delivery back is about to write Git: a stop before its record is kept is
+ *  reconciled from this at the next start.
+ */
+{ type: "delivery_take_back_started"; delivery_id: DeliveryId } | { type: "delivery_taken_back"; delivery_id: DeliveryId; revert_commit?: string | null; 
 /**  The cards marked taken back; they stay in Done. */
 cards?: CardId[] | null } | 
 /**  The folder's target branch was merged into the session branch, or could not be. */
@@ -3916,9 +4096,10 @@ cards?: CardId[] | null } |
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
 /**
- *  Git commits as someone else in this folder than when the session started (noticed in
- *  memory, never stored); the merge went ahead with the identity from `source`. Carries no
- *  name or address: the commit records those.
+ *  Git commits as someone else in this folder than when the session started (compared in
+ *  memory); the merge went ahead with the identity from `source`. Stored in the session's
+ *  event log like any event, with only `folder_id` and `source`: never a name or address
+ *  (the commit records those).
  */
 { type: "git_identity_changed"; folder_id: string; source: GitIdentitySource } | 
 /**
@@ -4076,6 +4257,11 @@ export type SessionPreflightResponse = {
 	report: SessionPreflightReport,
 	defaults: CreateSessionRequest,
 	inputs: FlowInputBindingDef[],
+	/**
+	 *  The writable Git folders without a Git identity: a launch of this code flow answers 422
+	 *  `missing_git_identity` with the same commands to copy.
+	 */
+	missing_git_identity?: MissingGitIdentity[] | null,
 };
 
 export type SessionStatus = "Running" | "NeedsYou" | 
@@ -4465,7 +4651,12 @@ files?: string[] } |
 /**  Later commits on the target change the same lines; nothing was changed. */
 { outcome: "conflict"; files: string[] } | 
 /**  The delivery was taken back before, by this commit. */
-{ outcome: "already_taken_back"; revert_commit: string };
+{ outcome: "already_taken_back"; revert_commit: string } | 
+/**
+ *  `revert_commit` reverted the delivery on the target branch, but the session branch
+ *  moved meanwhile and did not get the revert, for `reason`. The target is not rolled back.
+ */
+{ outcome: "session_branch_not_reverted"; revert_commit: string; reason: string };
 
 /**  What taking a delivery back would do, worked out without changing anything. */
 export type TakeBackPreview = {

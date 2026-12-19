@@ -169,6 +169,12 @@ impl WorkspacePaths {
         )
     }
 
+    /// `runs/<run_id>/docs`: a step run's read-only copy of its session's documents.
+    #[must_use]
+    pub fn run_docs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("docs"))
+    }
+
     /// `runs/<run_id>/logs`.
     #[must_use]
     pub fn run_logs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
@@ -213,6 +219,22 @@ impl WorkspacePaths {
                 .join(segment(folder_id)?)
                 .join(segment(card_id.as_str())?),
         )
+    }
+
+    /// `sessions/<session_id>/docs`: a session's private documents (DOCUMENTS-04).
+    #[must_use]
+    pub fn session_docs_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        let session = self
+            .root
+            .join("sessions")
+            .join(segment(session_id.as_str())?);
+        Some(session.join("docs"))
+    }
+
+    /// `sessions/<session_id>/staging`: where a copy to the project is staged.
+    #[must_use]
+    pub fn session_staging_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_docs_dir(session_id)?.with_file_name("staging"))
     }
 
     #[must_use]
@@ -270,6 +292,11 @@ mod tests {
                 "{bad:?}"
             );
             assert_eq!(paths.plugin_data_dir(bad), None, "{bad:?}");
+            assert_eq!(
+                paths.session_docs_dir(&SessionId::new(bad)),
+                None,
+                "{bad:?}"
+            );
             assert_eq!(
                 paths.agent_avatar_file(&AgentId::new(bad), "png"),
                 None,

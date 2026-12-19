@@ -5,7 +5,6 @@ import type {
   AppSettings,
   CommitAuthorMode,
   DefaultCli,
-  DeliveryPolicy,
   EffectivePreferences,
   Project,
   ProjectId,
@@ -22,14 +21,14 @@ import {
   FIELD_CLASS,
   FieldErrorText,
   Input,
-  NativeSelect,
   PageContainer,
   Panel,
   SectionHeading,
   SettingRow,
   Textarea,
+  ToggleGroup,
+  ToggleGroupItem,
 } from '@prometheon/ui';
-import type { NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
@@ -54,13 +53,9 @@ interface SettingsDraft {
   readonly sourceKey: string;
   readonly name: string;
   readonly description: string;
-  readonly gitName: string;
-  readonly gitEmail: string;
   readonly yoloDefaults: boolean;
-  readonly deliveryPolicy: DeliveryPolicy;
   readonly commitAuthorMode: CommitAuthorMode;
   readonly cardCommits: boolean;
-  readonly tidyUp: boolean;
   readonly cleanCodePatternsText: string;
   readonly noteLimitText: string;
   readonly documentsFolder: string;
@@ -77,27 +72,6 @@ interface LocalErrorState {
   readonly fields: Record<string, string>;
 }
 
-const DELIVERY_POLICY_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'AfterEachCard', label: 'After each card' },
-  { value: 'AfterEachRoundIntegration', label: 'After each round (integration)' },
-  { value: 'AfterFinalTurn', label: 'After final turn' },
-  { value: 'Manual', label: 'Manual' },
-];
-
-const COMMIT_AUTHOR_OPTIONS: readonly NativeSelectOption[] = [
-  { value: 'KeepAgentName', label: 'Keep agent name' },
-  { value: 'UseGitConfig', label: 'Use Git config' },
-];
-
-function parseDeliveryPolicyValue(raw: string): DeliveryPolicy | null {
-  return raw === 'AfterEachCard' ||
-    raw === 'AfterEachRoundIntegration' ||
-    raw === 'AfterFinalTurn' ||
-    raw === 'Manual'
-    ? raw
-    : null;
-}
-
 function parseCommitAuthorModeValue(raw: string): CommitAuthorMode | null {
   return raw === 'KeepAgentName' || raw === 'UseGitConfig' ? raw : null;
 }
@@ -112,13 +86,9 @@ function createDraftFromProject(project: Project, sourceKey: string): SettingsDr
     sourceKey,
     name: project.name,
     description: project.description,
-    gitName: s?.git_name ?? '',
-    gitEmail: s?.git_email ?? '',
     yoloDefaults: s?.yolo_defaults ?? false,
-    deliveryPolicy: s?.delivery_policy ?? 'AfterEachCard',
     commitAuthorMode: s?.commit_author_mode ?? 'KeepAgentName',
     cardCommits: s?.card_commits ?? false,
-    tidyUp: s?.tidy_up ?? false,
     cleanCodePatternsText: (s?.clean_code_patterns ?? []).join('\n'),
     noteLimitText: s?.note_limit !== undefined && s.note_limit !== null ? String(s.note_limit) : '',
     documentsFolder: s?.documents_folder ?? '',
@@ -162,6 +132,13 @@ function parseNoteLimit(raw: string): { readonly value: number | null; readonly 
 
 function normalizePatterns(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+/** An empty field keeps the built-in list (`null`), unless the project already turned the check off with an empty list. */
+function cleanCodePatternsToSave(text: string, stored: readonly string[] | null | undefined): string[] | null {
+  const patterns = normalizePatterns(text);
+  if (patterns.length > 0) return patterns;
+  return stored !== null && stored !== undefined && stored.length === 0 ? [] : null;
 }
 
 function nullableTrimmed(value: string): string | null {
@@ -239,13 +216,9 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
     () =>
       draft.name !== baseDraft.name ||
       draft.description !== baseDraft.description ||
-      draft.gitName !== baseDraft.gitName ||
-      draft.gitEmail !== baseDraft.gitEmail ||
       draft.yoloDefaults !== baseDraft.yoloDefaults ||
-      draft.deliveryPolicy !== baseDraft.deliveryPolicy ||
       draft.commitAuthorMode !== baseDraft.commitAuthorMode ||
       draft.cardCommits !== baseDraft.cardCommits ||
-      draft.tidyUp !== baseDraft.tidyUp ||
       draft.cleanCodePatternsText !== baseDraft.cleanCodePatternsText ||
       draft.noteLimitText !== baseDraft.noteLimitText ||
       draft.documentsFolder !== baseDraft.documentsFolder ||
@@ -347,18 +320,17 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       return;
     }
 
-    // The fields this tab does not edit (YOLO switches, off nodes, ...) go back unchanged:
+    // The fields this tab does not edit (YOLO switches, off nodes, delivery timing and tidy-up,
+    // which live in the Folders tab, ...) go back unchanged:
     // the daemon replaces the settings whole.
+    // `git_name`/`git_email` are dropped: commits use the repository's own Git identity (D-069).
+    const { git_name: _ignoredName, git_email: _ignoredEmail, ...kept } = project.settings ?? {};
     const nextSettings: ProjectSettings = {
-      ...project.settings,
-      git_name: nullableTrimmed(draft.gitName),
-      git_email: nullableTrimmed(draft.gitEmail),
+      ...kept,
       yolo_defaults: draft.yoloDefaults,
-      delivery_policy: draft.deliveryPolicy,
       commit_author_mode: draft.commitAuthorMode,
       card_commits: draft.cardCommits,
-      tidy_up: draft.tidyUp,
-      clean_code_patterns: normalizePatterns(draft.cleanCodePatternsText),
+      clean_code_patterns: cleanCodePatternsToSave(draft.cleanCodePatternsText, project.settings?.clean_code_patterns),
       note_limit: noteLimitParsed.value,
       documents_folder: nullableTrimmed(draft.documentsFolder),
       env_names: [...draft.envNames],
@@ -512,57 +484,25 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </Panel>
 
-          <Panel title="Sessions, Git & Delivery Defaults" testId="project-settings-git-session">
+          <Panel title="Sessions & Git defaults" testId="project-settings-git-session">
+            <p className="mb-3 text-[11px] text-muted-foreground">When work is delivered and branch tidy-up are set in the Folders tab.</p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <SettingsField htmlFor="project-settings-git-name" label="Git author name">
-                <Input
-                  id="project-settings-git-name"
-                  type="text"
-                  placeholder="Optional override"
-                  value={draft.gitName}
-                  disabled={isBusy}
-                  testId="project-settings-git-name"
-                  onChange={(e): void => { updateDraft({ gitName: e.target.value }); }}
-                />
-              </SettingsField>
-
-              <SettingsField htmlFor="project-settings-git-email" label="Git author email">
-                <Input
-                  id="project-settings-git-email"
-                  type="email"
-                  placeholder="bot@example.com"
-                  value={draft.gitEmail}
-                  disabled={isBusy}
-                  testId="project-settings-git-email"
-                  onChange={(e): void => { updateDraft({ gitEmail: e.target.value }); }}
-                />
-              </SettingsField>
-
-              <NativeSelect
-                id="project-settings-delivery-policy"
-                label="Default delivery policy"
-                value={draft.deliveryPolicy}
-                options={DELIVERY_POLICY_OPTIONS}
-                disabled={isBusy}
-                testId="project-settings-delivery-policy"
-                onChange={(raw): void => {
-                  const parsed = parseDeliveryPolicyValue(raw);
-                  if (parsed !== null) updateDraft({ deliveryPolicy: parsed });
-                }}
-              />
-
-              <NativeSelect
-                id="project-settings-commit-author-mode"
-                label="Default commit author mode"
-                value={draft.commitAuthorMode}
-                options={COMMIT_AUTHOR_OPTIONS}
-                disabled={isBusy}
-                testId="project-settings-commit-author-mode"
-                onChange={(raw): void => {
-                  const parsed = parseCommitAuthorModeValue(raw);
-                  if (parsed !== null) updateDraft({ commitAuthorMode: parsed });
-                }}
-              />
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">Commits</span>
+                <ToggleGroup
+                  value={draft.commitAuthorMode}
+                  ariaLabel="Commit author"
+                  testId="project-settings-commit-author-mode"
+                  onValueChange={(raw): void => {
+                    const parsed = parseCommitAuthorModeValue(raw);
+                    if (parsed !== null) updateDraft({ commitAuthorMode: parsed });
+                  }}
+                >
+                  <ToggleGroupItem value="KeepAgentName" disabled={isBusy} testId="project-settings-commit-author-KeepAgentName">Keep agent name</ToggleGroupItem>
+                  <ToggleGroupItem value="UseGitConfig" disabled={isBusy} testId="project-settings-commit-author-UseGitConfig">Squash under my name</ToggleGroupItem>
+                </ToggleGroup>
+                <p className="text-[11px] text-muted-foreground">Your name is the repository's own Git identity.</p>
+              </div>
 
               <SettingsField htmlFor="project-settings-note-limit" label="Note limit" error={noteError}>
                 <Input
@@ -588,20 +528,13 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   testId="project-settings-card-commits"
                   onChange={(checked): void => { updateDraft({ cardCommits: checked }); }}
                 />
-                <SettingsCheckbox
-                  label="Tidy up scratch outputs after run"
-                  checked={draft.tidyUp}
-                  disabled={isBusy}
-                  testId="project-settings-tidy-up"
-                  onChange={(checked): void => { updateDraft({ tidyUp: checked }); }}
-                />
               </div>
             </div>
           </Panel>
 
           <Panel title="Cleanup & Inherited Environment Variables" testId="project-settings-env-cleanup">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <SettingsField htmlFor="project-settings-clean-code-patterns" label="Clean-code ignore patterns">
+              <SettingsField htmlFor="project-settings-clean-code-patterns" label="Files a change may not add">
                 <Textarea
                   id="project-settings-clean-code-patterns"
                   rows={4}
@@ -612,7 +545,14 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   testId="project-settings-clean-code-patterns"
                   onChange={(e): void => { updateDraft({ cleanCodePatternsText: e.target.value }); }}
                 />
-                <p className="text-[11px] text-muted-foreground">One glob or relative path pattern per line.</p>
+                <p className="text-[11px] text-muted-foreground">One pattern per line, such as agent notes or prompt files.</p>
+                {normalizePatterns(draft.cleanCodePatternsText).length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground" data-testid="project-settings-clean-code-default">
+                    {project.settings?.clean_code_patterns?.length === 0
+                      ? 'Off for this project: no files are refused.'
+                      : 'Empty uses the built-in list: .prometheon/, merge leftovers (*.orig, *.rej), OS files, local .env files and editor backups.'}
+                  </p>
+                ) : null}
               </SettingsField>
 
               <div className="space-y-2">

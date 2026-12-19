@@ -126,6 +126,7 @@ async fn boot_with(
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d =
@@ -681,6 +682,7 @@ async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepte
     let config = DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d =
@@ -1188,6 +1190,31 @@ async fn a_node_held_in_line_gets_a_queue_wait_span_of_its_waited_time() -> Test
 #[tokio::test]
 async fn new_sessions_take_cards_at_once_and_auto_decide_from_the_launch_defaults() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // A Git workspace: its cards run side by side (a folder without Git takes turns).
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(ws.path())
+            .args(args)
+            .status()?
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
     let (marks, counts) = (bin.path().join("marks"), bin.path().join("counts"));
     std::fs::create_dir(&marks)?;
     // Each card run counts the runs in flight while it works.

@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -382,8 +384,12 @@ async fn boot(data_dir: &Path) -> Result<RunningDaemon, Box<dyn std::error::Erro
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     };
-    Ok(flow_daemon::start_daemon_with_detector(config, Arc::new(FakeClis)).await?)
+    Ok(
+        flow_daemon::start_daemon_with_detector(support::accepted(config), Arc::new(FakeClis))
+            .await?,
+    )
 }
 
 async fn send(

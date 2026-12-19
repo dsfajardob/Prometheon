@@ -221,6 +221,11 @@ pub struct GitInitPreview {
     pub sample_files: Vec<String>,
     pub ignored_count: u32,
     pub proposed_branch: String,
+    /// `.gitignore` lines proposed for the build and environment folders found, written before
+    /// the initial commit when accepted. Empty when the folder already has a `.gitignore`, which
+    /// is never edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_gitignore: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -255,7 +260,8 @@ pub struct ProjectSettings {
     pub clean_code_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_limit: Option<u32>,
-    /// Folder inside the repository for documents of record (`docs` when missing).
+    /// Folder inside the repository for documents of record (`DEFAULT_DOCUMENTS_PATH` when
+    /// missing); resolved and checked by `ProjectSettings::documents`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_folder: Option<String>,
     /// Keep the session's documents of record in the repository too. Off when missing, so a
@@ -878,6 +884,10 @@ pub struct ApiErrorEnvelope {
     pub status: u16, // 404, 409, 422
     pub detail: String,
     pub fields: Vec<FieldValidationError>,
+    /// A refused launch: the writable Git folders without an identity, each with the commands
+    /// to copy (the `missing_git_identity` fields say which binding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_git_identity: Option<Vec<crate::MissingGitIdentity>>,
 }
 
 // ─── 4. REST API REQUEST / RESPONSE DTOS & PROMPT COMPOSITION ───────────────
@@ -1550,6 +1560,7 @@ mod tests {
             sample_files: vec!["README.md".to_owned()],
             ignored_count: 2,
             proposed_branch: "main".to_owned(),
+            proposed_gitignore: Some(vec!["node_modules/".to_owned()]),
         };
         let preview_json = serde_json::to_string(&preview)?;
         assert_eq!(

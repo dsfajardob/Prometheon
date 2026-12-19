@@ -52,6 +52,7 @@ import type {
   AttentionResolutionDecision,
   CatalogApiClient,
   FlowApiClient,
+  GitDeliveryApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
   ProjectWorkspaceTab,
@@ -91,6 +92,7 @@ export interface WorkspacePagesProps {
   readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
@@ -128,6 +130,7 @@ function HomePage(props: {
   readonly apiClient?: FlowApiClient | undefined;
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
@@ -157,6 +160,7 @@ function HomePage(props: {
     apiClient,
     spec002Client,
     spec003Client,
+    identityClient,
     harnessClient,
     onOpenWatch,
     onSelectWorkspaceProject,
@@ -406,6 +410,7 @@ function HomePage(props: {
           onCreateDirectory={onCreateDirectory}
           apiClient={apiClient}
           spec003Client={spec003Client}
+          identityClient={identityClient}
           harnessClient={harnessClient}
         />
       </div>
@@ -443,6 +448,7 @@ function HomePage(props: {
         onBrowseDirectory={onBrowseDirectory}
         onCheckDirectory={onCheckDirectory}
         onCreateDirectory={onCreateDirectory}
+        identityClient={identityClient}
       />
     </div>
   );
@@ -1049,6 +1055,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     apiClient,
     spec002Client,
     spec003Client,
+    identityClient,
     harnessClient,
     workerClient,
     registry,
@@ -1075,6 +1082,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           apiClient={apiClient}
           spec002Client={spec002Client}
           spec003Client={spec003Client}
+          identityClient={identityClient}
           harnessClient={harnessClient}
           onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}

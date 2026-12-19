@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
@@ -65,11 +67,12 @@ async fn artifacts_are_filtered_sandboxed_and_offloaded_above_64_kb() -> TestRes
     let tmp = TempDir::new()?;
     let project_dir = tmp.path().join("proj");
     tokio::fs::create_dir_all(&project_dir).await?;
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     let req = Request::builder()
         .method(Method::POST)

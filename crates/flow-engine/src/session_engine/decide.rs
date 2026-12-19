@@ -114,6 +114,9 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
     if state.round == 0 {
         return vec![EngineCommand::StartRound { round: 1 }];
     }
+    if let Some(wait) = reopened_wait(state) {
+        return vec![wait];
+    }
     let mut out = Vec::new();
     for ((turn_id, card_id), unit) in &state.units {
         if unit.round != state.round {
@@ -198,6 +201,29 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         out.push(stalled(state, turn));
     }
     out
+}
+
+/// A reopened session first starts the round it was given (when a restart came before it was
+/// logged), then waits for its selection gate in that round; `None` once the gate passed.
+fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
+    let reopened = state.reopened.as_ref()?;
+    if state.round < reopened.round {
+        return Some(EngineCommand::StartRound {
+            round: state.round.saturating_add(1),
+        });
+    }
+    if state.round != reopened.round {
+        return None;
+    }
+    let turn = state.turn(&reopened.turn_id);
+    match gate_step(state, &reopened.turn_id, GateKind::SelectItems) {
+        GateStep::Open(kind) => Some(EngineCommand::OpenGate {
+            turn_id: reopened.turn_id.clone(),
+            kind,
+        }),
+        GateStep::Waiting(gate_id) => Some(hold(turn, HoldReason::Gate(gate_id))),
+        GateStep::Passed => None,
+    }
 }
 
 /// The round has nothing left to run: the session finishes when no card is left, else the

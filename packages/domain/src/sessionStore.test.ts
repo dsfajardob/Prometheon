@@ -27,7 +27,7 @@ import {
   describeSessionStand,
   recomputeSessionStatus,
 } from './sessionRules';
-import { useSessionStore } from './sessionStore';
+import { describeDeliverResponse, useSessionStore } from './sessionStore';
 import {
   makeCard,
   makeExec,
@@ -1037,5 +1037,19 @@ describe('Spec003ApiClient & Spec002ApiClient ui_meta wire parsing', () => {
     const client = createSpec002ApiClient('http://127.0.0.1:4321');
     const fetched = await client.getAgent(starterAgent.id);
     expect(fetched.ui_meta).toEqual(starterAgent.ui_meta);
+  });
+});
+
+describe('describeDeliverResponse (DELIVERY-07)', () => {
+  const refused = {
+    results: [{ folder_id: 'fld_main', outcome: { outcome: 'refused' as const, reason: 'Main Repo was not delivered: no step has worked in it yet.' } }],
+  };
+
+  it('shows every refusal while the status was never read', () => {
+    expect(describeDeliverResponse(refused, null)).toBe('Main Repo was not delivered: no step has worked in it yet.');
+  });
+
+  it('leaves out a refusal for a folder the status does not list', () => {
+    expect(describeDeliverResponse(refused, new Set(['fld_other']))).toBe('No folder of this session can be delivered.');
   });
 });

@@ -144,6 +144,43 @@ pub fn compose_system_prompt_with_skills(
     ComposedSystemPrompt { parts, rendered }
 }
 
+/// Appended to the system prompt of every agent whose output is code, so a session leaves
+/// nothing in the repository but the work itself (CON-002).
+pub const CLEAN_REPO_FOOTER: &str = "## Keep the repository clean\n\
+Commit only the work itself: source code, tests, and the project files the task asks you to \
+change. Do not create or commit files about yourself or your work, such as agent \
+instructions, prompts, plans, task lists, notes, scratch files or progress reports, unless \
+the task names that exact file. Keep such notes in your reply instead.";
+
+/// [`compose_system_prompt_with_skills`] for an agent with the given output kind: when it is
+/// [`OutputKind::Code`], [`CLEAN_REPO_FOOTER`] is appended as the last part
+/// ([`PromptPartOrigin::RuntimeFooter`]).
+#[must_use]
+pub fn compose_system_prompt_for_output(
+    agent_system_prompt: &str,
+    agent_name: Option<&str>,
+    project: &Project,
+    skills_and_rules: &[(&str, &str)],
+    output_kind: OutputKind,
+) -> ComposedSystemPrompt {
+    let mut composed = compose_system_prompt_with_skills(
+        agent_system_prompt,
+        agent_name,
+        project,
+        skills_and_rules,
+    );
+    if output_kind == OutputKind::Code {
+        composed.parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::RuntimeFooter,
+            source: None,
+            content: CLEAN_REPO_FOOTER.to_owned(),
+        });
+        composed.rendered.push_str("\n\n");
+        composed.rendered.push_str(CLEAN_REPO_FOOTER);
+    }
+    composed
+}
+
 /// Deterministically assembles a worker's system prompt without attached
 /// skills/rules (delegates to [`compose_system_prompt_with_skills`]).
 #[must_use]
@@ -1656,6 +1693,38 @@ mod tests {
         assert!(composed_minimal.rendered.contains("/workspace/prometheon"));
         assert!(composed_minimal.rendered.contains("outputs"));
         assert!(!composed_minimal.rendered.contains("Linked folders:"));
+    }
+
+    #[test]
+    fn clean_repo_footer_closes_the_prompt_of_code_agents_only() {
+        let project = sample_project("");
+        let base = compose_system_prompt_with_skills("Build it.", None, &project, &[]);
+        let kinds = [
+            (OutputKind::Code, true),
+            (OutputKind::Any, false),
+            (OutputKind::Text, false),
+            (OutputKind::Cards, false),
+        ];
+        for (kind, footer) in kinds {
+            let composed = compose_system_prompt_for_output("Build it.", None, &project, &[], kind);
+            let last = composed.parts.last().map(|part| part.origin);
+            assert_eq!(
+                last == Some(PromptPartOrigin::RuntimeFooter),
+                footer,
+                "{kind:?}"
+            );
+            assert_eq!(
+                composed.rendered.ends_with(CLEAN_REPO_FOOTER),
+                footer,
+                "{kind:?}"
+            );
+            if !footer {
+                assert_eq!(composed, base);
+            }
+        }
+        for forbidden in ["agent instructions", "prompts", "plans", "task lists"] {
+            assert!(CLEAN_REPO_FOOTER.contains(forbidden), "{forbidden}");
+        }
     }
 
     #[test]

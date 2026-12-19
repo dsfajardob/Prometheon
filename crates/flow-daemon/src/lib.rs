@@ -30,6 +30,8 @@ pub mod db;
 pub mod definition_history;
 pub mod definition_trash;
 pub mod definitions;
+pub mod delivery_db;
+pub mod delivery_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
 pub mod error;
@@ -38,6 +40,9 @@ pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod gates_routes;
+pub mod git_identity_cache;
+pub mod git_identity_routes;
+pub mod git_init_routes;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -61,6 +66,7 @@ pub mod run_manager;
 pub mod secret_scan;
 pub mod security;
 pub mod session_driver;
+pub mod session_storage;
 pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;
@@ -119,6 +125,10 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
+    /// When set, every Git identity read and every commit of the daemon's Git drivers uses this file
+    /// as the global Git config, its folder as `HOME` and no system config: tests point it at a
+    /// sandbox, never the user's identity.
+    pub git_config_global: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -129,6 +139,7 @@ impl Default for DaemonConfig {
             port: 3000,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: None,
         }
     }
 }
@@ -270,7 +281,17 @@ async fn start_daemon_inner(
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
     definition_trash::sweep_expired_trash(&config.data_dir, flow_contracts::now_utc_ms()).await?;
 
-    let workspaces = Arc::new(WorkspaceStores::with_data_dir(db_lock.data_dir.clone()));
+    // The one Git configuration of every identity read and commit of the daemon's Git drivers.
+    let identity_env = config
+        .git_config_global
+        .clone()
+        .map_or(flow_git_cas::IdentityEnv::Process, |global_config| {
+            flow_git_cas::IdentityEnv::Sandbox { global_config }
+        });
+    // Workspaces resolve through the canonical folder the state.db lock was taken for.
+    let workspaces = Arc::new(
+        WorkspaceStores::with_data_dir(db_lock.data_dir.clone()).with_identity_env(identity_env),
+    );
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
         Arc::clone(&harness_registry),
     ));
@@ -318,6 +339,10 @@ async fn start_daemon_inner(
         Arc::clone(&harness_registry),
         detection_cache.clone(),
     ));
+    // Reads through the runs' delivery driver, so a reading is what its commits are made as.
+    let identity_probe = git_identity_cache::GitProbe {
+        driver: run_manager.delivery_driver(),
+    };
 
     // Before any request: what a stopped daemon left running is kept as cut runs and its
     // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
@@ -360,6 +385,8 @@ async fn start_daemon_inner(
         concurrency,
         settings_writes: Arc::default(),
         triggers: Arc::default(),
+        // Read before the first request, so it finds the global identity.
+        git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

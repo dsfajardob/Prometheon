@@ -28,6 +28,8 @@ import {
   createBlankTurnAwareFlow,
   createDisclaimerApiClient,
   createFlowApiClient,
+  createGitDeliveryApiClient,
+  createTakeBackApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
@@ -53,6 +55,7 @@ import type {
   InvocationsApiClient,
   LimitsApiClient,
   FlowApiClient,
+  GitDeliveryApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -80,6 +83,8 @@ export interface FlowWorkbenchProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** Reads who Git commits as (`/api/git/identity`). */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly disclaimerClient?: DisclaimerApiClient | undefined;
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
@@ -145,6 +150,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec003Client,
     harnessClient,
     versionsClient,
+    identityClient,
     disclaimerClient,
     catalogClient,
     workerClient,
@@ -184,6 +190,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedVersionsClient = useMemo<VersionsApiClient>(
     () => versionsClient ?? createVersionsApiClient(resolvedApiBaseUrl),
     [versionsClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedIdentityClient = useMemo<GitDeliveryApiClient>(
+    () => identityClient ?? createGitDeliveryApiClient(resolvedApiBaseUrl),
+    [identityClient, resolvedApiBaseUrl],
   );
 
   const resolvedArtifactsClient = artifactsClient ?? null;
@@ -355,6 +366,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useDisclaimerStore.getState().client === client) useDisclaimerStore.getState().setClient(null);
     };
   }, [disclaimerClient, resolvedApiBaseUrl]);
+
+  useEffect(() => {
+    const takeBack = createTakeBackApiClient(resolvedApiBaseUrl);
+    useSessionStore.getState().setTakeBackClient(takeBack);
+    return (): void => {
+      if (useSessionStore.getState().takeBackClient === takeBack) useSessionStore.getState().setTakeBackClient(null);
+    };
+  }, [resolvedApiBaseUrl]);
 
   useEffect(() => {
     useSessionStore.getState().setClient(resolvedSpec003Client);
@@ -1140,12 +1159,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         registry={resolvedRegistry}
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
+        documentsClient={resolvedIdentityClient}
       />
     ),
     [
       activeSessionTab,
       closeSession,
       knownFlows,
+      resolvedIdentityClient,
       resolvedRegistry,
       rosterAgents,
       setActiveSessionTab,
@@ -1252,6 +1273,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 apiClient={resolvedApiClient}
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
+                identityClient={resolvedIdentityClient}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
                 workerClient={workerClient ?? undefined}
@@ -1278,6 +1300,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             flows={knownFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
+            identityClient={resolvedIdentityClient}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);
             }}

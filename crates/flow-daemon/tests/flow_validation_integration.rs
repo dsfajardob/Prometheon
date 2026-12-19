@@ -126,6 +126,7 @@ async fn boot_validation_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, A
         support::accepted(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         }),
         detector,

@@ -16,10 +16,19 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{CardId, CommitAuthorMode, DeliveryId, SessionId};
+use crate::{
+    CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId, DeliveryOutcome,
+    OutputContract, ProjectSettings, SessionId, is_safe_relative_path,
+};
 
 /// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
 pub const APP_BRANCH_PREFIX: &str = "prometheon/";
+
+/// What follows [`APP_BRANCH_PREFIX`] in a session branch, before the session's short hash.
+const SESSION_BRANCH_KIND: &str = "session-";
+
+/// What follows [`APP_BRANCH_PREFIX`] in a card branch, before the session's short hash.
+const CARD_BRANCH_KIND: &str = "card-";
 
 /// Eight lowercase hex digits naming a session in its branches: FNV-1a (32 bit) of the session
 /// id. Session ids start with their creation time, so their first characters would collide.
@@ -39,9 +48,21 @@ pub fn session_short_hash(session_id: &SessionId) -> String {
 #[must_use]
 pub fn session_branch_name(session_id: &SessionId) -> String {
     format!(
-        "{APP_BRANCH_PREFIX}session-{}",
+        "{APP_BRANCH_PREFIX}{SESSION_BRANCH_KIND}{}",
         session_short_hash(session_id)
     )
+}
+
+/// What every [`card_branch_name`] of the session whose branch is `session_branch` (a
+/// [`session_branch_name`]) starts with: `prometheon/card-<8hex>-`. `None` for any other name.
+#[must_use]
+pub fn card_branch_prefix_of_session_branch(session_branch: &str) -> Option<String> {
+    let hash = session_branch
+        .trim()
+        .strip_prefix(APP_BRANCH_PREFIX)?
+        .strip_prefix(SESSION_BRANCH_KIND)?;
+    (hash.len() == 8 && hash.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .then(|| format!("{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{hash}-"))
 }
 
 /// `prometheon/card-<8hex>-<code>`: the branch of one card. Not nested under the session
@@ -64,7 +85,7 @@ pub fn card_branch_name(session_id: &SessionId, card_code: &str) -> Option<Strin
     let code = code.trim_matches('-');
     (!code.is_empty()).then(|| {
         format!(
-            "{APP_BRANCH_PREFIX}card-{}-{code}",
+            "{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{}-{code}",
             session_short_hash(session_id)
         )
     })
@@ -114,8 +135,45 @@ pub struct MissingGitIdentity {
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
     pub path: PathBuf,
-    /// `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
-    /// placeholders, never values, to run in that folder.
+    /// `git -C <folder> config user.name '<your name>'` and the same for `user.email`, quoted
+    /// for the daemon's platform (`flow_engine::identity_commands`); placeholders, never values.
+    pub commands: Vec<String>,
+}
+
+/// One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+/// came from. Read when asked for, never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderIdentity {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub path: PathBuf,
+    /// `None`: Git has no identity there (`read`), or it was never read (not `read`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<GitIdentityReading>,
+    pub differs_from_global: bool,
+    /// Not read in the last minute, or never: `POST /api/git/identity/read` reads it again.
+    pub stale: bool,
+    /// Read at least once, however long ago: a `None` reading then means Git has no identity
+    /// there, not that nobody looked.
+    #[serde(default)]
+    pub read: bool,
+}
+
+/// `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+/// project, each of its linked Git folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IdentityOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<GitIdentityReading>,
+    /// As [`FolderIdentity::stale`], for the global reading.
+    pub stale: bool,
+    /// As [`FolderIdentity::read`], for the global reading.
+    #[serde(default)]
+    pub read: bool,
+    pub folders: Vec<FolderIdentity>,
+    /// The commands to copy that set the global identity, quoted for the daemon's platform
+    /// (placeholders, never values; the app never runs them).
+    #[serde(default)]
     pub commands: Vec<String>,
 }
 
@@ -196,6 +254,10 @@ pub struct MergeCardRequest {
     /// The agent's display name, used when `author_mode` keeps it on the commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// The session head the caller checked this merge against: the merge is refused, and
+    /// nothing moves, when the session branch is anywhere else now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_session_head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -255,6 +317,12 @@ pub enum TakeBackOutcome {
     Conflict { files: Vec<String> },
     /// The delivery was taken back before, by this commit.
     AlreadyTakenBack { revert_commit: String },
+    /// `revert_commit` reverted the delivery on the target branch, but the session branch
+    /// moved meanwhile and did not get the revert, for `reason`. The target is not rolled back.
+    SessionBranchNotReverted {
+        revert_commit: String,
+        reason: String,
+    },
 }
 
 /// What taking one delivery back asks of the driver.
@@ -266,6 +334,14 @@ pub struct TakeBackRequest {
     pub session_branch: String,
     /// Message of the revert commit.
     pub message: String,
+}
+
+/// Which taken-back cards go back from Done to the Backlog: every one when `card_ids` is
+/// `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RequeueTakenBackRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_ids: Option<Vec<CardId>>,
 }
 
 /// What taking a delivery back would do, worked out without changing anything.
@@ -336,6 +412,57 @@ pub struct DeliveryRecord {
     pub taken_back: Option<TakenBackMark>,
 }
 
+/// How delivering one of the session's folders went. A folder that could not be delivered at
+/// all (read-only, not a Git repository, no session branch or target yet) is `Refused` with the
+/// reason and has no delivery id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderDeliveryResult {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<DeliveryId>,
+    pub outcome: DeliveryOutcome,
+}
+
+/// The answer to delivering a session now: one result per folder of the session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeliverResponse {
+    pub results: Vec<FolderDeliveryResult>,
+}
+
+/// Why `Done` work of a folder has not reached its target branch (the session engine's
+/// delivery wait, on the wire).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "wait", rename_all = "snake_case")]
+pub enum DeliveryWaitInfo {
+    /// The latest delivery conflicted on these files: bring the target in to fix them.
+    Conflict { files: Vec<String> },
+    /// The latest delivery changed nothing, for this reason.
+    Refused { reason: String, files: Vec<String> },
+    /// Due now: the timing calls for it and nothing blocks it.
+    Due,
+    /// Waits for a clean Integration pass of the round.
+    RoundIntegration,
+    /// Waits for the session's last turn.
+    FinalTurn,
+    /// Waits for the user to deliver.
+    You,
+}
+
+/// What the session's delivery status bar shows for one folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderDeliveryStatus {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub delivered: Vec<CardId>,
+    pub undelivered: Vec<CardId>,
+    /// Why the undelivered cards wait; absent when every card is delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<DeliveryWaitInfo>,
+    /// Some delivered work has not been through a clean Integration pass yet.
+    pub unverified_by_integration: bool,
+}
+
 /// Which way a session's documents of record were copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -365,12 +492,77 @@ pub struct SessionDocumentItem {
     pub title: String,
 }
 
+/// Where documents of record go inside a linked folder when the project names no folder.
+pub const DEFAULT_DOCUMENTS_PATH: &str = "docs/";
+
+/// A project's document settings with their defaults applied ([`ProjectSettings::documents`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProjectDocumentsSettings {
+    /// Copy the declared documents of record into the repository and back. Off unless the
+    /// project turns it on, so a session leaves nothing in the repository but the work itself
+    /// (CON-002).
+    pub sync_documents_to_repo: bool,
+    /// The linked folder (`LinkedFolder::id`) they go to; the first writable one when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_folder_id: Option<String>,
+    /// Relative to that folder; [`DEFAULT_DOCUMENTS_PATH`] when the project names none.
+    pub documents_path: String,
+}
+
+impl ProjectSettings {
+    /// The project's document settings, defaults applied (`documents_of_record`,
+    /// `documents_folder` and `documents_folder_id` on the wire).
+    ///
+    /// # Errors
+    /// [`ContractError::InvalidInput`] when `documents_folder` is absolute, holds a `..`
+    /// segment or otherwise leaves the folder.
+    pub fn documents(&self) -> ContractResult<ProjectDocumentsSettings> {
+        let documents_path = match &self.documents_folder {
+            Some(path) if !is_safe_relative_path(path) => {
+                return Err(ContractError::InvalidInput(format!(
+                    "documents folder `{path}` must be a relative path inside the folder"
+                )));
+            }
+            Some(path) => path.trim().to_owned(),
+            None => DEFAULT_DOCUMENTS_PATH.to_owned(),
+        };
+        Ok(ProjectDocumentsSettings {
+            sync_documents_to_repo: self.documents_of_record.unwrap_or(false),
+            documents_folder_id: self.documents_folder_id.clone(),
+            documents_path,
+        })
+    }
+}
+
+/// The documents of record the given output contracts declare: every concrete file a
+/// `OutputContract::Text` names in `expected_files`, first seen first, without repeats. Globs
+/// and paths that would leave the folder are not documents of record. Pass the contracts of a
+/// flow's agents and steps; no file name is assumed.
+pub fn documents_of_record_paths<'a>(
+    contracts: impl IntoIterator<Item = &'a OutputContract>,
+) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for contract in contracts {
+        let OutputContract::Text { expected_files } = contract else {
+            continue;
+        };
+        for file in expected_files {
+            let file = file.trim();
+            let concrete = !file.contains(['*', '?', '[', '{']);
+            if concrete && is_safe_relative_path(file) && !paths.iter().any(|p| p == file) {
+                paths.push(file.to_owned());
+            }
+        }
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{DeliveryOutcome, DeliveryPolicy, SessionCommand, SessionEvent};
+    use crate::{DeliveryPolicy, SessionCommand, SessionEvent};
 
     fn round_trip<T>(value: &T) -> Result<Value, serde_json::Error>
     where
@@ -528,5 +720,100 @@ mod tests {
             Some(format!("prometheon/card-{short}-C-7-fix-it"))
         );
         assert_eq!(card_branch_name(&session, "  //  "), None);
+    }
+
+    #[test]
+    fn card_branches_start_with_the_card_prefix_of_their_session_branch() {
+        let session = SessionId::new("ses_01JABCDEFGHJKMNPQRSTVWXYZ0");
+        let prefix = card_branch_prefix_of_session_branch(&session_branch_name(&session));
+        let card = card_branch_name(&session, "C-7");
+        assert!(matches!((prefix, card), (Some(p), Some(c)) if c.starts_with(&p)));
+        for other in [
+            "main",
+            "prometheon/card-0123abcd-x",
+            "prometheon/session-xyz",
+        ] {
+            assert_eq!(card_branch_prefix_of_session_branch(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn documents_settings_default_off_and_refuse_paths_outside_the_folder() {
+        let with = |folder: Option<&str>, on: Option<bool>| ProjectSettings {
+            documents_folder: folder.map(str::to_owned),
+            documents_of_record: on,
+            documents_folder_id: Some("fld_1".to_owned()),
+            ..ProjectSettings::default()
+        };
+        assert_eq!(
+            ProjectSettings::default().documents().ok(),
+            Some(ProjectDocumentsSettings {
+                sync_documents_to_repo: false,
+                documents_folder_id: None,
+                documents_path: "docs/".to_owned(),
+            })
+        );
+        // (documents_folder, documents_of_record, resolved (sync, path) or refused)
+        type Case = (
+            Option<&'static str>,
+            Option<bool>,
+            Option<(bool, &'static str)>,
+        );
+        let cases: [Case; 6] = [
+            (None, Some(true), Some((true, "docs/"))),
+            (
+                Some("notes/specs"),
+                Some(false),
+                Some((false, "notes/specs")),
+            ),
+            (Some("/etc"), Some(true), None),
+            (Some("../escape"), None, None),
+            (Some("docs/../../x"), None, None),
+            (Some("C:\\docs"), None, None),
+        ];
+        for (folder, on, expected) in cases {
+            let resolved = with(folder, on).documents().ok();
+            let got = resolved
+                .as_ref()
+                .map(|d| (d.sync_documents_to_repo, d.documents_path.as_str()));
+            assert_eq!(got, expected, "{folder:?}");
+            if let Some(d) = resolved {
+                assert_eq!(d.documents_folder_id.as_deref(), Some("fld_1"));
+            }
+        }
+    }
+
+    #[test]
+    fn documents_of_record_come_only_from_declared_text_contracts() {
+        let text = |files: &[&str]| OutputContract::Text {
+            expected_files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let cases: Vec<(Vec<OutputContract>, Vec<&str>)> = vec![
+            (Vec::new(), Vec::new()),
+            (
+                vec![OutputContract::Any, OutputContract::Verdict, text(&[])],
+                Vec::new(),
+            ),
+            (
+                vec![
+                    text(&["docs/plan.md", "spec.md"]),
+                    text(&["spec.md", "docs/review.md"]),
+                ],
+                vec!["docs/plan.md", "spec.md", "docs/review.md"],
+            ),
+            (
+                vec![text(&[
+                    "../out.md",
+                    "/abs.md",
+                    "docs/*.md",
+                    "notes/{a,b}.md",
+                    "ok.md",
+                ])],
+                vec!["ok.md"],
+            ),
+        ];
+        for (contracts, expected) in cases {
+            assert_eq!(documents_of_record_paths(&contracts), expected);
+        }
     }
 }

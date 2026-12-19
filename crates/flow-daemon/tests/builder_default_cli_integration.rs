@@ -140,6 +140,7 @@ async fn run_child() -> TestResult {
     let config = DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(support::accepted(config), Arc::new(TwoInstalled)).await?;

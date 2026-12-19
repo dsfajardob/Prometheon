@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{path::Path, time::Duration};
 
 use axum::{
@@ -30,11 +32,12 @@ struct Fixture {
 
 async fn fixture() -> TestResult<Fixture> {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let daemon = start_daemon(DaemonConfig {
+    let daemon = start_daemon(support::accepted(DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
-    })
+    }))
     .await?;
     Ok(Fixture {
         _data: data,

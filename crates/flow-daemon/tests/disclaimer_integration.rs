@@ -128,6 +128,7 @@ async fn launches_need_the_current_disclaimer_version_accepted() -> TestResult {
     let config = DaemonConfig {
         data_dir: data.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, std::sync::Arc::new(NoClis)).await?;
@@ -276,6 +277,7 @@ async fn boot(dirs: &Dirs, accept: bool) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let config = if accept {

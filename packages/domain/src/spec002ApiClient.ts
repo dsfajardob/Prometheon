@@ -163,6 +163,10 @@ export interface Spec002ApiClient {
   deleteFolder?: ((folderId: string) => Promise<void>) | undefined;
   listFolderBranches?: ((folderId: string) => Promise<string[]>) | undefined;
   getFolderPreflight?: ((folderId: string) => Promise<FolderPreflightReport>) | undefined;
+  /** `POST /api/folders/git-init/preview`: what Git init would commit; writes nothing. */
+  previewFolderGitInit?: ((folderId: string) => Promise<GitInitPreview>) | undefined;
+  /** `POST /api/folders/git-init` with `confirm: true` and the accepted `.gitignore` lines. */
+  initFolderGit?: ((folderId: string, gitignore: readonly string[]) => Promise<LinkedFolder>) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -267,7 +271,7 @@ function parseFolderLinkStatus(v: unknown, f: string): FolderLinkStatus {
 }
 function parseGitInitPreview(v: unknown, f: string): GitInitPreview {
   const r = expectRecord(v, f);
-  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`) };
+  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`), ...(r['proposed_gitignore'] != null ? { proposed_gitignore: expectStringArray(r['proposed_gitignore'], `${f}.proposed_gitignore`) } : {}) };
 }
 function tryParsePreviewRecord(r: Record<string, unknown>): GitInitPreview | null {
   if (r['git_init_preview'] != null) return parseGitInitPreview(r['git_init_preview'], 'git_init_preview');
@@ -385,6 +389,8 @@ export function parseProjectSettings(value: unknown, field: string): ProjectSett
   if (rec['clean_code_patterns'] !== undefined) out.clean_code_patterns = parseOpt(rec['clean_code_patterns'], (v) => expectStringArray(v, `${field}.clean_code_patterns`));
   if (rec['note_limit'] !== undefined) out.note_limit = expectNullableNumber(rec['note_limit'], `${field}.note_limit`);
   if (rec['documents_folder'] !== undefined) out.documents_folder = expectNullableString(rec['documents_folder'], `${field}.documents_folder`);
+  if (rec['documents_of_record'] !== undefined) out.documents_of_record = parseOpt(rec['documents_of_record'], (v) => expectBoolean(v, `${field}.documents_of_record`));
+  if (rec['documents_folder_id'] !== undefined) out.documents_folder_id = expectNullableString(rec['documents_folder_id'], `${field}.documents_folder_id`);
   if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
   if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
   if (rec['yolo'] !== undefined) out.yolo = parseOpt(rec['yolo'], (v) => parseProjectYolo(v, `${field}.yolo`));
@@ -405,6 +411,8 @@ export function serializeProjectSettings(settings: ProjectSettings): ProjectSett
   if (settings.clean_code_patterns !== undefined) out.clean_code_patterns = settings.clean_code_patterns === null ? null : [...settings.clean_code_patterns];
   if (settings.note_limit !== undefined) out.note_limit = settings.note_limit;
   if (settings.documents_folder !== undefined) out.documents_folder = settings.documents_folder;
+  if (settings.documents_of_record !== undefined) out.documents_of_record = settings.documents_of_record;
+  if (settings.documents_folder_id !== undefined) out.documents_folder_id = settings.documents_folder_id;
   if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
   if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
   if (settings.yolo !== undefined) out.yolo = settings.yolo === null ? null : { ...settings.yolo };
@@ -1291,6 +1299,16 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     getFolderPreflight(folderId) {
       return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preflight`, { method: 'GET' }, (raw) =>
         parseFolderPreflightReport(raw, 'FolderPreflightReport'),
+      );
+    },
+    previewFolderGitInit(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/git-init/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId }) }, (raw) =>
+        parseGitInitPreview(raw, 'GitInitPreview'),
+      );
+    },
+    initFolderGit(folderId, gitignore) {
+      return fetchJson(`${normalizedBase}/api/folders/git-init`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId, confirm: true, gitignore: [...gitignore] }) }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
       );
     },
   };

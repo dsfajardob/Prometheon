@@ -17,7 +17,7 @@ use flow_contracts::{
     ProjectSpecSummary, ProjectSpecVersion, Session, SpecDocument, SpecId,
     generate_spec_version_id, now_utc_ms,
 };
-use flow_engine::DEFAULT_SPEC_DOC_PATH;
+use flow_engine::{DEFAULT_SPEC_DOC_PATH, map_spec_documents_for_session};
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 use thiserror::Error;
 
@@ -827,7 +827,7 @@ impl WorkspaceDb {
     ) -> Result<Option<WorkspaceProjectRecord>, ProjectsDbError> {
         let row = sqlx::query(
             "SELECT description, asset_output_subdir, core_instruction,
-                    rag_strategy, git_name, git_email, settings_json, updated_at_utc_ms
+                    rag_strategy, settings_json, updated_at_utc_ms
              FROM workspace_project
              WHERE singleton = 1",
         )
@@ -841,8 +841,6 @@ impl WorkspaceDb {
         let linked_folders = self.list_linked_folders().await?;
 
         let rag_strategy: Option<String> = row.try_get("rag_strategy")?;
-        let git_name: Option<String> = row.try_get("git_name")?;
-        let git_email: Option<String> = row.try_get("git_email")?;
         let settings_json: Option<String> = row.try_get("settings_json")?;
         let settings = match settings_json {
             Some(raw) => {
@@ -850,22 +848,15 @@ impl WorkspaceDb {
                 if parsed.rag_strategy.is_none() {
                     parsed.rag_strategy = rag_strategy;
                 }
-                if parsed.git_name.is_none() {
-                    parsed.git_name = git_name;
-                }
-                if parsed.git_email.is_none() {
-                    parsed.git_email = git_email;
-                }
+                // Commits use the repository's own Git identity; an older name is not read (D-069).
+                parsed.git_name = None;
+                parsed.git_email = None;
                 Some(parsed)
             }
-            None if rag_strategy.is_some() || git_name.is_some() || git_email.is_some() => {
-                Some(ProjectSettings {
-                    rag_strategy,
-                    git_name,
-                    git_email,
-                    ..ProjectSettings::default()
-                })
-            }
+            None if rag_strategy.is_some() => Some(ProjectSettings {
+                rag_strategy,
+                ..ProjectSettings::default()
+            }),
             None => None,
         };
 
@@ -888,13 +879,15 @@ impl WorkspaceDb {
             .settings
             .as_ref()
             .and_then(|s| s.rag_strategy.as_deref());
-        let git_name = record.settings.as_ref().and_then(|s| s.git_name.as_deref());
-        let git_email = record
-            .settings
-            .as_ref()
-            .and_then(|s| s.git_email.as_deref());
+        // The app keeps no Git name or address (D-069): both are dropped, and old columns cleared.
         let settings_json = record
             .settings
+            .clone()
+            .map(|s| ProjectSettings {
+                git_name: None,
+                git_email: None,
+                ..s
+            })
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
@@ -904,15 +897,15 @@ impl WorkspaceDb {
         sqlx::query(
             "INSERT INTO workspace_project (
                 singleton, description, asset_output_subdir, core_instruction,
-                rag_strategy, git_name, git_email, settings_json, updated_at_utc_ms
-             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                rag_strategy, settings_json, updated_at_utc_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(singleton) DO UPDATE SET
                 description = excluded.description,
                 asset_output_subdir = excluded.asset_output_subdir,
                 core_instruction = excluded.core_instruction,
                 rag_strategy = excluded.rag_strategy,
-                git_name = excluded.git_name,
-                git_email = excluded.git_email,
+                git_name = NULL,
+                git_email = NULL,
                 settings_json = excluded.settings_json,
                 updated_at_utc_ms = excluded.updated_at_utc_ms",
         )
@@ -920,8 +913,6 @@ impl WorkspaceDb {
         .bind(&record.asset_output_subdir)
         .bind(&record.core_instruction)
         .bind(rag_strategy)
-        .bind(git_name)
-        .bind(git_email)
         .bind(settings_json.as_deref())
         .bind(record.updated_at_utc_ms)
         .execute(&mut *tx)
@@ -1207,6 +1198,59 @@ impl WorkspaceDb {
             },
             versions,
         }))
+    }
+
+    /// The documents of `spec_id`'s `version` (else its latest) as a session holds them; none
+    /// when the spec or the version is missing.
+    pub async fn spec_session_documents(
+        &self,
+        spec_id: &SpecId,
+        project_id: &ProjectId,
+        version: Option<u32>,
+    ) -> Result<Vec<SpecDocument>, ProjectsDbError> {
+        let detail = self.get_project_spec_detail(spec_id, project_id).await?;
+        let versions = detail.map(|d| d.versions).unwrap_or_default();
+        let found = match version {
+            Some(v) => versions.into_iter().find(|found| found.version == v),
+            None => versions.into_iter().last(),
+        };
+        let Some(found) = found else {
+            return Ok(Vec::new());
+        };
+        let path = DEFAULT_SPEC_DOC_PATH.to_owned();
+        let content = found.markdown_body;
+        let body = found
+            .documents
+            .unwrap_or_else(|| vec![SpecDocument { path, content }]);
+        Ok(map_spec_documents_for_session(&body))
+    }
+
+    /// Adds a spec version with the documents a card merge `changed`; `None` when unchanged.
+    pub async fn revise_spec_documents(
+        &self,
+        spec_id: &SpecId,
+        project_id: &ProjectId,
+        changed: &[(String, Option<Vec<u8>>)],
+        author_label: &str,
+    ) -> Result<Option<u32>, ProjectsDbError> {
+        let before = self
+            .spec_session_documents(spec_id, project_id, None)
+            .await?;
+        let mut docs = before.clone();
+        for doc in &mut docs {
+            if let Some((_, Some(bytes))) = changed.iter().find(|(path, _)| path == &doc.path) {
+                doc.content = String::from_utf8_lossy(bytes).into_owned();
+            }
+        }
+        let Some(first) = docs.first().filter(|_| docs != before) else {
+            return Ok(None);
+        };
+        let main = docs.iter().find(|d| d.path == DEFAULT_SPEC_DOC_PATH);
+        let content = (main.unwrap_or(first).content.clone(), Some(docs.clone()));
+        let content = Some((content.0, content.1, author_label.to_owned()));
+        let now = flow_contracts::now_utc_ms();
+        let updated = self.update_project_spec(spec_id, project_id, None, None, content, now);
+        Ok(updated.await?.map(|d| d.spec.current_version))
     }
 
     /// Queries linked sessions for `spec_id` strictly read-only from `WorkspaceDb`.
@@ -1505,8 +1549,6 @@ mod tests {
             }],
             settings: Some(ProjectSettings {
                 rag_strategy: Some("fts".to_owned()),
-                git_name: Some("Ada Lovelace".to_owned()),
-                git_email: Some("ada@prometheon.local".to_owned()),
                 note_limit: Some(500),
                 documents_folder: Some("docs/notes".to_owned()),
                 env_names: Some(vec!["RUST_LOG".to_owned()]),
@@ -1514,7 +1556,13 @@ mod tests {
             }),
             updated_at_utc_ms: 1_500,
         };
-        ws_db.upsert_workspace_project(&record).await?;
+        // A Git name or address sent in is not kept (D-069).
+        let mut with_identity = record.clone();
+        if let Some(s) = with_identity.settings.as_mut() {
+            s.git_name = Some("Ada Lovelace".to_owned());
+            s.git_email = Some("ada@prometheon.local".to_owned());
+        }
+        ws_db.upsert_workspace_project(&with_identity).await?;
         assert_eq!(ws_db.get_workspace_project().await?, Some(record.clone()));
 
         let spec_id = SpecId::generate();

@@ -190,6 +190,7 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
         support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         }),
         Arc::new(EmptyDetector),

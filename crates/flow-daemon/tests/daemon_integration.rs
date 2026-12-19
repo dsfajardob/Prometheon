@@ -210,6 +210,7 @@ async fn start_test_daemon_with_origins(
             port: 0,
             static_dir,
             allowed_origins,
+            git_config_global: support::test_git_config(),
         }),
         detector,
     )
@@ -2701,6 +2702,51 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
     )
     .await?;
     assert_eq!(session_with_card.cards.len(), 1);
+    // The highest card is deleted: the next card gets a new code (so never its branch).
+    let card_req = |title: &str| CreateSessionCardRequest {
+        code: None,
+        title: title.to_owned(),
+        brief: String::new(),
+        acceptance_criteria: None,
+        column: BoardColumn::Backlog,
+        group_name: None,
+        folder_id: None,
+        group_id: None,
+        tags: vec![],
+        depends_on_codes: vec![],
+        assigned_agent_name: None,
+        author_name: None,
+        round: None,
+        size: None,
+    };
+    let cards_uri = format!("/api/sessions/{}/cards", session_a.id);
+    let (_, two): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &cards_uri,
+        Some(serde_json::to_value(card_req("Card 2"))?),
+    )
+    .await?;
+    let second = (two.cards.iter())
+        .find(|c| c.title == "Card 2")
+        .ok_or("no card 2")?;
+    assert_eq!(second.code, "C-2");
+    let (_, _): (_, Session) = send_json(
+        &daemon,
+        Method::DELETE,
+        &format!("{cards_uri}/{}", second.id),
+        None,
+    )
+    .await?;
+    let (_, three): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &cards_uri,
+        Some(serde_json::to_value(card_req("Card 3"))?),
+    )
+    .await?;
+    let codes: Vec<_> = three.cards.iter().map(|c| c.code.as_str()).collect();
+    assert_eq!(codes, ["C-1", "C-3"]);
 
     let flow = FlowGraph {
         id: FlowId::from("flw-ws-store"),
@@ -2868,7 +2914,7 @@ async fn workspace_store_isolates_records_opens_lazily_handles_missing_and_leave
         None,
     )
     .await?;
-    assert_eq!(restored_ses.cards.len(), 1);
+    assert_eq!(restored_ses.cards.len(), 2);
     let (run_st, _): (_, RunDetailsResponse) = send_json(
         &restarted,
         Method::GET,

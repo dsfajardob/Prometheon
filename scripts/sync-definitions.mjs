@@ -629,6 +629,58 @@ function validateSecretPatterns(entry, errors) {
   }
 }
 
+// A key-shaped run (a shape's prefix at a word start, then at least min_length of its charset)
+// or a key variable with a value assigned, read from secret-patterns.json.
+function findSecretShape(text, secretPatterns) {
+  if (!secretPatterns) return null;
+  const isKey = (c) => /[A-Za-z0-9_-]/.test(c);
+  const inCharset = (c, charset) => (charset === 'upper_alnum' ? /[A-Z0-9]/.test(c) : isKey(c));
+  for (const shape of secretPatterns.key_shapes ?? []) {
+    for (let start = text.indexOf(shape.prefix); start !== -1; start = text.indexOf(shape.prefix, start + 1)) {
+      if (start > 0 && isKey(text[start - 1])) continue;
+      let len = 0;
+      let hasDigit = false;
+      for (let i = start + shape.prefix.length; i < text.length && inCharset(text[i], shape.charset); i += 1) {
+        len += 1;
+        if (/[0-9]/.test(text[i])) hasDigit = true;
+      }
+      if (len >= shape.min_length && (shape.requires_digit !== true || hasDigit)) return shape.id;
+    }
+  }
+  for (const name of secretPatterns.key_variables ?? []) {
+    if (new RegExp(`(^|[^A-Za-z0-9_])${name}\\s*[=:]\\s*\\S`).test(text)) return name;
+  }
+  return null;
+}
+
+function validateCleanCodePatterns(entry, secretPatterns, errors) {
+  if (!entry) return;
+  const { fileName, data } = entry;
+  if (data.schema_version !== 1) errors.push(`${fileName}: schema_version must be 1`);
+  if (!Array.isArray(data.patterns) || data.patterns.length === 0) {
+    errors.push(`${fileName}: patterns must be a non-empty array`);
+    return;
+  }
+  const seen = new Set();
+  for (const [idx, p] of data.patterns.entries()) {
+    const tag = `patterns[${String(idx)}]`;
+    if (!isNonNullObject(p) || typeof p.pattern !== 'string' || p.pattern.trim().length === 0) {
+      errors.push(`${fileName}: ${tag}.pattern must be a non-empty string`);
+      continue;
+    }
+    if (p.why !== undefined && (typeof p.why !== 'string' || p.why.trim().length === 0)) {
+      errors.push(`${fileName}: ${tag}.why must be a non-empty string when present`);
+    }
+    const key = p.pattern.trim().toLowerCase();
+    if (seen.has(key)) errors.push(`${fileName}: duplicate pattern '${p.pattern}'`);
+    seen.add(key);
+    for (const text of [p.pattern, p.why ?? '']) {
+      const hit = findSecretShape(text, secretPatterns);
+      if (hit !== null) errors.push(`${fileName}: ${tag} holds a secret-shaped value (${hit})`);
+    }
+  }
+}
+
 function validateHarnesses(harnessEntries, errors) {
   const seenHarnesses = new Set();
   const validNum = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
@@ -737,6 +789,7 @@ const agentEntries = readDirJsonEntries('agents', errors);
 const flowEntries = readDirJsonEntries('flows', errors);
 const sessionEntries = readDirJsonEntries('sessions', errors);
 const secretPatternsEntry = readJsonFileEntry('secret-patterns.json', errors);
+const cleanCodePatternsEntry = readJsonFileEntry('clean-code-patterns.json', errors);
 const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
 
 validateHarnesses(harnessEntries, errors);
@@ -744,6 +797,7 @@ const knownAgentIds = validateAgents(agentEntries, errors);
 const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
+validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);
 validateDisclaimer(disclaimerEntry, errors);
 
 if (errors.length > 0) {

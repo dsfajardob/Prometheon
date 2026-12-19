@@ -8,6 +8,8 @@
 //! The local request boundary: loopback-only binding, and Host plus exact Origin on every
 //! HTTP request and WebSocket upgrade, with no login or token.
 
+mod support;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -49,11 +51,16 @@ fn config(tmp: &TempDir, host: &str) -> DaemonConfig {
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     }
 }
 
 async fn start(tmp: &TempDir) -> TestResult<RunningDaemon> {
-    Ok(start_daemon_with_detector(config(tmp, "127.0.0.1"), Arc::new(NoCliDetector)).await?)
+    Ok(start_daemon_with_detector(
+        support::accepted(config(tmp, "127.0.0.1")),
+        Arc::new(NoCliDetector),
+    )
+    .await?)
 }
 
 #[tokio::test]

@@ -94,15 +94,14 @@ describe('kanbanRules & spec003ApiClient folder bindings', () => {
     expect(flowOutputsCode(nonCodeGraph, [codeAgent])).toBe(false);
   });
 
-  it('spec003ApiClient parses folder_bindings, folder_id, group_id and calls copy-to-project', async () => {
+  it('spec003ApiClient parses folder_bindings, folder_id and group_id', async () => {
     const wireSession = makeSession({
       id: 'ses_folder_01',
       folder_bindings: [{ folder_id: 'fld_a', target_branch: 'main', session_branch: null }],
       cards: [makeCard({ id: 'crd_a', code: 'C-1', folder_id: 'fld_a', group_id: 'grp_1' })],
     });
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(JSON.stringify(wireSession), { status: 201 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ folder_id: 'fld_a', written_paths: ['docs/summary.md'] }), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify(wireSession), { status: 201 }));
     vi.stubGlobal('fetch', fetchMock);
 
     const client = createSpec003ApiClient('http://127.0.0.1:4310');
@@ -117,13 +116,15 @@ describe('kanbanRules & spec003ApiClient folder bindings', () => {
     expect(created.folder_bindings).toEqual([{ folder_id: 'fld_a', target_branch: 'main', session_branch: null }]);
     expect(created.cards[0]?.folder_id).toBe('fld_a');
     expect(created.cards[0]?.group_id).toBe('grp_1');
+  });
+});
 
-    expect(client.copySessionToProject).toBeDefined();
-    const copyResp = await client.copySessionToProject?.('ses_folder_01', { folder_id: 'fld_a', target_subdir: 'docs' });
-    expect(copyResp).toEqual({ folder_id: 'fld_a', written_paths: ['docs/summary.md'] });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://127.0.0.1:4310/api/sessions/ses_folder_01/copy-to-project',
-      expect.objectContaining({ method: 'POST' }),
-    );
+describe('Back to Backlog round limit (EPC009-FIX)', () => {
+  it('offers it only while the session has a round left, or while its limit is not known', async () => {
+    const { hasRoundLeft } = await import('./gitDeliveryApiClient');
+    expect(hasRoundLeft(1, 3)).toBe(true);
+    expect(hasRoundLeft(3, 3)).toBe(false);
+    expect(hasRoundLeft(1, 1)).toBe(false);
+    expect(hasRoundLeft(1, null)).toBe(true);
   });
 });

@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -11,15 +11,16 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetStore,
-    AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ConversationMode,
-    EventPayload, EventStore, FieldValidationError, FlowConfigFile, FlowGraph, FlowId,
-    FlowTemplateId, FlowValue, HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId,
-    HarnessRegistry, LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LocalServerProbe,
-    LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile,
-    PromptPartOrigin, QuotaStatus, RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus,
-    StartRunResponse, StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView,
-    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
+    ContractResult, ConversationMode, EventPayload, EventStore, FieldValidationError,
+    FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter,
+    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LibraryItemKind,
+    LibrarySourceKind, LibrarySourceRecord, LocalServerProbe, LogStream, McpServerSpec, NewEvent,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputKind,
+    OverrideLayer, Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
+    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, StartRunResponse, StoredEvent,
+    TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, ValidationDiagnostic, ValidationError,
+    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -30,7 +31,7 @@ use flow_engine::{
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_with_skills,
+    compose_system_prompt_for_output,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -39,7 +40,9 @@ use flow_engine::{
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
-use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
+use flow_git_cas::{
+    GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
+};
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
@@ -73,6 +76,7 @@ use crate::{
     },
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
+    session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
@@ -834,6 +838,65 @@ pub struct RunManager {
     registry: Arc<RwLock<RunRegistry>>,
     /// The daemon is stopping: runs end because of it, not because their work did.
     stopping: Arc<AtomicBool>,
+    /// One place per workspace that is not a Git repository: its runs share the folder.
+    serial: std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Semaphore>>>,
+}
+
+/// Lets one agent process or code node of a workspace that is not a Git repository work at a
+/// time, across all of its runs; gates and holds take no place. Like a wait for a permit, a
+/// stop or a pause drain takes a node out of the line before it starts (it never ran, so it is
+/// not cut), and the time it waited does not count toward its loop's timeout.
+struct Serial<T: ?Sized> {
+    inner: Arc<T>,
+    lane: Arc<tokio::sync::Semaphore>,
+    waits: Arc<QueueWaits>,
+}
+
+impl<T: ?Sized> Serial<T> {
+    async fn turn(
+        &self,
+        node: &NodeId,
+        cancel: &CancellationToken,
+    ) -> ContractResult<tokio::sync::SemaphorePermit<'_>> {
+        let asked = std::time::Instant::now();
+        let turn = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            () = self.waits.drained() => None,
+            turn = self.lane.acquire() => Some(turn),
+        };
+        let Some(turn) = turn else {
+            self.waits.leave_line(node);
+            return Err(ContractError::Cancelled);
+        };
+        let turn = turn.map_err(|e| ContractError::Other(e.to_string()))?;
+        self.waits.record(node, asked, std::time::Instant::now());
+        Ok(turn)
+    }
+}
+
+#[async_trait]
+impl HarnessAdapter for Serial<dyn HarnessAdapter> {
+    async fn execute(
+        &self,
+        req: flow_contracts::HarnessRequest,
+        log_tx: tokio::sync::mpsc::Sender<flow_contracts::RawLogChunk>,
+        cancel: CancellationToken,
+    ) -> ContractResult<flow_contracts::HarnessOutcome> {
+        let _turn = self.turn(&req.node_id, &cancel).await?;
+        self.inner.execute(req, log_tx, cancel).await
+    }
+}
+
+#[async_trait]
+impl flow_contracts::NodeExecutor for Serial<dyn flow_contracts::NodeExecutor> {
+    async fn execute(
+        &self,
+        req: flow_contracts::NodeExecutionRequest,
+    ) -> ContractResult<flow_contracts::NodeExecutionResult> {
+        let _turn = self.turn(&req.node.id, &req.cancel).await?;
+        self.inner.execute(req).await
+    }
 }
 
 fn root_path_validation_error(code: &str, message: String) -> StartRunError {
@@ -984,7 +1047,28 @@ impl RunManager {
             detection_cache,
             registry: Arc::new(RwLock::new(RunRegistry::default())),
             stopping: Arc::new(AtomicBool::new(false)),
+            serial: std::sync::Mutex::default(),
         }
+    }
+
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (delivery, worktree snapshots, code nodes): the workspaces' (`DaemonConfig::git_config_global`).
+    #[must_use]
+    pub fn identity_env(&self) -> IdentityEnv {
+        self.workspaces.identity_env().clone()
+    }
+
+    /// The Git delivery driver: the workspaces' shared repository locks and
+    /// [`Self::identity_env`]. The one place the daemon makes such a driver.
+    #[must_use]
+    pub fn delivery_driver(&self) -> GitDeliveryDriver {
+        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env())
+    }
+
+    /// The per-repository locks the workspaces' Git drivers share.
+    #[must_use]
+    pub fn repo_locks(&self) -> flow_git_cas::SharedRepoLocks {
+        self.workspaces.repo_locks()
     }
 
     /// The app data dir (settings and definitions), when there is one.
@@ -1081,6 +1165,18 @@ impl RunManager {
         Ok(agents.into_iter().filter_map(cli).collect())
     }
 
+    /// The output contract of each agent a run in `workspace_root` can bind.
+    pub(crate) async fn agent_contracts(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
+        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        Ok(agents
+            .into_iter()
+            .map(|p| (p.id, p.output_contract))
+            .collect())
+    }
+
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
@@ -1142,15 +1238,18 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
-        self.start_run_from(launch, None).await
+        self.start_run_from(launch, None, None).await
     }
 
     /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
     /// replaces: its finished nodes are not run again and its cut nodes continue their work.
+    /// In a Git workspace its node worktrees are leased from `base` (the head of the session's
+    /// card or session branch) instead of the checkout's `HEAD` when it is given.
     pub async fn start_run_from(
         &self,
         launch: RunLaunch,
         checkpoint: Option<RunCheckpoint>,
+        base: Option<String>,
     ) -> Result<StartRunResponse, StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
@@ -1233,7 +1332,7 @@ impl RunManager {
             probe_git_workspace(&workspace.workspace_root).await
         };
         let is_git_workspace = git_workspace.is_some();
-        let workspace_git_head = git_workspace.map(|info| info.head_commit);
+        let workspace_git_head = git_workspace.map(|info| base.unwrap_or(info.head_commit));
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root)
             .await?;
@@ -1568,10 +1667,34 @@ impl RunManager {
                 None
             }
         };
+        // The project's read-only folders, as stored and as the system resolves them (on macOS
+        // `/tmp` is `/private/tmp`); a folder that is missing is passed as stored.
+        let mut read_only_dirs: Vec<PathBuf> = Vec::new();
+        let read_only = (project.iter().flat_map(|p| &p.linked_folders))
+            .filter(|f| f.access == flow_contracts::FolderAccessMode::ReadOnly);
+        for folder in read_only {
+            let canonical = tokio::fs::canonicalize(&folder.path).await.ok();
+            for dir in std::iter::once(folder.path.clone()).chain(canonical) {
+                if !read_only_dirs.contains(&dir) {
+                    read_only_dirs.push(dir);
+                }
+            }
+        }
+        // A session step reads its session's documents from a fresh copy (as stored and as the
+        // system resolves it), removed when the run ends; whatever it writes there is dropped.
+        let run_docs = match &session {
+            Some(bridge) => run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await,
+            None => None,
+        };
+        if let Some(docs) = &run_docs {
+            let canonical = tokio::fs::canonicalize(&docs.dir).await.ok();
+            read_only_dirs.extend(std::iter::once(docs.dir.clone()).chain(canonical));
+        }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
-                .with_talk(talk),
+                .with_talk(talk)
+                .with_read_only(read_only_dirs),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
@@ -1583,6 +1706,22 @@ impl RunManager {
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
+        // A folder that is not a Git repository is shared by its runs: one works at a time.
+        let lane = (!is_git_workspace && !is_trial).then(|| {
+            let mut lanes = self.serial.lock().unwrap_or_else(PoisonError::into_inner);
+            let lane = lanes.entry(workspace.workspace_root.clone());
+            Arc::clone(lane.or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))))
+        });
+        let gated: Arc<dyn HarnessAdapter> = match &lane {
+            Some(lane) => Arc::new(Serial {
+                inner: gated,
+                lane: Arc::clone(lane),
+                waits: Arc::clone(&queue_waits),
+            }),
+            None => gated,
+        };
+        let code_waits = Arc::clone(&queue_waits);
+        let code_identity = self.identity_env();
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1615,16 +1754,25 @@ impl RunManager {
                         agent_workspace,
                     )),
                 );
-                registry.register(
-                    NodeKindKey::Code,
-                    Arc::new(CodeExecutor::new(
+                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
+                    CodeExecutor::new(
                         lease_tracker,
                         Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                         Arc::clone(&sink) as Arc<dyn RunEventSink>,
                         is_git_workspace,
                         workspace_git_head,
-                    )),
+                    )
+                    .with_identity_env(code_identity),
                 );
+                let code = match lane {
+                    Some(lane) => Arc::new(Serial {
+                        inner: code,
+                        lane,
+                        waits: code_waits,
+                    }),
+                    None => code,
+                };
+                registry.register(NodeKindKey::Code, code);
             },
         )
         .with_queue_waits(queue_waits);
@@ -1712,6 +1860,7 @@ impl RunManager {
         tokio::spawn(async move {
             let _done_guard = DoneGuard { done_tx, active };
             let _run_guard = run_guard;
+            let _run_docs = run_docs;
             let _queue_watch = queue_watch;
             let flusher_stop = CancellationToken::new();
             let flusher_handle = sink.spawn_coalesce_flusher(flusher_stop.clone());
@@ -2523,11 +2672,12 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let composed_for_node = match project {
-            Some(proj) => Some(compose_system_prompt_with_skills(
+            Some(proj) => Some(compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 &skills_and_rules,
+                resolved.output_contract.kind(),
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
@@ -2560,11 +2710,12 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_with_skills(
+            compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
+                resolved.output_contract.kind(),
             )
             .rendered
         } else {

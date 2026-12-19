@@ -116,6 +116,7 @@ async fn main() -> ExitCode {
         port: cli.port,
         static_dir: cli.static_dir,
         allowed_origins: cli.allowed_origins,
+        git_config_global: None,
     };
 
     let daemon = match start_daemon(config).await {

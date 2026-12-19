@@ -69,10 +69,14 @@ const MIGRATION_EPC004_TRIGGERS: &str = include_str!("../migrations/epc004_trigg
 const MIGRATION_EPC004_TRIGGER_LAUNCH: &str =
     include_str!("../migrations/epc004_trigger_launch.sql");
 const MIGRATION_EPC023_BUILDER_CLI: &str = include_str!("../migrations/epc023_builder_cli.sql");
+const MIGRATION_EPC009_CARD_CODE_HIGH: &str =
+    include_str!("../migrations/epc009_card_code_high.sql");
+const MIGRATION_EPC009_GIT_DELIVERY: &str = include_str!("../migrations/epc009_git_delivery.sql");
+const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_first_version.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 26;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 29;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1207,6 +1211,9 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
         tx.commit().await?;
     }
     apply_additive_migration(pool, MIGRATION_EPC023_BUILDER_CLI).await?;
+    apply_additive_migration(pool, MIGRATION_EPC009_CARD_CODE_HIGH).await?;
+    apply_additive_migration(pool, MIGRATION_EPC009_GIT_DELIVERY).await?;
+    apply_additive_migration(pool, MIGRATION_EPC009_FIRST_VERSION).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"

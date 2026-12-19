@@ -34,6 +34,8 @@ pub enum LifecycleRequest {
     },
     Resume,
     Cancel,
+    /// A `Completed` session goes on again: a card was added to fix a delivery conflict.
+    Reopen,
 }
 
 /// Why a request does not fit the session's status.
@@ -70,6 +72,13 @@ pub fn transition(
     state: &SessionState,
 ) -> Result<Lifecycle, LifecycleError> {
     let status = current.status;
+    if *request == LifecycleRequest::Reopen && status == SessionStatus::Completed {
+        return Ok(Lifecycle {
+            status: SessionStatus::Running,
+            pause_reason: None,
+            finishing_runs: 0,
+        });
+    }
     if is_ended(status) {
         return Err(LifecycleError::Ended(status));
     }
@@ -128,6 +137,8 @@ pub fn transition(
             }
         }
         (LifecycleRequest::Resume, _) => return Err(LifecycleError::NotPaused(status)),
+        // Only an ended session reopens; one still going stays as it is.
+        (LifecycleRequest::Reopen, _) => current.clone(),
         (LifecycleRequest::Cancel, _) => Lifecycle {
             status: SessionStatus::Cancelled,
             pause_reason: None,
@@ -165,7 +176,8 @@ const fn pending(request: &LifecycleRequest) -> u32 {
         LifecycleRequest::RunDrained
         | LifecycleRequest::StopNow { .. }
         | LifecycleRequest::Resume
-        | LifecycleRequest::Cancel => 0,
+        | LifecycleRequest::Cancel
+        | LifecycleRequest::Reopen => 0,
     }
 }
 
@@ -351,6 +363,22 @@ mod tests {
                 0,
             ),
             (Paused, 0, LifecycleRequest::Cancel, &open, Ok(Cancelled), 0),
+            (
+                Completed,
+                0,
+                LifecycleRequest::Reopen,
+                &open,
+                Ok(Running),
+                0,
+            ),
+            (
+                Stopped,
+                0,
+                LifecycleRequest::Reopen,
+                &open,
+                Err(Ended(Stopped)),
+                0,
+            ),
         ];
         for (from, runs, request, state, want, left) in cases {
             let got = transition(&lc(from, runs), &request, state);

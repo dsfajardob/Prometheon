@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   ALL_OUTPUT_KINDS,
@@ -34,7 +34,10 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import {
+  blockersFromPreflight,
   computeSessionTemplateHasCardsContract,
+  formatGitIdentity,
+  gitIdentityBlockers,
   flowOutputsCode,
   isFlowNodeDisabled,
   isDisclaimerRequired,
@@ -46,18 +49,13 @@ import {
   useSessionStore,
   withYoloSwitch,
 } from '@prometheon/domain';
-import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
   AlertTitle,
   Button,
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList,
   FIELD_CLASS,
   Popover,
   PopoverContent,
@@ -73,7 +71,9 @@ import { RemovedModelWarnings } from '../settings/ModelsCatalogSettings';
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
+import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -94,6 +94,8 @@ export interface NewSessionModalProps {
   readonly flows?: readonly FlowGraph[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  /** Reads who Git merges as per folder; without one nothing is read. */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
     | undefined;
@@ -110,7 +112,8 @@ function defaultCheckedFolderIds(project: Project | undefined): Set<string> {
 }
 
 function defaultBranchMap(project: Project | undefined): Record<string, string> {
-  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? f.git_branch ?? '']));
+  // A detached checkout reports "HEAD", which is no branch to deliver into.
+  return Object.fromEntries((project?.linked_folders ?? []).map((f) => [f.id, f.default_target_branch ?? (f.git_branch === 'HEAD' ? null : f.git_branch) ?? '']));
 }
 
 interface EditableTurnDraft {
@@ -252,6 +255,7 @@ function NewSessionModalBody(
     flows,
     spec002Client,
     spec003Client,
+    identityClient,
     listFolderBranches,
     onClose,
     onCreated,
@@ -341,7 +345,10 @@ function NewSessionModalBody(
   const [checkedFolderIds, setCheckedFolderIds] = useState<ReadonlySet<string>>(() => defaultCheckedFolderIds(initialMatchedProject));
   const [targetBranchByFolderId, setTargetBranchByFolderId] = useState<Readonly<Record<string, string>>>(() => defaultBranchMap(initialMatchedProject));
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
-  const [openBranchFolderId, setOpenBranchFolderId] = useState<string | null>(null);
+  // "Where the work goes": the launch's own timing (none keeps the project's) and whether the block is open.
+  const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
+  const [workOpen, setWorkOpen] = useState<boolean>(false);
+  const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
   const [flowLaunch, setFlowLaunch] = useState<boolean>(false);
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
@@ -350,6 +357,7 @@ function NewSessionModalBody(
   const [showChange, setShowChange] = useState<boolean>(false);
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
   // Opening the form reads whether the disclaimer is accepted; unaccepted, it shows inline.
   const disclaimerView = useDisclaimerStore((s) => s.view);
   const needsDisclaimer = disclaimerView !== null && disclaimerView.status.status !== 'accepted';
@@ -542,6 +550,24 @@ function NewSessionModalBody(
     (p) => p.id === projectId && p.available !== false,
   );
   const hasChosenProject = chosenProject !== undefined;
+  const folderIdentity = useProjectIdentity(identityClient, chosenProject?.id ?? null);
+
+  // Reads one folder's branches; a failed read is kept per folder so its picker can offer Retry.
+  const readBranches = useCallback((folderId: string, isCancelled: () => boolean = () => false): void => {
+    if (chosenProject === undefined) return;
+    const chosenId = chosenProject.id;
+    const listForProject = identityClient?.listFolderBranches;
+    const fetchBranches = listFolderBranches ??
+      (listForProject !== undefined ? (id: string): Promise<readonly string[]> => listForProject(chosenId, id) : undefined);
+    if (fetchBranches === undefined) return;
+    void fetchBranches(folderId)
+      .then((b) => {
+        if (isCancelled()) return;
+        setLocalBranchesByFolderId((p) => ({ ...p, [folderId]: b }));
+        setBranchErrorByFolderId(({ [folderId]: _cleared, ...rest }) => rest);
+      })
+      .catch((err: unknown) => { if (!isCancelled()) setBranchErrorByFolderId((p) => ({ ...p, [folderId]: branchReadError(err) })); });
+  }, [chosenProject, listFolderBranches, identityClient]);
 
   useEffect(() => {
     if (chosenProject === undefined) return undefined;
@@ -550,16 +576,12 @@ function NewSessionModalBody(
       setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
       setTargetBranchByFolderId(defaultBranchMap(chosenProject));
     }
-    const fetchBranches = listFolderBranches ?? spec002Client?.listFolderBranches;
-    if (fetchBranches === undefined) return undefined;
     let cancelled = false;
     for (const f of chosenProject.linked_folders) {
-      if (f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound') {
-        void fetchBranches(f.id).then((b) => { if (!cancelled) setLocalBranchesByFolderId((p) => ({ ...p, [f.id]: b })); }).catch(() => undefined);
-      }
+      if (folderHasGit(f)) readBranches(f.id, () => cancelled);
     }
     return () => { cancelled = true; };
-  }, [chosenProject, listFolderBranches, spec002Client]);
+  }, [chosenProject, readBranches]);
 
   useEffect(() => {
     if (chosenProject === undefined || propSpecs !== undefined || spec002Client?.listProjectSpecs === undefined) return undefined;
@@ -627,6 +649,11 @@ function NewSessionModalBody(
   // defaults in force.
   const yoloFlowDefaults = yoloEnabled && knownYolo === null;
 
+  // What the block shows: the launch's own timing, else the project's, the template's or the last launch's.
+  const shownTiming: DeliveryPolicy = timingOverride ?? chosenProject?.settings?.delivery_policy ??
+    selectedTemplateDoc?.config.delivery_policy ?? choices.delivery_policy ?? 'AfterEachCard';
+  const deliveryFolders = (chosenProject?.linked_folders ?? []).filter((f) => checkedFolderIds.has(f.id) && folderHasGit(f));
+
   const buildRequest = (project: Project): CreateSessionRequest => {
     const trimmedTitle = title.trim();
     const turnInputs: CreateSessionTurnInput[] = flowLaunch ? [] : turns
@@ -649,6 +676,7 @@ function NewSessionModalBody(
       }));
 
     const resolvedDeliveryPolicy: DeliveryPolicy | null =
+      timingOverride ??
       project.settings?.delivery_policy ??
       selectedTemplateDoc?.config.delivery_policy ??
       null;
@@ -657,12 +685,20 @@ function NewSessionModalBody(
       selectedTemplateDoc?.config.commit_author_mode ??
       null;
 
+    // Bindings carry each folder's default; a branch picked at launch goes in
+    // `folder_target_branches`, which the daemon checks against the folder's branches.
+    const defaults = defaultBranchMap(project);
     const folderBindings: SessionFolderBinding[] = project.linked_folders
       .filter((f) => checkedFolderIds.has(f.id))
       .map((f) => {
-        const branch = (targetBranchByFolderId[f.id] ?? '').trim();
+        const branch = (defaults[f.id] ?? '').trim();
         return { folder_id: f.id, target_branch: branch.length > 0 ? branch : null, session_branch: null };
       });
+    const chosenTargets: Record<string, string> = {};
+    for (const f of project.linked_folders) {
+      const branch = (targetBranchByFolderId[f.id] ?? '').trim();
+      if (checkedFolderIds.has(f.id) && folderHasGit(f) && branch.length > 0 && branch !== (defaults[f.id] ?? '').trim()) chosenTargets[f.id] = branch;
+    }
     const { title: _title, brief: _brief, yolo_enabled: _yolo, turns: _turns, ...launchChoices } = choices;
 
     return {
@@ -681,6 +717,7 @@ function NewSessionModalBody(
       ...(project.linked_folders.length > 0 || folderBindings.length > 0
         ? { folder_bindings: folderBindings }
         : {}),
+      ...(Object.keys(chosenTargets).length > 0 ? { folder_target_branches: chosenTargets } : {}),
       ...(resolvedDeliveryPolicy !== null
         ? { delivery_policy: resolvedDeliveryPolicy }
         : {}),
@@ -753,11 +790,21 @@ function NewSessionModalBody(
       validation_errors: [],
     };
   });
-  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false);
+  // A code flow cannot start while a writable Git folder has no identity (never asked of other flows).
+  const missingIdentity = blockersFromPreflight(preflight?.missing_git_identity?.filter((m) => checkedFolderIds.has(m.folder_id)));
+  const recheckIdentity = (): void => {
+    folderIdentity.checkAgain();
+    const current = launchReqRef.current;
+    if (current === null) return;
+    const { attachments: _files, ...req } = current;
+    void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => { if (res !== null) setPreflight(res); });
+  };
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
     setLaunchError(null);
+    setLaunchIdentityBlockers([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
       onCreated(created);
@@ -769,6 +816,7 @@ function NewSessionModalBody(
       if (refused) await useDisclaimerStore.getState().load();
       const latest = useDisclaimerStore.getState().view;
       if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
     }
@@ -1017,6 +1065,15 @@ function NewSessionModalBody(
                   Reuse pauses from the previous session
                   {carriedPauses > 0 ? <span className="tabular-nums text-muted-foreground">{`· ${String(carriedPauses)}`}</span> : null}
                 </label>
+                {missingIdentity.length > 0 ? (
+                  <Alert variant="warning" testId="new-session-missing-git-identity">
+                    <AlertTitle>Git needs a name and email before this flow can commit code</AlertTitle>
+                    <AlertDescription>
+                      <IdentityBlockerList blockers={missingIdentity} testId="new-session-missing-git-identity-list" />
+                      <Button variant="ghost" size="xs" testId="new-session-identity-check" onClick={recheckIdentity}>Check again</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
                 {(preflight?.report.checks ?? []).filter((c) => c.status !== 'Pass').map((c) => (
                   <Alert key={c.id} variant={c.status === 'Fail' ? 'destructive' : 'warning'} testId={`new-session-preflight-${c.id}`}>
                     <AlertTitle>{c.summary}</AlertTitle>
@@ -1178,13 +1235,6 @@ function NewSessionModalBody(
                   {chosenProject.linked_folders.map((folder) => {
                     const checked = checkedFolderIds.has(folder.id);
                     const isGit = folder.is_git_repo !== false && folder.link_status !== 'NonGit';
-                    const selectedBranch = targetBranchByFolderId[folder.id] ?? '';
-                    const branchOptions = Array.from(new Set<string>([
-                      ...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? []),
-                      ...(folder.default_target_branch ? [folder.default_target_branch] : []),
-                      ...(folder.git_branch ? [folder.git_branch] : []),
-                      ...(selectedBranch.length > 0 ? [selectedBranch] : []),
-                    ]));
                     return (
                       <div key={folder.id} data-testid={`new-session-folder-row-${folder.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs">
                         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
@@ -1200,31 +1250,13 @@ function NewSessionModalBody(
                               {folder.link_status}
                             </span>
                           ) : null}
+                          {isGit && checked && folder.access === 'ReadWrite' ? (() => {
+                            const reading = folderIdentity.overview?.folders.find((f) => f.folder_id === folder.id)?.reading ?? null;
+                            return reading !== null ? (
+                              <span data-testid={`new-session-folder-identity-${folder.id}`} title={`Merges are committed as ${formatGitIdentity(reading)} (${reading.source} config)`} className="truncate text-[11px] text-muted-foreground">{`Merges as ${formatGitIdentity(reading)}`}</span>
+                            ) : null;
+                          })() : null}
                         </label>
-                        {isGit && checked ? (
-                          <Popover open={openBranchFolderId === folder.id} onOpenChange={(open) => setOpenBranchFolderId(open ? folder.id : null)}>
-                            <PopoverTrigger variant="secondary" testId={`new-session-folder-branch-trigger-${folder.id}`} className="h-7 min-w-[140px] justify-between border border-input bg-field font-mono text-[11px]">
-                              <span className="truncate">{selectedBranch || 'Default branch'}</span>
-                              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
-                            </PopoverTrigger>
-                            <PopoverContent align="end" className="w-56 p-0" testId={`new-session-folder-branch-popover-${folder.id}`}>
-                              <Command>
-                                <CommandInput placeholder="Search branches..." testId={`new-session-folder-branch-search-${folder.id}`} />
-                                <CommandList>
-                                  <CommandEmpty>No branches.</CommandEmpty>
-                                  {branchOptions.map((b) => (
-                                    <CommandItem key={b} keywords={[b]} testId={`new-session-folder-branch-option-${folder.id}-${b}`} onSelect={() => {
-                                      setTargetBranchByFolderId((prev) => ({ ...prev, [folder.id]: b }));
-                                      setOpenBranchFolderId(null);
-                                    }}>
-                                      <span className="font-mono text-xs">{b}</span>
-                                    </CommandItem>
-                                  ))}
-                                </CommandList>
-                              </Command>
-                            </PopoverContent>
-                          </Popover>
-                        ) : <span className="text-[11px] text-muted-foreground">{isGit ? (selectedBranch || 'Excluded') : 'Non-Git'}</span>}
                       </div>
                     );
                   })}
@@ -1236,6 +1268,57 @@ function NewSessionModalBody(
                 </div>
               ) : null}
             </section>
+
+            {chosenProject !== undefined ? (
+              <section className="space-y-1.5" data-testid="new-session-delivery">
+                <button
+                  type="button"
+                  aria-expanded={workOpen}
+                  data-testid="new-session-delivery-toggle"
+                  onClick={(): void => setWorkOpen((o) => !o)}
+                  className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs transition-colors hover:bg-accent"
+                >
+                  <span className="shrink-0 font-medium text-foreground">Where the work goes</span>
+                  <span data-testid="new-session-delivery-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {[
+                      DELIVERY_TIMING_LABELS[shownTiming],
+                      ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || 'its default branch'}`),
+                    ].join(' · ')}
+                  </span>
+                  <ChevronDown className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                </button>
+                {workOpen ? (
+                  <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
+                    <label className="flex items-center justify-between gap-3">
+                      <span className="text-muted-foreground">Deliver</span>
+                      <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={setTimingOverride} />
+                    </label>
+                    {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => (
+                      <div key={folder.id} className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate text-foreground">{folder.label}</span>
+                        <div className="flex max-w-[60%] justify-end">
+                          <TargetBranchPicker
+                            folder={folder}
+                            value={targetBranchByFolderId[folder.id] ?? ''}
+                            branches={[...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? [])]}
+                            error={branchErrorByFolderId[folder.id]}
+                            onRetry={(): void => {
+                              setBranchErrorByFolderId(({ [folder.id]: _cleared, ...rest }) => rest);
+                              readBranches(folder.id);
+                            }}
+                            placeholder="Default branch"
+                            align="end"
+                            testIdPrefix="new-session-folder-branch"
+                            testIdSuffix={`-${folder.id}`}
+                            onChange={(b): void => setTargetBranchByFolderId((prev) => ({ ...prev, [folder.id]: b }))}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
 
             {!flowLaunch ? (
             <section className="space-y-1">
@@ -1456,7 +1539,10 @@ function NewSessionModalBody(
             ) : null}
             {launchError !== null ? (
               <Alert variant="destructive" testId="new-session-launch-error">
-                <AlertDescription>{launchError}</AlertDescription>
+                <AlertDescription>
+                  {launchError}
+                  {launchIdentityBlockers.length > 0 ? <IdentityBlockerList blockers={launchIdentityBlockers} testId="new-session-launch-identity" /> : null}
+                </AlertDescription>
               </Alert>
             ) : null}
           </div>
@@ -1477,22 +1563,12 @@ function NewSessionModalBody(
                   setYoloEnabled(isYoloOn(next));
                 }}
               />
-              {chosenProject?.settings?.delivery_policy != null ||
-              chosenProject?.settings?.commit_author_mode != null ? (
+              {chosenProject?.settings?.commit_author_mode != null ? (
                 <span
                   data-testid="new-session-project-defaults"
                   className="text-[11px] text-muted-foreground"
                 >
-                  {[
-                    chosenProject.settings.delivery_policy != null
-                      ? `Delivery: ${chosenProject.settings.delivery_policy}`
-                      : null,
-                    chosenProject.settings.commit_author_mode != null
-                      ? `Author: ${chosenProject.settings.commit_author_mode}`
-                      : null,
-                  ]
-                    .filter((part): part is string => part !== null)
-                    .join(' · ')}
+                  {`Author: ${chosenProject.settings.commit_author_mode}`}
                 </span>
               ) : null}
               {!hasChosenProject ? (

@@ -309,16 +309,27 @@ pub fn make_turn_activity_item(text: String, timestamp_utc_ms: i64) -> TurnActiv
     }
 }
 
-/// Generates the next sequential board card code (`C-1`, `C-2`, ...) avoiding collisions with
-/// existing card codes in the session.
-#[must_use]
-pub fn next_card_code(cards: &[SessionCard]) -> String {
-    let existing_codes: HashSet<&str> = cards.iter().map(|card| card.code.as_str()).collect();
-    let max_suffix = cards
-        .iter()
-        .filter_map(|card| card.code.strip_prefix("C-")?.parse::<u32>().ok())
+/// The number of a `C-<n>` card code.
+fn card_code_number(code: &str) -> Option<u32> {
+    code.strip_prefix("C-")?.parse::<u32>().ok()
+}
+
+/// The highest `C-<n>` code among `cards` (0 when none).
+fn highest_card_code(cards: &[SessionCard]) -> u32 {
+    (cards.iter())
+        .filter_map(|card| card_code_number(&card.code))
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// Generates the next sequential board card code (`C-1`, `C-2`, ...) above every code the
+/// session holds and above `issued`, the highest it ever issued
+/// (`WorkspaceDb::card_code_high`): a deleted card's code is never issued again, so a new
+/// card never gets the branch a deleted one left.
+#[must_use]
+pub fn next_card_code(cards: &[SessionCard], issued: u32) -> String {
+    let existing_codes: HashSet<&str> = cards.iter().map(|card| card.code.as_str()).collect();
+    let max_suffix = highest_card_code(cards).max(issued);
 
     let mut candidate_num = max_suffix.saturating_add(1).max(1);
     loop {
@@ -465,7 +476,10 @@ fn row_to_session(
     let col_spec_id: Option<String> = row.try_get("spec_id")?;
     let col_spec_version: Option<i64> = row.try_get("spec_version")?;
     let col_snapshot: Option<String> = row.try_get("launch_snapshot_json")?;
+    let col_first_version: Option<i64> = row.try_get("first_version_at_utc_ms")?;
     let mut session: Session = serde_json::from_str(&session_json)?;
+    // Written once outside the session's JSON: the column is the record.
+    session.first_version_at_utc_ms = col_first_version;
     // The launch snapshot is written once at insert; the column wins over later rewrites.
     if let Some(raw) = col_snapshot {
         session.launch_snapshot = Some(serde_json::from_str(&raw)?);
@@ -501,6 +515,82 @@ fn apply_session_folder_bindings(
 }
 
 impl WorkspaceDb {
+    /// Names `branch` as the session's branch in `folder_id` (made from `target`) unless its
+    /// binding names one already, and returns the name the binding holds. The binding keeps
+    /// the target it was launched with: the one branch its deliveries go to.
+    pub async fn bind_session_branch(
+        &self,
+        session_id: &SessionId,
+        folder_id: &str,
+        target: &str,
+        branch: &str,
+    ) -> Result<String, DaemonError> {
+        let held: String = sqlx::query_scalar(
+            "INSERT INTO session_folders (session_id, folder_id, target_branch, session_branch)
+             VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id, folder_id) DO UPDATE SET
+             session_branch = COALESCE(session_folders.session_branch, excluded.session_branch),
+             target_branch = COALESCE(session_folders.target_branch, excluded.target_branch)
+             RETURNING session_branch",
+        )
+        .bind(session_id.as_str())
+        .bind(folder_id)
+        .bind(target)
+        .bind(branch)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(held)
+    }
+
+    /// Raises the round limit of the session's launch snapshot to `max_rounds` (never lowers
+    /// it): the one change a snapshot takes after launch, when a completed session is reopened
+    /// with one more round to fix a delivery conflict.
+    pub async fn raise_snapshot_max_rounds(
+        &self,
+        session_id: &SessionId,
+        max_rounds: NonZeroU32,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE sessions SET launch_snapshot_json =
+             json_set(launch_snapshot_json, '$.max_rounds', ?2)
+             WHERE id = ?1 AND launch_snapshot_json IS NOT NULL
+             AND COALESCE(json_extract(launch_snapshot_json, '$.max_rounds'), 0) < ?2",
+        )
+        .bind(session_id.as_str())
+        .bind(i64::from(max_rounds.get()))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Records `at` as the session's first version unless one is recorded already, and says
+    /// whether this call recorded it: set once, never changed after.
+    pub async fn set_first_version(
+        &self,
+        session_id: &SessionId,
+        at: i64,
+    ) -> Result<bool, DaemonError> {
+        let set = sqlx::query(
+            "UPDATE sessions SET first_version_at_utc_ms = ?2
+             WHERE id = ?1 AND first_version_at_utc_ms IS NULL",
+        )
+        .bind(session_id.as_str())
+        .bind(at)
+        .execute(self.pool())
+        .await?;
+        Ok(set.rows_affected() == 1)
+    }
+
+    /// The highest `C-<n>` card code the session ever held (kept across card deletes), 0 for
+    /// none or an unknown session.
+    pub async fn card_code_high(&self, session_id: &SessionId) -> Result<u32, DaemonError> {
+        let high: Option<i64> =
+            sqlx::query_scalar("SELECT card_code_high FROM sessions WHERE id = ?1")
+                .bind(session_id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(high.and_then(|h| u32::try_from(h).ok()).unwrap_or(0))
+    }
+
     /// Writes one attempt's checkpoint, replacing the row of the same key. A whole-step
     /// checkpoint is keyed with an empty `card_id`, never NULL.
     pub async fn save_checkpoint(&self, cp: &SessionCheckpoint) -> Result<(), DaemonError> {
@@ -584,7 +674,8 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Vec<Session>, DaemonError> {
         let rows = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms
              FROM sessions
              ORDER BY updated_at_utc_ms DESC, id ASC",
         )
@@ -629,7 +720,8 @@ impl WorkspaceDb {
         project_override: Option<(&ProjectId, &str)>,
     ) -> Result<Option<Session>, DaemonError> {
         let row = sqlx::query(
-            "SELECT session_json, spec_id, spec_version, launch_snapshot_json
+            "SELECT session_json, spec_id, spec_version, launch_snapshot_json,
+             first_version_at_utc_ms
              FROM sessions
              WHERE id = ?1",
         )
@@ -686,8 +778,8 @@ impl WorkspaceDb {
         sqlx::query(
             "INSERT INTO sessions (
                 id, status, session_json, spec_id, spec_version, created_at_utc_ms,
-                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                updated_at_utc_ms, project_id, flow_id, launch_snapshot_json, card_code_high
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .bind(session.id.as_str())
         .bind(session_status_to_str(session.status))
@@ -699,6 +791,7 @@ impl WorkspaceDb {
         .bind(session.project_id.as_ref().map(ProjectId::as_str))
         .bind(session.flow_id.as_ref().map(flow_contracts::FlowId::as_str))
         .bind(snapshot_json)
+        .bind(i64::from(highest_card_code(&session.cards)))
         .execute(&mut *tx)
         .await?;
 
@@ -773,7 +866,8 @@ impl WorkspaceDb {
                  session_json = ?2,
                  spec_id = ?3,
                  spec_version = ?4,
-                 updated_at_utc_ms = ?5
+                 updated_at_utc_ms = ?5,
+                 card_code_high = MAX(card_code_high, ?8)
              WHERE id = ?6 AND updated_at_utc_ms = ?7",
         )
         .bind(session_status_to_str(session.status))
@@ -783,6 +877,7 @@ impl WorkspaceDb {
         .bind(session.updated_at_utc_ms)
         .bind(session.id.as_str())
         .bind(read_version)
+        .bind(i64::from(highest_card_code(&session.cards)))
         .execute(&mut *tx)
         .await?;
 
@@ -1379,6 +1474,24 @@ mod tests {
         assert_eq!(attention.len(), 2);
         assert_eq!(attention[0].kind, AttentionKind::TurnWaitingForYou);
         assert_eq!(attention[1].kind, AttentionKind::BlockedCard);
+
+        // The highest card is deleted: its code is never issued again.
+        let mut grown = session.clone();
+        grown
+            .cards
+            .push(sample_card(&sid, "C-2", BoardColumn::Backlog));
+        let grown = db
+            .update_session(&grown, 2_000)
+            .await?
+            .ok_or("no session")?;
+        let mut shrunk = grown.clone();
+        shrunk.cards.retain(|c| c.code != "C-2");
+        let shrunk =
+            (db.update_session(&shrunk, grown.updated_at_utc_ms).await?).ok_or("no session")?;
+        let issued = db.card_code_high(&sid).await?;
+        assert_eq!(issued, 2);
+        assert_eq!(next_card_code(&shrunk.cards, issued), "C-3");
+        assert_eq!(next_card_code(&shrunk.cards, 0), "C-2");
 
         assert!(db.delete_session(&sid).await?);
         let sf_after: i64 =

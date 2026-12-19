@@ -559,6 +559,8 @@ pub struct AppState {
     pub settings_writes: Arc<tokio::sync::Mutex<()>>,
     /// What the trigger ticks keep between them: schedules looked at, files settling, queues.
     pub triggers: Arc<crate::triggers_service::TriggerService>,
+    /// The Git commit identities read so far, in memory only (IDENTITY-02).
+    pub git_identity: crate::git_identity_cache::GitIdentityCache,
 }
 
 #[derive(Serialize)]
@@ -589,6 +591,8 @@ pub fn build_router(
         .route("/runs/{id}/events", get(ws_run_events))
         .route("/assets/{hash}", get(get_asset))
         .merge(spec002_router())
+        .merge(crate::git_identity_routes::git_identity_router())
+        .merge(crate::delivery_routes::delivery_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(code_routes_router())
@@ -601,6 +605,7 @@ pub fn build_router(
         .merge(crate::emergency_stop::emergency_stop_router())
         .merge(crate::triggers_routes::triggers_router())
         .merge(crate::concurrency_pool::concurrency_router())
+        .merge(crate::git_init_routes::git_init_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())

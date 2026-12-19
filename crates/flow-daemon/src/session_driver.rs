@@ -5,27 +5,43 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
+use axum::http::StatusCode;
+
 use flow_contracts::{
-    Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, CardExecutionState as Cp, CardId,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole,
-    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, GateKind, HarnessId, NewEvent, NodeId,
+    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
+    CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, ContractError,
+    DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter,
+    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
+    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateKind,
+    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
     NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunStatus, Session,
-    SessionAssetRecord, SessionCard, SessionCheckpoint, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, StepGateDef,
-    TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
-    generate_prefixed_ulid, now_utc_ms,
+    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
+    TakenBackMark, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
+    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
+    session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
+    session_short_hash,
 };
 use flow_engine::{
-    TurnRoundFlowEngine, bypass_disabled_nodes,
+    CodeOutputCheck, PathChange, TurnRoundFlowEngine, bypass_disabled_nodes,
     coordinator::continuations_restarting_with_loop,
-    output_check_for, review_feeders,
+    evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
+        delivery::{
+            BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
+            branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
+            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_left, select_fix_card,
+        },
+        first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
@@ -33,8 +49,14 @@ use flow_engine::{
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
+        take_back::cards_to_mark,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
+};
+use flow_git_cas::{
+    GitDeliveryDriver,
+    delivery::{CardBranchDeletion, squashed_card_head},
+    ensure_card_checkout, git_raw_below,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -44,14 +66,15 @@ use crate::{
         HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
     },
     db::WorkspaceDb,
-    error::DaemonError,
+    error::{DaemonError, Spec002ApiError},
     gates_routes::{Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
+    session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
-        apply_turn_status_transition, compute_session_status, finished_by_user,
-        make_turn_activity_item,
+        apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
+        make_turn_activity_item, next_card_code,
     },
     sessions_routes::{apply_card_drafts, load_probed_project_folders},
     trial_runs::extract_value_and_cards,
@@ -70,6 +93,69 @@ pub struct SessionDrivers {
     parked: Arc<Mutex<(HashMap<SessionId, Parked>, u64)>>,
     /// The nodes held at a breakpoint now, across sessions.
     pub held: Arc<HeldBreakpoints>,
+    /// The delivery work routes asked of each session's driver.
+    asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
+}
+
+/// What a session's driver answers a route that asked it for delivery work.
+pub(crate) enum Answer {
+    Delivered(FolderDeliveryResult),
+    BroughtIn(MergeOutcome),
+    Tidied(Vec<String>),
+    /// The documents were committed, or the failure was said on the turn.
+    Committed,
+    /// The card was deleted, or why it was not: a refusal code and its reason.
+    CardDeleted(Result<(), DriverRefusal>),
+    /// The delivery's record with its taken-back mark, or why nothing was changed.
+    TakenBack(Result<DeliveryRecord, DriverRefusal>),
+    /// The cards went back to the Backlog, or why none did.
+    Requeued(Result<(), DriverRefusal>),
+    /// The folders the new timing made due were delivered; a failure was said on the session.
+    TimingApplied,
+}
+
+/// Why the driver changed nothing: a refusal code (a route answers it as 409) and its reason.
+pub(crate) type DriverRefusal = (&'static str, String);
+
+/// One delivery command a route handed to a session's driver, with where its answer goes.
+struct Ask {
+    /// Which route's command it is, so a route that stops waiting can take it back.
+    id: u64,
+    command: SessionCommand,
+    reply: oneshot::Sender<Result<Answer, String>>,
+}
+
+/// The commands waiting for a session's driver, and what wakes it while it waits for runs.
+#[derive(Default)]
+struct AskQueue {
+    asks: Mutex<Vec<Ask>>,
+    wake: tokio::sync::Notify,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl AskQueue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Ask>> {
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self) -> Vec<Ask> {
+        std::mem::take(&mut *self.lock())
+    }
+
+    /// Takes back the commands `ids` still waiting (no driver took them); returns how many.
+    fn withdraw(&self, ids: &[u64]) -> usize {
+        let mut asks = self.lock();
+        let before = asks.len();
+        asks.retain(|a| !ids.contains(&a.id));
+        before.saturating_sub(asks.len())
+    }
+
+    /// Answers every waiting command with `why`: no driver will carry them out.
+    fn refuse(&self, why: &str) {
+        for ask in self.take() {
+            let _ = ask.reply.send(Err(why.to_owned()));
+        }
+    }
 }
 
 type Parked = (Arc<WorkspaceStore>, Arc<RunManager>);
@@ -91,12 +177,16 @@ impl SessionDrivers {
         let (ready_tx, ready_rx) = oneshot::channel();
         let drivers = self.clone();
         let control = self.control(&sid);
+        let asks = self.queue(&sid);
         tokio::spawn(async move {
-            // A driver that panics or is dropped frees its slot, so the next wake starts anew.
+            // A driver that panics or is dropped frees its slot and answers what was asked of
+            // it, so the next wake starts anew and no route waits for it.
             let mut slot = Slot {
                 drivers: drivers.clone(),
                 sid: Some(sid.clone()),
+                asks,
             };
+            let asks = &slot.asks;
             let mut ready = Some(ready_tx);
             loop {
                 let cleared = drivers.lock_parked().1;
@@ -106,18 +196,26 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    match drive(&store, (&runs, held), &sid, &control, &mut ready).await {
+                    match drive(&store, (&runs, held, asks), &sid, &control, &mut ready).await {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
+                            asks.refuse(&err.to_string());
                             false
                         }
                     }
                 };
                 ready.take().map(|tx| tx.send(()));
                 let mut active = drivers.lock();
-                if runs.stopping() || (!again && active.get(&sid) != Some(&true)) {
+                // Commands asked meanwhile keep the driver going until they are answered.
+                let asked = !asks.lock().is_empty();
+                if runs.stopping() || (!again && !asked && active.get(&sid) != Some(&true)) {
+                    if runs.stopping() {
+                        asks.refuse("the app is stopping");
+                    }
                     active.remove(&sid);
+                    drivers.forget_queue(&sid, asks);
+                    drop(active);
                     slot.sid = None;
                     break;
                 }
@@ -127,6 +225,68 @@ impl SessionDrivers {
             drivers.forget_control(&sid);
         });
         let _ = ready_rx.await;
+    }
+
+    /// Hands delivery commands to the session's driver and waits for its answers, in order.
+    /// The driver carries them out one at a time between its own steps; no route does Git
+    /// work or edits the board itself. A driver that stops without answering answers "try
+    /// again"; past [`ASK_TIMEOUT`] the route answers 504 ([`timed_out`]).
+    pub(crate) async fn ask(
+        &self,
+        store: Arc<WorkspaceStore>,
+        runs: Arc<RunManager>,
+        sid: SessionId,
+        commands: Vec<SessionCommand>,
+    ) -> Result<Vec<Answer>, Spec002ApiError> {
+        let queue = self.queue(&sid);
+        let (ids, replies): (Vec<u64>, Vec<_>) = {
+            let mut asks = queue.lock();
+            (commands.into_iter())
+                .map(|command| {
+                    let (reply, answer) = oneshot::channel();
+                    let id = (queue.next_id).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    asks.push(Ask { id, command, reply });
+                    (id, answer)
+                })
+                .unzip()
+        };
+        queue.wake.notify_one();
+        let wait = async {
+            self.ensure(store, runs, sid).await;
+            let mut answers = Vec::with_capacity(replies.len());
+            for answer in replies {
+                let stopped =
+                    || DaemonError::Unprocessable("the session stopped before it answered".into());
+                answers.push(
+                    answer
+                        .await
+                        .map_err(|_| stopped())?
+                        .map_err(DaemonError::Unprocessable)?,
+                );
+            }
+            Ok::<_, DaemonError>(answers)
+        };
+        match tokio::time::timeout(ASK_TIMEOUT, wait).await {
+            Ok(answers) => Ok(answers?),
+            Err(_) => Err(timed_out(&queue, &ids)),
+        }
+    }
+
+    fn queue(&self, sid: &SessionId) -> Arc<AskQueue> {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(asks.entry(sid.clone()).or_default())
+    }
+
+    /// Drops the session's queue once its driver (holding `ours`) ends with nothing in it and
+    /// no route holds it: a route that took it before keeps it, and a new driver serves it.
+    fn forget_queue(&self, sid: &SessionId, ours: &Arc<AskQueue>) {
+        let mut asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
+        let idle = asks.get(sid).is_some_and(|q| {
+            Arc::ptr_eq(q, ours) && Arc::strong_count(ours) == 2 && q.lock().is_empty()
+        });
+        if idle {
+            asks.remove(sid);
+        }
     }
 
     /// Drops the control lock of `sid` once nobody holds or waits for it: the next control
@@ -190,16 +350,84 @@ impl SessionDrivers {
     }
 }
 
-/// Frees a driver's entry when its task ends without doing so itself.
+/// How long a route waits for the session's driver to answer; a delivery's own Git work
+/// times out well before.
+const ASK_TIMEOUT: Duration = Duration::from_secs(600);
+/// What a route hears when the driver it asked is gone.
+const DRIVER_STOPPED: &str = "the session driver stopped; try again";
+/// What a route that stopped waiting hears when its commands were still in the queue.
+const TIMED_OUT_QUEUED: &str =
+    "The request timed out before the session driver took it; nothing was done. Try again.";
+/// What a route that stopped waiting hears when the driver had already taken its commands.
+const TIMED_OUT_TAKEN: &str = "The request timed out after the session driver took it. It may still finish; check the session before trying again.";
+
+/// The 504 of a route that stopped waiting: it takes back its commands `ids` still in the
+/// queue (under the queue's lock, so no driver takes them after), and says whether anything
+/// may still be done. The driver also skips a command whose route stopped waiting.
+fn timed_out(queue: &AskQueue, ids: &[u64]) -> Spec002ApiError {
+    let text = if queue.withdraw(ids) == ids.len() {
+        TIMED_OUT_QUEUED
+    } else {
+        TIMED_OUT_TAKEN
+    };
+    Spec002ApiError::new(StatusCode::GATEWAY_TIMEOUT, text, Vec::new())
+}
+/// Why a session in `status` does not bring a target in, if it does not: it was cancelled,
+/// stopped or failed (it has ended), or it waits for a decision or is pausing. Only
+/// `Running`, `Paused`, `BlockedNeedsYou` and `Completed` sessions accept it.
+pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'static str> {
+    match status {
+        SessionStatus::Running
+        | SessionStatus::Paused
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Completed => None,
+        SessionStatus::Cancelled
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Failed => {
+            Some("this session has ended; start a new session to bring the target in")
+        }
+        SessionStatus::NeedsYou | SessionStatus::Pausing => Some(
+            "this session waits for a decision or is pausing; bring the target in once it runs, pauses or completes",
+        ),
+    }
+}
+
+/// Why cards cannot be put back on the Backlog in a session with `status`: one that ended any
+/// way but `Completed` runs nothing more (a `Completed` one is reopened for them).
+pub(crate) const fn requeue_refusal(status: SessionStatus) -> Option<&'static str> {
+    match status {
+        SessionStatus::Running
+        | SessionStatus::Paused
+        | SessionStatus::Pausing
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Completed => None,
+        SessionStatus::Cancelled
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Failed => {
+            Some("This session has ended; start a new session to redo these cards")
+        }
+    }
+}
+
+/// Frees a driver's entry when its task ends without doing so itself (it panicked or was
+/// dropped), and answers every command still waiting for it.
 struct Slot {
     drivers: SessionDrivers,
     sid: Option<SessionId>,
+    asks: Arc<AskQueue>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(sid) = self.sid.take() {
-            self.drivers.lock().remove(&sid);
+            // Under the driver lock: a route that asks meanwhile starts a new driver after.
+            let mut active = self.drivers.lock();
+            active.remove(&sid);
+            self.asks.refuse(DRIVER_STOPPED);
+            self.drivers.forget_queue(&sid, &self.asks);
         }
     }
 }
@@ -244,6 +472,31 @@ struct Driver {
     gone: BTreeSet<GateId>,
     /// The nodes held at a breakpoint now; a step run's holds are put there.
     held: Arc<HeldBreakpoints>,
+    /// The app branch each unit's run started from in the workspace's own repository (`None`
+    /// when it started on no branch); a re-awaited run has no record.
+    branches: BTreeMap<UnitKey, Option<UnitBranch>>,
+    /// A card of the commands being carried out could not go Done because its merge waits for
+    /// the user: the round, and the session, stay open.
+    merge_held: bool,
+    /// A card was sent back to work: the rest of the commands were decided before, so they
+    /// are decided again.
+    replan: bool,
+    /// Why a card's unit runs again: its work could not be merged (said to its agent once).
+    merge_repairs: BTreeMap<UnitSlot, String>,
+    /// The delivery commands routes asked of this session.
+    asks: Arc<AskQueue>,
+    /// When the session was reopened, if it was after it last finished: a finish the user
+    /// asked for before then no longer holds.
+    reopened_at: Option<i64>,
+}
+
+/// Where a unit's run started in the workspace's repository: the card branch (the session
+/// branch for a whole step), its head then, and the card's worktree.
+struct UnitBranch {
+    repo: PathBuf,
+    name: String,
+    base: String,
+    worktree: Option<PathBuf>,
 }
 
 /// Why a session starts nothing more.
@@ -273,12 +526,13 @@ const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resu
 /// `true` when YOLO stopped on a plan limit.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
+    (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, (runs, held), sid, control).await? else {
+    let Some(mut d) = Driver::rebuild(store, (runs, held, asks), sid, control).await? else {
+        asks.refuse("this session has no flow to drive");
         return Ok(false);
     };
     let passed = d.pass(ready).await;
@@ -292,6 +546,7 @@ async fn drive(
 impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
+            self.serve().await;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
@@ -302,8 +557,21 @@ impl Driver {
                 Some(Halt::Ended) => false,
             };
             let mut progressed = false;
-            for command in self.next_commands(halt).await?.into_iter().filter(allowed) {
+            let mut commands: Vec<_> = (self.next_commands(halt).await?.into_iter())
+                .filter(allowed)
+                .collect();
+            // Cards first: one whose merge waits for the user keeps the round and the session
+            // open (a new round would run it again, and the session would end without it).
+            commands.sort_by_key(|c| !matches!(c, EngineCommand::MoveCard { .. }));
+            (self.merge_held, self.replan) = (false, false);
+            for command in commands {
+                if self.merge_held && closes_round(&command) {
+                    continue;
+                }
                 progressed |= self.exec(command).await?;
+                if self.replan {
+                    break;
+                }
             }
             if progressed {
                 continue;
@@ -312,7 +580,12 @@ impl Driver {
             // with no run left to wait for pauses only now.
             self.drained().await?;
             ready.take().map(|tx| tx.send(()));
-            let Some(joined) = self.running.join_next().await else {
+            // A delivery asked for meanwhile is carried out without waiting for the runs.
+            let joined = tokio::select! {
+                joined = self.running.join_next() => joined,
+                () = self.asks.wake.notified() => continue,
+            };
+            let Some(joined) = joined else {
                 return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
@@ -886,7 +1159,7 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held): (&Arc<RunManager>, &Arc<HeldBreakpoints>),
+        (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -976,6 +1249,7 @@ impl Driver {
         };
         // The one full read of the log in a pass: the settings in force come from it too.
         let (mut settings, mut seen, mut log) = (None, 0, Vec::new());
+        let mut reopened_at = None;
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             seen = stored.seq;
             if let EventPayload::Session(event) = stored.payload {
@@ -983,10 +1257,15 @@ impl Driver {
                 | SessionEvent::SettingsChanged { settings: s, .. } = &event
                 {
                     settings = Some(s.clone());
+                } else if let SessionEvent::SessionReopened { .. } = &event {
+                    reopened_at = Some(stored.ts_utc_ms);
+                } else if let SessionEvent::SessionFinished { .. } = &event {
+                    reopened_at = None;
                 }
                 log.push(event);
             }
         }
+        // A session reopened after it finished (`SessionReopened`) has not ended.
         let logged = logged_rounds(&log);
         state.round = logged.round;
         // A turn completes in the round its log says; one a person marked done, in this one.
@@ -1039,7 +1318,17 @@ impl Driver {
                 }
             }
         }
+        // A conflict-fix card goes on selected, whatever a selection before it chose.
+        for card_id in fix_cards_to_select(&log) {
+            match select_fix_card(state.clone(), &card_id) {
+                Ok(next) => state = next,
+                Err(err) => tracing::warn!(session = %sid, ?err, "a fix card was left out"),
+            }
+        }
         state.round = logged.round;
+        // A reopened session waits for its selection gate in the round it was given, as the
+        // live path left it.
+        let mut state = restore_reopen(state, &log);
         let mut entry = EntryInputs::new();
         let mut reawait = Vec::new();
         let mut latest: BTreeMap<UnitSlot, SessionCheckpoint> = BTreeMap::new();
@@ -1114,11 +1403,47 @@ impl Driver {
             limit_held: false,
             gone: BTreeSet::new(),
             held: Arc::clone(held),
+            branches: BTreeMap::new(),
+            merge_held: false,
+            replan: false,
+            merge_repairs: BTreeMap::new(),
+            asks: Arc::clone(asks),
+            reopened_at,
         };
+        // A finish the user asked for before the session was reopened (the reopening stopped
+        // before it cleared the mark) holds no more.
+        if driver.stale_finish(session.finished_by_user_at_utc_ms) {
+            driver.edit(|s| s.finished_by_user_at_utc_ms = None).await?;
+        }
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
             driver.await_run(key, run_id);
         }
+        // Cards put back from Done on the Backlog in this round wait for the next round
+        // ([`Self::pick_up_requeued`]), as they do while the driver lives.
+        let mut moved_this_round = BTreeMap::new();
+        for event in &log {
+            if let SessionEvent::CardMoved { card_id, from, .. } = event {
+                moved_this_round.insert(card_id, *from);
+            } else if let SessionEvent::RoundStarted { .. } = event {
+                moved_this_round.clear();
+            }
+        }
+        let waiting: Vec<CardId> = (driver.state.cards.iter())
+            .filter(|c| c.column == BoardColumn::Backlog)
+            .filter(|c| moved_this_round.get(&c.id) == Some(&BoardColumn::Done))
+            .map(|c| c.id.clone())
+            .collect();
+        for card in driver
+            .state
+            .cards
+            .iter_mut()
+            .filter(|c| waiting.contains(&c.id))
+        {
+            card.column = BoardColumn::Done;
+        }
+        driver.recover_take_backs().await;
+        driver.recover_deliveries().await;
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -1184,18 +1509,25 @@ impl Driver {
     }
 
     /// Carries out one command; `true` when the engine state moved on.
+    /// Starts `round`; cards put back on the Backlog after a take-back join it.
+    async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
+        if round > 1 {
+            self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
+                .await;
+        }
+        self.pick_up_requeued().await?;
+        self.apply(EngineEvent::RoundStarted { round })?;
+        self.edit(|s| {
+            s.current_round = round;
+            settle_running(s);
+        })
+        .await?;
+        self.event(SessionEvent::RoundStarted { round }, None).await
+    }
+
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
         match command {
-            EngineCommand::StartRound { round } => {
-                self.apply(EngineEvent::RoundStarted { round })?;
-                self.edit(|s| {
-                    s.current_round = round;
-                    settle_running(s);
-                })
-                .await?;
-                self.event(SessionEvent::RoundStarted { round }, None)
-                    .await?;
-            }
+            EngineCommand::StartRound { round } => self.start_round(round).await?,
             EngineCommand::StartTurn {
                 key,
                 step_id,
@@ -1219,7 +1551,9 @@ impl Driver {
                     self.clear_qa(&key).await?;
                 }
                 self.event(event, None).await?;
-                self.start_run(key, None).await?;
+                let slot = (key.turn_id.clone(), key.card_id.clone());
+                let repair = self.merge_repairs.remove(&slot);
+                self.start_run(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -1259,6 +1593,23 @@ impl Driver {
                 else {
                     return Ok(false);
                 };
+                // A card goes Done only with its work in the session branch. A merge only the
+                // user can unblock leaves it in Blocked ("Needs you"), not Done, not rejected
+                // and with no run started; the merge is tried again on the next pass. One its
+                // agent must fix (a conflict, a forbidden file) sends the card back to work.
+                if to == BoardColumn::Done
+                    && let Some((why, agents)) = self.merge_before_done(&card_id).await?
+                {
+                    if agents && self.send_card_back(&card_id, from, &why).await? {
+                        self.replan = true;
+                        return Ok(true);
+                    }
+                    self.merge_held = true;
+                    if from != BoardColumn::Blocked {
+                        self.block_card(&card_id, from, why).await?;
+                    }
+                    return Ok(false);
+                }
                 self.apply(EngineEvent::CardMoved {
                     card_id: card_id.clone(),
                     to,
@@ -1268,6 +1619,7 @@ impl Driver {
                     from,
                     to,
                     by: Actor::System,
+                    previous_branch_head: None,
                 };
                 self.edit(|s| {
                     s.cards
@@ -1277,6 +1629,10 @@ impl Driver {
                 })
                 .await?;
                 self.event(event, None).await?;
+                if to == BoardColumn::Done {
+                    let merged = DeliveryTrigger::CardMerged { regression: false };
+                    self.deliver_when_due(&[merged]).await;
+                }
             }
             EngineCommand::Hold { turn_id, reason } => {
                 if let Some(turn_id) = turn_id {
@@ -1358,6 +1714,13 @@ impl Driver {
                 return Ok(false);
             }
             EngineCommand::FinishSession => {
+                // Cards put back on the Backlog meanwhile run in one more round, if allowed
+                // (putting them back is refused once no round is left).
+                let more = round_left(&self.state);
+                if !self.finished && more && self.pick_up_requeued().await? {
+                    self.start_round(self.state.round.saturating_add(1)).await?;
+                    return Ok(true);
+                }
                 if !std::mem::replace(&mut self.finished, true) {
                     let status = SessionStatus::Completed;
                     self.ended = Some(status);
@@ -1375,6 +1738,9 @@ impl Driver {
                     .await?;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
+                    let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
+                    self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted])
+                        .await;
                 }
                 return Ok(false);
             }
@@ -1382,11 +1748,1111 @@ impl Driver {
         Ok(true)
     }
 
+    /// Delivers each writable Git folder whose timing calls for it after `triggers`
+    /// (DELIVERY-02 rules). Until the flows have an Integration step, no card is a regression or
+    /// verified. A failure is noted on the session and never stops the driver.
+    async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
+        if let Err(err) = self.try_deliver_when_due(triggers).await {
+            self.note(format!("The delivery could not be carried out: {err}"))
+                .await;
+        }
+    }
+
+    async fn try_deliver_when_due(
+        &mut self,
+        triggers: &[DeliveryTrigger],
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let folders = session_folders(&self.store, &session).await?;
+        let writable = (folders.into_iter())
+            .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+        for folder in writable {
+            if self.due(&session, &folder.id, triggers).await? {
+                let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
+                let result = self.deliver_folder(delivery_id, &folder.id).await?;
+                if let (None, DeliveryOutcome::Refused { reason, .. }) =
+                    (&result.delivery_id, &result.outcome)
+                {
+                    self.note(reason.clone()).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the session's timing calls for delivering the folder after one of `triggers`.
+    async fn due(
+        &self,
+        session: &Session,
+        folder_id: &str,
+        triggers: &[DeliveryTrigger],
+    ) -> Result<bool, DaemonError> {
+        self.recover_deliveries().await;
+        let db = self.store.db();
+        let records = db.list_session_deliveries(&self.sid).await?;
+        let last = last_outcomes(db, &self.sid).await?;
+        let completing = triggers.contains(&DeliveryTrigger::SessionCompleted);
+        let view = delivery_view(session, &records, &last, folder_id, completing);
+        Ok((triggers.iter()).any(|t| decide_delivery(&view, *t) == DeliveryDecision::Deliver))
+    }
+
+    async fn session(&self) -> Result<Session, DaemonError> {
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        session.ok_or_else(|| DaemonError::NotFound(format!("Session '{}'", self.sid)))
+    }
+
+    /// Says `text` on the session's active turn (else its first), and in the daemon's log.
+    async fn note(&self, text: String) {
+        tracing::warn!(session = %self.sid, "{text}");
+        let db = self.store.db();
+        let Ok(Some(session)) = db.get_session(&self.sid, None).await else {
+            return;
+        };
+        let first = session.turns.first().map(|t| t.id.clone());
+        let turn = session.active_turn_id.clone().or(first);
+        let change = |s: &mut Session| {
+            let now = now_utc_ms();
+            let found = s.turns.iter_mut().find(|t| Some(&t.id) == turn.as_ref());
+            if let Some(t) = found {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            }
+            Ok(true)
+        };
+        let noted = if self.finished {
+            let ended = keeps_ended_status(&session).then_some(session.status);
+            edit_session(db, &self.sid, ended, change).await
+        } else {
+            self.try_edit(change).await
+        };
+        if let Err(err) = noted {
+            tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
+        }
+    }
+
+    /// Carries out what routes asked of this session, in order, and answers each.
+    async fn serve(&mut self) {
+        for ask in self.asks.take() {
+            // Its route stopped waiting (timed out or went away): nothing is done for it.
+            if ask.reply.is_closed() {
+                continue;
+            }
+            let answer = self.carry_out(ask.command).await;
+            let _ = ask.reply.send(answer.map_err(|e| e.to_string()));
+        }
+    }
+
+    async fn carry_out(&mut self, command: SessionCommand) -> Result<Answer, DaemonError> {
+        if let SessionCommand::Deliver {
+            delivery_id,
+            folder_id,
+        } = command
+        {
+            Ok(Answer::Delivered(
+                self.deliver_folder(delivery_id, &folder_id).await?,
+            ))
+        } else if let SessionCommand::BringTargetIn { folder_id } = command {
+            Ok(Answer::BroughtIn(self.bring_target_in(&folder_id).await?))
+        } else if let SessionCommand::TidyBranches { folder_id } = command {
+            let session = self.session().await?;
+            let folder = delivery_folder(&self.store, &session, &folder_id).await?;
+            let folder = folder.map_err(DaemonError::Unprocessable)?;
+            let delivery = self.runs.delivery_driver();
+            Ok(Answer::Tidied(
+                tidy_folder(self.store.db(), &delivery, &session, &folder).await?,
+            ))
+        } else if let SessionCommand::CommitDocuments { turn_id, title } = command {
+            self.commit_documents_out(&turn_id, &title).await;
+            Ok(Answer::Committed)
+        } else if let SessionCommand::DeleteCard {
+            card_id,
+            confirm_delete_commits,
+        } = command
+        {
+            let deleted = self.delete_card(&card_id, confirm_delete_commits).await?;
+            Ok(Answer::CardDeleted(deleted))
+        } else if let SessionCommand::TakeBack { delivery_id } = command {
+            Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
+        } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
+            Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
+        } else if let SessionCommand::DeliveryTimingChanged = command {
+            self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
+                .await;
+            Ok(Answer::TimingApplied)
+        } else {
+            Err(DaemonError::BadRequest(format!(
+                "{command:?} is not delivery work"
+            )))
+        }
+    }
+
+    /// Whether the card runs now or is about to: a run of it is going, or its unit of this
+    /// round has not ended.
+    fn card_busy(&self, card_id: &CardId) -> bool {
+        let live = (self.run_ids.iter())
+            .any(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(run));
+        live || (self.state.units.iter()).any(|((_, card), unit)| {
+            card.as_ref() == Some(card_id)
+                && unit.round == self.state.round
+                && !matches!(unit.phase, UnitPhase::Succeeded | UnitPhase::Failed)
+        })
+    }
+
+    /// Deletes the card from the board with its own worktree and its own branch in every Git
+    /// folder of the session, once everything is checked: refused (with its code) while the
+    /// card runs or is about to, while its branch holds commits not in the session or its
+    /// checkout holds uncommitted changes unless `confirm` says the user accepts losing them,
+    /// when its branch moved since it was counted, or when Git lists its checkout at a folder
+    /// that is gone and cannot forget it.
+    async fn delete_card(
+        &mut self,
+        card_id: &CardId,
+        confirm: bool,
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id).cloned() else {
+            return Err(DaemonError::NotFound(format!(
+                "Card '{card_id}' not found in session '{}'",
+                self.sid
+            )));
+        };
+        let code = card.code.as_str();
+        if self.card_busy(card_id) {
+            let why = format!("Card {code} is running in a step; stop it before deleting it");
+            return Ok(Err(("card_running", why)));
+        }
+        let delivery = self.runs.delivery_driver();
+        // (repo, the card's checkout there, whether it exists, the branch head counted)
+        let mut found = Vec::new();
+        let (mut commits, mut dirty) = (0_u32, false);
+        if let Some(branch) = own_card_branch(&self.sid, &card) {
+            let card_ref = format!("refs/heads/{branch}");
+            for r in card_repos(&self.store, &session).await? {
+                let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+                let counted = delivery.card_commits(&r.repo, &branch, &bases).await?;
+                commits = commits.saturating_add(counted.as_ref().map_or(0, |c| c.1));
+                let dest = (self.store.paths()).card_worktree(&self.sid, &r.folder_id, card_id);
+                let wt = match &dest {
+                    Some(dest) => tokio::fs::canonicalize(dest).await.ok(),
+                    None => None,
+                };
+                if let Some(wt) = &wt {
+                    let clean = clean_card_checkout(&r.repo, wt, &card_ref).await;
+                    dirty |= !clean.map_err(DaemonError::Unprocessable)?;
+                }
+                found.push((r.repo, dest, wt, counted.map(|c| c.0)));
+            }
+            if let Err(refusal) = guard_card_delete(commits, confirm) {
+                return Ok(Err(("card_has_commits", format!("Card {code}: {refusal}"))));
+            }
+            if dirty && !confirm {
+                let why = format!(
+                    "Card {code}'s checkout has uncommitted changes; confirm to delete them"
+                );
+                return Ok(Err(("uncommitted_changes_would_be_lost", why)));
+            }
+            for (repo, dest, wt, head) in found {
+                if let Some(wt) = wt {
+                    let clean = clean_card_checkout(&repo, &wt, &card_ref).await;
+                    if clean.map_err(DaemonError::Unprocessable)? {
+                        let removed = remove_clean_card_worktree(&delivery, &repo, &wt, &branch);
+                        removed.await.map_err(DaemonError::Unprocessable)?;
+                    } else {
+                        // Confirmed: forced only once it is proven this card's own checkout.
+                        let checkout = CardWorktree {
+                            path: wt,
+                            branch: branch.clone(),
+                        };
+                        delivery.remove_card_worktree(&repo, &checkout).await?;
+                    }
+                } else if let Some(dest) = dest
+                    && let Err(err) = delivery
+                        .forget_missing_worktree(&repo, &dest, &branch)
+                        .await
+                {
+                    let why = format!(
+                        "Git still lists Card {code}'s checkout at {}, a folder that is gone, \
+                         and could not forget it: {err}",
+                        dest.display()
+                    );
+                    return Ok(Err(("worktree_missing_but_registered", why)));
+                }
+                let Some(head) = head else {
+                    continue;
+                };
+                let deleted = delivery.delete_card_branch(&repo, &branch, &head).await?;
+                if deleted == CardBranchDeletion::Moved {
+                    let why = format!(
+                        "Card {code}'s branch {branch} moved since it was counted; look again \
+                         before deleting it"
+                    );
+                    return Ok(Err(("card_branch_moved", why)));
+                }
+            }
+        }
+        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        self.state.cards.retain(|c| &c.id != card_id);
+        (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
+        Ok(Ok(()))
+    }
+
+    /// Delivers the folder's session branch into the target branch it was launched with. A
+    /// target that moved is always logged (`DeliveryFinished`) before anything else; a record
+    /// that cannot be kept is noted and does not undo it. With the project's tidy-up on, a
+    /// delivery is followed by one.
+    async fn deliver_folder(
+        &mut self,
+        delivery_id: DeliveryId,
+        folder_id: &str,
+    ) -> Result<FolderDeliveryResult, DaemonError> {
+        let session = self.session().await?;
+        let folder = match delivery_folder(&self.store, &session, folder_id).await? {
+            Ok(folder) => folder,
+            Err(reason) => {
+                return Ok(FolderDeliveryResult {
+                    folder_id: folder_id.to_owned(),
+                    delivery_id: None,
+                    outcome: DeliveryOutcome::Refused {
+                        reason,
+                        files: None,
+                    },
+                });
+            }
+        };
+        let started = SessionEvent::DeliveryStarted {
+            delivery_id: delivery_id.clone(),
+            folder_id: folder.id.clone(),
+            target_branch: folder.target.clone(),
+        };
+        self.event(started, None).await?;
+        let delivery = self.runs.delivery_driver();
+        let source = (delivery.identity(&folder.repo).await.ok().flatten()).map(|r| r.source);
+        let req = DeliverRequest {
+            delivery_id: delivery_id.clone(),
+            repo: folder.repo.clone(),
+            session_branch: folder.session_branch.clone(),
+            target_branch: folder.target.clone(),
+            message: format!("Deliver {}: {}", folder.session_branch, session.title),
+            author_mode: session.commit_author_mode,
+        };
+        let outcome = (delivery.deliver(&req).await).unwrap_or_else(|e| DeliveryOutcome::Refused {
+            reason: e.to_string(),
+            files: None,
+        });
+        let finished = SessionEvent::DeliveryFinished {
+            delivery_id: delivery_id.clone(),
+            outcome: outcome.clone(),
+        };
+        self.event(finished, None).await?;
+        if let DeliveryOutcome::Delivered {
+            previous_head,
+            delivered_head,
+        } = &outcome
+        {
+            // Without its record, the delivery's cards are found again from the card branches
+            // too: a tidy-up waits until the record is kept.
+            let mut recorded = true;
+            if previous_head != delivered_head {
+                let heads = (previous_head.as_str(), delivered_head.as_str());
+                let at = now_utc_ms();
+                let kept =
+                    self.keep_delivery(&delivery, &folder, &delivery_id, heads, (source, at));
+                if let Err(err) = kept.await {
+                    recorded = false;
+                    let target = &folder.target;
+                    self.note(format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
+                }
+            }
+            let project = self.store.db().get_workspace_project().await;
+            let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
+            let tidy = (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true);
+            if tidy && recorded {
+                let db = self.store.db();
+                if let Err(err) = tidy_folder(db, &delivery, &session, &folder).await {
+                    self.note(format!("Tidy-up left the branches: {err}")).await;
+                }
+            }
+            if let Err(err) = self.unblock_fixed(&folder.id).await {
+                self.note(format!("The session stays blocked on its fix card: {err}"))
+                    .await;
+            }
+        }
+        Ok(FolderDeliveryResult {
+            folder_id: folder.id,
+            delivery_id: Some(delivery_id),
+            outcome,
+        })
+    }
+
+    /// Keeps the delivery, made at `at` with the identity from `identity_source`, with the
+    /// folder's `Done` cards whose merged work it brought.
+    async fn keep_delivery(
+        &self,
+        delivery: &GitDeliveryDriver,
+        folder: &DeliveryFolder,
+        delivery_id: &DeliveryId,
+        (previous, delivered): (&str, &str),
+        (identity_source, at): (Option<GitIdentitySource>, i64),
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let mut cards = Vec::new();
+        for card in session.cards.iter().filter(|c| {
+            c.column == BoardColumn::Done
+                && c.taken_back_delivery_id.is_none()
+                && c.folder_id.as_ref().is_none_or(|f| f == &folder.id)
+        }) {
+            let Some(branch) = &card.branch_name else {
+                continue;
+            };
+            let card_of = (branch.as_str(), card.code.as_str());
+            if delivery
+                .brought_card(&folder.repo, card_of, previous, delivered)
+                .await?
+            {
+                cards.push(card.id.clone());
+            }
+        }
+        let record = DeliveryRecord {
+            delivery_id: delivery_id.clone(),
+            repo: folder.repo.clone(),
+            target_branch: folder.target.clone(),
+            previous_head: previous.to_owned(),
+            delivered_head: delivered.to_owned(),
+            delivered_at_utc_ms: at,
+            session_id: Some(self.sid.clone()),
+            folder_id: Some(folder.id.clone()),
+            cards: Some(cards),
+            identity_source,
+            taken_back: None,
+        };
+        self.store.db().save_delivery(&record).await?;
+        // Sessions have no parent session yet: every session is a top-level one.
+        let first = record_first_version(FirstVersionFacts {
+            recorded_at_utc_ms: session.first_version_at_utc_ms,
+            top_level: true,
+            done_cards_delivered: u32::try_from(record.cards.iter().flatten().count())
+                .unwrap_or(u32::MAX),
+            delivered_at_utc_ms: at,
+        });
+        // Set only while unset, so a replayed or recovered delivery never records it again. The
+        // delivery's record is kept already: a failure here is only noted.
+        if let Some(at) = first
+            && let Err(err) = self.first_version(delivery_id, at).await
+        {
+            self.note(format!("The first version was not recorded: {err}"))
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Records `at` as the session's first version, with its `FirstVersionDelivered`, unless one
+    /// is recorded already.
+    async fn first_version(&self, delivery_id: &DeliveryId, at: i64) -> Result<(), DaemonError> {
+        if self.store.db().set_first_version(&self.sid, at).await? {
+            let delivery_id = delivery_id.clone();
+            let first = SessionEvent::FirstVersionDelivered { delivery_id };
+            self.event(first, None).await?;
+        }
+        Ok(())
+    }
+
+    /// Keeps again, from the log, every delivery that moved a target branch and has no record
+    /// (`DeliveryFinished` was logged, then keeping the record failed): `DeliveryStarted` says
+    /// the folder and target, `DeliveryFinished` the two heads, and the cards are those it
+    /// brought. A failure is noted and never stops the driver.
+    async fn recover_deliveries(&self) {
+        if let Err(err) = self.try_recover_deliveries().await {
+            self.note(format!(
+                "A lost delivery record could not be kept again: {err}"
+            ))
+            .await;
+        }
+    }
+
+    async fn try_recover_deliveries(&self) -> Result<(), DaemonError> {
+        let db = self.store.db();
+        let kept: BTreeSet<DeliveryId> = (db.list_session_deliveries(&self.sid).await?)
+            .into_iter()
+            .map(|r| r.delivery_id)
+            .collect();
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let (mut started, mut lost, mut first_logged) = (BTreeMap::new(), Vec::new(), false);
+        let mut taken_logged = BTreeSet::new();
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            first_logged |= matches!(event, SessionEvent::FirstVersionDelivered { .. });
+            if let SessionEvent::DeliveryTakenBack { delivery_id, .. } = &event {
+                taken_logged.insert(delivery_id.clone());
+            }
+            if let SessionEvent::DeliveryStarted {
+                delivery_id,
+                folder_id,
+                target_branch,
+            } = event
+            {
+                started.insert(delivery_id, (folder_id, target_branch));
+            } else if let SessionEvent::DeliveryFinished {
+                delivery_id,
+                outcome:
+                    DeliveryOutcome::Delivered {
+                        previous_head,
+                        delivered_head,
+                    },
+            } = event
+                && previous_head != delivered_head
+                && !kept.contains(&delivery_id)
+                && let Some((folder_id, target)) = started.get(&delivery_id)
+            {
+                let heads = (previous_head, delivered_head);
+                let at = stored.ts_utc_ms;
+                lost.push((delivery_id, folder_id.clone(), target.clone(), heads, at));
+            }
+        }
+        // A first version recorded without its event (or not at all, though a kept delivery
+        // brought cards) is completed from the earliest such delivery.
+        if !first_logged {
+            let records = db.list_session_deliveries(&self.sid).await?;
+            let earliest = (records.iter())
+                .filter(|r| r.cards.as_ref().is_some_and(|c| !c.is_empty()))
+                .min_by_key(|r| r.delivered_at_utc_ms);
+            if let Some(record) = earliest {
+                let session = self.session().await?;
+                let at = (session.first_version_at_utc_ms).unwrap_or(record.delivered_at_utc_ms);
+                let delivery_id = record.delivery_id.clone();
+                // A failure here is noted and retried at the next check; it never holds back
+                // the recovery of lost deliveries below.
+                let recorded = match db.set_first_version(&self.sid, at).await {
+                    Ok(_) => self
+                        .event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
+                        .await
+                        .map(|_| ()),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = recorded {
+                    tracing::warn!(session = %self.sid, error = %err, "first version not recorded yet");
+                }
+            }
+        }
+        // A take-back whose mark was kept but whose cards and event were not is finished now.
+        for record in db.list_session_deliveries(&self.sid).await? {
+            if record.taken_back.is_some() && !taken_logged.contains(&record.delivery_id) {
+                self.mark_taken_back(&record).await?;
+            }
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let session = self.session().await?;
+        let folders = session_folders(&self.store, &session).await?;
+        let delivery = self.runs.delivery_driver();
+        for (delivery_id, folder_id, target, (previous, delivered), at) in lost {
+            let Some(found) = folders.iter().find(|f| f.id == folder_id) else {
+                continue;
+            };
+            let binding =
+                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder_id);
+            let folder = DeliveryFolder {
+                id: folder_id,
+                repo: found.path.clone(),
+                target,
+                session_branch: (binding.and_then(|b| b.session_branch.clone()))
+                    .unwrap_or_default(),
+            };
+            let heads = (previous.as_str(), delivered.as_str());
+            self.keep_delivery(&delivery, &folder, &delivery_id, heads, (None, at))
+                .await?;
+            tracing::info!(session = %self.sid, delivery = %delivery_id, "a lost delivery record was kept again");
+        }
+        Ok(())
+    }
+
+    /// Takes the delivery back with one revert commit ([`DeliveryDriver::take_back`]). Refused,
+    /// with nothing changed, as that refuses, when it was taken back already, or while any run
+    /// of the session is live. `DeliveryTakeBackStarted` is logged before Git is written, so a
+    /// stop before the record is kept is reconciled at the next start
+    /// ([`Self::recover_take_backs`]). The mark is kept on the record first, then the cards are
+    /// marked and `DeliveryTakenBack` logged; a revert Git already holds for a record without
+    /// its mark is kept the same way. Then the documents of record go onto the session branch
+    /// again, when the project syncs them. Asked again for a delivery taken back, the session
+    /// branch still gets a revert it missed, and the answer is `already_taken_back`.
+    async fn take_back(
+        &mut self,
+        delivery_id: &DeliveryId,
+    ) -> Result<Result<DeliveryRecord, DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let Some(record) = records.into_iter().find(|r| &r.delivery_id == delivery_id) else {
+            let sid = &self.sid;
+            let why = format!("Delivery '{delivery_id}' not found in session '{sid}'");
+            return Err(DaemonError::NotFound(why));
+        };
+        if !self.live.is_empty() {
+            let why = "A step of the session is running; take it back once it has finished";
+            return Ok(Err(("session_busy", why.to_owned())));
+        }
+        let req = take_back_request(&session, record, &self.sid);
+        if req.record.taken_back.is_none() {
+            // A take-back Git would refuse is answered before anything is logged, so a refusal
+            // leaves no started take-back for every later start to look up again. `take_back`
+            // checks again under the repository lock.
+            let preview = self.runs.delivery_driver().preview_take_back(&req).await?;
+            match preview.blocked {
+                Some(TakeBackBlocked::Conflict { files }) => {
+                    let why = format!("Later commits change the same lines: {}", files.join(", "));
+                    return Ok(Err(("later_commits_conflict", why)));
+                }
+                Some(TakeBackBlocked::Refused { reason, files }) if !files.is_empty() => {
+                    let why = format!("{reason}: {}", files.join(", "));
+                    return Ok(Err(("changes_in_the_way", why)));
+                }
+                Some(TakeBackBlocked::Refused { reason, .. }) => {
+                    return Ok(Err(("take_back_refused", reason)));
+                }
+                Some(TakeBackBlocked::AlreadyTakenBack { .. }) | None => {}
+            }
+            let started = SessionEvent::DeliveryTakeBackStarted {
+                delivery_id: delivery_id.clone(),
+            };
+            self.event(started, None).await?;
+        }
+        let (revert_commit, left) = match self.runs.delivery_driver().take_back(&req).await? {
+            TakeBackOutcome::TakenBack { revert_commit }
+            | TakeBackOutcome::AlreadyTakenBack { revert_commit } => (revert_commit, None),
+            TakeBackOutcome::SessionBranchNotReverted {
+                revert_commit,
+                reason,
+            } => (revert_commit, Some(reason)),
+            TakeBackOutcome::Conflict { files } => {
+                let why = format!("Later commits change the same lines: {}", files.join(", "));
+                return Ok(Err(("later_commits_conflict", why)));
+            }
+            TakeBackOutcome::Refused { reason, files } if !files.is_empty() => {
+                let why = format!("{reason}: {}", files.join(", "));
+                return Ok(Err(("changes_in_the_way", why)));
+            }
+            TakeBackOutcome::Refused { reason, .. } => {
+                return Ok(Err(("take_back_refused", reason)));
+            }
+        };
+        if let Some(reason) = &left {
+            let text = format!("Delivery {delivery_id} was taken back, but {reason}");
+            self.note(text).await;
+        }
+        // A session branch a tidy-up deleted gets no revert: the target was taken back alone.
+        // Git has written the revert: a failed read here never keeps the record from being kept.
+        let delivery = self.runs.delivery_driver();
+        let (repo, branch) = (&req.record.repo, &req.session_branch);
+        let gone = matches!(delivery.branch_head(repo, branch).await, Ok(None));
+        if gone && req.record.taken_back.is_none() {
+            let target = &req.record.target_branch;
+            self.note(format!(
+                "Delivery {delivery_id} was taken back on {target} only: the session branch \
+                 {branch} was tidied away"
+            ))
+            .await;
+        }
+        if let Some(mark) = &req.record.taken_back {
+            let why = format!(
+                "Delivery {delivery_id} was taken back by {}",
+                mark.revert_commit
+            );
+            return Ok(Err(("already_taken_back", why)));
+        }
+        let mut record = req.record;
+        record.taken_back = Some(TakenBackMark {
+            revert_commit,
+            taken_back_at_utc_ms: now_utc_ms(),
+        });
+        self.store.db().save_delivery(&record).await?;
+        self.mark_taken_back(&record).await?;
+        let first = session.turns.first().map(|t| t.id.clone());
+        if let Some(turn_id) = session.active_turn_id.clone().or(first).filter(|_| !gone) {
+            let title = format!("after taking back {delivery_id}");
+            self.commit_documents_out(&turn_id, &title).await;
+        }
+        Ok(Ok(record))
+    }
+
+    /// At start: a take-back logged as started whose record has no mark (the daemon stopped
+    /// between Git's revert and keeping the record) is looked up in Git. When the target holds
+    /// its revert, the session branch gets its own revert if it missed it (the daemon stopped
+    /// between the two refs), through the same path as a second take-back, and the revert is
+    /// kept on the record; [`Self::recover_deliveries`] then marks its cards and logs it. A
+    /// target without the revert is left alone. A failure is noted and never stops the driver.
+    async fn recover_take_backs(&self) {
+        if let Err(err) = self.try_recover_take_backs().await {
+            self.note(format!("A take-back could not be reconciled: {err}"))
+                .await;
+        }
+    }
+
+    async fn try_recover_take_backs(&self) -> Result<(), DaemonError> {
+        let db = self.store.db();
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let mut started = BTreeSet::new();
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            if let EventPayload::Session(SessionEvent::DeliveryTakeBackStarted { delivery_id }) =
+                stored.payload
+            {
+                started.insert(delivery_id);
+            }
+        }
+        let records = db.list_session_deliveries(&self.sid).await?;
+        let lost: Vec<DeliveryRecord> = (records.into_iter())
+            .filter(|r| r.taken_back.is_none() && started.contains(&r.delivery_id))
+            .collect();
+        let (session, delivery) = (self.session().await?, self.runs.delivery_driver());
+        for record in lost {
+            let req = take_back_request(&session, record, &self.sid);
+            let preview = delivery.preview_take_back(&req).await?;
+            if let Some(TakeBackBlocked::AlreadyTakenBack { revert_commit }) = preview.blocked {
+                if let TakeBackOutcome::SessionBranchNotReverted { reason, .. } =
+                    delivery.take_back(&req).await?
+                {
+                    let id = &req.record.delivery_id;
+                    self.note(format!("Delivery {id} was taken back, but {reason}"))
+                        .await;
+                }
+                let mut record = req.record;
+                record.taken_back = Some(TakenBackMark {
+                    revert_commit,
+                    taken_back_at_utc_ms: now_utc_ms(),
+                });
+                db.save_delivery(&record).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks the Done cards of the taken-back `record` (they stay in Done), then logs its
+    /// `DeliveryTakenBack`.
+    async fn mark_taken_back(&self, record: &DeliveryRecord) -> Result<(), DaemonError> {
+        let id = &record.delivery_id;
+        let to_mark = cards_to_mark(record, &self.session().await?.cards);
+        self.edit(|s| {
+            let cards = s.cards.iter_mut().filter(|c| to_mark.contains(&c.id));
+            cards.for_each(|c| c.taken_back_delivery_id = Some(id.clone()));
+        })
+        .await?;
+        let session = self.session().await?;
+        let marked =
+            (session.cards.iter()).filter(|c| c.taken_back_delivery_id.as_ref() == Some(id));
+        let event = SessionEvent::DeliveryTakenBack {
+            delivery_id: id.clone(),
+            revert_commit: record.taken_back.as_ref().map(|m| m.revert_commit.clone()),
+            cards: Some(marked.map(|c| c.id.clone()).collect()),
+        };
+        self.event(event, None).await
+    }
+
+    /// Puts taken-back cards (`card_ids`, else every one) from Done back on the Backlog, each
+    /// to start again on a fresh branch from the session's head: its own branch, whose work the
+    /// take-back reverted, is deleted with its checkout in every Git folder of the session.
+    /// Everything is checked first, and a refusal (its code naming the card) changes nothing:
+    /// a session that ended any way but `Completed` or has no round left, a card not taken
+    /// back, a session branch a
+    /// tidy-up deleted, a card running, with commits not in the session, or with uncommitted
+    /// changes in its checkout. Then each session branch gets the revert of the delivery it may
+    /// have missed (refused `session_not_reverted` when it cannot), so no card branches from
+    /// work that was taken back. A branch that moved or is open elsewhere when it is deleted
+    /// stops there (the cards before it are put back). A live session takes them at its next
+    /// round ([`Self::pick_up_requeued`]), never in the one going on; a `Completed` one is
+    /// reopened for its next round.
+    async fn requeue_taken_back(
+        &mut self,
+        card_ids: Option<Vec<CardId>>,
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        if let Some(why) = requeue_refusal(session.status) {
+            return Ok(Err(("session_ended", why.to_owned())));
+        }
+        // The cards run only in a round the session has left; its limit is never raised.
+        if !round_left(&self.state) {
+            let why = "This session has used all its rounds; start a new session to redo these \
+                       cards";
+            return Ok(Err(("no_round_left", why.to_owned())));
+        }
+        let taken =
+            |c: &&SessionCard| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_some();
+        let cards: Vec<SessionCard> = match card_ids {
+            Some(ids) => {
+                let not: Vec<&str> = (ids.iter())
+                    .filter(|id| !session.cards.iter().filter(taken).any(|c| &c.id == *id))
+                    .map(|id| {
+                        let card = session.cards.iter().find(|c| &c.id == id);
+                        card.map_or(id.as_str(), |c| c.code.as_str())
+                    })
+                    .collect();
+                if !not.is_empty() {
+                    let why = format!("Not taken back, so not put back: {}", not.join(", "));
+                    return Ok(Err(("not_taken_back", why)));
+                }
+                (session.cards.iter().filter(|c| ids.contains(&c.id)))
+                    .cloned()
+                    .collect()
+            }
+            None => session.cards.iter().filter(taken).cloned().collect(),
+        };
+        let delivery = self.runs.delivery_driver();
+        // The take-backs of these cards, one per delivery and folder.
+        let ids: BTreeSet<&DeliveryId> = (cards.iter())
+            .filter_map(|c| c.taken_back_delivery_id.as_ref())
+            .collect();
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let reqs: Vec<TakeBackRequest> = (records.into_iter())
+            .filter(|r| r.taken_back.is_some() && ids.contains(&r.delivery_id))
+            .map(|r| take_back_request(&session, r, &self.sid))
+            .collect();
+        for req in &reqs {
+            let (repo, branch) = (&req.record.repo, &req.session_branch);
+            if delivery.branch_head(repo, branch).await?.is_none() {
+                let why = format!(
+                    "The session branch {branch} was tidied away; start a new session to redo \
+                     these cards"
+                );
+                return Ok(Err(("session_branch_gone", why)));
+            }
+        }
+        let repos = card_repos(&self.store, &session).await?;
+        // Per card: (repo, its branch, the head counted, its checkout when there is one).
+        let mut plans = Vec::with_capacity(cards.len());
+        for card in &cards {
+            let code = card.code.as_str();
+            if self.card_busy(&card.id) {
+                let why = format!("Card {code} is running; stop it before putting it back");
+                return Ok(Err(("card_running", why)));
+            }
+            let mut plan = Vec::new();
+            let branch = own_card_branch(&self.sid, card);
+            let pairs: Vec<(&CardRepo, &String)> = (branch.iter())
+                .flat_map(|b| repos.iter().map(move |r| (r, b)))
+                .collect();
+            for (r, branch) in pairs {
+                let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+                let Some((head, count)) = delivery.card_commits(&r.repo, branch, &bases).await?
+                else {
+                    continue;
+                };
+                if count > 0 {
+                    let why = format!(
+                        "Card {code}'s branch {branch} holds {count} commit(s) not in the \
+                         session; delete or merge them before putting it back"
+                    );
+                    return Ok(Err(("card_has_commits", why)));
+                }
+                let dest = (self.store.paths()).card_worktree(&self.sid, &r.folder_id, &card.id);
+                let wt = match &dest {
+                    Some(dest) => tokio::fs::canonicalize(dest).await.ok(),
+                    None => None,
+                };
+                if let Some(wt) = &wt {
+                    let card_ref = format!("refs/heads/{branch}");
+                    let clean = clean_card_checkout(&r.repo, wt, &card_ref).await;
+                    if !clean.map_err(DaemonError::Unprocessable)? {
+                        let why = format!("Card {code}'s checkout has uncommitted changes");
+                        return Ok(Err(("uncommitted_changes", why)));
+                    }
+                }
+                plan.push((r.repo.clone(), branch.clone(), head, wt));
+            }
+            plans.push(plan);
+        }
+        // A session branch the take-back did not revert (its swap failed, or the daemon stopped
+        // between the two refs) gets that revert now, as a second take-back gives it.
+        for req in &reqs {
+            let left = match delivery.take_back(req).await? {
+                TakeBackOutcome::TakenBack { .. } | TakeBackOutcome::AlreadyTakenBack { .. } => {
+                    continue;
+                }
+                TakeBackOutcome::SessionBranchNotReverted { reason, .. }
+                | TakeBackOutcome::Refused { reason, .. } => reason,
+                TakeBackOutcome::Conflict { files } => {
+                    format!("later commits change the same lines: {}", files.join(", "))
+                }
+            };
+            let why = format!(
+                "The session branch {} still holds the work of delivery {}: {left}",
+                req.session_branch, req.record.delivery_id
+            );
+            return Ok(Err(("session_not_reverted", why)));
+        }
+        let (from, to) = (BoardColumn::Done, BoardColumn::Backlog);
+        for (card, plan) in cards.iter().zip(plans) {
+            let code = card.code.as_str();
+            let mut previous_branch_head = None;
+            for (repo, branch, head, wt) in plan {
+                if let Some(wt) = wt {
+                    let removed = remove_clean_card_worktree(&delivery, &repo, &wt, &branch);
+                    removed.await.map_err(DaemonError::Unprocessable)?;
+                }
+                match delivery.delete_card_branch(&repo, &branch, &head).await {
+                    Ok(CardBranchDeletion::Moved) => {
+                        let why = format!("Card {code}'s branch {branch} moved; look again");
+                        return Ok(Err(("card_branch_moved", why)));
+                    }
+                    Ok(CardBranchDeletion::Deleted | CardBranchDeletion::Gone) => {}
+                    Err(ContractError::InvalidInput(why)) => {
+                        let why = format!("Card {code}'s branch {branch}: {why}");
+                        return Ok(Err(("card_branch_in_use", why)));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+                previous_branch_head = Some(head);
+            }
+            self.edit(|s| {
+                let now = now_utc_ms();
+                for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
+                    (c.column, c.taken_back_delivery_id, c.branch_name) = (to, None, None);
+                    (c.commits_count, c.updated_at_utc_ms) = (0, now);
+                }
+            })
+            .await?;
+            let event = SessionEvent::CardMoved {
+                card_id: card.id.clone(),
+                from,
+                to,
+                by: Actor::User,
+                previous_branch_head,
+            };
+            self.event(event, None).await?;
+        }
+        if session.status == SessionStatus::Completed && !cards.is_empty() {
+            self.reopen_requeued(&cards).await?;
+        }
+        Ok(Ok(()))
+    }
+
+    /// Reopens a `Completed` session for the `cards` just put back on the Backlog: its next
+    /// round, one it has left, starts and they run in it ([`reopen_for_requeued`]).
+    async fn reopen_requeued(&mut self, cards: &[SessionCard]) -> Result<(), DaemonError> {
+        self.pick_up_requeued().await?;
+        let reopened = reopen_for_requeued(self.state.clone());
+        let reopened = reopened.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
+        let Some((state, reopen)) = reopened else {
+            return Ok(());
+        };
+        self.state = state;
+        let codes: Vec<&str> = cards.iter().map(|c| c.code.as_str()).collect();
+        let reason = format!(
+            "Round {} started to redo {}, put back on the Backlog after a take-back",
+            reopen.round,
+            codes.join(", ")
+        );
+        let ids = cards.iter().map(|c| c.id.clone()).collect();
+        self.reopen(SessionStatus::Completed, &reopen, reason, Some(ids))
+            .await
+    }
+
+    /// Cards on the Backlog that the engine still has in Done (put back after a take-back)
+    /// join it; `true` when any did. Called only where a round ends.
+    async fn pick_up_requeued(&mut self) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        let mut any = false;
+        for card in (session.cards.iter()).filter(|c| c.column == BoardColumn::Backlog) {
+            let engine = self.state.cards.iter().find(|c| c.id == card.id);
+            if engine.is_some_and(|c| c.column == BoardColumn::Done) {
+                let (card_id, to) = (card.id.clone(), BoardColumn::Backlog);
+                self.apply(EngineEvent::CardMoved { card_id, to })?;
+                any = true;
+            }
+        }
+        Ok(any)
+    }
+
+    /// A delivery of the folder succeeded: the conflict-fix cards of that folder no longer
+    /// block the session, and a `Completed` session blocked only by them is `Completed` again.
+    async fn unblock_fixed(&mut self, folder_id: &str) -> Result<(), DaemonError> {
+        let Some(blocked) = self.blocked.clone() else {
+            return Ok(());
+        };
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let mut fixes = BTreeSet::new();
+        for stored in self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?
+        {
+            if let EventPayload::Session(SessionEvent::ConflictFixCardAdded {
+                card_id,
+                folder_id: of,
+                ..
+            }) = stored.payload
+                && of == folder_id
+            {
+                fixes.insert(card_id);
+            }
+        }
+        let left: Vec<CardId> = (blocked.iter())
+            .filter(|c| !fixes.contains(*c))
+            .cloned()
+            .collect();
+        if left.len() == blocked.len() {
+            return Ok(());
+        }
+        self.blocked = (!left.is_empty()).then_some(left);
+        let completed = self.finished && self.ended.is_none();
+        let ended = (completed && self.blocked.is_none()).then_some(SessionStatus::Completed);
+        let block = self.blocked.clone();
+        edit_session_as(
+            self.store.db(),
+            &self.sid,
+            ended,
+            Some(&block),
+            false,
+            |_| Ok(true),
+        )
+        .await
+    }
+
+    /// Merges the folder's target branch into the session branch after a delivery conflicted
+    /// (`TargetBroughtIn`), then does what the pure rules say follows: deliver again when the
+    /// timing calls for it, or, on a conflict, add a Backlog card that fixes it, selected. A
+    /// `Completed` session with a selection gate is reopened with one more round, in which the
+    /// card runs once that gate is decided again; without one it is blocked on that card. A
+    /// session that ended any other way is refused before any Git work.
+    async fn bring_target_in(&mut self, folder_id: &str) -> Result<MergeOutcome, DaemonError> {
+        let session = self.session().await?;
+        if let Some(why) = bring_target_refusal(session.status) {
+            return Err(DaemonError::Unprocessable(why.to_owned()));
+        }
+        let folder = delivery_folder(&self.store, &session, folder_id).await?;
+        let folder = folder.map_err(DaemonError::Unprocessable)?;
+        let head = format!("refs/heads/{}^{{commit}}", folder.session_branch);
+        let head_commit = git_text(&folder.repo, &["rev-parse", "--verify", &head]).await;
+        let branch = SessionBranch {
+            name: folder.session_branch.clone(),
+            head_commit: head_commit.map_err(DaemonError::Internal)?,
+            base_branch: folder.target.clone(),
+        };
+        let message = format!("Bring {} into {}", folder.target, folder.session_branch);
+        let delivery = self.runs.delivery_driver();
+        let outcome = delivery
+            .bring_target_in(&folder.repo, &branch, &message)
+            .await?;
+        let brought = SessionEvent::TargetBroughtIn {
+            folder_id: folder.id.clone(),
+            outcome: outcome.clone(),
+        };
+        self.event(brought, None).await?;
+        let (card_id, code) = match &outcome {
+            MergeOutcome::Conflict { files } => {
+                add_fix_card(self.store.db(), &session, &folder, files).await?
+            }
+            MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
+                (CardId::generate(), String::new())
+            }
+        };
+        let status = session.status;
+        let stepped =
+            engine_bring_target_in(self.state.clone(), &outcome, status, card_id.clone(), code);
+        let (state, step) = stepped.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
+        self.state = state;
+        match step {
+            BringTargetStep::DeliverAgain => {
+                let merged = [DeliveryTrigger::CardMerged { regression: false }];
+                if self.due(&session, &folder.id, &merged).await? {
+                    let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
+                    self.deliver_folder(delivery_id, &folder.id).await?;
+                }
+            }
+            BringTargetStep::FixConflicts {
+                reopen: Some(reopen),
+                ..
+            } => {
+                let (max_rounds, target) = (reopen.max_rounds, &folder.target);
+                let reason = format!(
+                    "Round {max_rounds} added to fix the conflict brought in from {target}"
+                );
+                self.reopen(status, &reopen, reason, None).await?;
+            }
+            BringTargetStep::FixConflicts { reopen: None, .. }
+                if status == SessionStatus::Completed =>
+            {
+                self.blocked = Some(vec![card_id]);
+                let block = self.blocked.clone();
+                let db = self.store.db();
+                edit_session_as(db, &self.sid, None, Some(&block), false, |s| {
+                    s.status = SessionStatus::BlockedNeedsYou;
+                    Ok(true)
+                })
+                .await?;
+            }
+            BringTargetStep::FixConflicts { reopen: None, .. } => {}
+        }
+        Ok(outcome)
+    }
+
+    /// Reopens a `Completed` session for its fix card, or for the cards put back on the Backlog
+    /// (`requeued_cards`), for `reason`: `SessionReopened` is logged first, then the session
+    /// gets its added round (in the stored snapshot too) and goes on; for a fix card the
+    /// selection gate opens again in that round.
+    async fn reopen(
+        &mut self,
+        status: SessionStatus,
+        reopen: &Reopen,
+        reason: String,
+        requeued_cards: Option<Vec<CardId>>,
+    ) -> Result<(), DaemonError> {
+        let now = Lifecycle {
+            status,
+            pause_reason: None,
+            finishing_runs: 0,
+        };
+        let next = transition(&now, &LifecycleRequest::Reopen, &self.state);
+        let next = next.map_err(|e| DaemonError::Unprocessable(format!("{e:?}")))?;
+        let (max_rounds, round) = (reopen.max_rounds, reopen.round);
+        let reopened = SessionEvent::SessionReopened {
+            session_id: self.sid.clone(),
+            max_rounds,
+            reason: reason.clone(),
+            requeued_cards,
+        };
+        self.event(reopened, None).await?;
+        (self.finished, self.ended) = (false, None);
+        self.reopened_at = Some(now_utc_ms());
+        let db = self.store.db();
+        db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;
+        self.edit(|s| {
+            s.status = next.status;
+            s.finished_by_user_at_utc_ms = None;
+            s.current_round = round;
+            if let Some(snapshot) = s.launch_snapshot.as_mut() {
+                snapshot.max_rounds = Some(max_rounds);
+            }
+            let now = now_utc_ms();
+            let turn = s.turns.iter_mut().find(|t| t.id == reopen.turn_id);
+            if let Some(t) = turn {
+                t.activity
+                    .push(make_turn_activity_item(reason.clone(), now));
+            }
+        })
+        .await?;
+        self.event(SessionEvent::RoundStarted { round }, None)
+            .await?;
+        for command in decide(&self.state) {
+            self.exec(command).await?;
+        }
+        Ok(())
+    }
+
     /// Compiles the unit's step slice and starts it as a run with the session's brief, the
     /// unit's card and any repair asked for; a slice that does not compile or start ends the
     /// attempt at once with the reason.
     async fn start_run(&mut self, key: UnitKey, repair: Option<String>) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
+        self.documents_in(&key.turn_id).await;
         let session = self.store.db().get_session(&self.sid, None).await?;
         let (brief, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
@@ -1420,14 +2886,27 @@ impl Driver {
             resume: self.resume.remove(&slot),
             breakpoints: None,
         };
-        let started = match compile_turn_slice(
-            &self.graph,
-            &step,
-            &self.overrides,
-            &self.entry,
-            self.state.default_max_parallel_cards,
-        ) {
-            Ok(mut slice) => {
+        // Its node worktrees start from the card's (or session's) branch, never the checkout.
+        let branch = match session.as_ref() {
+            Some(s) => {
+                self.branch_base(&key.turn_id, s, context.card.as_ref())
+                    .await
+            }
+            None => Ok(None),
+        };
+        let compiled = branch.and_then(|branch| {
+            compile_turn_slice(
+                &self.graph,
+                &step,
+                &self.overrides,
+                &self.entry,
+                self.state.default_max_parallel_cards,
+            )
+            .map(|slice| (slice, branch))
+            .map_err(|err| format!("The step could not be prepared: {err:?}"))
+        });
+        let started = match compiled {
+            Ok((mut slice, branch)) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
@@ -1490,12 +2969,15 @@ impl Driver {
                     workspace_root: root,
                     session: Some(context),
                 };
-                self.runs
-                    .start_run_from(launch, checkpoint)
-                    .await
-                    .map_err(|e| DaemonError::from(e).to_string())
+                let base = branch.as_ref().map(|b| b.base.clone());
+                let started = (self.runs.start_run_from(launch, checkpoint, base).await)
+                    .map_err(|e| DaemonError::from(e).to_string());
+                if started.is_ok() {
+                    self.branches.insert(key.clone(), branch);
+                }
+                started
             }
-            Err(err) => Err(format!("The step could not be prepared: {err:?}")),
+            Err(reason) => Err(reason),
         };
         let run_id = match started {
             Ok(started) => started.run_id,
@@ -1532,10 +3014,124 @@ impl Driver {
         }
     }
 
+    /// Puts the unit on its app branches in every writable Git folder of the session: the
+    /// session branch, made from the folder's target branch, and for a card its own branch,
+    /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
+    /// the branch the run starts from when the workspace itself is one of those folders; says
+    /// once in the session that a writable folder without Git runs in the folder itself.
+    async fn branch_base(
+        &self,
+        turn_id: &TurnId,
+        session: &Session,
+        card: Option<&SessionCard>,
+    ) -> Result<Option<UnitBranch>, String> {
+        let store = self.store.as_ref();
+        let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0)
+            .await
+            .map_err(|e| e.0.detail)?;
+        let bindings = session.folder_bindings.clone().unwrap_or_default();
+        let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
+        let delivery = self.runs.delivery_driver();
+        let mut base = None;
+        for folder in folders
+            .iter()
+            .filter(|f| f.access == FolderAccessMode::ReadWrite)
+        {
+            let binding = bindings.iter().find(|b| b.folder_id == folder.id);
+            if binding.is_none() && !bindings.is_empty() {
+                continue;
+            }
+            if folder.is_git_repo != Some(true) {
+                let text = format!(
+                    "{} is not a Git repository: its steps run in the folder itself",
+                    folder.label
+                );
+                let said =
+                    (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text == text));
+                if !said {
+                    self.edit_turn(turn_id, |t, now| {
+                        t.activity.push(make_turn_activity_item(text.clone(), now))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                continue;
+            }
+            let fail = |e: flow_contracts::ContractError| format!("{}: {e}", folder.label);
+            let target = (binding.and_then(|b| b.target_branch.clone()))
+                .or_else(|| folder.default_target_branch.clone())
+                .or_else(|| folder.git_branch.clone().filter(|b| b != "HEAD"))
+                .ok_or_else(|| {
+                    format!("{} has no branch to start the session from", folder.label)
+                })?;
+            // The binding names the branch only once it was made (or found to be the one it
+            // names): an existing branch of that name the binding does not name is never adopted.
+            let known = binding.and_then(|b| b.session_branch.clone());
+            let repo = folder.path.as_path();
+            let ensured =
+                delivery.ensure_session_branch(repo, &self.sid, &target, known.as_deref());
+            let session_branch = ensured.await.map_err(fail)?;
+            if known.is_none() {
+                let (db, name) = (store.db(), &session_branch.name);
+                let held = (db
+                    .bind_session_branch(&self.sid, &folder.id, &target, name)
+                    .await)
+                    .map_err(|e| e.to_string())?;
+                if &held != name {
+                    return Err(format!(
+                        "{}: the session works on {held}, not on {name}",
+                        folder.label
+                    ));
+                }
+            }
+            let unit = match card {
+                Some(card) => {
+                    let paths = store.paths();
+                    let (name, dest) = card_branch_name(&self.sid, &card.code)
+                        .zip(paths.card_worktree(&self.sid, &folder.id, &card.id))
+                        .ok_or_else(|| format!("Card {} has no usable branch name", card.code))?;
+                    // Only a branch this card recorded as its own is picked up again: never one
+                    // a deleted card of the same code left behind.
+                    let own = card.branch_name.as_deref() == Some(name.as_str());
+                    let wt = (delivery.card_worktree(repo, &session_branch, &name, &dest, own))
+                        .await
+                        .map_err(fail)?;
+                    if !own {
+                        self.edit(|s| {
+                            let mine = s.cards.iter_mut().filter(|c| c.id == card.id);
+                            mine.for_each(|c| c.branch_name = Some(name.clone()));
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    }
+                    let head = format!("refs/heads/{name}^{{commit}}");
+                    UnitBranch {
+                        repo: repo.to_path_buf(),
+                        base: git_text(repo, &["rev-parse", "--verify", &head]).await?,
+                        name,
+                        worktree: Some(wt.path),
+                    }
+                }
+                None => UnitBranch {
+                    repo: repo.to_path_buf(),
+                    name: session_branch.name,
+                    base: session_branch.head_commit,
+                    worktree: None,
+                },
+            };
+            let here = tokio::fs::canonicalize(repo).await;
+            if matches!((&here, &root), (Ok(a), Ok(b)) if a == b) {
+                base = Some(unit);
+            }
+        }
+        Ok(base)
+    }
+
     /// Records the end of a run and checks the step's output against its declared kind; a
     /// passing output is added to the turn.
     async fn finish_run(&mut self, key: UnitKey, result: RunResult) -> Result<(), DaemonError> {
         self.repairing.remove(&key);
+        let branch = self.branches.remove(&key);
         if let Some(run_id) = self.run_ids.get(&key) {
             self.live.remove(run_id);
         }
@@ -1562,6 +3158,44 @@ impl Driver {
             self.record_usage_and_assets(&key, details).await?;
             self.event(event, Some(run_id)).await?;
         }
+        // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
+        let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
+        let result = match (result, branch) {
+            (Ok(details), Some(Some(branch))) if succeeded(&details) => {
+                let nodes = details.nodes.iter().rev();
+                let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
+                let last = last.map(|n| n.node_id.clone()).next();
+                let delivery = self.runs.delivery_driver();
+                let moved =
+                    move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
+                match moved.await {
+                    Ok(note) => {
+                        if let Some(text) = note {
+                            self.edit_turn(&key.turn_id, |t, now| {
+                                t.activity.push(make_turn_activity_item(text.clone(), now))
+                            })
+                            .await?;
+                        }
+                        Ok(details)
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+            (Ok(details), None)
+                if succeeded(&details)
+                    && details
+                        .result_branches
+                        .as_ref()
+                        .is_some_and(|b| !b.is_empty()) =>
+            {
+                Err(
+                    "The commit this run started from was not kept across a restart of the \
+                     session driver, so its work was not put on its branch; retry it"
+                        .to_owned(),
+                )
+            }
+            (result, _) => result,
+        };
         let ok = result
             .as_ref()
             .ok()
@@ -1607,6 +3241,23 @@ impl Driver {
                 message,
                 path: None,
             });
+        }
+        // A card this passing check finishes goes into the session branch first; a card its
+        // agent must fix (forbidden files, conflicts) fails the check, so it never reaches Done
+        // (a verdict waits for give_verdict). One only the user can unblock passes and waits
+        // in Blocked when it would go Done (see `merge_before_done`).
+        if ok.is_some() && found.passed() && verdict.is_none() {
+            let record = OutputValidationRecord {
+                expected_kind: kind,
+                delivered_kind: value.as_ref().map(|_| kind),
+                passed: true,
+                errors: Vec::new(),
+                attempt,
+            };
+            let unit = key.clone();
+            let checked = [EngineEvent::OutputChecked { key: unit, record }];
+            let refused = self.merge_done_cards(&key.turn_id, &checked).await?;
+            found.findings.extend(refused);
         }
         if ok.is_none() {
             // A failed run still ends `Ok`: its first failed node says why, in its own words.
@@ -1709,12 +3360,27 @@ impl Driver {
             });
         })
         .await?;
+        self.documents_out(&key, &label).await;
         self.event(checked, None).await
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
     /// whole-step review, every card it covered). A rejection sends them back, which counts.
+    /// An approval that finishes a card merges it into the session branch first; a card its
+    /// agent must fix (forbidden files, conflicts) turns the approval into a rejection. One
+    /// only the user can unblock stays approved and waits in Blocked (`merge_before_done`).
     async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
+        let mut approved = approved;
+        if approved {
+            let given = [EngineEvent::VerdictGiven {
+                key: key.clone(),
+                approved,
+            }];
+            approved = self
+                .merge_done_cards(&key.turn_id, &given)
+                .await?
+                .is_empty();
+        }
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),
             approved,
@@ -1739,6 +3405,257 @@ impl Driver {
             }
         })
         .await
+    }
+
+    /// Merges each card that `after` (engine events about to be applied) finishes into the
+    /// session branch of every writable Git folder its branch is in, then removes its worktree;
+    /// returns the findings its agent must fix (forbidden files, conflicts), with `turn_id`
+    /// told why. A card not merged leaves the session branch as it was. A refusal only the user
+    /// can resolve returns nothing here: the card passes, and `merge_before_done` holds it.
+    async fn merge_done_cards(
+        &self,
+        turn_id: &TurnId,
+        after: &[EngineEvent],
+    ) -> Result<Vec<OutputFinding>, DaemonError> {
+        let mut next = self.state.clone();
+        for event in after {
+            let applied = flow_engine::session_engine::state::apply(next, event);
+            next = applied.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
+        }
+        let done: Vec<CardId> = (next.open_cards())
+            .filter(|c| next.card_approved(&c.id) && !self.state.card_approved(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        if done.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some((merges, patterns, _)) = self.card_merges(&done).await? else {
+            return Ok(Vec::new());
+        };
+        let delivery = self.runs.delivery_driver();
+        let (refused, mut notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        self.documents_back(&commits).await;
+        let mut found = Vec::new();
+        for (m, refusal) in refused {
+            if let Refusal::Agent(findings) = refusal {
+                let why = Refusal::Agent(findings.clone()).why();
+                notes.push(format!(
+                    "{} was not merged into {}: {why}",
+                    m.code, m.session_branch
+                ));
+                found.extend(findings);
+            }
+        }
+        for text in notes {
+            self.edit_turn(turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now))
+            })
+            .await?;
+        }
+        Ok(found)
+    }
+
+    /// Merges an approved card into its session branches right before it goes Done (nothing to
+    /// merge when it is in already). `Some((why, agents))` when it cannot be: `agents` when
+    /// every refusal is its agent's to fix (forbidden files, conflicts), else the user's.
+    async fn merge_before_done(
+        &self,
+        card_id: &CardId,
+    ) -> Result<Option<(String, bool)>, DaemonError> {
+        let ids = std::slice::from_ref(card_id);
+        let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
+            return Ok(None);
+        };
+        let delivery = self.runs.delivery_driver();
+        let (refused, notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
+        self.documents_back(&commits).await;
+        let why = (refused.iter())
+            .map(|(m, refusal)| {
+                format!(
+                    "{} was not merged into {}: {}",
+                    m.code,
+                    m.session_branch,
+                    refusal.why()
+                )
+            })
+            .collect::<Vec<_>>();
+        let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
+        if let Some(turn_id) = self.card_turn(card_id, &session) {
+            for text in notes {
+                self.edit_turn(&turn_id, |t, now| {
+                    t.activity.push(make_turn_activity_item(text.clone(), now))
+                })
+                .await?;
+            }
+        }
+        Ok((!why.is_empty()).then(|| (why.join("; "), agents)))
+    }
+
+    /// Sends an approved card whose work its agent must fix back to work, as a rejected
+    /// verdict does: each of its per-card units of this round runs again as its next attempt
+    /// (their turns open again), the first told `why`. A card in Blocked goes back to In
+    /// progress. `false` when it has no such unit.
+    async fn send_card_back(
+        &mut self,
+        card_id: &CardId,
+        from: BoardColumn,
+        why: &str,
+    ) -> Result<bool, DaemonError> {
+        let round = self.state.round;
+        let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
+            .filter(|((_, c), u)| {
+                c.as_ref() == Some(card_id) && u.round == round && u.phase == UnitPhase::Succeeded
+            })
+            .filter_map(|((t, c), _)| {
+                let turn = self.state.turn(t).filter(|p| p.per_card())?;
+                Some((turn.step.order_index, (t.clone(), c.clone())))
+            })
+            .collect();
+        slots.sort();
+        let Some((_, first)) = slots.first().cloned() else {
+            return Ok(false);
+        };
+        let text = format!("{why}. Its agent is asked to fix that: the card runs again");
+        self.merge_repairs.insert(first.clone(), text.clone());
+        let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
+        for turn_id in &reopened {
+            self.state.completed.remove(turn_id);
+            let first_turn = turn_id == &first.0;
+            self.edit_turn(turn_id, |t, now| {
+                if t.status == TurnStatus::Done {
+                    apply_turn_status_transition(t, TurnStatus::Pending, now);
+                }
+                if first_turn {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            })
+            .await?;
+        }
+        for (_, slot) in slots {
+            self.next_attempt(slot).await?;
+        }
+        if from == BoardColumn::Blocked {
+            let to = BoardColumn::InProgress;
+            self.apply(EngineEvent::CardMoved {
+                card_id: card_id.clone(),
+                to,
+            })?;
+            self.edit(|s| {
+                let card = s.cards.iter_mut().filter(|c| &c.id == card_id);
+                card.for_each(|c| c.column = to);
+            })
+            .await?;
+            let event = SessionEvent::CardMoved {
+                card_id: card_id.clone(),
+                from,
+                to,
+                by: Actor::System,
+                previous_branch_head: None,
+            };
+            self.event(event, None).await?;
+        }
+        Ok(true)
+    }
+
+    /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with a
+    /// note on its turn saying why and what happens next.
+    async fn block_card(
+        &mut self,
+        card_id: &CardId,
+        from: BoardColumn,
+        why: String,
+    ) -> Result<(), DaemonError> {
+        let to = BoardColumn::Blocked;
+        self.apply(EngineEvent::CardMoved {
+            card_id: card_id.clone(),
+            to,
+        })?;
+        let session = self.store.db().get_session(&self.sid, None).await?;
+        let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
+        let text = format!(
+            "{why}. The card waits in Blocked; once that is fixed, the merge is tried again \
+             when the session goes on: then move the card back to In progress"
+        );
+        self.edit(|s| {
+            let now = now_utc_ms();
+            for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
+                c.column = to;
+                c.updated_at_utc_ms = now;
+            }
+            let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
+            if let Some(t) = turn {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            }
+        })
+        .await?;
+        let event = SessionEvent::CardMoved {
+            card_id: card_id.clone(),
+            from,
+            to,
+            by: Actor::System,
+            previous_branch_head: None,
+        };
+        self.event(event, None).await
+    }
+
+    /// The turn of the card's latest work (its notes go there), else the session's first.
+    fn card_turn(&self, card_id: &CardId, session: &Session) -> Option<TurnId> {
+        let units = self.state.units.iter();
+        let latest = units
+            .filter(|((_, c), _)| c.as_ref() == Some(card_id))
+            .max_by_key(|(_, u)| u.seq)
+            .map(|((t, _), _)| t.clone());
+        latest.or_else(|| session.turns.first().map(|t| t.id.clone()))
+    }
+
+    /// The merges of `cards` into the session branch of each writable Git folder they may be
+    /// in, with the clean-code patterns in force and the session; `None` without a session.
+    async fn card_merges(
+        &self,
+        cards: &[CardId],
+    ) -> Result<Option<(Vec<CardMerge>, Vec<String>, Session)>, DaemonError> {
+        let db = self.store.db();
+        let Some(session) = db.get_session(&self.sid, None).await? else {
+            return Ok(None);
+        };
+        let project = db.get_workspace_project().await;
+        let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
+        let patterns = (project.and_then(|p| p.settings)).and_then(|s| s.clean_code_patterns);
+        let patterns = flow_engine::effective_clean_code_patterns(patterns);
+        let folders = load_probed_project_folders(&self.store, session.project_id.as_ref(), 0)
+            .await
+            .map_err(|e| DaemonError::Internal(e.0.detail))?;
+        let bindings = session.folder_bindings.clone().unwrap_or_default();
+        let mut merges = Vec::new();
+        for card in session.cards.iter().filter(|c| cards.contains(&c.id)) {
+            let Some(card_branch) = card_branch_name(&self.sid, &card.code) else {
+                continue;
+            };
+            let writable = (folders.iter())
+                .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+            for folder in writable {
+                let binding = bindings.iter().find(|b| b.folder_id == folder.id);
+                if binding.is_none() && !bindings.is_empty() {
+                    continue;
+                }
+                let paths = self.store.paths();
+                let Some(worktree) = paths.card_worktree(&self.sid, &folder.id, &card.id) else {
+                    continue;
+                };
+                merges.push(CardMerge {
+                    repo: folder.path.clone(),
+                    session_branch: (binding.and_then(|b| b.session_branch.clone()))
+                        .unwrap_or_else(|| session_branch_name(&self.sid)),
+                    code: card.code.clone(),
+                    title: card.title.clone(),
+                    agent: card.assigned_agent_name.clone(),
+                    card_branch: card_branch.clone(),
+                    worktree,
+                    mode: session.commit_author_mode,
+                });
+            }
+        }
+        Ok(Some((merges, patterns, session)))
     }
 
     /// Work on cards done again (sent back or retried): their earlier QA result no longer
@@ -1780,6 +3697,9 @@ impl Driver {
         let now = now_utc_ms();
         let folders = load_probed_project_folders(&self.store, project.as_ref(), now).await;
         let folders = folders.map_err(|e| e.0.detail)?;
+        // Codes of deleted cards are never issued again (read once; it only grows).
+        let issued = db.card_code_high(&self.sid).await;
+        let issued = issued.map_err(|e| e.to_string())?;
         let mut refused = None;
         let edited = self
             .try_edit(|s| {
@@ -1787,7 +3707,7 @@ impl Driver {
                     return Ok(false);
                 };
                 let author = "Agent";
-                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now);
+                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now, issued);
                 refused = put.err().map(|e| e.0.detail);
                 Ok(refused.is_none())
             })
@@ -2081,11 +4001,19 @@ impl Driver {
         Ok(true)
     }
 
-    /// Why the session starts nothing more; an end the user asked for holds from here on.
+    /// Whether the session's finished-by-user mark predates its reopening.
+    fn stale_finish(&self, finished_by_user_at: Option<i64>) -> bool {
+        (finished_by_user_at.zip(self.reopened_at)).is_some_and(|(f, r)| f <= r)
+    }
+
+    /// Why the session starts nothing more; an end the user asked for holds from here on
+    /// (unless the session was reopened after it).
     fn halt(&mut self, session: &Session) -> Option<Halt> {
         let halt = if session.pause_reason.is_some() {
             Halt::Paused
-        } else if finished_by_user(session) {
+        } else if finished_by_user(session)
+            && !self.stale_finish(session.finished_by_user_at_utc_ms)
+        {
             Halt::Finishing
         } else if matches!(
             session.status,
@@ -2213,6 +4141,229 @@ impl Driver {
     }
 }
 
+/// Documents of record (DOCUMENTS-04): a failure is logged and said on the turn, and never stops
+/// the session or fails a turn.
+impl Driver {
+    /// The output contracts of the flow's agents, only those of `step` when given.
+    async fn agent_contracts(&self, step: Option<&StepId>) -> Result<Vec<OutputContract>, String> {
+        let root = &self.store.paths().workspace_root;
+        let agents = self.runs.agent_contracts(root).await;
+        let agents = agents.map_err(|e| format!("The agents could not be read: {e:?}"))?;
+        let mut contracts = Vec::new();
+        for node in &self.graph.nodes {
+            let node_step = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+            if step.is_some_and(|s| node_step != Some(s)) {
+                continue;
+            }
+            if let NodeKind::Agent {
+                agent_id: Some(id), ..
+            }
+            | NodeKind::Harness {
+                agent_id: Some(id), ..
+            } = &node.kind
+            {
+                contracts.extend(agents.get(id).cloned());
+            }
+        }
+        Ok(contracts)
+    }
+
+    /// The document sync when the project turns it on (the flow's agents' declared documents
+    /// and the spec's), the session's storage and the session.
+    async fn document_sync(
+        &self,
+    ) -> Result<Option<(DocumentSync, SessionStorage, Session)>, String> {
+        let db = self.store.db();
+        let project = db.get_workspace_project().await.map_err(said)?;
+        let settings = project.and_then(|p| p.settings).unwrap_or_default();
+        let settings = settings.documents().map_err(said)?;
+        if !settings.sync_documents_to_repo {
+            return Ok(None);
+        }
+        let session = self.session().await.map_err(said)?;
+        let folders = load_probed_project_folders(&self.store, session.project_id.as_ref(), 0);
+        let folders = folders.await.map_err(|e| e.0.detail)?;
+        let mut contracts = self.agent_contracts(None).await?;
+        if let Some((spec, pid)) = session.spec_id.as_ref().zip(session.project_id.as_ref()) {
+            let docs = db.spec_session_documents(spec, pid, session.spec_version);
+            let expected_files = docs
+                .await
+                .map_err(said)?
+                .into_iter()
+                .map(|d| d.path)
+                .collect();
+            contracts.push(OutputContract::Text { expected_files });
+        }
+        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+        let sync = DocumentSync {
+            settings,
+            folders,
+            contracts,
+        };
+        Ok(Some((sync, storage, session)))
+    }
+
+    /// Logs a sync failure and says it on `turn_id` (else the active turn), as best it can.
+    async fn sync_failed(&self, turn_id: Option<&TurnId>, why: &str) {
+        let text = format!("The documents were not synced: {why}");
+        let Some(turn_id) = turn_id else {
+            return self.note(text).await;
+        };
+        tracing::warn!(session = %self.sid, "{text}");
+        let item = |at| make_turn_activity_item(text.clone(), at);
+        if let Err(err) = (self.edit_turn(turn_id, |t, at| t.activity.push(item(at)))).await {
+            tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
+        }
+    }
+
+    /// Logs a sync event; one that failed is also said on the turn.
+    async fn synced(&self, turn_id: Option<&TurnId>, event: SessionEvent) -> Result<(), String> {
+        if let SessionEvent::DocumentsSynced {
+            error: Some(why), ..
+        } = &event
+        {
+            self.sync_failed(turn_id, why).await;
+        }
+        self.event(event, None).await.map_err(said)
+    }
+
+    /// Before the session's first step: the declared documents it does not hold yet.
+    async fn documents_in(&self, turn_id: &TurnId) {
+        if !self.state.completed.is_empty() {
+            return;
+        }
+        let copied = async {
+            let Some((sync, storage, _)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            match sync.documents_in(&storage).await {
+                Some(event) => self.synced(Some(turn_id), event).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(why) = copied.await {
+            self.sync_failed(Some(turn_id), &why).await;
+        }
+    }
+
+    /// After a unit passed: the documents its step's agents declare go into the session (a
+    /// step that declares none, as a code or QA step, writes none), then onto its branch.
+    async fn documents_out(&self, key: &UnitKey, title: &str) {
+        let captured = async {
+            let step = self.step(&key.turn_id).map_err(said)?;
+            let declared = documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+            let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+            let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
+            let kept = capture_unit_documents(&self.store, &storage, unit, &declared);
+            kept.await.map_err(said)
+        };
+        match captured.await {
+            Ok(true) => self.commit_documents_out(&key.turn_id, title).await,
+            Ok(false) => {}
+            Err(why) => self.sync_failed(Some(&key.turn_id), &why).await,
+        }
+    }
+
+    /// With the project's sync on, commits the session's changed documents of record onto the
+    /// session's own branch, never a user branch.
+    async fn commit_documents_out(&self, turn_id: &TurnId, title: &str) {
+        let committed = async {
+            let Some((sync, storage, session)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            let bindings = session.folder_bindings.unwrap_or_default();
+            let (delivery, message) = (self.runs.delivery_driver(), format!("Documents: {title}"));
+            let at = (&self.sid, bindings.as_slice());
+            match sync.documents_out(&storage, &delivery, at, &message).await {
+                Some(event) => self.synced(Some(turn_id), event).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(why) = committed.await {
+            self.sync_failed(Some(turn_id), &why).await;
+        }
+    }
+
+    /// After cards merged: the documents they changed come back (into the spec, if any).
+    async fn documents_back(&self, commits: &[(PathBuf, String)]) {
+        if commits.is_empty() {
+            return;
+        }
+        let back = async {
+            let Some((sync, storage, session)) = self.document_sync().await? else {
+                return Ok(());
+            };
+            let db = self.store.db();
+            let spec = session.spec_id.as_ref().zip(session.project_id.as_ref());
+            for (repo, commit) in commits {
+                let Some((event, changed)) = sync.documents_back(&storage, repo, commit).await
+                else {
+                    continue;
+                };
+                self.synced(None, event).await?;
+                let Some((spec, pid)) = spec else {
+                    continue;
+                };
+                let revised = db.revise_spec_documents(spec, pid, &changed, self.sid.as_str());
+                if let Some(version) = revised.await.map_err(said)? {
+                    let pinned = self.edit(|s| s.spec_version = Some(version)).await;
+                    pinned.map_err(said)?;
+                }
+            }
+            Ok::<_, String>(())
+        };
+        if let Err(why) = back.await {
+            self.sync_failed(None, &why).await;
+        }
+    }
+}
+
+fn said(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+/// Puts a unit's `Document` artifacts at the `declared` paths into the session's documents;
+/// `true` when any.
+async fn capture_unit_documents(
+    store: &WorkspaceStore,
+    storage: &SessionStorage,
+    (sid, turn_id, card_id): (&SessionId, &TurnId, Option<&CardId>),
+    declared: &[String],
+) -> Result<bool, DaemonError> {
+    use flow_contracts::AssetStore as _;
+    use tokio::io::AsyncReadExt as _;
+    if declared.is_empty() {
+        return Ok(false);
+    }
+    let db = store.db();
+    let filter = ArtifactFilter {
+        session_id: Some(sid.clone()),
+        turn_id: Some(turn_id.clone()),
+        card_id: card_id.cloned(),
+        artifact_type: Some(flow_contracts::ArtifactType::Document),
+        ..ArtifactFilter::default()
+    };
+    let latest: BTreeMap<String, String> = (db.list_artifacts(&filter).await?.into_iter())
+        .filter(|a| declared.contains(&a.relative_path))
+        .map(|a| (a.relative_path, a.id))
+        .collect();
+    for id in latest.values() {
+        let Some(found) = db.get_artifact(id).await? else {
+            continue;
+        };
+        let (mut bytes, hash) = (found.content_text.into_bytes(), &found.record.blake3_hash);
+        if found.offloaded {
+            let mut file = store.asset_store().open_read(hash).await?;
+            bytes.clear();
+            let read = file.read_to_end(&mut bytes).await;
+            read.map_err(|e| DaemonError::Internal(e.to_string()))?;
+        }
+        let kept = storage.write_doc(&found.record.relative_path, &bytes).await;
+        kept.map_err(DaemonError::Unprocessable)?;
+    }
+    Ok(!latest.is_empty())
+}
+
 const EDIT_TRIES: usize = 16;
 
 /// Reads the session, applies `change` and writes it back unless `change` answers `false`;
@@ -2285,6 +4436,23 @@ async fn edit_session_as(
 }
 
 /// Whether a command only records work already done, which a pausing session still does.
+/// Commands that end the round or the session: held back while a card's merge waits for the
+/// user, since the card would run again in a new round or be left out of a finished session.
+const fn closes_round(command: &EngineCommand) -> bool {
+    match command {
+        EngineCommand::StartRound { .. } | EngineCommand::FinishSession => true,
+        EngineCommand::EndSession { status } => !matches!(status, SessionStatus::Stopped),
+        EngineCommand::StartTurn { .. }
+        | EngineCommand::CheckOutput { .. }
+        | EngineCommand::RepairOutput { .. }
+        | EngineCommand::CompleteTurn { .. }
+        | EngineCommand::MoveCard { .. }
+        | EngineCommand::Hold { .. }
+        | EngineCommand::OpenGate { .. }
+        | EngineCommand::BlockSession { .. } => false,
+    }
+}
+
 const fn settles(command: &EngineCommand) -> bool {
     match command {
         EngineCommand::CheckOutput { .. }
@@ -2327,6 +4495,338 @@ fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
     {
         ov.enabled = None;
     }
+}
+
+/// A Git folder of the session ready for a delivery: its session branch was made from the
+/// target branch the session was launched with, the only branch its work is delivered to.
+struct DeliveryFolder {
+    id: String,
+    repo: PathBuf,
+    target: String,
+    session_branch: String,
+}
+
+/// A Git folder of the session where its cards have branches: the repository and the branches
+/// a card's commits count against (the session branch, then the target it was launched with).
+pub(crate) struct CardRepo {
+    pub(crate) folder_id: String,
+    pub(crate) repo: PathBuf,
+    pub(crate) bases: Vec<String>,
+}
+
+/// The session's writable Git folders that have a binding.
+pub(crate) async fn card_repos(
+    store: &WorkspaceStore,
+    session: &Session,
+) -> Result<Vec<CardRepo>, DaemonError> {
+    let folders = session_folders(store, session).await?;
+    let git = (folders.into_iter())
+        .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+    Ok(git
+        .filter_map(|f| {
+            let binding =
+                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == f.id)?;
+            let bases = [&binding.session_branch, &binding.target_branch];
+            let bases = bases.into_iter().flatten().cloned().collect();
+            Some(CardRepo {
+                folder_id: f.id,
+                repo: f.path,
+                bases,
+            })
+        })
+        .collect())
+}
+
+/// The card's own branch: the one it recorded, when it is the name the app gives it.
+pub(crate) fn own_card_branch(sid: &SessionId, card: &SessionCard) -> Option<String> {
+    let name = card_branch_name(sid, &card.code)?;
+    (card.branch_name.as_deref() == Some(name.as_str())).then_some(name)
+}
+
+/// The project's folders the session works in: those its bindings name (all without any).
+pub(crate) async fn session_folders(
+    store: &WorkspaceStore,
+    session: &Session,
+) -> Result<Vec<LinkedFolder>, DaemonError> {
+    let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0).await;
+    let folders = folders.map_err(|e| DaemonError::Internal(e.0.detail))?;
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let bound =
+        |f: &LinkedFolder| bindings.is_empty() || bindings.iter().any(|b| b.folder_id == f.id);
+    Ok(folders.into_iter().filter(bound).collect())
+}
+
+/// The session's folder `folder_id` as a delivery works on it, or why it cannot be delivered.
+/// The target is only ever the one its binding recorded at launch, never the branch the
+/// checkout has open now.
+async fn delivery_folder(
+    store: &WorkspaceStore,
+    session: &Session,
+    folder_id: &str,
+) -> Result<Result<DeliveryFolder, String>, DaemonError> {
+    let folders = session_folders(store, session).await?;
+    let Some(folder) = folders.into_iter().find(|f| f.id == folder_id) else {
+        return Ok(Err(format!(
+            "'{folder_id}' is not a folder of this session"
+        )));
+    };
+    let binding = (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
+    let session_branch = binding.and_then(|b| b.session_branch.clone());
+    let target = binding.and_then(|b| b.target_branch.clone());
+    let why = if folder.access != FolderAccessMode::ReadWrite {
+        "it is read-only"
+    } else if folder.is_git_repo != Some(true) {
+        "it is not a Git repository"
+    } else if session_branch.is_none() {
+        "no step has worked in it yet, so it has no session branch"
+    } else if target.is_none() {
+        "the session recorded no target branch for it at launch"
+    } else {
+        ""
+    };
+    Ok(match (session_branch, target) {
+        (Some(session_branch), Some(target)) if why.is_empty() => Ok(DeliveryFolder {
+            id: folder.id,
+            repo: folder.path,
+            target,
+            session_branch,
+        }),
+        (Some(_) | None, Some(_) | None) => {
+            Err(format!("{} was not delivered: {why}", folder.label))
+        }
+    })
+}
+
+/// What taking `record` back asks of the delivery driver: its folder's session branch and the
+/// message of the revert commits.
+pub(crate) fn take_back_request(
+    session: &Session,
+    record: DeliveryRecord,
+    sid: &SessionId,
+) -> TakeBackRequest {
+    let message = format!("Take back {}: {}", record.delivery_id, session.title);
+    TakeBackRequest {
+        session_branch: take_back_branch(session, &record, sid),
+        record,
+        message,
+    }
+}
+
+/// The session branch of the folder `record` delivered: its binding's, else the session's name.
+pub(crate) fn take_back_branch(
+    session: &Session,
+    record: &DeliveryRecord,
+    sid: &SessionId,
+) -> String {
+    let binding = (session.folder_bindings.iter().flatten())
+        .find(|b| Some(&b.folder_id) == record.folder_id.as_ref());
+    (binding.and_then(|b| b.session_branch.clone())).unwrap_or_else(|| session_branch_name(sid))
+}
+
+/// What the delivery rules see of one folder of the session: its `Done` cards not taken back,
+/// which of them a delivery not taken back brought into the target, and how the folder's last
+/// delivery ended. The session counts as completed once it is, or while it is completing.
+/// Until the flows have an Integration step, no card is a regression or verified. The driver
+/// decides with it and the delivery status bar's read shows it, so the two never disagree.
+pub(crate) fn delivery_view(
+    session: &Session,
+    records: &[DeliveryRecord],
+    last: &BTreeMap<String, DeliveryOutcome>,
+    folder_id: &str,
+    completing: bool,
+) -> DeliveryView {
+    let delivered = delivered_cards(records, folder_id);
+    let cards = done_cards(session).map(|id| DeliveryCard {
+        delivered: delivered.contains(&id),
+        id,
+        regression: false,
+        verified: false,
+    });
+    DeliveryView {
+        policy: session.delivery_policy,
+        cards: cards.collect(),
+        last_outcome: last.get(folder_id).cloned(),
+        has_integration: false,
+        completed: completing || session.status == SessionStatus::Completed,
+    }
+}
+
+/// The session's `Done` cards whose work is on the session branch (taken-back cards are not).
+fn done_cards(session: &Session) -> impl Iterator<Item = CardId> + '_ {
+    (session.cards.iter())
+        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
+        .map(|c| c.id.clone())
+}
+
+/// The cards whose work a delivery not taken back brought into the folder's target.
+fn delivered_cards(records: &[DeliveryRecord], folder_id: &str) -> BTreeSet<CardId> {
+    (records.iter())
+        .filter(|r| r.folder_id.as_deref() == Some(folder_id) && r.taken_back.is_none())
+        .flat_map(|r| r.cards.clone().unwrap_or_default())
+        .collect()
+}
+
+/// How the latest delivery of each folder ended, from the session's log.
+pub(crate) async fn last_outcomes(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+) -> Result<BTreeMap<String, DeliveryOutcome>, DaemonError> {
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let (mut folder_of, mut last) = (BTreeMap::new(), BTreeMap::new());
+    for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+        let EventPayload::Session(event) = stored.payload else {
+            continue;
+        };
+        if let SessionEvent::DeliveryStarted {
+            delivery_id,
+            folder_id,
+            ..
+        } = event
+        {
+            folder_of.insert(delivery_id, folder_id);
+        } else if let SessionEvent::DeliveryFinished {
+            delivery_id,
+            outcome,
+        } = event
+            && let Some(folder_id) = folder_of.get(&delivery_id)
+        {
+            last.insert(folder_id.clone(), outcome);
+        }
+    }
+    Ok(last)
+}
+
+/// Deletes the session's app branches of the folder that are proven merged into its target
+/// and that the session no longer works on (while it is not `Completed`: its session branch
+/// and open cards), logs `BranchesTidied` and returns them.
+async fn tidy_folder(
+    db: &WorkspaceDb,
+    delivery: &GitDeliveryDriver,
+    session: &Session,
+    folder: &DeliveryFolder,
+) -> Result<Vec<String>, DaemonError> {
+    let open: Vec<&str> = (session.cards.iter())
+        .filter(|c| c.column != BoardColumn::Done)
+        .map(|c| c.code.as_str())
+        .collect();
+    let in_use = if session.status == SessionStatus::Completed {
+        BTreeSet::new()
+    } else {
+        branches_in_use(&session.id, &open)
+    };
+    // An unfinished card the user keeps keeps its branch.
+    let kept =
+        |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
+    let cards = session.cards.iter().filter(|c| !kept(c));
+    let names = std::iter::once(folder.session_branch.clone())
+        .chain(cards.filter_map(|c| c.branch_name.clone()));
+    let names: Vec<String> = names.filter(|n| !in_use.contains(n)).collect();
+    let deleted = delivery
+        .tidy_branches(&folder.repo, &folder.target, &names)
+        .await?;
+    if !deleted.is_empty() {
+        let tidied = SessionEvent::BranchesTidied {
+            folder_id: folder.id.clone(),
+            deleted: deleted.clone(),
+        };
+        let new = NewEvent::session(session.id.clone(), None, tidied);
+        db.event_store().append(new).await?;
+    }
+    Ok(deleted)
+}
+
+/// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its
+/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code.
+async fn add_fix_card(
+    db: &WorkspaceDb,
+    session: &Session,
+    folder: &DeliveryFolder,
+    files: &[String],
+) -> Result<(CardId, String), DaemonError> {
+    let issued = db.card_code_high(&session.id).await?;
+    let card_id = CardId::generate();
+    let title = format!("Fix conflicts with {}", folder.target);
+    let brief = format!(
+        "Merge {} into this branch and resolve the conflicts in: {}",
+        folder.target,
+        files.join(", ")
+    );
+    let mut code = String::new();
+    let ended = is_ended(session.status).then_some(session.status);
+    edit_session(db, &session.id, ended, |s| {
+        code = next_card_code(&s.cards, issued);
+        s.cards.push(SessionCard {
+            id: card_id.clone(),
+            session_id: s.id.clone(),
+            code: code.clone(),
+            title: title.clone(),
+            brief: brief.clone(),
+            acceptance_criteria: None,
+            column: BoardColumn::Backlog,
+            group_name: None,
+            folder_id: Some(folder.id.clone()),
+            group_id: None,
+            tags: Vec::new(),
+            depends_on_codes: Vec::new(),
+            assigned_agent_name: None,
+            author_name: "Prometheon".to_owned(),
+            round: s.current_round,
+            iteration: 1,
+            max_iterations: 3,
+            size: CardSize::default(),
+            branch_name: None,
+            commits_count: 0,
+            passed_qa_first_try: false,
+            sent_back_count: 0,
+            auto_approved: None,
+            qa_passed: None,
+            qa_not_passed_flag: None,
+            total_tokens: 0,
+            updated_at_utc_ms: now_utc_ms(),
+            stopped_by: None,
+            keep_unfinished_branch: None,
+            taken_back_delivery_id: None,
+        });
+        Ok(true)
+    })
+    .await?;
+    let first = session.turns.first().map(|t| t.id.clone());
+    let log = |event| {
+        db.event_store()
+            .append(NewEvent::session(session.id.clone(), None, event))
+    };
+    if let Some(turn_id) = session.active_turn_id.clone().or(first) {
+        let draft = StructuredCardDraft {
+            code: Some(code.clone()),
+            title,
+            brief,
+            acceptance_criteria: None,
+            tags: Vec::new(),
+            depends_on_codes: Vec::new(),
+            assigned_agent_name: None,
+            group_name: None,
+            folder_id: Some(folder.id.clone()),
+            group_id: None,
+            size: CardSize::default(),
+        };
+        let created = SessionEvent::CardCreated {
+            card_id: card_id.clone(),
+            turn_id,
+            code: code.clone(),
+            draft,
+        };
+        log(created).await?;
+    }
+    let added = SessionEvent::ConflictFixCardAdded {
+        card_id: card_id.clone(),
+        folder_id: folder.id.clone(),
+        files: files.to_vec(),
+    };
+    log(added).await?;
+    Ok((card_id, code))
 }
 
 async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
@@ -2384,9 +4884,1066 @@ async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult {
     }
 }
 
+/// Moves the unit's branch from the commit its run started at to the run's final snapshot with
+/// a compare-and-swap (`--no-deref`). Several snapshots are combined in one commit whose first
+/// parent is the snapshot of `last` (the node that gives the step's output). They are folded in
+/// the order the run's `graph` runs their nodes: where one node is reachable from the other,
+/// the later one's lines win a conflict; a conflict with a node that has no path to it names its
+/// paths and fails the unit. A branch that moved meanwhile, is symbolic, would not move
+/// forward, or is open in another checkout is left as it is and fails the unit. The card's
+/// worktree then shows the new head, unless it holds uncommitted changes (they are kept); when
+/// it does not, the note returned says so. The user's checkout is never touched. Runs under
+/// the repository's lock, as every ref write of the app does.
+async fn move_unit_branch(
+    delivery: &GitDeliveryDriver,
+    unit: &UnitBranch,
+    details: &RunDetailsResponse,
+    last: Option<&NodeId>,
+    graph: &FlowGraph,
+) -> Result<Option<String>, String> {
+    let (repo, name, base) = (&unit.repo, &unit.name, unit.base.as_str());
+    let _repo = (delivery.lock_repo(repo).await).map_err(|e| e.to_string())?;
+    let mut snaps: Vec<&RunResultBranch> = details.result_branches.iter().flatten().collect();
+    snaps.sort_by_key(|b| Some(&b.node_id) != last);
+    let mut parents: Vec<&RunResultBranch> = Vec::new();
+    for snap in snaps {
+        if !parents.iter().any(|p| p.commit == snap.commit) {
+            parents.push(snap);
+        }
+    }
+    let target = match parents[..] {
+        [] => return Ok(None),
+        [one] => one.commit.clone(),
+        [..] => {
+            let order = RunOrder::of(graph);
+            let mut fold = parents.clone();
+            fold.sort_by_key(|b| order.rank(&b.node_id));
+            let mut tree = String::new();
+            for (at, snap) in fold.iter().enumerate() {
+                if at == 0 {
+                    tree.clone_from(&snap.commit);
+                    continue;
+                }
+                tree = match merge_trees(repo, base, &tree, &snap.commit, false).await? {
+                    Ok(merged) => merged,
+                    Err(paths) => {
+                        // Only the work of a node with no path to this one makes it a conflict.
+                        let mut apart: Vec<String> = Vec::new();
+                        for other in &fold[..at] {
+                            if order.related(&other.node_id, &snap.node_id) {
+                                continue;
+                            }
+                            let mut args = vec!["diff", "--name-only", base, &other.commit, "--"];
+                            args.extend(paths.iter().map(String::as_str));
+                            let touched = git_text(repo, &args).await?;
+                            apart.extend(touched.lines().map(str::to_owned));
+                        }
+                        apart.sort();
+                        apart.dedup();
+                        let theirs = if apart.is_empty() {
+                            merge_trees(repo, base, &tree, &snap.commit, true).await?
+                        } else {
+                            Err(apart)
+                        };
+                        theirs.map_err(|paths| {
+                            format!(
+                                "The run's snapshots conflict in {}, so its work was not put on {name}",
+                                paths.join(", ")
+                            )
+                        })?
+                    }
+                };
+            }
+            let commits: Vec<&str> = parents.iter().map(|p| p.commit.as_str()).collect();
+            let message = format!("Combine the work of the run on {name}");
+            let made = delivery.commit_tree(repo, &tree, &commits, &message).await;
+            made.map_err(|e| format!("The run's snapshots could not be combined: {e}"))?
+        }
+    };
+    if target == base {
+        return Ok(None);
+    }
+    let full = format!("refs/heads/{name}");
+    if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
+        return Err(format!(
+            "{name} is a symbolic ref; the run's work was not put on it"
+        ));
+    }
+    if git_text(repo, &["merge-base", "--is-ancestor", base, &target])
+        .await
+        .is_err()
+    {
+        return Err(format!(
+            "The run's work does not follow {name}, so it was not put on it"
+        ));
+    }
+    let own = match &unit.worktree {
+        Some(wt) => tokio::fs::canonicalize(wt).await.ok(),
+        None => None,
+    };
+    let listed = git_text(repo, &["worktree", "list", "--porcelain"]).await?;
+    for block in listed.split("\n\n") {
+        let path = block.lines().find_map(|l| l.strip_prefix("worktree "));
+        let open = block
+            .lines()
+            .any(|l| l.strip_prefix("branch ") == Some(full.as_str()));
+        let path = path.map(PathBuf::from);
+        let here = match &path {
+            Some(p) => tokio::fs::canonicalize(p).await.ok(),
+            None => None,
+        };
+        if open && (here.is_none() || here != own) {
+            let at = path.unwrap_or_default();
+            return Err(format!(
+                "{name} is checked out at {}; the run's work was not put on it",
+                at.display()
+            ));
+        }
+    }
+    // Read before the branch moves (after it, the checkout differs from its new head).
+    let clean = match &own {
+        Some(own) => clean_card_checkout(repo, own, &full).await,
+        None => Err("it is not there".to_owned()),
+    };
+    let swap = ["update-ref", "--no-deref", &full, &target, base];
+    git_text(repo, &swap).await.map_err(|e| {
+        format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
+    })?;
+    let Some(wt) = &unit.worktree else {
+        return Ok(None);
+    };
+    // Only a checkout proven to be this card's own, with nothing uncommitted, is reset: never
+    // the user's files, nor edits someone made in it.
+    let synced = match (&own, &clean) {
+        (Some(own), Ok(true)) => {
+            let reset = git_out(own, &["reset", "--hard", "--quiet"], Some(own)).await;
+            matches!(reset, Ok((true, _, _)))
+        }
+        (Some(_) | None, Ok(_) | Err(_)) => false,
+    };
+    Ok(match (synced, clean) {
+        (true, _) => None,
+        (false, Ok(false)) => Some(format!(
+            "{name} holds the run's work, but its worktree {} has uncommitted changes, so it \
+             was left as it is; commit or discard them there to see the run's work",
+            wt.display()
+        )),
+        (false, Ok(true) | Err(_)) => Some(format!(
+            "{name} holds the run's work, but its worktree {} still shows the earlier files",
+            wt.display()
+        )),
+    })
+}
+
+/// Whether `wt` is the checkout of `full_ref` in `repo` (see [`card_checkout`]) with nothing
+/// uncommitted, untracked files included; an error when it is not that checkout.
+async fn clean_card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<bool, String> {
+    card_checkout(repo, wt, full_ref).await?;
+    let status = ["status", "--porcelain", "--untracked-files=all"];
+    match git_out(wt, &status, Some(wt)).await? {
+        (true, out, _) => Ok(out.is_empty()),
+        (false, _, err) => Err(err),
+    }
+}
+
+/// Merges `theirs` into `ours` (trees or commits) over `base` without touching any checkout:
+/// the merged tree, or the conflicting paths. With `prefer_theirs`, `theirs` wins conflicting
+/// lines.
+async fn merge_trees(
+    repo: &Path,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+    prefer_theirs: bool,
+) -> Result<Result<String, Vec<String>>, String> {
+    let mut args = vec!["merge-tree", "--write-tree", "--name-only"];
+    if prefer_theirs {
+        args.extend(["-X", "theirs"]);
+    }
+    args.extend(["--merge-base", base, ours, theirs]);
+    let (ok, out, err) = git_out(repo, &args, None).await?;
+    let mut lines = out.lines();
+    let tree = lines.next().unwrap_or_default().to_owned();
+    if ok {
+        return Ok(Ok(tree));
+    }
+    let paths: Vec<String> = lines
+        .take_while(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if paths.is_empty() {
+        Err(format!("git merge-tree failed: {err}"))
+    } else {
+        Ok(Err(paths))
+    }
+}
+
+/// The order a run's graph runs its nodes in: a topological order of its forward edges (a
+/// loop's members in the order each round runs them), and which nodes reach which by any path.
+struct RunOrder {
+    rank: BTreeMap<NodeId, usize>,
+    reaches: BTreeMap<NodeId, BTreeSet<NodeId>>,
+}
+
+impl RunOrder {
+    fn of(graph: &FlowGraph) -> Self {
+        let mut next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
+        let mut incoming: BTreeMap<&NodeId, usize> =
+            graph.nodes.iter().map(|n| (&n.id, 0)).collect();
+        // Forward edges only: a LoopBack edge would make two members that run side by side
+        // in one round look related (C, round N -> loop -> B, round N + 1), and their
+        // conflicting lines would then be resolved silently instead of failing the card.
+        for edge in &graph.edges {
+            if edge.kind == flow_contracts::EdgeKind::Forward {
+                next.entry(&edge.source_node)
+                    .or_default()
+                    .push(&edge.target_node);
+                *incoming.entry(&edge.target_node).or_default() += 1;
+            }
+        }
+        let mut rank = BTreeMap::new();
+        let mut ready: Vec<&NodeId> = (graph.nodes.iter().map(|n| &n.id))
+            .filter(|id| incoming.get(id) == Some(&0))
+            .collect();
+        while let Some(id) = ready.pop() {
+            rank.insert(id.clone(), rank.len());
+            let forward = graph
+                .edges
+                .iter()
+                .filter(|e| &e.source_node == id && e.kind == flow_contracts::EdgeKind::Forward);
+            for edge in forward {
+                if let Some(left) = incoming.get_mut(&edge.target_node) {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        ready.push(&edge.target_node);
+                    }
+                }
+            }
+        }
+        let reaches = reach_sets(graph.nodes.iter().map(|n| &n.id), &next);
+        Self { rank, reaches }
+    }
+
+    /// Where `node` comes in the run (a node on a cycle of forward edges comes last).
+    fn rank(&self, node: &NodeId) -> usize {
+        self.rank.get(node).copied().unwrap_or(usize::MAX)
+    }
+
+    /// Whether one of the two nodes reaches the other.
+    fn related(&self, a: &NodeId, b: &NodeId) -> bool {
+        let reach =
+            |from: &NodeId, to: &NodeId| self.reaches.get(from).is_some_and(|r| r.contains(to));
+        reach(a, b) || reach(b, a)
+    }
+}
+
+/// Which nodes each node reaches through `next` (its forward edges), by any path.
+fn reach_sets<'a>(
+    nodes: impl Iterator<Item = &'a NodeId>,
+    next: &BTreeMap<&'a NodeId, Vec<&'a NodeId>>,
+) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let mut reaches = BTreeMap::new();
+    for node in nodes {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![node];
+        while let Some(at) = todo.pop() {
+            for to in next.get(at).into_iter().flatten() {
+                if seen.insert((*to).clone()) {
+                    todo.push(to);
+                }
+            }
+        }
+        reaches.insert(node.clone(), seen);
+    }
+    reaches
+}
+
+/// One finished card to merge into the session branch of one repository.
+struct CardMerge {
+    repo: PathBuf,
+    session_branch: String,
+    code: String,
+    title: String,
+    agent: Option<String>,
+    card_branch: String,
+    /// Where `WorkspacePaths::card_worktree` puts the card's checkout in this repository.
+    worktree: PathBuf,
+    mode: CommitAuthorMode,
+}
+
+fn finding(message: String, path: Option<String>) -> OutputFinding {
+    OutputFinding {
+        severity: FindingSeverity::Error,
+        message,
+        path,
+    }
+}
+
+/// Why a card was not merged.
+enum Refusal {
+    /// Files the clean-code patterns forbid, or lines that conflict: its agent's to fix.
+    Agent(Vec<OutputFinding>),
+    /// Anything its agent cannot fix (no Git identity, a session branch that is symbolic, open
+    /// in a checkout or moved, a lost compare-and-swap, a Git error): the user's, in their words.
+    User(String),
+}
+
+impl Refusal {
+    fn why(&self) -> String {
+        match self {
+            Self::Agent(findings) => (findings.iter())
+                .map(|f| match &f.path {
+                    Some(path) => format!("{path} ({})", f.message),
+                    None => f.message.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+            Self::User(why) => why.clone(),
+        }
+    }
+}
+
+/// Merges every card of `merges`, in order, into its session branch (`Merge <code>: <title>`
+/// keeping the agent's commits, or `<code>: <title>` squashed, as the repository's own
+/// identity), or none of them. First every card is checked (see [`precheck_card`]); anything
+/// refused merges nothing anywhere. A merge that then fails (a lost compare-and-swap) stops
+/// there and leaves the rest unmerged; it is never forced. Only once every merge is in are the
+/// cards' worktrees removed; their branches stay. Returns the refused cards with why, and notes
+/// on worktrees kept.
+type Commits = Vec<(PathBuf, String)>;
+
+async fn merge_all_or_none<'a>(
+    delivery: &GitDeliveryDriver,
+    merges: &'a [CardMerge],
+    patterns: &[String],
+) -> (Vec<(&'a CardMerge, Refusal)>, Vec<String>, Commits) {
+    let (mut refused, mut todo) = (Vec::new(), Vec::new());
+    let mut probed: HashMap<PathBuf, String> = HashMap::new();
+    // Each repository's session head as the checks saw it: every merge must start from there
+    // (or from the merge before it), so a branch moved in between merges nothing more.
+    let mut heads: HashMap<PathBuf, String> = HashMap::new();
+    for m in merges {
+        match precheck_card(delivery, m, patterns, &mut probed, &mut heads).await {
+            Ok(true) => todo.push(m),
+            Ok(false) => {}
+            Err(refusal) => refused.push((m, refusal)),
+        }
+    }
+    if !refused.is_empty() {
+        return (refused, Vec::new(), Vec::new());
+    }
+    let mut merged: Vec<&CardMerge> = Vec::new();
+    let mut commits = Vec::new();
+    for m in todo {
+        let (code, title) = (&m.code, &m.title);
+        let message = match m.mode {
+            CommitAuthorMode::KeepAgentName => format!("Merge {code}: {title}"),
+            CommitAuthorMode::UseGitConfig => format!("{code}: {title}"),
+        };
+        let req = MergeCardRequest {
+            repo: m.repo.clone(),
+            session_branch: m.session_branch.clone(),
+            card_branch: m.card_branch.clone(),
+            message,
+            author_mode: m.mode,
+            agent_name: m.agent.clone(),
+            expected_session_head: heads.get(&m.repo).cloned(),
+        };
+        let failed = match delivery.merge_card(&req).await {
+            Ok(MergeOutcome::Merged { commit }) => {
+                commits.push((m.repo.clone(), commit.clone()));
+                heads.insert(m.repo.clone(), commit);
+                merged.push(m);
+                continue;
+            }
+            Ok(MergeOutcome::NothingToMerge) => continue,
+            Ok(MergeOutcome::Conflict { files }) => {
+                let conflict = format!("conflicts with {}", m.session_branch);
+                Refusal::Agent(
+                    (files.into_iter())
+                        .map(|f| finding(conflict.clone(), Some(f)))
+                        .collect(),
+                )
+            }
+            Err(err) => Refusal::User(err.to_string()),
+        };
+        // The cards merged before this one stay merged (a branch only moves forward): say so.
+        let notes = (merged.iter())
+            .map(|done| {
+                format!(
+                    "{} is already in {} of {}",
+                    done.code,
+                    done.session_branch,
+                    done.repo.display()
+                )
+            })
+            .collect();
+        return (vec![(m, failed)], notes, commits);
+    }
+    let mut notes = Vec::new();
+    for m in merges {
+        let removed = remove_clean_card_worktree(delivery, &m.repo, &m.worktree, &m.card_branch);
+        if let Err(why) = removed.await {
+            let wt = m.worktree.display();
+            notes.push(format!("{} kept its worktree {wt}: {why}", m.code));
+        }
+    }
+    (Vec::new(), notes, commits)
+}
+
+/// Checks, under the repository's lock, that a card can be merged without merging it: the
+/// files its commits add against the clean-code patterns, a session branch that is not a
+/// symbolic ref nor open in any checkout (the user's included), the repository's identity
+/// (author and committer), and a dry merge onto the session head with the cards before it in
+/// `probed` (each repository's tree so far). `false` when the card's branch is not in this
+/// repository. Forbidden files and conflicts are the agent's to fix; the rest is the user's.
+async fn precheck_card(
+    delivery: &GitDeliveryDriver,
+    m: &CardMerge,
+    patterns: &[String],
+    probed: &mut HashMap<PathBuf, String>,
+    heads: &mut HashMap<PathBuf, String>,
+) -> Result<bool, Refusal> {
+    let repo = m.repo.as_path();
+    let _repo = (delivery.lock_repo(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
+    let card_ref = format!("refs/heads/{}^{{commit}}", m.card_branch);
+    let session_ref = format!("refs/heads/{}", m.session_branch);
+    let Ok(card_head) = git_text(repo, &["rev-parse", "--verify", "--quiet", &card_ref]).await
+    else {
+        return Ok(false);
+    };
+    if git_text(repo, &["symbolic-ref", "-q", &session_ref])
+        .await
+        .is_ok()
+    {
+        return Err(Refusal::User(format!(
+            "{} is a symbolic ref; make it a plain branch (or delete it) in {}",
+            m.session_branch,
+            repo.display()
+        )));
+    }
+    let listed = git_text(repo, &["worktree", "list", "--porcelain"]).await;
+    let open_at = (listed.map_err(Refusal::User)?.split("\n\n"))
+        .filter(|b| {
+            b.lines()
+                .any(|l| l.strip_prefix("branch ") == Some(session_ref.as_str()))
+        })
+        .find_map(|b| {
+            b.lines()
+                .find_map(|l| l.strip_prefix("worktree "))
+                .map(str::to_owned)
+        });
+    if let Some(at) = open_at {
+        return Err(Refusal::User(format!(
+            "{} is checked out at {at}; close that checkout or switch it to another branch",
+            m.session_branch
+        )));
+    }
+    // Read as the merge commits: through the driver's Git configuration, never the daemon's
+    // identity variables.
+    (delivery.require_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
+    let head = format!("{session_ref}^{{commit}}");
+    let session_head = git_text(repo, &["rev-parse", "--verify", &head]).await;
+    let session_head = session_head.map_err(Refusal::User)?;
+    // One head per repository for the whole check: a branch that moves meanwhile is refused.
+    let seen = heads
+        .entry(repo.to_path_buf())
+        .or_insert_with(|| session_head.clone());
+    if *seen != session_head {
+        let moved = format!("{} moved while the cards were checked", m.session_branch);
+        return Err(Refusal::User(moved));
+    }
+    let range = format!("{session_head}..{card_head}");
+    let log = ["log", "--reverse", "--name-status", "-M", "-z", "--format="];
+    let log = git_text(repo, &[&log[..], &[&range, "--"]].concat()).await;
+    let check = evaluate_added_paths(&path_changes(&log.map_err(Refusal::User)?), patterns);
+    let rejected = CodeOutputCheck.check_clean_code(&check).findings;
+    if !rejected.is_empty() {
+        return Err(Refusal::Agent(rejected));
+    }
+    let is_ancestor = |a: String, b: String| async move {
+        git_text(repo, &["merge-base", "--is-ancestor", &a, &b])
+            .await
+            .is_ok()
+    };
+    let squashed = match m.mode {
+        CommitAuthorMode::KeepAgentName => None,
+        CommitAuthorMode::UseGitConfig => {
+            let read = squashed_card_head(repo, &session_head, &m.card_branch).await;
+            read.map_err(|e| Refusal::User(e.to_string()))?
+        }
+    };
+    let merged = is_ancestor(card_head.clone(), session_head.clone()).await;
+    if merged || squashed.as_deref() == Some(card_head.as_str()) {
+        return Ok(true);
+    }
+    // As merge_card does: a squashed card merges from the head its last squash took.
+    let base = match squashed {
+        Some(from) if is_ancestor(from.clone(), card_head.clone()).await => from,
+        Some(_) | None => {
+            let base = git_text(repo, &["merge-base", &session_head, &card_head]).await;
+            base.map_err(Refusal::User)?
+        }
+    };
+    let ours = probed.get(repo).cloned().unwrap_or(session_head);
+    match merge_trees(repo, &base, &ours, &card_head, false)
+        .await
+        .map_err(Refusal::User)?
+    {
+        Ok(tree) => {
+            probed.insert(repo.to_path_buf(), tree);
+            Ok(true)
+        }
+        Err(paths) => {
+            let conflict = format!("conflicts with {}", m.session_branch);
+            Err(Refusal::Agent(
+                (paths.into_iter())
+                    .map(|p| finding(conflict.clone(), Some(p)))
+                    .collect(),
+            ))
+        }
+    }
+}
+
+/// Removes a card's worktree `wt` of `repo`, only when it is proven the checkout of the card
+/// branch `branch` with nothing uncommitted (untracked files included); its branch stays. An
+/// absent worktree is nothing to remove. `Err` says why it was kept.
+pub(crate) async fn remove_clean_card_worktree(
+    delivery: &GitDeliveryDriver,
+    repo: &Path,
+    wt: &Path,
+    branch: &str,
+) -> Result<(), String> {
+    let Ok(wt) = tokio::fs::canonicalize(wt).await else {
+        return Ok(());
+    };
+    let card_ref = format!("refs/heads/{branch}");
+    if !clean_card_checkout(repo, &wt, &card_ref).await? {
+        return Err("it has uncommitted changes".to_owned());
+    }
+    let checkout = CardWorktree {
+        path: wt.clone(),
+        branch: branch.to_owned(),
+    };
+    (delivery.remove_card_worktree(repo, &checkout).await).map_err(|e| e.to_string())
+}
+
+/// The changes of `git log --name-status -M -z` output, oldest first as given; a rename is the
+/// removal of its old path and the addition of its new one. Fields are NUL-separated, so a path
+/// is taken exactly as it is.
+fn path_changes(log: &str) -> Vec<PathChange> {
+    let mut fields = log.split('\0');
+    let mut changes = Vec::new();
+    while let Some(status) = fields.next() {
+        let status = status.trim_start_matches('\n');
+        let Some(kind) = status.chars().next() else {
+            continue;
+        };
+        let Some(path) = fields.next().map(str::to_owned) else {
+            break;
+        };
+        match kind {
+            'R' | 'C' => {
+                let Some(to) = fields.next().map(str::to_owned) else {
+                    break;
+                };
+                if kind == 'R' {
+                    changes.push(PathChange::Removed(path));
+                }
+                changes.push(PathChange::Added(to));
+            }
+            'A' => changes.push(PathChange::Added(path)),
+            'D' => changes.push(PathChange::Removed(path)),
+            _ => changes.push(PathChange::Modified(path)),
+        }
+    }
+    changes
+}
+
+/// Removes the card worktrees a deleted session leaves: each checkout in
+/// `.prometheon/worktrees/sessions/<session id>/<folder id>/` of a linked Git folder that is
+/// proven the checkout of one of this session's card branches, with nothing uncommitted. Their
+/// branches stay. A worktree with changes (or not proven) is kept, and logged; nothing outside
+/// that session's folder is touched.
+pub(crate) async fn remove_session_card_worktrees(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    session: &Session,
+) {
+    let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0).await;
+    let folders = folders.unwrap_or_default();
+    let delivery = runs.delivery_driver();
+    let prefix = format!(
+        "{APP_BRANCH_PREFIX}card-{}-",
+        session_short_hash(&session.id)
+    );
+    let paths = store.paths();
+    let probe = CardId::new("probe");
+    let mut session_dir = None;
+    for folder in folders.iter().filter(|f| f.is_git_repo == Some(true)) {
+        let Some(dir) = paths.card_worktree(&session.id, &folder.id, &probe) else {
+            continue;
+        };
+        let Some(dir) = dir.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        let Some(this_session) = dir.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            continue;
+        }
+        session_dir = Some(this_session.clone());
+        // No level of the walk may be a link: it could lead to a checkout of the user's.
+        let levels = [
+            paths.worktrees.clone(),
+            paths.worktrees.join("sessions"),
+            this_session,
+            dir.clone(),
+        ];
+        let mut linked = false;
+        for level in &levels {
+            linked |= is_link(level).await;
+        }
+        if linked {
+            tracing::warn!(session = %session.id, "left the card worktrees of a deleted session: a link on their path");
+            continue;
+        }
+        let Ok(real_dir) = tokio::fs::canonicalize(&dir).await else {
+            continue;
+        };
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let wt = entry.path();
+            let inside = match tokio::fs::canonicalize(&wt).await {
+                Ok(real) => real.parent() == Some(real_dir.as_path()),
+                Err(_) => false,
+            };
+            if is_link(&wt).await || !inside {
+                tracing::warn!(
+                    session = %session.id,
+                    entry = %wt.display(),
+                    "left a link in the card worktrees of a deleted session"
+                );
+                continue;
+            }
+            let head = git_out(&wt, &["symbolic-ref", "--short", "HEAD"], Some(&wt)).await;
+            let kept = match head {
+                Ok((true, branch, _)) if branch.starts_with(&prefix) => {
+                    remove_clean_card_worktree(&delivery, &folder.path, &wt, &branch).await
+                }
+                Ok(_) | Err(_) => Err("it is not a checkout of one of its card branches".into()),
+            };
+            if let Err(why) = kept {
+                tracing::warn!(
+                    session = %session.id,
+                    worktree = %wt.display(),
+                    why,
+                    "kept a card worktree of a deleted session"
+                );
+            }
+        }
+        // Gone only when empty: a worktree kept stays where it is.
+        let _ = tokio::fs::remove_dir(&dir).await;
+    }
+    if let Some(dir) = session_dir {
+        let _ = tokio::fs::remove_dir(&dir).await;
+    }
+}
+
+/// Whether `path` is a symbolic link itself (or cannot be read, so it is treated as one).
+async fn is_link(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path)
+        .await
+        .map_or(true, |m| m.file_type().is_symlink())
+}
+
+/// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with
+/// `full_ref` open (flow-git-cas's own check).
+async fn card_checkout(repo: &Path, wt: &Path, full_ref: &str) -> Result<(), String> {
+    let branch = full_ref.strip_prefix("refs/heads/").unwrap_or(full_ref);
+    (ensure_card_checkout(repo, wt, branch).await).map_err(|e| e.to_string())
+}
+
+/// Runs git in `dir` the one way the app's Git work runs it (flow-git-cas's runner: stdin
+/// closed, no prompt, no `GIT_*` variable pointing elsewhere, bounded in time) and returns
+/// whether it succeeded, its trimmed output and its error text. With `ceiling`, Git never
+/// looks above that folder for a repository, so a checkout that lost its `.git` is never taken
+/// for the one around it.
+async fn git_out(
+    dir: &Path,
+    args: &[&str],
+    ceiling: Option<&Path>,
+) -> Result<(bool, String, String), String> {
+    let out = git_raw_below(dir, args, ceiling.and_then(Path::parent)).await;
+    let out = out.map_err(|e| e.to_string())?;
+    Ok((out.code == Some(0), out.stdout, out.stderr))
+}
+
+/// [`git_out`] with no ceiling: its output, or why it failed.
+async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
+    match git_out(dir, args, None).await? {
+        (true, out, _) => Ok(out),
+        (false, _, err) => Err(err),
+    }
+}
+
 /// The plainest contract of a step's declared output kind (`OutputKind::Text` is `text`).
 pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     let tag = format!("{kind:?}").to_lowercase();
     let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
+}
+
+#[cfg(test)]
+mod run_order_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::NodeId;
+
+    use super::reach_sets;
+
+    /// Inside a loop LC -> {B, C} (side by side, LoopBack C -> LC), B and C are not related:
+    /// only forward edges count, so their conflicting lines fail the card.
+    #[test]
+    fn members_side_by_side_in_a_loop_are_not_related() {
+        let [lc, b, c] = ["lc", "b", "c"].map(NodeId::new);
+        let next: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::from([(&lc, vec![&b, &c])]);
+        let reaches = reach_sets([&lc, &b, &c].into_iter(), &next);
+        let of = |n: &NodeId| reaches.get(n).cloned().unwrap_or_default();
+        assert_eq!(of(&lc), BTreeSet::from([b.clone(), c.clone()]));
+        assert!(of(&b).is_empty() && of(&c).is_empty(), "{reaches:?}");
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use std::{sync::Arc, time::Duration};
+
+    use flow_contracts::{SessionCommand, SessionId};
+    use tokio::sync::oneshot;
+
+    use super::{
+        Ask, AskQueue, DRIVER_STOPPED, SessionDrivers, Slot, TIMED_OUT_QUEUED, TIMED_OUT_TAKEN,
+        timed_out,
+    };
+
+    /// A route that stops waiting takes back its commands still queued: the 504 says nothing
+    /// was done. Once the driver took them it says they may still finish.
+    #[test]
+    fn a_timed_out_ask_is_taken_back_unless_the_driver_took_it() {
+        let queue = AskQueue::default();
+        let tidy = || SessionCommand::TidyBranches {
+            folder_id: "fld_1".to_owned(),
+        };
+        let mut answers = Vec::new();
+        for id in [1, 2] {
+            let (reply, answer) = oneshot::channel();
+            queue.lock().push(Ask {
+                id,
+                command: tidy(),
+                reply,
+            });
+            answers.push(answer);
+        }
+        let queued = timed_out(&queue, &[1]);
+        assert_eq!(
+            (queued.0.status, queued.0.detail.as_str()),
+            (504, TIMED_OUT_QUEUED)
+        );
+        let left: Vec<u64> = queue.lock().iter().map(|a| a.id).collect();
+        assert_eq!(left, vec![2]);
+        let taken = queue.take();
+        let late = timed_out(&queue, &[2]);
+        assert_eq!(late.0.detail, TIMED_OUT_TAKEN);
+        // The route stopped waiting: the driver sees its reply closed and does nothing for it.
+        drop(answers);
+        assert!(taken.iter().all(|a| a.reply.is_closed()));
+    }
+
+    /// A driver task that ends without answering (it panicked) answers every route still
+    /// waiting with "try again", and its idle queue goes.
+    #[tokio::test]
+    async fn a_dropped_slot_answers_its_waiting_asks() {
+        let drivers = SessionDrivers::default();
+        let sid = SessionId::new("ses_1");
+        let queue = drivers.queue(&sid);
+        let (reply, answer) = oneshot::channel();
+        let command = SessionCommand::TidyBranches {
+            folder_id: "fld_1".to_owned(),
+        };
+        queue.lock().push(Ask {
+            id: 0,
+            command,
+            reply,
+        });
+        drivers.lock().insert(sid.clone(), false);
+        let slot = Slot {
+            drivers: drivers.clone(),
+            sid: Some(sid.clone()),
+            asks: Arc::clone(&queue),
+        };
+        drop(queue);
+        drop(slot);
+        let answered = tokio::time::timeout(Duration::from_secs(5), answer).await;
+        let answered = answered.map(|a| a.map(|a| a.err()).ok().flatten());
+        assert_eq!(answered.ok(), Some(Some(DRIVER_STOPPED.to_owned())));
+        assert!(!drivers.driving(&sid));
+        let asks = drivers.asks.lock().map(|a| a.contains_key(&sid));
+        assert_eq!(asks.ok(), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    /// A step whose agents declare no document (a code or QA step) writes none into the
+    /// session, even through `save_artifact`; a Text step writes only what it declares.
+    #[tokio::test]
+    async fn only_declared_documents_reach_the_session() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?;
+        let stores = crate::workspace_stores::WorkspaceStores::new();
+        let (store, _run) = stores.open_for_run(&ws, RunId::from("run_cap")).await?;
+        let (sid, turn) = (SessionId::new("ses_cap"), TurnId::new("trn_cap"));
+        for path in ["spec.md", "other.md"] {
+            let record = flow_contracts::ArtifactRecord {
+                id: format!("art_{}", path.len()),
+                session_id: sid.clone(),
+                turn_id: turn.clone(),
+                card_id: None,
+                chat_id: None,
+                invocation_id: None,
+                producer: "node".to_owned(),
+                iteration: 0,
+                name: path.to_owned(),
+                relative_path: path.to_owned(),
+                artifact_type: flow_contracts::ArtifactType::Document,
+                mime: "text/markdown".to_owned(),
+                blake3_hash: flow_contracts::Blake3Hash::new(String::new()),
+                size_bytes: 0,
+                created_at_utc_ms: 1,
+            };
+            let assets = &store.paths().assets;
+            store
+                .db()
+                .store_text_with_64k_offload(assets, record, path)
+                .await?;
+        }
+        let storage = SessionStorage::of(store.paths(), &sid)?;
+        let unit = (&sid, &turn, None);
+        assert!(!capture_unit_documents(&store, &storage, unit, &[]).await?);
+        assert!(storage.read_docs().await?.is_empty());
+        let declared = ["spec.md".to_owned()];
+        assert!(capture_unit_documents(&store, &storage, unit, &declared).await?);
+        let docs = storage.read_docs().await?;
+        assert_eq!(docs.keys().collect::<Vec<_>>(), ["spec.md"]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use std::path::Path;
+
+    use flow_contracts::{CommitAuthorMode, FlowGraph, RunDetailsResponse};
+    use flow_git_cas::{GitDeliveryDriver, SharedRepoLocks};
+
+    use super::{CardMerge, Refusal, UnitBranch, merge_all_or_none, move_unit_branch};
+
+    type Res = Result<(), Box<dyn std::error::Error>>;
+
+    /// Git with no global or system config.
+    fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let err = String::from_utf8_lossy(&out.stderr);
+        out.status
+            .success()
+            .then_some(text)
+            .ok_or_else(|| format!("git {args:?}: {err}").into())
+    }
+
+    /// Runs the test `name` again in a child process whose Git sees no global or system config
+    /// and no identity from the environment (the driver's Git inherits the environment);
+    /// `true` inside that child.
+    fn isolated(name: &str) -> Result<bool, Box<dyn std::error::Error>> {
+        if std::env::var_os("PROMETHEON_TEST_ISOLATED_GIT").is_some() {
+            return Ok(true);
+        }
+        let home = tempfile::TempDir::new()?;
+        let mut child = std::process::Command::new(std::env::current_exe()?);
+        child.args([name, "--exact", "--test-threads=1"]);
+        child.env("PROMETHEON_TEST_ISOLATED_GIT", "1");
+        for (key, value) in [
+            ("HOME", home.path().as_os_str()),
+            ("XDG_CONFIG_HOME", home.path().as_os_str()),
+        ] {
+            child.env(key, value);
+        }
+        child
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for key in [
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "EMAIL",
+        ] {
+            child.env_remove(key);
+        }
+        let out = child.stdin(std::process::Stdio::null()).output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        Ok(false)
+    }
+
+    /// Two cards finish together and the second is refused (a forbidden file, or a conflict
+    /// with the first): neither is merged and the session branch does not move.
+    #[tokio::test]
+    async fn when_one_card_is_refused_no_card_is_merged() -> Res {
+        let name = "session_driver::merge_tests::when_one_card_is_refused_no_card_is_merged";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        // (file card B adds, its contents, the path its refusal names)
+        let cases = [
+            ("agent-notes.md", "b", "agent-notes.md"),
+            ("a.txt", "b", "a.txt"),
+        ];
+        for (file, body, named) in cases {
+            let tmp = tempfile::TempDir::new()?;
+            let repo = std::fs::canonicalize(tmp.path())?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["commit", "-q", "--allow-empty", "-m", "base"],
+                &["branch", "prometheon/session-t"],
+            ] {
+                git(&repo, args)?;
+            }
+            let session = git(&repo, &["rev-parse", "prometheon/session-t"])?;
+            for (card, file, body) in [("A", "a.txt", "a"), ("B", file, body)] {
+                let branch = format!("prometheon/card-t-{card}");
+                git(&repo, &["switch", "-q", "-c", &branch, "main"])?;
+                std::fs::write(repo.join(file), body)?;
+                git(&repo, &["add", "-A"])?;
+                git(&repo, &["commit", "-q", "-m", card])?;
+            }
+            git(&repo, &["switch", "-q", "main"])?;
+            let merge = |code: &str| CardMerge {
+                repo: repo.clone(),
+                session_branch: "prometheon/session-t".to_owned(),
+                code: code.to_owned(),
+                title: code.to_owned(),
+                agent: None,
+                card_branch: format!("prometheon/card-t-{code}"),
+                worktree: repo.join("none"),
+                mode: CommitAuthorMode::KeepAgentName,
+            };
+            let merges = [merge("A"), merge("B")];
+            let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+            let patterns = ["*notes*.md".to_owned()];
+            let (refused, _, _) = merge_all_or_none(&driver, &merges, &patterns).await;
+            let refused: Vec<_> = (refused.iter())
+                .map(|(m, refusal)| {
+                    let paths = match refusal {
+                        Refusal::Agent(f) => f.iter().filter_map(|f| f.path.as_deref()).collect(),
+                        Refusal::User(why) => vec![why.as_str()],
+                    };
+                    (m.code.as_str(), paths)
+                })
+                .collect();
+            assert_eq!(refused, [("B", vec![named])], "{file}");
+            assert_eq!(
+                git(&repo, &["rev-parse", "prometheon/session-t"])?,
+                session,
+                "{file}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The run's work moves a card's branch; its worktree then shows it, unless the worktree
+    /// had uncommitted changes: those stay as they were, and the note names the folder.
+    #[tokio::test]
+    async fn a_card_worktree_with_changes_is_never_reset() -> Res {
+        let name = "session_driver::merge_tests::a_card_worktree_with_changes_is_never_reset";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        for dirty in [true, false] {
+            let tmp = tempfile::TempDir::new()?;
+            let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+            std::fs::create_dir_all(&repo)?;
+            let card = "prometheon/card-t-A";
+            std::fs::write(repo.join("a.txt"), "base\n")?;
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["add", "a.txt"],
+                &["commit", "-q", "-m", "base"],
+                &["branch", card],
+                &["switch", "-q", "-c", "snap", card],
+            ] {
+                git(&repo, args)?;
+            }
+            std::fs::write(repo.join("new.txt"), "work\n")?;
+            git(&repo, &["add", "new.txt"])?;
+            git(&repo, &["commit", "-q", "-m", "snapshot"])?;
+            let snap = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            git(&repo, &["branch", "-D", "snap"])?;
+            let base = git(&repo, &["rev-parse", card])?;
+            let wt = repo.parent().ok_or("no parent")?.join("wt");
+            let wt_path = wt.to_str().ok_or("path")?;
+            git(&repo, &["worktree", "add", "-q", wt_path, card])?;
+            if dirty {
+                // An edit of a tracked file, which a reset would throw away.
+                std::fs::write(wt.join("a.txt"), "edit\n")?;
+            }
+            let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded", "started_at_ms": 0,
+                    "finished_at_ms": null, "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": [{"node_id": "n", "branch": "x", "commit": snap}],
+            }))?;
+            let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+                "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+            }))?;
+            let unit = UnitBranch {
+                repo: repo.clone(),
+                name: card.to_owned(),
+                base,
+                worktree: Some(wt.clone()),
+            };
+            let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+            let note = move_unit_branch(&driver, &unit, &details, None, &graph).await?;
+            assert_eq!(git(&repo, &["rev-parse", card])?, snap, "{dirty}");
+            if dirty {
+                let note = note.unwrap_or_default();
+                assert!(note.contains("uncommitted changes"), "{note}");
+                assert!(note.contains(&wt.display().to_string()), "{note}");
+                assert_eq!(std::fs::read_to_string(wt.join("a.txt"))?, "edit\n");
+                assert!(!wt.join("new.txt").exists());
+            } else {
+                assert_eq!(note, None);
+                assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
+            }
+        }
+        Ok(())
+    }
 }

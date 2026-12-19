@@ -35,7 +35,11 @@ import {
   CORE_INSTRUCTION_WARN_CHARS,
   PROJECT_WORKSPACE_TABS,
   Spec002ApiError,
+  createGitDeliveryApiClient,
   createSpec002ApiClient,
+  createStarterAgents,
+  parseProjectSettings,
+  serializeUpdateProjectRequest,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
@@ -49,6 +53,12 @@ import {
   ProjectWorkspaceView,
   SpecsTab,
 } from './index';
+import { NewSessionModal } from '../session/NewSessionModal';
+
+const FORBIDDEN_CLASSES = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
+function forbiddenClasses(): readonly string[] {
+  return Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/)).filter((c) => FORBIDDEN_CLASSES.test(c));
+}
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/prometheon-demo';
@@ -1313,8 +1323,11 @@ describe('FoldersTab', () => {
 
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
-      if (url.endsWith('/api/folders/fld_repo/branches') && init?.method === 'GET') {
-        return new Response(JSON.stringify({ branches: ['main', 'develop', 'release/v1'] }), { status: 200 });
+      if (url.endsWith('/api/projects/prj_01J_ALPHA/folders/fld_repo/branches') && init?.method === 'GET') {
+        return new Response(JSON.stringify(['main', 'develop', 'release/v1']), { status: 200 });
+      }
+      if (url.includes('/api/git/identity')) {
+        return new Response(JSON.stringify({ global: null, stale: false, folders: [] }), { status: 200 });
       }
       if (url.endsWith('/api/folders/fld_repo') && init?.method === 'PUT') {
         const body = parseMockBodyRecord(init.body);
@@ -1356,6 +1369,7 @@ describe('FoldersTab', () => {
       <FoldersTab
         project={project}
         apiClient={client}
+        identityClient={createGitDeliveryApiClient('http://127.0.0.1:4310')}
         onBrowseDirectory={browseMock}
         onUpdateFolders={vi.fn().mockResolvedValue(project)}
       />,
@@ -1366,7 +1380,7 @@ describe('FoldersTab', () => {
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        'http://127.0.0.1:4310/api/folders/fld_repo/branches',
+        'http://127.0.0.1:4310/api/projects/prj_01J_ALPHA/folders/fld_repo/branches',
         expect.objectContaining({ method: 'GET' }),
       );
     });
@@ -1374,11 +1388,11 @@ describe('FoldersTab', () => {
     // Searchable branch selector
     fireEvent.click(screen.getByTestId('branch-selector-trigger'));
     await waitFor(() => {
-      expect(screen.getByTestId('branch-option-develop')).toBeTruthy();
+      expect(screen.getByTestId('branch-selector-option-develop')).toBeTruthy();
     });
     fireEvent.change(screen.getByTestId('branch-selector-search'), { target: { value: 'dev' } });
-    expect(screen.queryByTestId('branch-option-main')).toBeNull();
-    fireEvent.click(screen.getByTestId('branch-option-develop'));
+    expect(screen.queryByTestId('branch-selector-option-main')).toBeNull();
+    fireEvent.click(screen.getByTestId('branch-selector-option-develop'));
     expect(screen.getByTestId('branch-selector-trigger').textContent).toContain('develop');
 
     // FolderPickerModal inside dialog
@@ -1420,45 +1434,25 @@ describe('FoldersTab', () => {
     expect(screen.getByTestId('linked-folder-check-cmd-fld_repo').textContent).toContain('pnpm test');
   });
 
-  it('permits direct non-Git folder linking and requires explicit confirmation for GitInitPreview', async () => {
+  it('links a non-Git folder without Git init and offers the guided Git init after linking a writable one', async () => {
     window.innerWidth = 1440;
     window.innerHeight = 900;
     const project = makeProject({ id: 'prj_gitinit' });
-    const postPayloads: Array<Record<string, unknown>> = [];
+    const posts: Array<{ readonly url: string; readonly body: Record<string, unknown> }> = [];
 
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
-      if (url.endsWith('/api/projects/prj_gitinit/folders') && init?.method === 'POST') {
-        const body = parseMockBodyRecord(init.body);
-        postPayloads.push(body);
-        if (body['init_git'] === true && body['confirm_git_init'] !== true) {
-          return new Response(
-            JSON.stringify({
-              git_init_preview: {
-                path: String(body['path']),
-                file_count: 14,
-                sample_files: ['README.md', 'src/index.ts'],
-                ignored_count: 2,
-                proposed_branch: 'main',
-              },
-            }),
-            { status: 409 },
-          );
-        }
-        return new Response(
-          JSON.stringify({
-            id: body['init_git'] === true ? 'fld_git_now' : 'fld_plain_out',
-            path: body['path'],
-            label: body['label'],
-            is_primary_output: false,
-            access: body['access'],
-            is_writable_on_disk: true,
-            git_branch: body['init_git'] === true ? 'main' : null,
-            description: body['description'] ?? '',
-            link_status: body['init_git'] === true ? 'Ready' : 'NonGit',
-          }),
-          { status: 200 },
-        );
+      const body = parseMockBodyRecord(init?.body);
+      posts.push({ url, body });
+      if (url.endsWith('/api/projects/prj_gitinit/folders')) {
+        const id = body['access'] === 'ReadWrite' ? 'fld_new_repo' : 'fld_plain_out';
+        return new Response(JSON.stringify({ id, path: body['path'], label: body['label'], is_primary_output: false, access: body['access'], is_writable_on_disk: true, git_branch: null, description: '', is_git_repo: false, link_status: 'NonGit' }), { status: 201 });
+      }
+      if (url.endsWith('/api/folders/git-init/preview')) {
+        return new Response(JSON.stringify({ path: '/Users/dev/new-repo', file_count: 2, sample_files: ['README.md', 'src/index.ts'], ignored_count: 1, proposed_branch: 'main', proposed_gitignore: ['target/'] }), { status: 200 });
+      }
+      if (url.endsWith('/api/folders/git-init')) {
+        return new Response(JSON.stringify({ id: 'fld_new_repo', path: '/Users/dev/new-repo', label: 'New Repo', is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', description: '', is_git_repo: true, link_status: 'Ready' }), { status: 200 });
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
@@ -1466,40 +1460,78 @@ describe('FoldersTab', () => {
     const client = createSpec002ApiClient('http://127.0.0.1:4310');
 
     render(<FoldersTab project={project} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(project)} />);
+    expect(screen.queryByTestId('dialog-folder-init-git-toggle')).toBeNull();
 
-    // 1) Direct non-Git folder link without forcing git init
+    // 1) A read-only non-Git folder links directly; no Git init is offered.
     fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
     fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/plain-outputs' } });
     fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'Plain Outputs' } });
     fireEvent.click(screen.getByTestId('folder-editor-submit'));
+    await waitFor(() => { expect(screen.getByTestId('linked-folder-status-fld_plain_out').textContent).toBe('Non-Git'); });
+    expect(screen.queryByTestId('git-init-modal')).toBeNull();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('linked-folder-status-fld_plain_out').textContent).toBe('Non-Git');
-    });
-    expect(postPayloads[0]?.['confirm_git_init']).toBeUndefined();
-
-    // 2) Non-Git folder with Git init requested -> shows GitInitPreview before confirming
+    // 2) A writable non-Git folder links, then the one guided Git init path opens for it.
     fireEvent.click(screen.getByTestId('add-folder-dialog-button'));
     fireEvent.change(screen.getByTestId('dialog-folder-path'), { target: { value: '/Users/dev/new-repo' } });
     fireEvent.change(screen.getByTestId('dialog-folder-label'), { target: { value: 'New Repo' } });
-    fireEvent.click(screen.getByTestId('dialog-folder-init-git-toggle'));
+    fireEvent.change(screen.getByTestId('dialog-folder-access'), { target: { value: 'ReadWrite' } });
     fireEvent.click(screen.getByTestId('folder-editor-submit'));
+    expect((await screen.findByTestId('git-init-modal-gitignore')).textContent).toContain('target/');
+    expect(posts.every((p) => p.body['init_git'] === undefined && p.body['confirm_git_init'] === undefined)).toBe(true);
+    expect(posts.some((p) => p.url.endsWith('/api/folders/git-init'))).toBe(false);
 
-    const preview = await screen.findByTestId('git-init-preview-panel');
-    expect(preview.textContent).toContain('14');
-    expect(preview.textContent).toContain('2');
-    expect(preview.textContent).toContain('main');
-    expect(preview.textContent).toContain('README.md');
-    expect(preview.textContent).toContain('src/index.ts');
-    expect(preview.innerHTML).toContain('tabular-nums');
-    expect(postPayloads[1]?.['confirm_git_init']).toBe(false);
+    fireEvent.click(screen.getByTestId('git-init-modal-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('linked-folder-status-fld_new_repo').textContent).toBe('Ready'); });
+    expect(posts.at(-1)?.body).toEqual({ folder_id: 'fld_new_repo', confirm: true, gitignore: ['target/'] });
+  });
 
-    fireEvent.click(screen.getByTestId('git-init-confirm-button'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('linked-folder-status-fld_git_now').textContent).toBe('Ready');
+  it.each([
+    { name: 'initializes with the kept .gitignore lines', initError: null },
+    { name: 'shows the daemon reason and git config commands for a missing identity', initError: "missing Git identity: no user.name and user.email to make the initial commit in '/Users/dev/scratch' with" },
+  ])('Set up Git on a writable non-Git folder: $name', async ({ initError }) => {
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    const nonGit: LinkedFolder = { id: 'fld_scratch', path: '/Users/dev/scratch', label: 'Scratch', is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, git_branch: null, description: '', is_git_repo: false, link_status: 'NonGit' };
+    const readOnly: LinkedFolder = { ...nonGit, id: 'fld_ro', label: 'Docs', access: 'ReadOnly' };
+    const project = makeProject({ id: 'prj_gitinit_modal' });
+    const withFolders = { ...project, linked_folders: [...project.linked_folders, nonGit, readOnly] };
+    const previewFolderGitInit = vi.fn(async (folderId: string) => ({
+      path: `/Users/dev/${folderId}`, file_count: 9, sample_files: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts', 'g.ts'], ignored_count: 3, proposed_branch: 'main', proposed_gitignore: ['node_modules/', '.env'],
+    }));
+    const initFolderGit = vi.fn(async (folderId: string, _gitignore: readonly string[]): Promise<LinkedFolder> => {
+      if (initError !== null) throw new Spec002ApiError(422, initError, [{ field: 'identity', code: 'missing_git_identity', message: initError }]);
+      return { ...nonGit, id: folderId, git_branch: 'main', is_git_repo: true, link_status: 'Ready' };
     });
-    expect(postPayloads[2]?.['confirm_git_init']).toBe(true);
+    const client: Spec002ApiClient = { ...createSpec002ApiClient('http://127.0.0.1:4310'), previewFolderGitInit, initFolderGit };
+
+    render(<FoldersTab project={withFolders} apiClient={client} onUpdateFolders={vi.fn().mockResolvedValue(withFolders)} />);
+
+    // Offered only on the writable non-Git folder; nothing runs before it is opened.
+    expect(screen.queryByTestId('git-init-offer-fld_primary_01')).toBeNull();
+    expect(screen.queryByTestId('git-init-offer-fld_ro')).toBeNull();
+    expect(previewFolderGitInit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('git-init-offer-fld_scratch'));
+
+    const files = await screen.findByTestId('git-init-modal-files');
+    expect(previewFolderGitInit).toHaveBeenCalledWith('fld_scratch');
+    expect(files.textContent).toContain('9');
+    expect(files.textContent).toContain('and 3 more');
+    expect(files.innerHTML).toContain('tabular-nums');
+    expect(initFolderGit).not.toHaveBeenCalled();
+    const envLine = screen.getByTestId<HTMLInputElement>('git-init-gitignore-.env');
+    expect(envLine.checked).toBe(true);
+    fireEvent.click(envLine);
+    fireEvent.click(screen.getByTestId('git-init-modal-confirm'));
+
+    await waitFor(() => { expect(initFolderGit).toHaveBeenCalledWith('fld_scratch', ['node_modules/']); });
+    if (initError === null) {
+      await waitFor(() => { expect(screen.queryByTestId('git-init-modal')).toBeNull(); });
+      expect(screen.getByTestId('linked-folder-status-fld_scratch').textContent).toBe('Ready');
+      expect(screen.queryByTestId('git-init-offer-fld_scratch')).toBeNull();
+    } else {
+      expect((await screen.findByTestId('git-init-modal-error')).textContent).toContain('missing Git identity');
+      expect(screen.getByTestId('git-init-identity-commands').textContent).toContain('git config --global user.email');
+    }
   });
 
   it('renders FolderPreflightPanel grouped across Layout/State/Rules/Names/Place and refreshes via GET /api/folders/{id}/preflight', async () => {
@@ -1635,6 +1667,129 @@ function makeTabSession(overrides: Partial<Session> = {}): Session {
     ...overrides,
   };
 }
+
+describe('Target delivery settings (DELIVERY-06)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('saves the project timing (After each card by default) and the one tidy-up toggle on change, and explains a non-Git folder', async () => {
+    const project = makeProject({
+      settings: { rag_strategy: 'hybrid', git_name: 'Old Name' },
+      linked_folders: [
+        { id: 'fld_docs', path: '/Users/dev/docs', label: 'Docs', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, is_git_repo: false, link_status: 'NonGit', description: '' },
+      ],
+    });
+    const onUpdateFolders = vi.fn<(req: UpdateProjectRequest) => Promise<Project>>().mockResolvedValue(project);
+    render(<FoldersTab project={project} onUpdateFolders={onUpdateFolders} />);
+
+    const timing = screen.getByTestId('folders-delivery-timing-select');
+    expect(timing instanceof HTMLSelectElement ? timing.value : '').toBe('AfterEachCard');
+    expect(screen.queryByTestId('folders-delivery-timing-source')).toBeNull();
+    fireEvent.change(timing, { target: { value: 'Manual' } });
+    await waitFor(() => { expect(onUpdateFolders).toHaveBeenLastCalledWith({ settings: { rag_strategy: 'hybrid', delivery_policy: 'Manual', tidy_up: false } }); });
+    fireEvent.click(screen.getByTestId('folders-tidy-up-toggle'));
+    await waitFor(() => { expect(onUpdateFolders).toHaveBeenLastCalledWith({ settings: { rag_strategy: 'hybrid', delivery_policy: 'Manual', tidy_up: true } }); });
+    expect(screen.getByTestId('folders-delivery-timing-source').textContent).toBe('Set for this project');
+
+    fireEvent.click(screen.getByTestId('linked-folder-menu-fld_docs'));
+    fireEvent.click(screen.getByTestId('edit-linked-folder-fld_docs'));
+    expect(screen.getByTestId('branch-selector-not-git').textContent).toContain('Not a Git repository');
+    expect(screen.queryByTestId('branch-selector-trigger')).toBeNull();
+    expect(forbiddenClasses()).toEqual([]);
+  });
+
+  it('sends the documents sync switch to the daemon and keeps it on through a later timing save (EPC009-FIX)', async () => {
+    // What goes over the wire and what comes back are read and written as the API client does.
+    const sent: UpdateProjectRequest[] = [];
+    function SyncHarness(): ReactElement {
+      const [project, setProject] = useState<Project>(() => makeProject({ settings: { tidy_up: false } }));
+      const update = async (req: UpdateProjectRequest): Promise<Project> => {
+        const wire = serializeUpdateProjectRequest(req);
+        sent.push(wire);
+        const echoed: unknown = JSON.parse(JSON.stringify(wire.settings ?? {}));
+        const next = { ...project, settings: parseProjectSettings(echoed, 'settings') };
+        setProject(next);
+        return Promise.resolve(next);
+      };
+      return <FoldersTab project={project} onUpdateFolders={update} />;
+    }
+    render(<SyncHarness />);
+    fireEvent.click(screen.getByTestId('folders-documents-sync-toggle'));
+    await waitFor(() => { expect(sent.at(-1)?.settings?.documents_of_record).toBe(true); });
+    await waitFor(() => { expect(screen.getByTestId('folders-documents-sync-toggle').getAttribute('aria-checked')).toBe('true'); });
+    fireEvent.change(screen.getByTestId('folders-delivery-timing-select'), { target: { value: 'Manual' } });
+    await waitFor(() => { expect(sent).toHaveLength(2); });
+    expect(sent[1]?.settings).toMatchObject({ delivery_policy: 'Manual', documents_of_record: true });
+    expect(screen.getByTestId('folders-documents-sync-toggle').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('overrides the target branch and timing of a launch in the collapsed "Where the work goes" block', async () => {
+    const project = makeProject({
+      id: 'prj_launch',
+      available: true,
+      settings: { delivery_policy: 'AfterFinalTurn' },
+      linked_folders: [
+        { id: 'fld_app', path: '/Users/dev/app', label: 'App', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'main', default_target_branch: 'main', is_git_repo: true, link_status: 'Ready', description: '' },
+      ],
+    });
+    const listFolderBranches = vi.fn<(projectId: ProjectId, folderId: string) => Promise<readonly string[]>>().mockResolvedValue(['main', 'develop', 'release/v2']);
+    const identityClient = { getIdentity: vi.fn().mockResolvedValue({ global: null, stale: false, folders: [] }), readIdentity: vi.fn(), listFolderBranches };
+    const createSpy = vi.spyOn(useSessionStore.getState(), 'createSession');
+    const onCreated = vi.fn<(session: Session) => void>();
+    render(<NewSessionModal isOpen projects={[project]} defaultProjectId={project.id} agents={createStarterAgents(1_765_000_000_000)} identityClient={identityClient} onClose={vi.fn()} onCreated={onCreated} />);
+
+    await waitFor(() => { expect(listFolderBranches).toHaveBeenCalledWith('prj_launch', 'fld_app'); });
+    expect(screen.getByTestId('new-session-delivery-summary').textContent).toBe('After final turn · App → main');
+    expect(screen.queryByTestId('new-session-folder-branch-trigger-fld_app')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    fireEvent.change(screen.getByTestId('new-session-delivery-timing'), { target: { value: 'Manual' } });
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_app'));
+    fireEvent.change(screen.getByTestId('new-session-folder-branch-search-fld_app'), { target: { value: 'rel' } });
+    expect(screen.queryByTestId('new-session-folder-branch-option-fld_app-develop')).toBeNull();
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-option-fld_app-release/v2'));
+    expect(screen.getByTestId('new-session-delivery-summary').textContent).toBe('Manual · App → release/v2');
+    expect(forbiddenClasses()).toEqual([]);
+
+    fireEvent.change(screen.getByTestId('new-session-title'), { target: { value: 'Launch' } });
+    fireEvent.change(screen.getByTestId('new-session-template-select'), { target: { value: 'custom' } });
+    fireEvent.click(screen.getByTestId('new-session-submit'));
+    await waitFor(() => { expect(onCreated).toHaveBeenCalledTimes(1); });
+    expect(createSpy.mock.calls[0]?.[0]).toMatchObject({
+      delivery_policy: 'Manual',
+      folder_bindings: [{ folder_id: 'fld_app', target_branch: 'main', session_branch: null }],
+      folder_target_branches: { fld_app: 'release/v2' },
+    });
+    expect(onCreated.mock.calls[0]?.[0]?.folder_bindings?.[0]?.target_branch).toBe('release/v2');
+  });
+
+  it('shows a failed branch read with Retry and never offers a detached HEAD as the target', async () => {
+    const project = makeProject({
+      id: 'prj_detached',
+      available: true,
+      linked_folders: [
+        { id: 'fld_app', path: '/Users/dev/app', label: 'App', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true, git_branch: 'HEAD', is_git_repo: true, link_status: 'Ready', description: '' },
+      ],
+    });
+    const listFolderBranches = vi.fn<(projectId: ProjectId, folderId: string) => Promise<readonly string[]>>()
+      .mockRejectedValueOnce(new Error('repository is locked'))
+      .mockResolvedValue(['main']);
+    const identityClient = { getIdentity: vi.fn().mockResolvedValue({ global: null, stale: false, folders: [] }), readIdentity: vi.fn(), listFolderBranches };
+    render(<NewSessionModal isOpen projects={[project]} defaultProjectId={project.id} agents={[]} identityClient={identityClient} onClose={vi.fn()} onCreated={vi.fn()} />);
+
+    expect(screen.getByTestId('new-session-delivery-summary').textContent).toContain('App → its default branch');
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    const failed = await screen.findByTestId('new-session-folder-branch-error-fld_app');
+    expect(failed.textContent).toContain("Couldn't read branches: repository is locked");
+    expect(screen.queryByTestId('new-session-folder-branch-trigger-fld_app')).toBeNull();
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-retry-fld_app'));
+    fireEvent.click(await screen.findByTestId('new-session-folder-branch-trigger-fld_app'));
+    expect(screen.getByTestId('new-session-folder-branch-option-fld_app-main')).toBeTruthy();
+    expect(screen.queryByTestId('new-session-folder-branch-option-fld_app-HEAD')).toBeNull();
+  });
+});
 
 describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () => {
   beforeEach(() => {
@@ -1811,8 +1966,8 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       'YOLO on',
     );
     expect(
-      within(modal).getByTestId('new-session-project-defaults').textContent,
-    ).toContain('AfterFinalTurn');
+      within(modal).getByTestId('new-session-delivery-summary').textContent,
+    ).toContain('After final turn');
     expect(
       within(modal).getByTestId('new-session-project-defaults').textContent,
     ).toContain('UseGitConfig');
@@ -1942,22 +2097,26 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     fireEvent.change(screen.getByTestId('project-settings-description'), {
       target: { value: 'Updated workspace description' },
     });
-    fireEvent.change(screen.getByTestId('project-settings-git-name'), {
-      target: { value: 'Prometheon Bot' },
-    });
-    fireEvent.change(screen.getByTestId('project-settings-git-email'), {
-      target: { value: 'bot@prometheon.dev' },
-    });
+    expect(screen.queryByTestId('project-settings-git-name')).toBeNull();
+    expect(screen.queryByTestId('project-settings-git-email')).toBeNull();
     fireEvent.click(screen.getByTestId('project-settings-yolo-defaults'));
-    fireEvent.change(screen.getByTestId('project-settings-delivery-policy'), {
-      target: { value: 'Manual' },
-    });
-    fireEvent.change(
-      screen.getByTestId('project-settings-commit-author-mode'),
-      { target: { value: 'UseGitConfig' } },
-    );
+    // Timing and tidy-up live in the Folders tab only.
+    expect(screen.queryByTestId('project-settings-delivery-policy')).toBeNull();
+    expect(screen.queryByTestId('project-settings-tidy-up')).toBeNull();
+    const squash = screen.getByTestId('project-settings-commit-author-UseGitConfig');
+    expect(squash.textContent).toBe('Squash under my name');
+    expect(screen.getByTestId('project-settings-commit-author-KeepAgentName').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(squash);
+    expect(squash.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByTestId('project-settings-card-commits'));
-    fireEvent.click(screen.getByTestId('project-settings-tidy-up'));
+    expect(screen.queryByTestId('project-settings-clean-code-default')).toBeNull();
+    fireEvent.change(
+      screen.getByTestId('project-settings-clean-code-patterns'),
+      { target: { value: ' \n' } },
+    );
+    expect(
+      screen.getByTestId('project-settings-clean-code-default').textContent,
+    ).toContain('built-in list');
     fireEvent.change(
       screen.getByTestId('project-settings-clean-code-patterns'),
       { target: { value: '*.tmp\ndist/' } },
@@ -1975,13 +2134,11 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
       description: 'Updated workspace description',
       settings: {
         rag_strategy: 'none',
-        git_name: 'Prometheon Bot',
-        git_email: 'bot@prometheon.dev',
         yolo_defaults: true,
-        delivery_policy: 'Manual',
+        delivery_policy: 'AfterEachRoundIntegration',
         commit_author_mode: 'UseGitConfig',
         card_commits: true,
-        tidy_up: true,
+        tidy_up: false,
         clean_code_patterns: ['*.tmp', 'dist/'],
         note_limit: 42,
         documents_folder: 'specs/docs',
@@ -1998,5 +2155,48 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
         ?.settings?.documents_folder,
     ).toBe('specs/docs');
     expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
+  });
+
+  it('keeps the delivery timing and tidy-up set in the Folders tab exactly as they were when another setting is saved', async () => {
+    const onUpdateProject = vi.fn<(req: UpdateProjectRequest) => Promise<Project | null>>().mockResolvedValue(null);
+    // tidy_up was never set: saving must not turn the app default into a project value.
+    const project = makeProject({ id: 'prj_keep', settings: { delivery_policy: 'Manual' } });
+    render(<ProjectSettingsTab project={project} errorMessage={null} fieldErrors={{}} onUpdateProject={onUpdateProject} onClearErrors={(): void => {}} />);
+    fireEvent.change(screen.getByTestId('project-settings-name'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByTestId('project-settings-save'));
+    await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
+    const saved = onUpdateProject.mock.calls[0]?.[0].settings;
+    expect(saved?.delivery_policy).toBe('Manual');
+    expect(saved).not.toHaveProperty('tidy_up');
+  });
+
+  it('saves an empty clean-code field as null so the built-in list applies, and keeps an explicit off', async () => {
+    for (const [stored, expected, hint] of [
+      [['*.log'], null, 'built-in list'],
+      [[], [], 'Off for this project'],
+    ] as const) {
+      const onUpdateProject = vi
+        .fn<(req: UpdateProjectRequest) => Promise<Project | null>>()
+        .mockResolvedValue(null);
+      const project = makeProject({ id: 'prj_clean', settings: { clean_code_patterns: [...stored] } });
+      const { unmount } = render(
+        <ProjectSettingsTab
+          project={project}
+          errorMessage={null}
+          fieldErrors={{}}
+          onUpdateProject={onUpdateProject}
+          onClearErrors={(): void => {}}
+        />,
+      );
+      fireEvent.change(screen.getByTestId('project-settings-clean-code-patterns'), { target: { value: '' } });
+      fireEvent.change(screen.getByTestId('project-settings-name'), { target: { value: 'Renamed' } });
+      expect(screen.getByTestId('project-settings-clean-code-default').textContent).toContain(hint);
+      fireEvent.click(screen.getByTestId('project-settings-save'));
+      await waitFor(() => {
+        expect(onUpdateProject).toHaveBeenCalledTimes(1);
+      });
+      expect(onUpdateProject.mock.calls[0]?.[0].settings?.clean_code_patterns).toEqual(expected);
+      unmount();
+    }
   });
 });

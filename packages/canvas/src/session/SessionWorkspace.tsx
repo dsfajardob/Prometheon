@@ -16,7 +16,6 @@ import type {
   AgentProfile,
   CommitAuthorMode,
   CreateSessionTurnInput,
-  DeliveryPolicy,
   FlowGraph,
   LinkedFolder,
   PluginRegistry,
@@ -36,9 +35,9 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { ActionMenu, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenuItem, FIELD_CLASS, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -59,6 +58,11 @@ import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner'
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { IdentityChangedNotice } from '../home/CommitIdentityChip';
+import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
+import { DeliveryStatusBar } from './DeliveryStatusBar';
+import { CopyToProjectModal } from './CopyToProjectModal';
+import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -74,6 +78,8 @@ export interface SessionWorkspaceProps {
   readonly onBackToHome: () => void;
   readonly onOpenProjectSpec?: ((projectId: ProjectId, specId: SpecId) => void) | undefined;
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
+  /** Lists the session's documents and copies them to the project; without one nothing is copied. */
+  readonly documentsClient?: GitDeliveryApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -114,24 +120,9 @@ function SessionViewFallback(): ReactElement {
   );
 }
 
-const DELIVERY_POLICY_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
-  AfterEachCard: 'After each card',
-  AfterEachRoundIntegration:
-    'After each round, once Integration has passed',
-  AfterFinalTurn: 'After final turn',
-  Manual: 'Manual',
-};
-
-const ALL_DELIVERY_POLICIES: readonly DeliveryPolicy[] = [
-  'AfterEachCard',
-  'AfterEachRoundIntegration',
-  'AfterFinalTurn',
-  'Manual',
-];
-
 const COMMIT_AUTHOR_LABELS: Readonly<Record<CommitAuthorMode, string>> = {
   KeepAgentName: "Keep the agent's name",
-  UseGitConfig: 'Use git config',
+  UseGitConfig: 'Squash under my name',
 };
 
 const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
@@ -199,6 +190,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onBackToHome,
     onOpenProjectSpec,
     onCopyToProject,
+    documentsClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -317,12 +309,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
-  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
+  const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
-  const [copyFolderId, setCopyFolderId] = useState<string>('');
-  const [copySubdir, setCopySubdir] = useState<string>('');
-  const [copySubmitting, setCopySubmitting] = useState<boolean>(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
   const [controlBusy, setControlBusy] = useState<boolean>(false);
   const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
@@ -374,28 +362,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const yoloError = useSessionStore((s) => s.yoloErrors[session.id]);
   const yoloSwitches = withYoloFlips(sessionYoloSwitches(session), yoloFlips ?? []);
 
+  const delivery = useSessionStore((s) => s.deliveries[session.id]);
+  const deliveredCount = (delivery?.folders ?? []).reduce((n, f) => n + f.delivered.length, 0);
   const handleDeliverNow = (): void => {
-    const nextRound = Math.max(
-      session.delivered_round + 1,
-      session.current_round,
-    );
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice(`Delivered round ${String(nextRound)}.`);
+    setDeliveryNotice(null);
+    // The outcome shows here, where the person clicked, as well as on the status bar.
+    void useSessionStore.getState().deliverSession(session.id, spec003Client).then((done) => {
+      setDeliveryNotice(done.text === null ? null : { text: done.text, error: done.error });
+    });
   };
 
-  const handleTakeBackDelivery = (): void => {
-    const nextRound = Math.max(0, session.delivered_round - 1);
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice(
-      nextRound === 0
-        ? `Took back delivery of ${session.project_name}.`
-        : `Reverted delivery to round ${String(nextRound)}.`,
-    );
-  };
+  const [takeBackOpen, setTakeBackOpen] = useState<boolean>(false);
 
   const handleCreateTurn = async (
     input: CreateSessionTurnInput,
@@ -408,32 +385,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       if (added !== undefined) {
         setSelectedTurnId(added.id);
       }
-    }
-  };
-
-  const handleCopyToProjectSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (copySubmitting || copyFolderId.length === 0) return;
-    if (effectiveClient?.copySessionToProject === undefined) {
-      setCopyError('Daemon client unavailable to copy session files.');
-      return;
-    }
-    setCopySubmitting(true);
-    setCopyError(null);
-    try {
-      const trimmedSubdir = copySubdir.trim();
-      const resp = await effectiveClient.copySessionToProject(session.id, {
-        folder_id: copyFolderId,
-        ...(trimmedSubdir.length > 0 ? { target_subdir: trimmedSubdir } : {}),
-      });
-      const label = writableFolders.find((f) => f.id === resp.folder_id)?.label ?? resp.folder_id;
-      setDeliveryNotice(`Copied ${String(resp.written_paths.length)} file(s) to ${label}.`);
-      setCopyDialogOpen(false);
-      onCopyToProject?.(session);
-    } catch (err: unknown) {
-      setCopyError(err instanceof Error ? err.message : 'Failed to copy session docs.');
-    } finally {
-      setCopySubmitting(false);
     }
   };
 
@@ -506,9 +457,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
 
   const deliveryStateLabel =
-    session.delivered_round > 0
-      ? `Delivered · round ${String(session.delivered_round)}`
+    deliveredCount > 0
+      ? `Delivered · ${String(deliveredCount)} card${deliveredCount === 1 ? '' : 's'}`
       : 'Not delivered';
+  const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
@@ -654,49 +606,33 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
-                    {session.delivered_round > 0
-                      ? `Delivered, round ${String(session.delivered_round)}`
-                      : 'Nothing delivered yet'}
+                    {deliveredCount > 0 ? deliveryStateLabel : 'Nothing delivered yet'}
                   </span>
                   <Button
                     variant="secondary"
                     size="sm"
                     testId="session-deliver-now"
+                    disabled={delivery?.busy === true}
                     onClick={handleDeliverNow}
                   >
                     Deliver now
                   </Button>
                 </div>
 
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">
+                <div className="flex flex-col gap-1">
+                  <span id="session-delivery-timing-label" className="text-xs font-medium text-muted-foreground">
                     When to deliver
                   </span>
-                  <select
-                    aria-label="Delivery policy"
+                  <DeliveryTimingSelect
+                    testId="session-delivery-timing"
+                    aria-labelledby="session-delivery-timing-label"
                     value={session.delivery_policy}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (
-                        val === 'AfterEachCard' ||
-                        val === 'AfterEachRoundIntegration' ||
-                        val === 'AfterFinalTurn' ||
-                        val === 'Manual'
-                      ) {
-                        void useSessionStore
-                          .getState()
-                          .updateSession(session.id, { delivery_policy: val });
-                      }
+                    disabled={delivery?.busy === true}
+                    onChange={(policy) => {
+                      void useSessionStore.getState().setDeliveryTiming(session.id, policy, spec003Client);
                     }}
-                    className={quietFieldClass}
-                  >
-                    {ALL_DELIVERY_POLICIES.map((policy) => (
-                      <option key={policy} value={policy}>
-                        {DELIVERY_POLICY_LABELS[policy]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
 
                 <label className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-muted-foreground">
@@ -729,17 +665,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   <button
                     type="button"
                     data-testid="session-copy-to-project"
-                    onClick={() => {
-                      const scopedIds = new Set(
-                        (session.folder_bindings ?? []).map((b) => b.folder_id),
-                      );
-                      const preferred =
-                        writableFolders.find((f) => scopedIds.has(f.id)) ??
-                        writableFolders[0];
-                      setCopyFolderId(preferred?.id ?? '');
-                      setCopyError(null);
-                      setCopyDialogOpen(true);
-                    }}
+                    onClick={() => { setCopyDialogOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <Copy className="size-3.5 text-muted-foreground" />
@@ -748,19 +674,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   <button
                     type="button"
                     data-testid="session-take-back-delivery"
-                    onClick={handleTakeBackDelivery}
+                    onClick={() => { setSessionMenuOpen(false); setDeliveryNotice(null); setTakeBackOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <Undo2 className="size-3.5 text-muted-foreground" />
-                    <span className="truncate">
-                      Take back the delivery of {session.project_name}
-                    </span>
+                    <span className="truncate">Take back a delivery...</span>
                   </button>
                 </div>
 
                 {deliveryNotice !== null ? (
-                  <span className="text-[11px] tabular-nums text-status-success">
-                    {deliveryNotice}
+                  <span data-testid="session-delivery-notice" className={`text-[11px] tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
+                    {deliveryNotice.text}
                   </span>
                 ) : null}
               </div>
@@ -818,6 +742,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
+      <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />
 
       <SessionPauseBanner
         session={session}
@@ -835,6 +760,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </p>
       ) : null}
       <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
+
+      <IdentityChangedNotice sessionId={session.id} folders={writableFolders} />
 
       {isSpecStale && linkedSpec !== undefined ? (
         <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">
@@ -901,41 +828,29 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         )}
       </main>
 
-      <Dialog open={copyDialogOpen} onOpenChange={setCopyDialogOpen}>
-        <DialogContent testId="copy-to-project-dialog">
-          <DialogHeader>
-            <DialogTitle>Copy session docs to project</DialogTitle>
-            <DialogDescription>Pick a writable linked folder to write this session&apos;s documents into.</DialogDescription>
-          </DialogHeader>
-          <form onSubmit={(e) => { void handleCopyToProjectSubmit(e); }} className="space-y-3 px-5 py-4">
-            {writableFolders.length === 0 ? (
-              <p data-testid="copy-to-project-no-folders" className="text-xs text-muted-foreground">
-                No writable (ReadWrite) linked folders are available for this project.
-              </p>
-            ) : (
-              <>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">Target folder</span>
-                  <select aria-label="Target folder" data-testid="copy-to-project-folder-select" value={copyFolderId} onChange={(e) => setCopyFolderId(e.target.value)} className={FIELD_CLASS}>
-                    {writableFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.label} ({folder.path})</option>)}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">Target subdirectory (optional)</span>
-                  <input type="text" data-testid="copy-to-project-subdir-input" value={copySubdir} onChange={(e) => setCopySubdir(e.target.value)} placeholder="e.g. docs/session" className={FIELD_CLASS} />
-                </label>
-              </>
-            )}
-            {copyError !== null ? <p data-testid="copy-to-project-error" className="text-xs text-status-error">{copyError}</p> : null}
-            <DialogFooter className="border-t-0 px-0 pb-0">
-              <Button type="button" variant="ghost" size="sm" testId="copy-to-project-cancel" disabled={copySubmitting} onClick={() => setCopyDialogOpen(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" size="sm" testId="copy-to-project-confirm" disabled={copySubmitting || copyFolderId.length === 0 || writableFolders.length === 0}>
-                {copySubmitting ? 'Copying...' : 'Copy docs'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {copyDialogOpen ? (
+        <CopyToProjectModal
+          session={session}
+          folders={writableFolders}
+          client={documentsClient}
+          onClose={() => { setCopyDialogOpen(false); }}
+          onCopied={(text) => {
+            setDeliveryNotice({ text, error: false });
+            setCopyDialogOpen(false);
+            onCopyToProject?.(session);
+          }}
+        />
+      ) : null}
+
+      {takeBackOpen ? (
+        <TakeBackDeliveryModal
+          session={session}
+          folders={projectFolders}
+          documentsOfRecord={effectiveProjects.find((p) => p.id === session.project_id)?.settings?.documents_of_record === true}
+          onClose={() => { setTakeBackOpen(false); }}
+          onTakenBack={(text) => { setTakeBackOpen(false); setDeliveryNotice({ text, error: false }); }}
+        />
+      ) : null}
 
       <PersonalizedTurnDialog
         isOpen={addTurnOpen}
