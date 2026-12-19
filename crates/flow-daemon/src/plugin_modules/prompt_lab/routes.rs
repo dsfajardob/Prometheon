@@ -240,8 +240,8 @@ async fn create(
     }
     ensure_no_secret(&exp)?;
     let store = lab_store(&scope).await?;
-    let _hold = hold(&st, &scope).await?;
     let _edit = labs.edits.lock().await;
+    let _hold = hold(&st, &scope).await?;
     if store.experiment(&exp.experiment_id).await?.is_some() {
         let msg = format!("Experiment '{}' already exists", exp.experiment_id);
         return Err(Spec002ApiError::conflict(msg, Vec::new()));
