@@ -26,9 +26,15 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   (not on `HarnessDescriptor`: 14 literal sites, the UI never reads it); `CardActual` and
   `SessionEstimateResponse` for `GET /api/sessions/{id}/estimate`;
   `GET /api/flows/{id}/pre-run-estimate?project_id=` answers `PreRunEstimateResponse`.
-- **In flight (2026-12-19):** ESTIMATE-03, ESTIMATE-04C, SIZE-01 (feature/EPC-007-SIZE is cut
-  from the ESTIMATE feature, which it needs). Then 03B + 04, 04B, SIZE 2-3, TEAM 1-8; then the
-  epic into `dev`. Briefs carry binding notes (`task-open.sh <id> --note`).
+- **In flight (2026-12-19):** ESTIMATE-03, ESTIMATE-04, SIZE-01 (feature/EPC-007-SIZE is cut
+  from the ESTIMATE feature, which it needs). ESTIMATE-04C merged (efd7ca5c, review SHIP). Then
+  03B, 04B, SIZE 2-3, TEAM 1-8; then the epic into `dev`. Briefs carry binding notes
+  (`task-open.sh <id> --note`).
+- **ESTIMATE cleanup notes (one task at the feature review):** a run records no harness id, so
+  its price follows the agent's harness as it is now (a deleted agent shows "No price"; needs an
+  optional `harness_id` on `TurnAgentExecution`); a run on the harness default model records
+  `model_label ""` and stays "No price" (never guess the model); memo the lookup in
+  WorkspacePages.
 - **EPC-014** merged into `dev` (5c1cc801): LAB, LABSCORE, PROMPTVER; workspace schema 30. COACH
   stays Line A (A7, after INSIDE). **EPC-007 must renumber its schema step to 31** (ESTIMATE-01's
   `epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
@@ -64,6 +70,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-316 of 622 plan rows done (51%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+317 of 622 plan rows done (51%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
