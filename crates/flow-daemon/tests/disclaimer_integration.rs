@@ -11,12 +11,28 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, header},
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
+use flow_contracts::{
+    CliProviderDetector, HarnessDetection, Session, SessionId, SessionStatus,
+    session_runtime::PauseReason,
+};
+use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+mod support;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// No CLI is installed, so no launch past the gate can start a real one.
+struct NoClis;
+
+#[async_trait::async_trait]
+impl CliProviderDetector for NoClis {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        Vec::new()
+    }
+}
 
 const CHILD: &str = "PROMETHEON_DISCLAIMER_CHILD";
 
@@ -114,7 +130,7 @@ async fn launches_need_the_current_disclaimer_version_accepted() -> TestResult {
         port: 0,
         ..DaemonConfig::default()
     };
-    let d = start_daemon(config).await?;
+    let d = start_daemon_with_detector(config, std::sync::Arc::new(NoClis)).await?;
     let (st, project) = send(
         &d,
         Method::POST,
@@ -129,15 +145,14 @@ async fn launches_need_the_current_disclaimer_version_accepted() -> TestResult {
     let pid = project["id"].as_str().unwrap_or_default();
     let launches = [
         ("/api/sessions".to_owned(), session.clone()),
-        ("/api/flows/flw_x/runs".to_owned(), json!({})),
-        (format!("/api/projects/{pid}/flows/flw_x/runs"), json!({})),
-        ("/api/sessions/ses_x/resume".to_owned(), json!({})),
+        // A shipped flow: refused inside RunManager, the choke point of every run.
         (
-            "/api/sessions/ses_x/turns/trn_x/retry".to_owned(),
-            json!({}),
+            format!("/api/projects/{pid}/flows/flw_single_agent/runs"),
+            json!({"brief": "Go", "spec_id": null}),
         ),
-        ("/api/triggers/trg_x/run".to_owned(), json!({})),
+        ("/api/sessions/ses_x/resume".to_owned(), json!({})),
         ("/api/agents/agt_x/test".to_owned(), json!({})),
+        ("/api/agents/agt_x/prepare".to_owned(), json!({})),
         ("/api/flows/flw_x/nodes/n1/test-run".to_owned(), json!({})),
         ("/api/recovery/resume-all".to_owned(), json!({})),
         ("/api/builder/chats/bch_x/messages".to_owned(), json!({})),
@@ -224,6 +239,210 @@ async fn launches_need_the_current_disclaimer_version_accepted() -> TestResult {
     assert!(
         st == 409 && required(&answer),
         "after the bump: {st} {answer}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+struct FakeHermes(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl CliProviderDetector for FakeHermes {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: flow_contracts::HarnessId::new("Hermes"),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.clone()),
+            login: flow_contracts::LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+type Dirs = (TempDir, TempDir, TempDir);
+
+/// Boots on `dirs` (data, workspace, bin) with a fake Hermes that logs each call to
+/// `bin/calls.log`; `accept` stores the current acceptance before the start.
+async fn boot(dirs: &Dirs, accept: bool) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: dirs.0.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let config = if accept {
+        support::accepted(config)
+    } else {
+        config
+    };
+    let cli = FakeHermes(dirs.2.path().join("hermes"));
+    Ok(start_daemon_with_detector(config, std::sync::Arc::new(cli)).await?)
+}
+
+/// A one-step flow session, accepted, waiting at the step's "wait for me" gate: no run yet.
+#[cfg(unix)]
+async fn gated_session(dirs: &Dirs) -> TestResult<(RunningDaemon, Session, Value)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (bin, ws) = (dirs.2.path(), dirs.1.path());
+    let log = bin.join("calls.log").display().to_string();
+    std::fs::write(
+        bin.join("hermes"),
+        format!("#!/bin/sh\necho \"$*\" >> '{log}'\necho done\n"),
+    )?;
+    std::fs::set_permissions(bin.join("hermes"), std::fs::Permissions::from_mode(0o755))?;
+    let d = boot(dirs, true).await?;
+    let agent: flow_contracts::AgentProfile = serde_json::from_value(json!({
+        "id": "agt_ok", "project_id": null, "name": "ok", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    flow_daemon::agent_configs::persist_global_agent_profile_file_first(
+        &d.state().db,
+        dirs.0.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    let flow: flow_contracts::FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_gate", "name": "gate", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Any",
+            "gate": {"kind": "pre_turn_wait_for_me"}}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "n_build", "label": "n_build", "agent_id": "agt_ok", "turn_id": "build", "position": {"x": 1, "y": 0}}],
+        "connections": [{"id": "e1", "from_node": "start", "from_port": "out", "to_node": "n_build", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+    }))?;
+    use flow_contracts::FlowEngineBackend;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+    assert_eq!(
+        send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?)
+            .await?
+            .0,
+        201
+    );
+    let (_, project) = send(
+        &d,
+        Method::POST,
+        "/api/projects",
+        json!({"name": "P", "description": "", "root_path": ws}),
+    )
+    .await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_gate", "title": "g", "brief": "Goal", "yolo_enabled": false, "turns": []});
+    let (st, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(st, 201, "{session}");
+    let session: Session = serde_json::from_value(session)?;
+    for _ in 0..300 {
+        let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+        let gate = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| i["session_id"] == json!(session.id) && i["gate"].is_object());
+        if let Some(item) = gate {
+            return Ok((d, session, item["gate"].clone()));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("no gate opened".into())
+}
+
+async fn wait_session(
+    d: &RunningDaemon,
+    sid: &SessionId,
+    done: impl Fn(&Session) -> bool,
+) -> TestResult<Session> {
+    for _ in 0..300 {
+        let (_, body) = send(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+        let session: Session = serde_json::from_value(body)?;
+        if done(&session) {
+            return Ok(session);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("the session never got there".into())
+}
+
+/// A decision taken while the disclaimer is not accepted starts no run: the session pauses with
+/// the notice, a resume is refused until the user accepts, and then it runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_gate_decided_without_acceptance_pauses_the_session_and_starts_nothing() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s, gate) = gated_session(&dirs).await?;
+    std::fs::write(dirs.0.path().join("settings.json"), "{}")?;
+    let decide = format!(
+        "/api/sessions/{}/gates/{}/decide",
+        s.id,
+        gate["gate_id"].as_str().unwrap_or_default()
+    );
+    let approve = json!({"expected_version": 1, "decision": {"decision": "approve"}});
+    assert_eq!(send(&d, Method::POST, &decide, approve).await?.0, 202);
+    let notice = Some(PauseReason::Failure {
+        message: "Accept the disclaimer to continue.".to_owned(),
+    });
+    let paused = wait_session(&d, &s.id, |x| x.pause_reason == notice).await?;
+    assert_eq!(paused.status, SessionStatus::Paused);
+    let calls = dirs.2.path().join("calls.log");
+    assert!(!calls.exists(), "a run started without acceptance");
+    let resume = format!("/api/sessions/{}/resume", s.id);
+    let (st, body) = send(&d, Method::POST, &resume, json!({})).await?;
+    assert_eq!(
+        (st, &body["fields"][0]["code"]),
+        (409, &json!("DISCLAIMER_REQUIRED"))
+    );
+    assert_eq!(
+        send(
+            &d,
+            Method::POST,
+            "/api/disclaimer/accept",
+            json!({"text_version": 1})
+        )
+        .await?
+        .0,
+        200
+    );
+    assert_eq!(send(&d, Method::POST, &resume, json!({})).await?.0, 202);
+    wait_session(&d, &s.id, |x| x.status == SessionStatus::Completed).await?;
+    assert!(calls.exists(), "the resume after accepting ran the step");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// With the auto-resume policy and no acceptance, a restart resumes nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_resume_at_boot_without_acceptance_resumes_nothing() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s, _) = gated_session(&dirs).await?;
+    d.shutdown().await;
+    // What a daemon killed while the session was running leaves.
+    let store_db = &flow_contracts::WorkspacePaths::of(dirs.1.path()).store_db;
+    let db = flow_daemon::WorkspaceDb::connect(store_db).await?;
+    let mut running = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    let read = running.updated_at_utc_ms;
+    running.status = SessionStatus::Running;
+    db.update_session(&running, read).await?;
+    db.pool().close().await;
+    std::fs::write(
+        dirs.0.path().join("settings.json"),
+        r#"{"after_restart":"auto_resume"}"#,
+    )?;
+    let d = boot(&dirs, false).await?;
+    let db = flow_daemon::WorkspaceDb::connect(store_db).await?;
+    let after = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    db.pool().close().await;
+    assert_eq!(
+        (after.status, after.pause_reason),
+        (SessionStatus::Paused, Some(PauseReason::Restart))
     );
     d.shutdown().await;
     Ok(())

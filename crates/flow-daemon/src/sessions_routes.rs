@@ -2173,6 +2173,9 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);

@@ -938,6 +938,12 @@ async fn start_flow_run(
             };
             Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response())
         }
+        // The disclaimer refusal keeps its 409 and code.
+        Err(StartRunError::Spec002(refused))
+            if refused.0.status == StatusCode::CONFLICT.as_u16() =>
+        {
+            Ok(refused.into_response())
+        }
         Err(err) => Err(DaemonError::from(err)),
     }
 }

@@ -4,6 +4,13 @@
 //! The text and its version come from `definitions/disclaimer.json` (the definitions root, else
 //! the copy built in). The acceptance is app config in `{data_dir}/settings.json`, written
 //! through the settings writer; nothing is written to a workspace. Nothing turns the gate off.
+//!
+//! The one choke point is `RunManager::start_run_from`, which every flow run, project run,
+//! trial and session step goes through; the session driver pauses a session with
+//! [`DISCLAIMER_PAUSE`] before it starts a step. [`LAUNCH_ROUTES`] covers only what starts a
+//! process without a run.
+
+use std::path::Path;
 
 use axum::{
     Json, Router,
@@ -31,18 +38,16 @@ const EMBEDDED_DISCLAIMER_JSON: &str = include_str!("../../../definitions/discla
 /// The code of the refusal a launch gets until the current version is accepted.
 pub const DISCLAIMER_REQUIRED: &str = "DISCLAIMER_REQUIRED";
 
-/// The `POST` routes (under `/api`) that start a CLI or a run. `POST /api/sessions` checks in
-/// `create_session_as`, which triggers also go through.
-const LAUNCH_ROUTES: [&str; 9] = [
-    "/flows/{id}/runs",
-    "/projects/{id}/flows/{flow_id}/runs",
-    "/sessions/{id}/resume",
-    "/sessions/{id}/turns/{turn_id}/retry",
-    "/triggers/{id}/run",
-    "/agents/{id}/test",
-    "/flows/{id}/nodes/{node_id}/test-run",
-    "/recovery/resume-all",
+/// The notice a session pauses with when a step would start without the current acceptance.
+pub const DISCLAIMER_PAUSE: &str = "Accept the disclaimer to continue.";
+
+/// The `POST` routes (under `/api`) that start a process without going through `RunManager`:
+/// a Builder turn, a code node's test run, a custom agent's `uv` prepare and its trial.
+const LAUNCH_ROUTES: [&str; 4] = [
     "/builder/chats/{id}/messages",
+    "/flows/{id}/nodes/{node_id}/test-run",
+    "/agents/{id}/prepare",
+    "/agents/{id}/test",
 ];
 
 /// The sub-router of the disclaimer routes (nested under `/api`).
@@ -101,9 +106,27 @@ async fn accept_disclaimer(
 
 /// Refuses (409 `DISCLAIMER_REQUIRED`) until the current disclaimer version is accepted.
 pub(crate) async fn require_accepted(state: &AppState) -> Result<(), Spec002ApiError> {
-    let current = current_disclaimer().await?.text_version;
-    let acceptance = read_disclaimer_acceptance(&state.data_dir).await?;
-    if is_disclaimer_accepted(acceptance.as_ref(), current) {
+    require_accepted_in(Some(&state.data_dir)).await
+}
+
+/// Whether the current version is accepted in `data_dir`; no data dir, or a read that fails,
+/// is not accepted.
+pub(crate) async fn is_accepted(data_dir: Option<&Path>) -> bool {
+    let Some(data_dir) = data_dir else {
+        return false;
+    };
+    let (Ok(current), Ok(acceptance)) = (
+        current_disclaimer().await,
+        read_disclaimer_acceptance(data_dir).await,
+    ) else {
+        return false;
+    };
+    is_disclaimer_accepted(acceptance.as_ref(), current.text_version)
+}
+
+/// [`require_accepted`] for the app data dir `data_dir`.
+pub(crate) async fn require_accepted_in(data_dir: Option<&Path>) -> Result<(), Spec002ApiError> {
+    if is_accepted(data_dir).await {
         return Ok(());
     }
     let message = "Read and accept the local execution disclaimer before agents run.";
