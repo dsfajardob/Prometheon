@@ -443,6 +443,27 @@ async fn an_installed_plugin_that_is_off_costs_nothing_and_a_get_writes_nothing(
 }
 
 #[tokio::test]
+async fn app_settings_saved_through_put_come_back_in_the_list() -> TestResult {
+    let e = Env::boot().await?;
+    e.install(&e.tmp.path().join("plugin")).await?;
+    let (_, before) = e.call(Method::GET, "/api/plugins", None).await?;
+    assert!(before["installed"][0].get("app_settings").is_none());
+    let body = json!({ "scope": { "kind": "app" }, "settings": { "limit": 7, "write": true } });
+    let uri = format!("/api/plugins/{ID}/settings");
+    assert_eq!(
+        e.call(Method::PUT, &uri, Some(body)).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, after) = e.call(Method::GET, "/api/plugins", None).await?;
+    assert_eq!(
+        after["installed"][0]["app_settings"],
+        json!({ "limit": 7, "write": true })
+    );
+    e.d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_files_change()
 -> TestResult {
     let e = Env::boot().await?;

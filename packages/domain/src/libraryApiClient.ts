@@ -3,7 +3,7 @@ import type {
   LibraryScanPreview, LibraryScannedItem, LibrarySourceId, LibrarySourceKind,
   LibrarySourceRecord, LibrarySupportLevel, LibraryUpdateDiff, LibraryWarningKind,
   LocalMcpServerConfig, PluginCapabilityKind, PluginInspectorTraceDef, PluginMcpServerDef,
-  PluginSettingField, PluginSettingFieldType, PreviewLibrarySourceRequest, ProjectId,
+  PluginSettingField, PluginSettingFieldType, PluginSettingScope, PreviewLibrarySourceRequest, ProjectId,
   PrometheonPluginManifest, UpdateLibrarySourceRequest, Value,
 } from '@prometheon/contracts';
 import {
@@ -54,7 +54,8 @@ const ITEM_KINDS: readonly LibraryItemKind[] = ['Skill', 'McpServer', 'Plugin', 
 const SUPPORT_LEVELS: readonly LibrarySupportLevel[] = ['Native', 'PromptFallback', 'None'];
 const WARNING_KINDS: readonly LibraryWarningKind[] = ['RunsLocalProcess', 'ContainsScripts', 'UnsupportedHooks', 'UnsupportedForeignAdapter'];
 const CAPABILITY_KINDS: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill', 'commands', 'inspector_trace'];
-const FIELD_TYPES: readonly PluginSettingFieldType[] = ['string', 'integer', 'boolean'];
+const FIELD_TYPES: readonly PluginSettingFieldType[] = ['string', 'integer', 'boolean', 'number', 'enum'];
+const SETTING_SCOPES: readonly PluginSettingScope[] = ['app', 'project', 'agent'];
 
 function parseEnum<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
   for (const candidate of allowed) {
@@ -63,7 +64,7 @@ function parseEnum<T extends string>(value: unknown, allowed: readonly T[], fiel
   throw new Error(`Invalid enum value for ${field}`);
 }
 
-function parseJsonValue(value: unknown, field: string): Value {
+export function parseJsonValue(value: unknown, field: string): Value {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error(`Expected finite number for ${field}`);
@@ -90,6 +91,9 @@ function parseSettingField(value: unknown, field: string): PluginSettingField {
     ...(rawMin !== undefined ? { min: rawMin === null ? null : expectNumber(rawMin, `${field}.min`) } : {}),
     ...(rawMax !== undefined ? { max: rawMax === null ? null : expectNumber(rawMax, `${field}.max`) } : {}),
     ...(description !== null ? { description } : {}),
+    ...(Array.isArray(r['options']) ? { options: expectStringArray(r['options'], `${field}.options`) } : {}),
+    ...(Array.isArray(r['scopes']) ? { scopes: r['scopes'].map((x, i) => parseEnum(x, SETTING_SCOPES, `${field}.scopes[${String(i)}]`)) } : {}),
+    ...(r['permission'] === true ? { permission: true } : {}),
   };
 }
 
@@ -103,7 +107,7 @@ function parseInspectorTrace(value: unknown, field: string): PluginInspectorTrac
   return { label: expectString(r['label'], `${field}.label`), relative_glob: expectString(r['relative_glob'], `${field}.relative_glob`) };
 }
 
-function parsePluginManifest(value: unknown, field: string): PrometheonPluginManifest {
+export function parsePluginManifest(value: unknown, field: string): PrometheonPluginManifest {
   const r = expectRecord(value, field);
   const author = expectNullableString(r['author'], `${field}.author`);
   const homepage = expectNullableString(r['homepage'], `${field}.homepage`);

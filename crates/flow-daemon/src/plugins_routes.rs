@@ -544,6 +544,7 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> Pl
         update_available: None,
         state_reason: reason,
         copy_failures: None,
+        app_settings: None,
     }
 }
 
@@ -564,6 +565,7 @@ fn unfit_entry(u: Unfit, record: Option<InstalledPluginRecord>) -> PluginListEnt
         update_available: None,
         state_reason: Some(u.reason),
         copy_failures: None,
+        app_settings: None,
     }
 }
 
@@ -832,9 +834,18 @@ async fn list_plugins(State(st): State<AppState>) -> Res<Json<PluginsListRespons
         .map_err(|e| ApiErr(Spec002ApiError::from(e).into_response()))?;
     let roots: Vec<PathBuf> = workspaces.into_iter().map(|w| w.root_path).collect();
     let store = LibraryConfigStore::new(&st.data_dir);
-    let list = tokio::task::spawn_blocking(move || build_list(&store, &roots))
-        .await
-        .map_err(|e| DaemonError::Internal(e.to_string()))??;
+    let list = tokio::task::spawn_blocking(move || {
+        let mut list = build_list(&store, &roots)?;
+        // The app-level values a settings form opens from; read only, like the list itself.
+        let saved = store.load()?.plugin_settings;
+        for e in list.installed.iter_mut().chain(list.available.iter_mut()) {
+            let values = saved.get(&e.manifest.plugin_id).and_then(Value::as_object);
+            e.app_settings = values.map(|m| m.clone().into_iter().collect());
+        }
+        Ok::<_, DaemonError>(list)
+    })
+    .await
+    .map_err(|e| DaemonError::Internal(e.to_string()))??;
     Ok(Json(list))
 }
 

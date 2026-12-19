@@ -3242,6 +3242,11 @@ export type PluginListEntry = {
 	 *  it is).
 	 */
 	copy_failures?: PluginCopyFailure[] | null,
+	/**
+	 *  The values saved for the whole app (`PUT /api/plugins/{id}/settings`, app scope), so a
+	 *  settings form opens from them; absent when none were saved.
+	 */
+	app_settings?: { [key in string]: Value } | null,
 };
 
 export type PluginMcpServerDef = {
