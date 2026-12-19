@@ -3,7 +3,10 @@
 //! none); `git config --show-origin --show-scope` only labels where they came from. Never
 //! parses config files and never writes Git config.
 
-use std::{ffi::OsStr, path::Path};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use flow_contracts::{ContractError, ContractResult, GitIdentityReading};
 use flow_engine::{parse_config_listing, resolve_git_identity};
@@ -23,7 +26,37 @@ const NOT_GLOBAL_ENV: [&str; 6] = [
 ];
 
 /// Variables for a git process: `Some` sets one, `None` removes it.
-pub type Env<'a> = [(&'a str, Option<&'a OsStr>)];
+pub(crate) type Env<'a> = [(&'a str, Option<&'a OsStr>)];
+
+/// Where an identity read takes its Git configuration from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum IdentityEnv {
+    /// The daemon's own environment, as the user's commits see it.
+    #[default]
+    Process,
+    /// A sandbox (tests): `global_config` is the global config, its folder is `HOME` and
+    /// `XDG_CONFIG_HOME`, there is no system config, and no identity comes from the daemon's
+    /// environment. A repository's own config is still read.
+    Sandbox { global_config: PathBuf },
+}
+
+impl IdentityEnv {
+    /// The variables a git process gets for this read.
+    pub(crate) fn vars(&self) -> Vec<(&str, Option<&OsStr>)> {
+        let Self::Sandbox { global_config } = self else {
+            return Vec::new();
+        };
+        let home = global_config.parent().unwrap_or(global_config).as_os_str();
+        let mut vars = vec![
+            ("HOME", Some(home)),
+            ("XDG_CONFIG_HOME", Some(home)),
+            ("GIT_CONFIG_GLOBAL", Some(global_config.as_os_str())),
+            ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
+        ];
+        vars.extend(NOT_GLOBAL_ENV.iter().map(|key| (*key, None)));
+        vars
+    }
+}
 
 /// The identity Git commits with in `repo`, the daemon's environment included.
 pub(crate) async fn read_identity(repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
@@ -35,20 +68,19 @@ pub(crate) async fn read_global_identity() -> ContractResult<Option<GitIdentityR
     probe(&std::env::temp_dir(), true, &[]).await
 }
 
-/// [`read_identity`] with `envs` set (`None` removes a variable) on every git call, e.g. a
-/// sandboxed `HOME` and `GIT_CONFIG_GLOBAL`.
-pub async fn read_identity_with_env(
+/// [`read_identity`] with the configuration `env` names.
+pub async fn read_identity_in(
     repo: &Path,
-    envs: &Env<'_>,
+    env: &IdentityEnv,
 ) -> ContractResult<Option<GitIdentityReading>> {
-    probe(repo, false, envs).await
+    probe(repo, false, &env.vars()).await
 }
 
-/// [`read_global_identity`] with `envs` set on every git call.
-pub async fn read_global_identity_with_env(
-    envs: &Env<'_>,
+/// [`read_global_identity`] with the configuration `env` names.
+pub async fn read_global_identity_in(
+    env: &IdentityEnv,
 ) -> ContractResult<Option<GitIdentityReading>> {
-    probe(&std::env::temp_dir(), true, envs).await
+    probe(&std::env::temp_dir(), true, &env.vars()).await
 }
 
 /// Whether the git process gets `key`: the last override names it, else the daemon has it.

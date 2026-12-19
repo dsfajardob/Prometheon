@@ -6,7 +6,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -18,7 +17,7 @@ use flow_contracts::{
     MissingGitIdentity, SessionId, session_runtime::SessionEvent,
 };
 use flow_engine::{differs_from_global, missing_git_identity};
-use flow_git_cas::{read_global_identity_with_env, read_identity_with_env};
+use flow_git_cas::{IdentityEnv, read_global_identity_in, read_identity_in};
 use tokio::time::Instant;
 
 /// How long a reading counts as current.
@@ -40,28 +39,23 @@ pub struct GitProbe {
 }
 
 impl GitProbe {
-    fn envs(&self) -> Vec<(&str, Option<&OsStr>)> {
-        let Some(config) = self.global_config.as_deref() else {
-            return Vec::new();
-        };
-        let home = config.parent().unwrap_or(config).as_os_str();
-        vec![
-            ("HOME", Some(home)),
-            ("XDG_CONFIG_HOME", Some(home)),
-            ("GIT_CONFIG_GLOBAL", Some(config.as_os_str())),
-            ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
-        ]
+    fn env(&self) -> IdentityEnv {
+        self.global_config
+            .clone()
+            .map_or(IdentityEnv::Process, |global_config| IdentityEnv::Sandbox {
+                global_config,
+            })
     }
 }
 
 #[async_trait]
 impl IdentityProbe for GitProbe {
     async fn global(&self) -> ContractResult<Option<GitIdentityReading>> {
-        read_global_identity_with_env(&self.envs()).await
+        read_global_identity_in(&self.env()).await
     }
 
     async fn folder(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-        read_identity_with_env(repo, &self.envs()).await
+        read_identity_in(repo, &self.env()).await
     }
 }
 
