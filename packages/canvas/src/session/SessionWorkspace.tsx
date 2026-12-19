@@ -16,7 +16,6 @@ import type {
   AgentProfile,
   CommitAuthorMode,
   CreateSessionTurnInput,
-  DeliveryPolicy,
   FlowGraph,
   LinkedFolder,
   PluginRegistry,
@@ -60,6 +59,8 @@ import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
+import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
+import { DeliveryStatusBar } from './DeliveryStatusBar';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -114,21 +115,6 @@ function SessionViewFallback(): ReactElement {
     </div>
   );
 }
-
-const DELIVERY_POLICY_LABELS: Readonly<Record<DeliveryPolicy, string>> = {
-  AfterEachCard: 'After each card',
-  AfterEachRoundIntegration:
-    'After each round, once Integration has passed',
-  AfterFinalTurn: 'After final turn',
-  Manual: 'Manual',
-};
-
-const ALL_DELIVERY_POLICIES: readonly DeliveryPolicy[] = [
-  'AfterEachCard',
-  'AfterEachRoundIntegration',
-  'AfterFinalTurn',
-  'Manual',
-];
 
 const COMMIT_AUTHOR_LABELS: Readonly<Record<CommitAuthorMode, string>> = {
   KeepAgentName: "Keep the agent's name",
@@ -318,7 +304,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
-  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
+  const [deliveryNotice, setDeliveryNotice] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copyDialogOpen, setCopyDialogOpen] = useState<boolean>(false);
   const [copyFolderId, setCopyFolderId] = useState<string>('');
   const [copySubdir, setCopySubdir] = useState<string>('');
@@ -375,15 +361,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const yoloError = useSessionStore((s) => s.yoloErrors[session.id]);
   const yoloSwitches = withYoloFlips(sessionYoloSwitches(session), yoloFlips ?? []);
 
+  const delivery = useSessionStore((s) => s.deliveries[session.id]);
+  const deliveredCount = (delivery?.folders ?? []).reduce((n, f) => n + f.delivered.length, 0);
   const handleDeliverNow = (): void => {
-    const nextRound = Math.max(
-      session.delivered_round + 1,
-      session.current_round,
-    );
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice(`Delivered round ${String(nextRound)}.`);
+    setDeliveryNotice(null);
+    // The outcome shows here, where the person clicked, as well as on the status bar.
+    void useSessionStore.getState().deliverSession(session.id, spec003Client).then((done) => {
+      setDeliveryNotice(done.text === null ? null : { text: done.text, error: done.error });
+    });
   };
 
   const handleTakeBackDelivery = (): void => {
@@ -391,11 +376,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     void useSessionStore
       .getState()
       .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice(
-      nextRound === 0
+    setDeliveryNotice({
+      text: nextRound === 0
         ? `Took back delivery of ${session.project_name}.`
         : `Reverted delivery to round ${String(nextRound)}.`,
-    );
+      error: false,
+    });
   };
 
   const handleCreateTurn = async (
@@ -428,7 +414,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         ...(trimmedSubdir.length > 0 ? { target_subdir: trimmedSubdir } : {}),
       });
       const label = writableFolders.find((f) => f.id === resp.folder_id)?.label ?? resp.folder_id;
-      setDeliveryNotice(`Copied ${String(resp.written_paths.length)} file(s) to ${label}.`);
+      setDeliveryNotice({ text: `Copied ${String(resp.written_paths.length)} file(s) to ${label}.`, error: false });
       setCopyDialogOpen(false);
       onCopyToProject?.(session);
     } catch (err: unknown) {
@@ -507,9 +493,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   };
 
   const deliveryStateLabel =
-    session.delivered_round > 0
-      ? `Delivered · round ${String(session.delivered_round)}`
+    deliveredCount > 0
+      ? `Delivered · ${String(deliveredCount)} card${deliveredCount === 1 ? '' : 's'}`
       : 'Not delivered';
+  const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
@@ -655,49 +642,33 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
-                    {session.delivered_round > 0
-                      ? `Delivered, round ${String(session.delivered_round)}`
-                      : 'Nothing delivered yet'}
+                    {deliveredCount > 0 ? deliveryStateLabel : 'Nothing delivered yet'}
                   </span>
                   <Button
                     variant="secondary"
                     size="sm"
                     testId="session-deliver-now"
+                    disabled={delivery?.busy === true}
                     onClick={handleDeliverNow}
                   >
                     Deliver now
                   </Button>
                 </div>
 
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-muted-foreground">
+                <div className="flex flex-col gap-1">
+                  <span id="session-delivery-timing-label" className="text-xs font-medium text-muted-foreground">
                     When to deliver
                   </span>
-                  <select
-                    aria-label="Delivery policy"
+                  <DeliveryTimingSelect
+                    testId="session-delivery-timing"
+                    aria-labelledby="session-delivery-timing-label"
                     value={session.delivery_policy}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (
-                        val === 'AfterEachCard' ||
-                        val === 'AfterEachRoundIntegration' ||
-                        val === 'AfterFinalTurn' ||
-                        val === 'Manual'
-                      ) {
-                        void useSessionStore
-                          .getState()
-                          .updateSession(session.id, { delivery_policy: val });
-                      }
+                    disabled={delivery?.busy === true}
+                    onChange={(policy) => {
+                      void useSessionStore.getState().setDeliveryTiming(session.id, policy, spec003Client);
                     }}
-                    className={quietFieldClass}
-                  >
-                    {ALL_DELIVERY_POLICIES.map((policy) => (
-                      <option key={policy} value={policy}>
-                        {DELIVERY_POLICY_LABELS[policy]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
 
                 <label className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-muted-foreground">
@@ -760,8 +731,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 </div>
 
                 {deliveryNotice !== null ? (
-                  <span className="text-[11px] tabular-nums text-status-success">
-                    {deliveryNotice}
+                  <span data-testid="session-delivery-notice" className={`text-[11px] tabular-nums ${deliveryNotice.error ? 'text-status-error' : 'text-status-success'}`}>
+                    {deliveryNotice.text}
                   </span>
                 ) : null}
               </div>
@@ -819,6 +790,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
         </div>
       </header>
+      <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />
 
       <SessionPauseBanner
         session={session}
