@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -30,7 +32,7 @@ use flow_contracts::{
     SyncTurnCardsRequest, ToolPermissions, TurnConversationItem, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
     UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, WorkspacePaths,
+    UpdateSessionTurnRequest, WorkspacePaths, session_branch_name,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_detector};
 use flow_harnesses::DefaultHarnessRegistry;
@@ -88,6 +90,7 @@ async fn start_spec003_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         Arc::new(StubCliProviderDetector),
     )
@@ -1528,7 +1531,20 @@ async fn folder_scoped_session_launch_validation_and_persistence() -> TestResult
     )
     .await?;
     assert_eq!(get_st, StatusCode::OK);
-    assert_eq!(got_ses.folder_bindings.as_ref(), Some(&expected_bindings));
+    // Once its first step starts, a writable Git folder's binding names the session's branch.
+    let started = |s: &Session| {
+        let mut bindings = s.folder_bindings.clone().unwrap_or_default();
+        for b in &mut bindings {
+            if b.session_branch
+                .take()
+                .is_some_and(|n| n != session_branch_name(&s.id))
+            {
+                b.folder_id.clear();
+            }
+        }
+        bindings
+    };
+    assert_eq!(started(&got_ses), expected_bindings);
 
     let (list_st, listed): (_, Vec<Session>) =
         send_json(&daemon, Method::GET, "/api/sessions", None).await?;
@@ -1537,10 +1553,7 @@ async fn folder_scoped_session_launch_validation_and_persistence() -> TestResult
         .iter()
         .find(|s| s.id == def_ses.id)
         .ok_or("missing default session in list")?;
-    assert_eq!(
-        listed_def.folder_bindings.as_ref(),
-        Some(&expected_bindings)
-    );
+    assert_eq!(started(listed_def), expected_bindings);
 
     daemon.shutdown().await;
     Ok(())

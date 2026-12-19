@@ -8,6 +8,8 @@
 //! FTR-QUEUE: the daemon-wide pool under a cap of 2, behind a run's gated harness, and its
 //! live settings route.
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     num::NonZeroU32,
@@ -262,6 +264,7 @@ async fn patching_the_caps_saves_them_and_wakes_waiters_at_once() -> TestResult 
     let config = DaemonConfig {
         data_dir: dir.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;
@@ -314,6 +317,7 @@ async fn the_general_settings_route_applies_new_caps_at_once_and_writes_never_lo
     let config = DaemonConfig {
         data_dir: dir.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;

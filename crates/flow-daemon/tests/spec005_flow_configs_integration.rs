@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -107,6 +109,7 @@ async fn start_spec005_daemon(data_dir: &Path) -> TestResult<RunningDaemon> {
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         Arc::new(FakeCliDetector { bin_dir }),
     )

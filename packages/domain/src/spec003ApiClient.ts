@@ -1,4 +1,5 @@
 import type {
+  GitIdentitySource,
   AfterRestartPolicy,
   AssetKind,
   AttemptEnd,
@@ -81,6 +82,7 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
@@ -111,6 +113,8 @@ export interface SessionEventFrame {
   readonly type: string;
   /** Set when the event moves a node in, along or out of the line for a place to run. */
   readonly queue?: SessionQueueChange | undefined;
+  /** Set on `git_identity_changed`: Git commits as someone else in this folder than at the start. */
+  readonly identityChanged?: { readonly folderId: string; readonly source: GitIdentitySource } | undefined;
 }
 
 /** A change to the line of nodes waiting for a place to run. */
@@ -268,7 +272,12 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   const event = expectRecord(payload['event'], 'StoredEvent.payload.event');
   const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
   const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
-  return queue === undefined ? { seq, stream, type } : { seq, stream, type, queue };
+  const identityChanged = stream === 'session' ? parseIdentityChanged(type, event) : null;
+  return {
+    seq, stream, type,
+    ...(queue === undefined ? {} : { queue }),
+    ...(identityChanged === null ? {} : { identityChanged }),
+  };
 }
 
 function connectSessionEventStream(
@@ -978,6 +987,7 @@ export function parseSessionPreflightResponse(value: unknown, field: string = 'S
     },
     defaults: parseCreateSessionRequest(rec['defaults'], `${field}.defaults`),
     inputs: expectArray(rec['inputs'], `${field}.inputs`).map((d, i) => parseFlowInputBindingDef(d, `${field}.inputs[${String(i)}]`)),
+    missing_git_identity: parseMissingGitIdentities(rec['missing_git_identity']),
   };
 }
 

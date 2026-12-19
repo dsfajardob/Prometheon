@@ -123,21 +123,66 @@ pub fn differs_from_global(folder: Option<&GitIdentity>, global: Option<&GitIden
     }
 }
 
+/// Quoted as one argument for the shell the commands are pasted into: single quotes on Unix (an
+/// embedded `'` closes, escapes and reopens them), double quotes on Windows, where PowerShell
+/// escapes `"`, `` ` `` and `$` with a backtick (and a newline as `` `n ``) and cmd.exe reads the
+/// same quotes.
+fn shell_quote(raw: &str, windows: bool) -> String {
+    if windows {
+        let mut out = String::with_capacity(raw.len() + 2);
+        out.push('"');
+        for c in raw.chars() {
+            match c {
+                '"' | '`' | '$' => {
+                    out.push('`');
+                    out.push(c);
+                }
+                '\n' => out.push_str("`n"),
+                _ => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    } else {
+        format!("'{}'", raw.replace('\'', r"'\''"))
+    }
+}
+
+/// The commands to copy that set the identity Git commits with, in `folder` or globally for
+/// `None`; `windows` picks the shell's quoting. Placeholders, never values; the app never runs
+/// them. The one place these commands are built.
+#[must_use]
+pub fn identity_commands(folder: Option<&Path>, windows: bool) -> Vec<String> {
+    let prefix = folder.map_or_else(
+        || "git config --global".to_owned(),
+        |path| {
+            format!(
+                "git -C {} config",
+                shell_quote(&path.display().to_string(), windows)
+            )
+        },
+    );
+    [("name", "<your name>"), ("email", "<your email>")]
+        .into_iter()
+        .map(|(key, placeholder)| {
+            format!("{prefix} user.{key} {}", shell_quote(placeholder, windows))
+        })
+        .collect()
+}
+
 /// The blocker for a writable Git folder without an identity, with the commands to copy
-/// (placeholders, never values); `None` when it has one.
+/// ([`identity_commands`] for `windows` or not); `None` when it has one.
 #[must_use]
 pub fn missing_git_identity(
     folder_id: &str,
     path: &Path,
     reading: Option<&GitIdentityReading>,
+    windows: bool,
 ) -> Option<MissingGitIdentity> {
     reading.is_none().then(|| MissingGitIdentity {
         folder_id: folder_id.to_owned(),
         path: path.to_path_buf(),
-        commands: vec![
-            "git config user.name \"<your name>\"".to_owned(),
-            "git config user.email \"<your email>\"".to_owned(),
-        ],
+        commands: identity_commands(Some(path), windows),
     })
 }
 
@@ -251,12 +296,42 @@ mod tests {
 
     #[test]
     fn flags_missing_identity_with_placeholder_commands() {
-        let missing = missing_git_identity("f1", Path::new("/r"), None);
-        let commands = missing.map(|m| m.commands).unwrap_or_default();
-        assert_eq!(commands.len(), 2);
-        assert!(commands.iter().all(|c| c.contains("\"<your ")));
+        let missing = missing_git_identity("f1", Path::new("/r"), None, false);
+        assert_eq!(
+            missing.map(|m| m.commands).unwrap_or_default(),
+            [
+                "git -C '/r' config user.name '<your name>'",
+                "git -C '/r' config user.email '<your email>'"
+            ]
+        );
         let present =
             resolve_git_identity(Some("A <a@x> 1 +0000"), Some("A <a@x> 1 +0000"), true, &[]);
-        assert!(missing_git_identity("f1", Path::new("/r"), present.as_ref()).is_none());
+        assert!(missing_git_identity("f1", Path::new("/r"), present.as_ref(), false).is_none());
+    }
+
+    #[test]
+    fn quotes_commands_for_each_platform() {
+        let path = Path::new("-x/it's \"q\" $(rm -rf ~) `b`\nz");
+        let unix = identity_commands(Some(path), false);
+        assert_eq!(
+            unix[0],
+            "git -C '-x/it'\\''s \"q\" $(rm -rf ~) `b`\nz' config user.name '<your name>'"
+        );
+        let windows = identity_commands(Some(path), true);
+        assert_eq!(
+            windows[1],
+            "git -C \"-x/it's `\"q`\" `$(rm -rf ~) ``b```nz\" config user.email \"<your email>\""
+        );
+        assert_eq!(
+            identity_commands(None, false),
+            [
+                "git config --global user.name '<your name>'",
+                "git config --global user.email '<your email>'"
+            ]
+        );
+        assert_eq!(
+            identity_commands(None, true)[0],
+            "git config --global user.name \"<your name>\""
+        );
     }
 }

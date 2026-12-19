@@ -210,6 +210,7 @@ pub fn build_daemon_config(
         port: 0,
         static_dir,
         allowed_origins,
+        git_config_global: None,
     }
 }
 
@@ -693,7 +694,16 @@ mod tests {
     async fn in_process_daemon_boots_on_ephemeral_port_for_tauri_shell()
     -> Result<(), Box<dyn std::error::Error>> {
         let sandbox = IsolatedTestDir::new("ephemeral-daemon")?;
-        let config = build_daemon_config(sandbox.path().to_path_buf(), None, None);
+        let mut config = build_daemon_config(sandbox.path().to_path_buf(), None, None);
+        // The daemon reads the global Git identity at boot: a fake one in the sandbox, never
+        // the developer's.
+        let git_home = IsolatedTestDir::new("ephemeral-daemon-git")?;
+        let gitconfig = git_home.path().join(".gitconfig");
+        std::fs::write(
+            &gitconfig,
+            "[user]\n\tname = Test Shell\n\temail = shell@example.invalid\n",
+        )?;
+        config.git_config_global = Some(gitconfig);
         assert_eq!(config.host, "127.0.0.1");
         assert_eq!(config.port, 0);
         let expected_tauri: Vec<String> =

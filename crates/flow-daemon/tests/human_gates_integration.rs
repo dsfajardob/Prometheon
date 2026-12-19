@@ -12,6 +12,8 @@
 //! across a restart) and a gate whose turn is deleted closes. A human review node waits at a
 //! gate of its own, and a turn with an open gate cannot be completed or unticked past it.
 
+mod support;
+
 use std::{num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -80,6 +82,7 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let cli = dirs.2.path().join("hermes");

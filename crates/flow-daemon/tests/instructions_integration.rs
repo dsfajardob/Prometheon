@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -85,6 +87,7 @@ async fn start_test_daemon(data_dir: &Path, bin_dir: &Path) -> TestResult<Runnin
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         detector,
     )

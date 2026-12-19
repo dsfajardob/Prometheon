@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -91,6 +93,7 @@ async fn start_spec004_daemon(
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         Arc::new(ConfigurableProviderDetector { bin_dir }),
     )
@@ -449,6 +452,7 @@ async fn start_daemon_seeds_all_defined_agents_automatically() -> TestResult {
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     })
     .await?;
 
@@ -923,6 +927,7 @@ async fn definition_files_are_truth_across_restarts_edits_deletes_shipped_update
     let cfg = DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
 
