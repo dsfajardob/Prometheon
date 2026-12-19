@@ -60,6 +60,21 @@ describe('plugin scopes (1440x900)', () => {
     }
   });
 
+  it('reads the traces again when the node it shows finishes, so a trace written later appears', async () => {
+    usePluginsStore.setState({ installed: [entry({ inspector_trace: { label: 'Knowledge path', relative_glob: 'paths/*.json' } })] });
+    useProjectStore.setState({ projects: [project], activeProjectId: PID });
+    const running = { nodeId: 'n1', status: 'Running' as const, iteration: 1, tokenUsage: { input_tokens: 0, output_tokens: 0 }, quotaStatus: 'Healthy' as const, breakReason: null, outputs: {}, logAsset: null, error: null };
+    useRunTelemetryStore.setState({ activeRunId: 'r1', nodesById: { n1: running } });
+    const list: PluginTraceList = { traces: [{ path: 'paths/r1.json', content: { steps: [{ label: 'later', path: 'n.md' }] } }], truncated: false };
+    const traces = vi.fn().mockResolvedValueOnce({ traces: [], truncated: false }).mockResolvedValue(list);
+    render(<PluginInspectorExtras nodeId="n1" runWorkspace="/w" client={client([scopeEntry()], { traces })} />);
+    await waitFor(() => { expect(traces).toHaveBeenCalledTimes(1); });
+    expect(screen.queryByText('Knowledge path')).toBeNull();
+    useRunTelemetryStore.setState({ nodesById: { n1: { ...running, status: 'Succeeded' } } });
+    expect(await screen.findByText('Knowledge path')).toBeTruthy();
+    expect(traces).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the project block only with a plugin installed; the choice and settings name their layer, writes once while pending and shows the refusal', async () => {
     const none = client([scopeEntry()]);
     const { container } = render(<ProjectPluginsBlock project={project} client={none} />);

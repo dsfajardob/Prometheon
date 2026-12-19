@@ -135,6 +135,9 @@ export function PluginInspectorExtras(props: {
     : s.projects.find((p) => trimSlash(p.root_path) === trimSlash(runWorkspace))));
   const projectId = project?.id ?? null;
   const runId = useRunTelemetryStore((s) => s.activeRunId);
+  // The node's status is part of what the traces are read for: a node opened while it runs
+  // writes its trace later, so the traces are read again when its status changes.
+  const nodeStatus = useRunTelemetryStore((s) => selectNodeRuntime(nodeId)(s)?.status ?? '');
   const installed = usePluginsStore((s) => s.installed);
   const client = useMemo(() => props.client ?? defaultPluginsClient(), [props.client]);
   const { entries } = usePluginScopes(client, projectId);
@@ -143,7 +146,7 @@ export function PluginInspectorExtras(props: {
     return trace != null && scope.effective.enabled ? [{ pluginId: entry.manifest.plugin_id, label: trace.label }] : [];
   }), [installed, entries]);
   // Kept with the run, node and plugins it was read for, so another run's trace never shows.
-  const traceKey = `${projectId ?? ''}:${runId ?? ''}:${nodeId}:${sources.map((s) => s.pluginId).join(',')}`;
+  const traceKey = `${projectId ?? ''}:${runId ?? ''}:${nodeId}:${nodeStatus}:${sources.map((s) => s.pluginId).join(',')}`;
   const [loaded, setLoaded] = useState<{ readonly key: string; readonly traces: readonly LoadedTrace[] } | null>(null);
   useEffect(() => {
     if (projectId === null || runId === null || sources.length === 0) return undefined;
