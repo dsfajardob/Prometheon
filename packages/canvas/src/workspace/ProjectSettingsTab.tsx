@@ -7,14 +7,16 @@ import type {
   DefaultCli,
   DeliveryPolicy,
   EffectivePreferences,
+  PluginEnablementScope,
+  PluginSurfaceScope,
   Project,
   ProjectId,
   ProjectSettings,
   SettingSource,
   UpdateProjectRequest,
 } from '@prometheon/contracts';
-import { createWorkerApiClient, defaultCliOptions, useAgentRosterStore, useAppSettingsStore } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import { createWorkerApiClient, defaultCliOptions, useAgentRosterStore, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
+import type { PluginsApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -32,6 +34,7 @@ import {
 import type { NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, Plus, RotateCcw, Save, X } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
+import { PluginScopeRow, ScopedPluginSlot, defaultPluginsClient, pluginFields, pluginRows, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { extractSubmissionError, mergeFieldErrors } from './shared';
 
 type PreferencesClient = Pick<WorkerApiClient, 'getSettings' | 'patchSettings' | 'getEffectivePreferences'>;
@@ -208,6 +211,46 @@ function SettingsCheckbox(props: {
       />
       <span>{props.label}</span>
     </label>
+  );
+}
+
+/**
+ * The project's plugins, shown only when a plugin that can be turned on is installed: one choice
+ * per plugin for this project and its project settings, each with the layer its value comes from,
+ * then the sections plugins that are on here add.
+ */
+export function ProjectPluginsBlock(props: { readonly project: Project; readonly client?: PluginsApiClient | undefined }): ReactElement | null {
+  const { project } = props;
+  const client = useMemo(() => props.client ?? defaultPluginsClient(), [props.client]);
+  const installed = usePluginsStore((s) => s.installed);
+  const { entries, reload } = usePluginScopes(client, project.id);
+  const slotScope = useMemo<PluginSurfaceScope>(() => ({ kind: 'project', workspace: project.root_path }), [project.root_path]);
+  const rows = pluginRows(installed, entries);
+  if (rows.length === 0) return null;
+  const where: PluginEnablementScope = { kind: 'project', workspace: project.root_path };
+  return (
+    <>
+      <Panel title="Plugins" testId="project-settings-plugins">
+        <div className="space-y-3">
+          {rows.map(({ entry, scope }) => {
+            const id = entry.manifest.plugin_id;
+            const own = scope.project?.enabled;
+            return (
+              <PluginScopeRow
+                key={id} entry={entry} scope={scope} testId={`project-plugin-${id}`}
+                options={[{ value: 'inherit', label: `As the app says (${scope.app?.enabled === true ? 'on' : 'off'})` }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+                choice={own == null ? 'inherit' : own ? 'on' : 'off'}
+                onChoose={(v) => client.setEnablement(id, { scope: where, enabled: v === 'inherit' ? null : v === 'on' })}
+                fields={pluginFields(entry, 'project')} ownSettings={scope.project?.settings ?? {}}
+                onSaveSettings={(settings) => client.setSettings(id, { scope: where, settings })}
+                onDone={reload}
+              />
+            );
+          })}
+        </div>
+      </Panel>
+      <ScopedPluginSlot slot="project_section" scope={slotScope} projectId={project.id} entries={entries} />
+    </>
   );
 }
 
@@ -691,6 +734,8 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
             </div>
           </div>
         </form>
+
+        <ProjectPluginsBlock project={project} />
       </PageContainer>
     </section>
   );

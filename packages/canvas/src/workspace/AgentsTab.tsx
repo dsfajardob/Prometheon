@@ -86,6 +86,7 @@ import {
   PageHeader,
   SectionHeading,
 } from '@prometheon/ui';
+import { AgentPluginsSection } from '../plugins/AgentPluginsSection';
 import {
   ArrowLeft,
   Check,
@@ -1752,6 +1753,9 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
             catalog={savedCatalog}
             librarySkills={librarySkillNamedItems}
             mcpServers={mcpServerNamedItems}
+            pluginSection={editorState.mode === 'edit' && isProjectContext && projectId !== null
+              ? <AgentPluginsSection projectId={projectId} agentId={editorState.agent.id} />
+              : undefined}
             resolveAvatarUrl={resolveAvatarUrl}
             onUploadAvatar={(id, file) => useAgentRosterStore.getState().uploadAgentAvatar(resolvedWorkerClient, id, file)}
             onDeleteAvatar={(id) => useAgentRosterStore.getState().deleteAgentAvatar(resolvedWorkerClient, id)}

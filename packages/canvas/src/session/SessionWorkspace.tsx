@@ -20,6 +20,7 @@ import type {
   FlowGraph,
   LinkedFolder,
   PluginRegistry,
+  PluginSurfaceScope,
   Project,
   ProjectId,
   ProjectSpecSummary,
@@ -54,6 +55,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { createDefaultPluginRegistry } from '../registry';
+import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
@@ -303,6 +305,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     () =>
       visibleViews.find((view) => view.id === activeTab) ?? visibleViews[0],
     [visibleViews, activeTab],
+  );
+
+  // Plugin sections go inside the view a surface names; the nine views stay nine.
+  const pluginsClient = useMemo(() => defaultPluginsClient(), []);
+  const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
+  const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
+  const pluginScope = useMemo<PluginSurfaceScope | null>(
+    () => (sessionWorkspace === null || activeView === undefined ? null
+      : { kind: 'session', workspace: sessionWorkspace, sessionId: session.id, view: activeView.id }),
+    [sessionWorkspace, activeView, session.id],
   );
 
   useEffect(() => {
@@ -896,6 +908,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               viewProps={viewProps}
             />
           </Suspense>
+        )}
+        {pluginScope === null ? null : (
+          <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>
 

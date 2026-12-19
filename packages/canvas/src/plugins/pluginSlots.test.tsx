@@ -1,10 +1,10 @@
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
-  PluginHostApi, PluginListEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginUiPlugin, PluginViewData, PrometheonPluginManifest,
+  PluginHostApi, PluginListEntry, PluginScopeEntry, PluginState, PluginSurfaceDef, PluginToolResult, PluginUiPlugin, PluginViewData, PrometheonPluginManifest,
 } from '@prometheon/contracts';
-import { usePluginsStore, useProjectStore } from '@prometheon/domain';
+import { createPluginsApiClient, usePluginsStore, useProjectStore } from '@prometheon/domain';
 import { PluginViewBody, PluginViewRenderer } from '@prometheon/inspectors';
 import { AppSidebar } from '../AppSidebar';
 import { PluginSlotHost } from './PluginSlotHost';
@@ -117,6 +117,51 @@ describe('plugin slots (1440x900)', () => {
       usePluginsStore.setState({ installed: [entry('p', state)] });
       rerender(sidebar());
     }
+    expect(screen.queryByTestId('plugin-page')).toBeNull();
+  });
+
+  it('asks before an action when the daemon review says the plugin spends quota, never from the manifest alone', async () => {
+    const runAction = vi.fn(() => Promise.resolve(ok));
+    const withAction = (spends: boolean, declared: boolean): PluginListEntry => {
+      const e = entry('p', 'on', {
+        permissions: { spends_quota: declared },
+        contributes: { surfaces: [surface('page', { actions: ['go'] })], actions: [{ id: 'go', label: 'Go', tool: 't' }] },
+      });
+      return { ...e, trust_review: { ...REVIEW, spends_quota: spends } };
+    };
+    for (const [spends, declared] of [[true, false], [false, true]] as const) {
+      const stable = host({ runAction });
+      const { unmount } = render(<PluginSlotHost slot="app_page" scope={{ kind: 'app' }} plugins={[{ entry: withAction(spends, declared) }]} createHost={(): PluginHostApi => stable} />);
+      fireEvent.click(await screen.findByTestId('plugin-action-go'));
+      if (spends) {
+        expect(runAction).not.toHaveBeenCalled();
+        expect(screen.getByTestId('plugin-action-confirm')).toBeTruthy();
+      } else {
+        expect(runAction).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId('plugin-action-confirm')).toBeNull();
+      }
+      unmount();
+    }
+  });
+
+  it('lists a plugin page by the open project\'s choice, not the app-wide state', async () => {
+    useProjectStore.setState({ activeProjectId: 'proj' });
+    const scope = (id: string, enabled: boolean): PluginScopeEntry => ({
+      plugin_id: id, effective: { plugin_id: id, enabled, deciding_layer: 'project', settings: {}, defaulted_keys: [], forced_safe_keys: [] },
+    });
+    const scopes = vi.fn(() => Promise.resolve({ project_id: 'proj', plugins: [scope('a', false), scope('b', true)] }));
+    const pluginsClient = { ...createPluginsApiClient('http://daemon.test'), scopes };
+    usePluginsStore.setState({ installed: [entry('a', 'on'), entry('b', 'off')] });
+    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} pluginsClient={pluginsClient} />);
+    expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
+    expect(screen.queryByTestId('nav-item-plugin-a-page')).toBeNull();
+    expect(scopes).toHaveBeenCalledWith('proj', undefined);
+    // A page open in one project closes on a switch and stays closed once the next one answers.
+    fireEvent.click(screen.getByTestId('nav-item-plugin-b-page'));
+    expect(await screen.findByTestId('plugin-page')).toBeTruthy();
+    act(() => { useProjectStore.setState({ activeProjectId: 'proj2' }); });
+    await waitFor(() => { expect(scopes).toHaveBeenCalledWith('proj2', undefined); });
+    expect(await screen.findByTestId('nav-item-plugin-b-page')).toBeTruthy();
     expect(screen.queryByTestId('plugin-page')).toBeNull();
   });
 

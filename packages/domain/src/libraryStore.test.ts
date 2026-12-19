@@ -345,7 +345,7 @@ describe('libraryStore & libraryApiClient', () => {
     expect(store.getState().pickedItemId).toBeNull();
   });
 
-  it('loads item detail, saves local MCP servers, and updates plugin settings with project_id', async () => {
+  it('loads item detail and saves local MCP servers', async () => {
     const mcpServer: LocalMcpServerConfig = {
       id: 'local_mcp:github',
       name: 'GitHub MCP',
@@ -362,7 +362,7 @@ describe('libraryStore & libraryApiClient', () => {
       content_preview: '# Git Master',
     });
 
-    const { client, requests } = makeMockServer((req) => {
+    const { client } = makeMockServer((req) => {
       if (
         req.method === 'GET' &&
         req.url.includes('/api/library/items/builtin%3Agit-master?project_id=proj_1')
@@ -374,12 +374,6 @@ describe('libraryStore & libraryApiClient', () => {
       }
       if (req.method === 'GET' && req.url.includes('/api/library/items')) {
         return new Response(JSON.stringify([detail]), { status: 200 });
-      }
-      if (
-        req.method === 'PUT' &&
-        req.url.endsWith('/api/library/plugins/git-master/settings')
-      ) {
-        return new Response(null, { status: 204 });
       }
       return new Response('Not found', { status: 404 });
     });
@@ -396,18 +390,5 @@ describe('libraryStore & libraryApiClient', () => {
       .saveLocalMcpServers(client, [mcpServer], 'proj_1');
     expect(savedMcp).toEqual([mcpServer]);
     expect(store.getState().localMcpServers).toEqual([mcpServer]);
-
-    const ok = await store.getState().savePluginSettings(client, 'git-master', {
-      enabled: true,
-      settings: { max_depth: 5 },
-      project_id: 'proj_1',
-    });
-    expect(ok).toBe(true);
-    const settingsReq = requests.find((r) => r.url.endsWith('/settings'));
-    expect(JSON.parse(settingsReq?.body ?? '{}')).toEqual({
-      enabled: true,
-      settings: { max_depth: 5 },
-      project_id: 'proj_1',
-    });
   });
 });

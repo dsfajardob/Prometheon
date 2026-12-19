@@ -219,9 +219,8 @@ export function LibraryPage(props: LibraryPageProps): ReactElement {
         </PageContainer>
       </main>
       <LibraryItemDetailDrawer
-        item={selectedItemDetail} sources={sources} activeProjectId={activeProjectId} saving={loading}
+        item={selectedItemDetail} sources={sources}
         onClose={(): void => { useLibraryStore.setState({ selectedItemDetail: null }); }}
-        onSavePluginSettings={(pluginId, payload): Promise<boolean> => store.savePluginSettings(client, pluginId, payload)}
       />
       <LibraryInstallModal
         isOpen={installOpen} preview={activePreview} loading={loading} error={error}
