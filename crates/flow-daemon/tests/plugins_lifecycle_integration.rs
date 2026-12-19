@@ -323,6 +323,29 @@ async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResul
         .cloned()
         .collect();
     assert_eq!(added, [data.path().join("library-sources.json")]);
+
+    // A workspace's Git copy at the approved commit is approved; an uncommitted edit is not. (Here
+    // rather than in its own test: a concurrent Git install would upset the clone count above.)
+    let installed_git = listed
+        .installed
+        .iter()
+        .find(|e| e.manifest.plugin_id == "fixture-git")
+        .and_then(|e| e.record.as_ref());
+    assert!(installed_git.is_some_and(|r| r.content_hash.is_some()));
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws)?;
+    let project = json!({ "name": "Git copy", "description": "", "root_path": ws });
+    let (status, project) = call(&d, Method::POST, "/api/projects", Some(project)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let copy = ws.join(".prometheon/library/src_plugin_fixture-git");
+    std::fs::create_dir_all(copy.parent().ok_or("no parent")?)?;
+    git(tmp.path(), &["clone", &url, &copy.to_string_lossy()])?;
+    assert_eq!(
+        state_of(&list(&d).await?, "fixture-git"),
+        Some((PluginState::Off, None))
+    );
+    std::fs::write(copy.join("server.mjs"), "// edited, not committed\n")?;
+    assert_eq!(state_of(&list(&d).await?, "fixture-git"), changed);
     d.shutdown().await;
     Ok(())
 }
@@ -524,6 +547,102 @@ async fn an_installed_plugin_named_in_enabled_plugins_is_not_injected_by_the_leg
         !recorded.contains("server.mjs"),
         "MCP server injected: {recorded}"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_package_is_refused_and_never_listed_compatible() -> TestResult {
+    let (data, tmp) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path(), Arc::new(NoClis)).await?;
+    let unreadable = |body: &Value| {
+        body.pointer("/plugin_refusal/reason/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+
+    // A nested `.git` folder is refused at preview.
+    let nested = tmp.path().join("nested");
+    let source = fixture_copy(&nested, "fixture-nested", |_| {})?;
+    std::fs::create_dir_all(nested.join("lib/.git"))?;
+    std::fs::write(nested.join("lib/.git/x.mjs"), "export {};\n")?;
+    let (status, body) = preview(&d, &source).await?;
+    assert_eq!(
+        (status, refusal(&body), unreadable(&body).as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "incompatible",
+            "package_unreadable"
+        ),
+        "{body}"
+    );
+
+    // A FIFO is refused promptly instead of blocking the read.
+    let fifo = tmp.path().join("fifo");
+    let source = fixture_copy(&fifo, "fixture-fifo", |_| {})?;
+    let made = Command::new("mkfifo").arg(fifo.join("pipe.mjs")).status()?;
+    assert!(made.success());
+    let (status, body) =
+        tokio::time::timeout(Duration::from_secs(10), preview(&d, &source)).await??;
+    assert_eq!(
+        (status, unreadable(&body).as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "package_unreadable"),
+        "{body}"
+    );
+
+    // An installed package that became unreadable is listed incompatible, never compatible.
+    let later = tmp.path().join("later");
+    let source = fixture_copy(&later, "fixture-later", |_| {})?;
+    let (_, shown) = preview(&d, &source).await?;
+    assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
+    std::fs::create_dir_all(later.join("lib/.git"))?;
+    let listed = list(&d).await?;
+    let e = listed
+        .installed
+        .iter()
+        .find(|e| e.manifest.plugin_id == "fixture-later")
+        .ok_or("unreadable plugin dropped from the list")?;
+    assert_eq!(e.state, PluginState::Incompatible);
+    let compatibility = serde_json::to_value(&e.compatibility)?;
+    assert_eq!(
+        (&compatibility["status"], &compatibility["reason"]["reason"]),
+        (&json!("incompatible"), &json!("package_unreadable")),
+        "{compatibility}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_legacy_source_routes_refuse_an_installed_plugins_source() -> TestResult {
+    let (data, tmp) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path(), Arc::new(NoClis)).await?;
+    let source = fixture_copy(&tmp.path().join("p"), "fixture-owned", |_| {})?;
+    let (_, shown) = preview(&d, &source).await?;
+    assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
+    let registry = data.path().join("library-sources.json");
+    let before = std::fs::read_to_string(&registry)?;
+
+    let uri = "/api/library/sources/src_plugin_fixture-owned";
+    let reinstall = json!({ "location": tmp.path().join("p"), "selected_item_ids": [] });
+    for (m, path, body) in [
+        (
+            Method::POST,
+            format!("{uri}/update"),
+            Some(json!({ "apply": true })),
+        ),
+        (Method::DELETE, uri.to_owned(), None),
+        (Method::POST, format!("{uri}/install"), Some(reinstall)),
+    ] {
+        let (status, body) = call(&d, m, &path, body).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
+        assert_eq!(
+            body["detail"],
+            "this source belongs to an installed plugin; manage it from Plugins"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&registry)?, before);
     d.shutdown().await;
     Ok(())
 }

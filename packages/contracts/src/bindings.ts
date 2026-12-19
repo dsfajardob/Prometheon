@@ -2424,6 +2424,11 @@ export type InstalledPluginRecord = {
 	 *  machine (a Git plugin no workspace fetched yet).
 	 */
 	manifest?: PrometheonPluginManifest | null,
+	/**
+	 *  The hash of the package files the user approved (the root `.git` aside). A Git plugin's
+	 *  workspace copy must match both its commit and this hash to stay approved.
+	 */
+	content_hash?: Blake3Hash | null,
 };
 
 export type InstantiateTemplateRequest = {
@@ -3153,7 +3158,13 @@ export type PluginId = string;
 /**  Why a plugin cannot be turned on in this host. */
 export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | { reason: "unknown_host_module"; host_module: PluginHostModuleId } | 
 /**  A capability this host does not know, read from the raw manifest. */
-{ reason: "unknown_capability"; capability: string };
+{ reason: "unknown_capability"; capability: string } | 
+/**
+ *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
+ *  secret, a file over the caps, a manifest that does not validate), in words. On the wire the
+ *  words are `detail`, since `reason` is this enum's tag.
+ */
+{ reason: "package_unreadable"; detail: string };
 
 export type PluginInspectorTraceDef = {
 	label: string,

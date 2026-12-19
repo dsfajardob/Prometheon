@@ -154,13 +154,26 @@ fn find_src(
         LibraryConfigStore::new(&st.data_dir),
     );
     let msg = format!("Source '{sid}' not found");
-    let src = store
-        .load()?
+    let cfg = store.load()?;
+    refuse_installed_plugin_source(&cfg, &sid)?;
+    let src = cfg
         .sources
         .into_iter()
         .find(|s| s.id == sid)
         .ok_or(DaemonError::NotFound(msg))?;
     Ok((store, sid, src))
+}
+/// An installed plugin's source (EPC-024) is managed from `/api/plugins` only: the legacy source
+/// routes never update, replace or delete it.
+fn refuse_installed_plugin_source(
+    cfg: &LibrarySourcesConfigFile,
+    sid: &LibrarySourceId,
+) -> Res<()> {
+    if InstalledPluginExclusions::of(cfg).source_ids.contains(sid) {
+        let detail = "this source belongs to an installed plugin; manage it from Plugins";
+        return Err(Spec002ApiError::conflict(detail, vec![]).into());
+    }
+    Ok(())
 }
 fn merged_srcs(st: &AppState) -> Res<(Vec<LocalMcpServerConfig>, Vec<LibrarySourceRecord>)> {
     let store = LibraryConfigStore::new(&st.data_dir);
@@ -329,6 +342,8 @@ async fn install_source(
     Json(req): Json<InstallLibrarySourceRequest>,
 ) -> Res<Json<LibrarySourceRecord>> {
     seg(&raw, "source_id", "bad_id")?;
+    let sid = LibrarySourceId::new(raw.as_str());
+    refuse_installed_plugin_source(&LibraryConfigStore::new(&st.data_dir).load()?, &sid)?;
     ensure_no_secret(&req)?;
     let bad_c =
         |c: &str| c.trim().is_empty() || c.starts_with('-') || c.contains(char::is_whitespace);

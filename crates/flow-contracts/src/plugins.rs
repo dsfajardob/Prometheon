@@ -336,6 +336,10 @@ pub struct InstalledPluginRecord {
     /// machine (a Git plugin no workspace fetched yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest: Option<PrometheonPluginManifest>,
+    /// The hash of the package files the user approved (the root `.git` aside). A Git plugin's
+    /// workspace copy must match both its commit and this hash to stay approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<Blake3Hash>,
 }
 
 /// Why a plugin cannot be turned on in this host.
@@ -356,6 +360,13 @@ pub enum PluginIncompatibility {
     /// A capability this host does not know, read from the raw manifest.
     UnknownCapability {
         capability: String,
+    },
+    /// The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
+    /// secret, a file over the caps, a manifest that does not validate), in words. On the wire the
+    /// words are `detail`, since `reason` is this enum's tag.
+    PackageUnreadable {
+        #[serde(rename = "detail")]
+        reason: String,
     },
 }
 

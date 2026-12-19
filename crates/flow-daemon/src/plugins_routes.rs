@@ -86,7 +86,8 @@ struct Package {
 /// could be read.
 struct Unfit {
     manifest: PrometheonPluginManifest,
-    compatibility: PluginCompatibility,
+    /// Never compatible: what does not fit, or `PackageUnreadable` with the reason.
+    incompatibility: PluginIncompatibility,
     field: String,
     code: &'static str,
     reason: String,
@@ -120,6 +121,9 @@ fn stand_in(raw: Option<&Value>, fallback_id: &str) -> PrometheonPluginManifest 
     }
 }
 
+/// An unfit package is never `compatible`: it keeps what its manifest says does not fit this app
+/// (no host module is compiled into this daemon yet, so a manifest naming one is incompatible) or
+/// else is `package_unreadable` with the reason.
 fn unfit(
     raw: Option<&Value>,
     id: &str,
@@ -127,15 +131,18 @@ fn unfit(
     code: &'static str,
     reason: String,
 ) -> Box<Unfit> {
-    // No host module is compiled into this daemon yet, so a manifest naming one is incompatible.
-    let compatibility = raw.map_or(PluginCompatibility::Compatible, |v| {
-        check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &[])
-    });
+    let checked = raw.map(|v| check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &[]));
+    let incompatibility = match checked {
+        Some(PluginCompatibility::Incompatible { reason }) => reason,
+        Some(PluginCompatibility::Compatible) | None => PluginIncompatibility::PackageUnreadable {
+            reason: reason.clone(),
+        },
+    };
     let manifest = stand_in(raw, id);
     let field = field.to_owned();
     Box::new(Unfit {
         manifest,
-        compatibility,
+        incompatibility,
         field,
         code,
         reason,
@@ -191,8 +198,10 @@ fn read_manifest(
     }
 }
 
-/// Every regular file of the package (`.git` aside) by metadata only, so a package with a symlink
-/// or over a cap is refused before a byte is read and without walking it in full.
+/// Every regular file of the package by metadata only, so a package with a symlink, a special file,
+/// a nested `.git` or over a cap is refused before a byte is read and without walking it in full.
+/// Only the root `.git` is skipped (its index changes with ordinary Git use); its files are
+/// pinned by the commit instead.
 fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
     let io = |e: std::io::Error| ("unreadable", format!("The package cannot be read: {e}"));
     let too_large = |what: String| {
@@ -222,7 +231,16 @@ fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, Stri
                     format!("The package holds a symlink: {rel}"),
                 ));
             }
-            if kind.is_dir() && entry.file_name() != ".git" {
+            if entry.file_name() == ".git" {
+                if depth == 0 {
+                    continue;
+                }
+                if kind.is_dir() {
+                    let reason = format!("The package holds a nested Git folder: {rel}");
+                    return Err(("nested_git", reason));
+                }
+            }
+            if kind.is_dir() {
                 if depth >= MAX_DEPTH {
                     return Err(too_large(format!("folders nested over {MAX_DEPTH} deep")));
                 }
@@ -237,6 +255,9 @@ fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, Stri
                     return Err(too_large(format!("over {MAX_FILES} files or 50 MB")));
                 }
                 files.push((rel, path));
+            } else {
+                let reason = format!("The package holds a special file: {rel}");
+                return Err(("special_file", reason));
             }
         }
     }
@@ -244,59 +265,107 @@ fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, Stri
     Ok(files)
 }
 
-/// Reads, scans and reviews the package in `dir`, each file once. Reads only; runs nothing.
+/// Opens a file of the package without following a symlink and without blocking on a FIFO, and
+/// refuses a handle that is not a regular file (the path may have been swapped after the walk).
+fn open_package_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let bits = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+        let flags = i32::try_from(bits).map_err(std::io::Error::other)?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        std::fs::File::open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// How much of a file's text the trust review keeps: it reads only how a script starts.
+const KEPT_PREFIX_BYTES: usize = 64;
+
+/// Reads, scans and reviews the package in `dir`, each file once. Each file is scanned and hashed
+/// as it is read and then dropped (only the manifest and the start of each text file are kept),
+/// counting the bytes actually read against the caps. Reads only; runs nothing.
 fn inspect(dir: &Path) -> Inspected {
     let id = dir
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let refuse = |field: &str, code: &'static str, reason: String| {
+        Err(unfit(None, &id, field, code, reason))
+    };
     let files =
         list_files(dir).map_err(|(code, reason)| unfit(None, &id, "source", code, reason))?;
     let (mut hasher, mut scanned) = (blake3::Hasher::new(), Vec::with_capacity(files.len()));
+    let (mut total, mut manifest_raw) = (0u64, None);
     for (rel, path) in files {
+        let left = MAX_TOTAL_BYTES.saturating_sub(total);
         let mut bytes = Vec::new();
-        let read = std::fs::File::open(&path)
-            .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
-        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let read = open_package_file(&path)
+            .and_then(|f| f.take(MAX_FILE_BYTES.min(left) + 1).read_to_end(&mut bytes));
         if let Err(e) = read {
-            let reason = format!("'{rel}' cannot be read: {e}");
-            return Err(unfit(None, &id, "source", "unreadable", reason));
+            return refuse(
+                "source",
+                "unreadable",
+                format!("'{rel}' cannot be read: {e}"),
+            );
         }
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if size > MAX_FILE_BYTES {
-            let reason = format!("'{rel}' is over 10 MB.");
-            return Err(unfit(None, &id, "source", "file_too_large", reason));
+            return refuse(
+                "source",
+                "file_too_large",
+                format!("'{rel}' is over 10 MB."),
+            );
+        }
+        total = total.saturating_add(size);
+        if total > MAX_TOTAL_BYTES {
+            let reason = "The package is too large: over 50 MB.".to_owned();
+            return refuse("source", "package_too_large", reason);
         }
         let hits = collect_secret_pattern_hits(&String::from_utf8_lossy(&bytes));
         if let Some(pattern) = hits.into_iter().next() {
             let reason = format!("'{rel}' holds a secret ({pattern}).");
-            return Err(unfit(
-                None,
-                &id,
-                &format!("files.{rel}"),
-                "forbidden_secret",
-                reason,
-            ));
+            return refuse(&format!("files.{rel}"), "forbidden_secret", reason);
         }
         hasher
             .update(rel.as_bytes())
             .update(&[0])
             .update(&size.to_le_bytes())
             .update(&bytes);
-        let content = String::from_utf8(bytes).ok();
+        let content = String::from_utf8(bytes).ok().map(|mut text| {
+            if rel == MANIFEST_FILE {
+                manifest_raw = Some(text.clone());
+            }
+            let mut cut = KEPT_PREFIX_BYTES.min(text.len());
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text
+        });
         scanned.push(ScannedFileEntry {
             rel_path: rel,
             size_bytes: size,
             content,
         });
     }
-    let raw = scanned
-        .iter()
-        .find(|f| f.rel_path == MANIFEST_FILE)
-        .and_then(|f| f.content.as_deref());
-    let Some(raw) = raw else {
+    let Some(raw) = manifest_raw else {
         let reason = "No prometheon-plugin.json at the package root.".to_owned();
-        return Err(unfit(None, &id, "source", "missing_manifest", reason));
+        return refuse("source", "missing_manifest", reason);
     };
-    let (manifest, compatibility) = read_manifest(raw, &id)?;
+    let (manifest, compatibility) = read_manifest(&raw, &id)?;
     let review = build_trust_review(&manifest, &scanned);
     Ok(Package {
         review_hash: trust_review_hash(&review),
@@ -439,7 +508,9 @@ fn unfit_entry(u: Unfit, record: Option<InstalledPluginRecord>) -> PluginListEnt
         manifest: manifest.unwrap_or(u.manifest),
         record,
         state: PluginState::Incompatible,
-        compatibility: u.compatibility,
+        compatibility: PluginCompatibility::Incompatible {
+            reason: u.incompatibility,
+        },
         review_hash: trust_review_hash(&review),
         trust_review: review,
         env: vec![],
@@ -527,9 +598,18 @@ fn installed_entry(
     match inspect(&dir) {
         Err(u) => unfit_entry(*u, Some(record)),
         Ok(p) => {
-            let hash = p.content_hash.clone();
-            let current = head.unwrap_or(Some(PluginPin::ContentHash { hash }));
-            let drifted = current.as_ref() != Some(&record.pin);
+            let drifted = match head {
+                // A Git copy must still be at the approved commit AND hold the approved files: an
+                // uncommitted edit or an added file changes the hash, not HEAD.
+                Some(head) => {
+                    head.as_ref() != Some(&record.pin)
+                        || record.content_hash.as_ref() != Some(&p.content_hash)
+                }
+                None => {
+                    let hash = p.content_hash.clone();
+                    PluginPin::ContentHash { hash } != record.pin
+                }
+            };
             entry(p, Some(record), drifted)
         }
     }
@@ -587,24 +667,44 @@ async fn preview_plugin(Json(source): Json<PluginSourceRequest>) -> Res<Json<Plu
             review_hash: p.review_hash,
             pin: Some(pin),
         })),
-        Err(u) if u.compatibility != PluginCompatibility::Compatible => {
+        Err(u) if !is_unreadable(&u.incompatibility) => {
             let review = PluginTrustReview::default();
             Ok(Json(PluginPreview {
                 manifest: u.manifest,
-                compatibility: u.compatibility,
+                compatibility: PluginCompatibility::Incompatible {
+                    reason: u.incompatibility,
+                },
                 review_hash: trust_review_hash(&review),
                 trust_review: review,
                 pin: None,
             }))
         }
-        Err(u) => Err(field_err(u.field, u.code, u.reason)),
+        Err(u) => Err(unfit_refusal(*u)),
     }
+}
+
+fn is_unreadable(i: &PluginIncompatibility) -> bool {
+    matches!(i, PluginIncompatibility::PackageUnreadable { .. })
 }
 
 fn incompatible(reason: PluginIncompatibility) -> ApiErr {
     let detail = "This plugin does not fit this app.";
     let refusal = PluginRefusal::Incompatible { reason };
     refused(StatusCode::UNPROCESSABLE_ENTITY, detail, refusal)
+}
+
+/// 422 naming the refused field, with the incompatibility as the plugin refusal.
+fn unfit_refusal(u: Unfit) -> ApiErr {
+    let field = FieldValidationError {
+        field: u.field,
+        code: u.code.to_owned(),
+        message: u.reason.clone(),
+    };
+    let mut err = Spec002ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, u.reason, vec![field]);
+    err.0.plugin_refusal = Some(PluginRefusal::Incompatible {
+        reason: u.incompatibility,
+    });
+    ApiErr(err.into_response())
 }
 
 /// `POST /api/plugins/install`: records the approved plugin at the previewed pin, off.
@@ -615,12 +715,7 @@ async fn install_plugin(
     ensure_no_secret(&req)?;
     let (p, pin, source) = match fetch(&req.source).await? {
         Ok(fetched) => fetched,
-        Err(u) => {
-            return Err(match u.compatibility {
-                PluginCompatibility::Incompatible { reason } => incompatible(reason),
-                PluginCompatibility::Compatible => field_err(u.field, u.code, u.reason),
-            });
-        }
+        Err(u) => return Err(unfit_refusal(*u)),
     };
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
@@ -646,6 +741,7 @@ async fn install_plugin(
         app_enabled: false,
         previous_pin: None,
         manifest: Some(p.manifest.clone()),
+        content_hash: Some(p.content_hash.clone()),
     };
     let store = LibraryConfigStore::new(&st.data_dir);
     if !store.record_plugin_install(source, record.clone())? {
