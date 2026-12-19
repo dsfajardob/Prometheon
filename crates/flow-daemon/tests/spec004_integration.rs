@@ -489,6 +489,7 @@ async fn user_created_agent_writes_and_updates_and_deletes_config_file_without_m
         sort_index: None,
         avatar_file: None,
         plugins: None,
+        source_plugin_id: None,
     };
 
     let create_req = CreateAgentProfileRequest {

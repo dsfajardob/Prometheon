@@ -89,6 +89,12 @@ impl Default for PluginCallLimits {
     }
 }
 
+/// What one bounded conversation asks after `initialize`.
+enum Ask<'a> {
+    Call { tool: &'a str, arguments: Value },
+    List,
+}
+
 /// Why a conversation stopped before the tool answered.
 enum Stop {
     Failed(String),
@@ -122,7 +128,7 @@ pub async fn run_plugin_tool(
     limits: &PluginCallLimits,
 ) -> PluginToolResult {
     let started = Instant::now();
-    let outcome = run_bounded(spec, tool, arguments, limits).await;
+    let outcome = run_bounded(spec, Ask::Call { tool, arguments }, limits).await;
     PluginToolResult {
         plugin_id: spec.plugin_id.clone(),
         tool: tool.to_owned(),
@@ -132,10 +138,18 @@ pub async fn run_plugin_tool(
     }
 }
 
+/// Starts the plugin's server under the same bounds, sends `initialize` and `tools/list` and ends
+/// the tree; `Ok` holds the listed tools as `content` (the offline plugin check).
+pub async fn list_plugin_tools(
+    spec: &PluginServerSpec,
+    limits: &PluginCallLimits,
+) -> PluginToolOutcome {
+    run_bounded(spec, Ask::List, limits).await
+}
+
 async fn run_bounded(
     spec: &PluginServerSpec,
-    tool: &str,
-    arguments: Value,
+    ask: Ask<'_>,
     limits: &PluginCallLimits,
 ) -> PluginToolOutcome {
     let failed = |message: String| PluginToolOutcome::Failed { message };
@@ -186,7 +200,7 @@ async fn run_bounded(
     let timeout = limits.timeout.min(MAX_PLUGIN_CALL_TIMEOUT);
 
     let outcome = tokio::select! {
-        result = converse(&mut stdin, &mut reader, &meter, tool, arguments) => match result {
+        result = converse(&mut stdin, &mut reader, &meter, ask) => match result {
             Ok((content, is_error)) => PluginToolOutcome::Ok { content, is_error },
             Err(Stop::Failed(message)) => PluginToolOutcome::Failed { message },
             Err(Stop::TooLarge) => PluginToolOutcome::OutputTooLarge,
@@ -265,8 +279,7 @@ async fn converse<W, R>(
     stdin: &mut W,
     reader: &mut FrameReader<R>,
     meter: &OutputMeter,
-    tool: &str,
-    arguments: Value,
+    ask: Ask<'_>,
 ) -> Result<(Value, bool), Stop>
 where
     W: AsyncWrite + Unpin,
@@ -285,13 +298,22 @@ where
         &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
     )
     .await?;
-    let call = json!({ "name": tool, "arguments": arguments });
+    let (method, params) = match ask {
+        Ask::Call { tool, arguments } => (
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        ),
+        Ask::List => ("tools/list", json!({})),
+    };
     send(
         stdin,
-        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call }),
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
     )
     .await?;
     let result = reader.reply_to(2, meter).await?;
+    if method == "tools/list" {
+        return Ok((result.get("tools").cloned().unwrap_or(Value::Null), false));
+    }
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)

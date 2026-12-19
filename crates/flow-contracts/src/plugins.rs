@@ -541,6 +541,10 @@ pub struct PluginListEntry {
     /// it is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_failures: Option<Vec<PluginCopyFailure>>,
+    /// The values saved for the whole app (`PUT /api/plugins/{id}/settings`, app scope), so a
+    /// settings form opens from them; absent when none were saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 /// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
@@ -658,6 +662,14 @@ pub struct SetPluginSettingsRequest {
     pub settings: BTreeMap<String, serde_json::Value>,
 }
 
+/// A session that still uses a plugin's contributed agent or flow (titles are not unique).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginSessionUse {
+    pub workspace: PathBuf,
+    pub session_id: crate::SessionId,
+    pub title: String,
+}
+
 /// Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", rename_all = "snake_case")]
@@ -670,6 +682,14 @@ pub enum PluginRefusal {
     InUse {
         agents: Vec<AgentId>,
         flows: Vec<FlowId>,
+        /// Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+        /// every API error stays small).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sessions: Option<Box<Vec<PluginSessionUse>>>,
+        /// Session templates (ids) of the user or of another plugin that name the plugin's
+        /// contributed agents or flows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_templates: Option<Box<Vec<String>>>,
     },
     PluginNotEnabled,
     NotApproved,
@@ -731,6 +751,50 @@ pub struct PluginTraceFile {
 pub struct PluginTraceList {
     pub traces: Vec<PluginTraceFile>,
     pub truncated: bool,
+}
+
+/// `GET /api/plugins/scopes`: the project whose plugin layers to read and, optionally, one agent
+/// whose own layers apply on top.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginScopesQuery {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+}
+
+/// One installed plugin as a project (and an agent) sees it outside a run: each layer's own
+/// change, absent when that layer sets nothing, and the result of the resolver over them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginScopeEntry {
+    pub plugin_id: PluginId,
+    /// The app layer, the project's settings and its change to every agent and, with an agent,
+    /// that agent's layers (docs/PLUGINS.md §6.4 "Effective outside a run").
+    pub effective: EffectivePlugin,
+    /// The app layer: `enabled` only when it is on for the app, and the app's settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<PluginOverride>,
+    /// The project's settings file (`ProjectSettingsFile::plugins`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PluginOverride>,
+    /// The project's change to every agent (`__all__`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_all_agents: Option<PluginOverride>,
+    /// The project's change to this agent (a user layer); only with `agent_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<PluginOverride>,
+    /// The agent profile's own `ui_meta.plugins` (a definition layer: it can turn a plugin off
+    /// but never on, as in a run); only with `agent_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_file: Option<PluginOverride>,
+}
+
+/// `GET /api/plugins/scopes`: one entry per installed plugin, by plugin id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginScopesResponse {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    pub plugins: Vec<PluginScopeEntry>,
 }
 
 #[cfg(test)]

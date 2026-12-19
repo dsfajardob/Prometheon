@@ -281,16 +281,21 @@ pub(crate) fn json_stem(file_name: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem,
-/// overlaying user files in `user_dir` over `shipped` entries so user files win by `id`, alongside
-/// `can_prune` (`false` when enumerating `user_dir` fails with anything other than `NotFound`).
+/// Collects candidate `(label, raw_json)` definition sources keyed by `.json` filename stem:
+/// `shipped` entries, then the files plugins on at app level contribute for `user_dir`'s kind
+/// (`{FLOW_DATA_DIR}/agents` or `/flows`), then user files in `user_dir`, so user files win by
+/// `id`; alongside `can_prune` (`false` when enumerating `user_dir` fails with anything other than
+/// `NotFound`).
 #[must_use]
 pub fn collect_definition_sources(
     shipped: Vec<(String, String)>,
     user_dir: Option<&Path>,
 ) -> (BTreeMap<String, Option<(String, String)>>, bool) {
+    use crate::plugin_definitions::{DefKind, layer};
     let mut entries: BTreeMap<String, Option<(String, String)>> = BTreeMap::new();
-    for (name, raw) in shipped {
+    let contributed =
+        user_dir.and_then(|dir| Some(layer(dir.parent()?, DefKind::of_user_dir(dir)?)));
+    for (name, raw) in shipped.into_iter().chain(contributed.into_iter().flatten()) {
         if let Some(stem) = json_stem(&name).map(str::to_owned) {
             entries.insert(stem, Some((name, raw)));
         }

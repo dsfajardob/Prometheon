@@ -76,10 +76,11 @@ pub use plugins::{
     PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId,
     PluginIncompatibility, PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride,
     PluginPermissions, PluginPin, PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind,
-    PluginServerEnv, PluginSessionView, PluginSettingScope, PluginSlot, PluginSourceRequest,
-    PluginState, PluginSurfaceDef, PluginToolOutcome, PluginToolResult, PluginTraceFile,
-    PluginTraceList, PluginTraceQuery, PluginTraceStep, PluginTrustDiff, PluginTrustReview,
-    PluginUpdatePreview, PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
+    PluginScopeEntry, PluginScopesQuery, PluginScopesResponse, PluginServerEnv, PluginSessionUse,
+    PluginSessionView, PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState,
+    PluginSurfaceDef, PluginToolOutcome, PluginToolResult, PluginTraceFile, PluginTraceList,
+    PluginTraceQuery, PluginTraceStep, PluginTrustDiff, PluginTrustReview, PluginUpdatePreview,
+    PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
     SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
 };
 pub use preferences::{
@@ -1009,6 +1010,20 @@ pub struct FlowConfigFileDocument {
     pub raw_json: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_warnings: Option<Vec<ExportSecretWarning>>,
+    /// The plugin whose contributed file this template comes from, while that plugin is on;
+    /// missing for shipped and user templates (a user file with the same id wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plugin_id: Option<PluginId>,
+}
+
+/// One entry of `GET /api/flow-graph-templates`: the compiled template and, for a template a
+/// plugin contributes, that plugin (missing for shipped and user templates).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct FlowTemplateListEntry {
+    #[serde(flatten)]
+    pub graph: FlowGraph,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plugin_id: Option<PluginId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
