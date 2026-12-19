@@ -244,6 +244,20 @@ fn format_started_ago(since_unix_secs: u64, now_unix_secs: u64) -> String {
     format!("started {n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
+/// Notice for a startup error that is not a lock conflict (for example a refused state.db path),
+/// so the desktop app never quits without saying why. It has no running-process row.
+#[must_use]
+pub fn startup_failure_message(err: &DaemonError, data_dir: &Path) -> LockRefusalMessage {
+    LockRefusalMessage {
+        title: "Prometheon couldn't start".to_owned(),
+        summary: err.to_string(),
+        holder: String::new(),
+        data_dir: data_dir.display().to_string(),
+        guidance: "Fix the data folder, or choose another one, and open Prometheon again."
+            .to_owned(),
+    }
+}
+
 /// Pure decision mapping a daemon startup error to a lock refusal notice when the data folder is locked.
 #[must_use]
 pub fn lock_refusal_message(err: &DaemonError, now_unix_secs: u64) -> Option<LockRefusalMessage> {
@@ -337,7 +351,14 @@ fn escape_html(value: &str) -> String {
 pub fn render_lock_refusal_html(notice: &LockRefusalMessage) -> String {
     let title = escape_html(&notice.title);
     let summary = escape_html(&notice.summary);
-    let holder = escape_html(&notice.holder);
+    let holder_row = if notice.holder.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div><dt>Running process</dt><dd>{}</dd></div>",
+            escape_html(&notice.holder)
+        )
+    };
     let data_dir = escape_html(&notice.data_dir);
     let guidance = escape_html(&notice.guidance);
     format!(
@@ -364,7 +385,7 @@ button:focus-visible {{ outline: 2px solid var(--ring); outline-offset: 2px; }}
 </style></head><body>
 <div class="header"><span class="dot" aria-hidden="true"></span><h1>{title}</h1></div>
 <p>{summary}</p>
-<dl><div><dt>Running process</dt><dd>{holder}</dd></div><div><dt>Data folder</dt><dd class="path">{data_dir}</dd></div></dl>
+<dl>{holder_row}<div><dt>Data folder</dt><dd class="path">{data_dir}</dd></div></dl>
 <p>{guidance}</p>
 <form class="actions" action="/dismiss" method="get"><button type="submit" autofocus>OK</button></form>
 <script>window.addEventListener("keydown",function(e){{if(e.key==="Escape"||e.key==="Enter"){{e.preventDefault();window.location.assign("/dismiss");}}}});</script>
@@ -477,6 +498,7 @@ pub fn run() {
         let dev_url = cfg!(debug_assertions)
             .then(|| app.config().build.dev_url.as_ref().map(Url::as_str))
             .flatten();
+        let shown_data_dir = data_dir.clone();
         let mut config = build_daemon_config(data_dir, static_dir, dev_url);
         if let Ok(extra) = std::env::var(FLOW_ALLOWED_ORIGINS_ENV) {
             config
@@ -500,7 +522,13 @@ pub fn run() {
                     }
                     return Ok(());
                 }
-                return Err(Box::new(err));
+                tracing::error!(error = %err, "the embedded daemon could not start");
+                eprintln!("{err} (or set {FLOW_DATA_DIR_ENV})");
+                let notice = startup_failure_message(&err, &shown_data_dir);
+                if show_lock_refusal_window(app, &notice).is_err() {
+                    return Err(Box::new(err));
+                }
+                return Ok(());
             }
         };
         let origin = daemon.origin();
@@ -575,7 +603,8 @@ mod tests {
     use super::{
         DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
         lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
-        resolve_initial_webview_url, resolve_static_dir, static_dir_candidates,
+        resolve_initial_webview_url, resolve_static_dir, startup_failure_message,
+        static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -916,5 +945,17 @@ mod tests {
         assert!(html.contains(r#"action="/dismiss""#));
         assert!(html.contains(r#"e.key==="Escape"||e.key==="Enter""#));
         Ok(())
+    }
+
+    #[test]
+    fn a_startup_failure_that_is_not_a_lock_still_shows_a_notice() {
+        let err = DaemonError::Unprocessable("state.db is a dangling symlink".to_owned());
+        assert_eq!(lock_refusal_message(&err, 1_700_000_000), None);
+        let notice = startup_failure_message(&err, Path::new("/isolated/<data>"));
+        let html = render_lock_refusal_html(&notice);
+        assert!(html.contains("Prometheon couldn&#39;t start"));
+        assert!(html.contains("state.db is a dangling symlink"));
+        assert!(html.contains(r#"<dd class="path">/isolated/&lt;data&gt;</dd>"#));
+        assert!(!html.contains("Running process"));
     }
 }

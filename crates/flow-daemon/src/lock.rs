@@ -483,11 +483,18 @@ pub fn acquire_state_db_lock(
     {
         return Err(err.into());
     }
-    let mut payload = open_private(&tmp, true)?;
-    io::Write::write_all(&mut payload, &serde_json::to_vec(&owner)?)?;
-    payload.sync_all()?;
-    drop(payload);
-    fs::rename(&tmp, &owner_path)?;
+    let bytes = serde_json::to_vec(&owner)?;
+    let written = open_private(&tmp, true).and_then(|mut payload| {
+        io::Write::write_all(&mut payload, &bytes)?;
+        payload.sync_all()?;
+        drop(payload);
+        Ok(fs::rename(&tmp, &owner_path)?)
+    });
+    if let Err(err) = written {
+        // Never leave a half-written payload behind; the lock itself is still released on drop.
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     Ok(StateDbLock {
         data_dir: dir,
         guard: DirectoryLock {
