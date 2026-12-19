@@ -1,8 +1,8 @@
 import type {
   AgentId, JudgeOutcome, JudgeVerdict, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment,
   LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabMark, LabPreflight,
-  LabRunEvent, LabRunRef, LabStartRequest, LabStartResponse, LabStopReason, LimitHoldReason, PluginOverride, ProjectId,
-  PromptTarget, PromptVariant, RunId, TokenUsage,
+  LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LimitHoldReason, PluginOverride,
+  ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseRunStatus } from './apiClient';
 import { parseJsonValue } from './libraryApiClient';
@@ -39,6 +39,10 @@ export interface LabApiClient {
   readonly startJudge: (id: LabExperimentId, req: LabJudgeRequest) => Promise<LabStartResponse>;
   readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
+  /** Sets the rubric a judge scores (`null` removes it); a criteria change drops the verdicts. */
+  readonly putRubric: (id: LabExperimentId, rubric: LabRubric | null) => Promise<LabExperiment>;
+  /** `score_experiment` over the stored cells, marks and verdicts: one row per arm, the baseline first. */
+  readonly scores: (id: LabExperimentId) => Promise<readonly VariantScore[]>;
   /** A cell's output text, read through its trial run (`LabCell.output` stays empty). */
   readonly readOutput: (runId: RunId) => Promise<string>;
   /** Replays the experiment's events so far, then follows live ones until the daemon closes; returns the unsubscribe. */
@@ -126,6 +130,32 @@ const parseCase: P<LabCase> = (v, f) => {
     : i['kind'] === 'recorded_invocation' ? { kind: 'recorded_invocation', invocation_id: at(i, 'invocation_id', str, f) } : bad(f);
   return { case_id: at(r, 'case_id', str, f), label: at(r, 'label', str, f), input };
 };
+const parseRubric: P<LabRubric> = (v, f) => ({
+  criteria: at(expectRecord(v, f), 'criteria', list((x, g) => {
+    const c = expectRecord(x, g);
+    return { criterion_id: at(c, 'criterion_id', str, g), label: at(c, 'label', str, g), weight: at(c, 'weight', num, g), must_pass: c['must_pass'] === true };
+  }), f),
+});
+const parseCaution: P<LabScoreCaution> = (v, f) => {
+  const r = expectRecord(v, f);
+  if (r['kind'] === 'few_cases') return { kind: 'few_cases', cases: at(r, 'cases', num, f), needed: at(r, 'needed', num, f) };
+  return r['kind'] === 'judge_disagrees_with_user' ? { kind: 'judge_disagrees_with_user', disagreed: at(r, 'disagreed', num, f), compared: at(r, 'compared', num, f) } : bad(f);
+};
+const parseScore: P<VariantScore> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    arm: at(r, 'arm', parseArm, f), cases: at(r, 'cases', num, f), checks_run: at(r, 'checks_run', num, f), checks_passed: at(r, 'checks_passed', num, f),
+    rubric_mean: at(r, 'rubric_mean', opt(num), f),
+    rubric_criteria: at(r, 'rubric_criteria', list((x, g) => {
+      const c = expectRecord(x, g);
+      return { criterion_id: at(c, 'criterion_id', str, g), mean: at(c, 'mean', opt(num), g), scored: at(c, 'scored', num, g), failed_must_pass: at(c, 'failed_must_pass', num, g) };
+    }), f),
+    judge_wins: at(r, 'judge_wins', num, f), judge_losses: at(r, 'judge_losses', num, f), judge_ties: at(r, 'judge_ties', num, f),
+    marks_good: at(r, 'marks_good', num, f), marks_bad: at(r, 'marks_bad', num, f), mean_duration_ms: at(r, 'mean_duration_ms', opt(num), f),
+    tokens: at(r, 'tokens', parseUsage, f), estimated_cost_usd: at(r, 'estimated_cost_usd', opt(num), f),
+    cost_per_passing_output_usd: at(r, 'cost_per_passing_output_usd', opt(num), f), cautions: at(r, 'cautions', list(parseCaution), f),
+  };
+};
 const parseExperiment: P<LabExperiment> = (v, f) => {
   const r = expectRecord(v, f);
   const s = expectRecord(r['scoring'], `${f}.scoring`);
@@ -139,7 +169,7 @@ const parseExperiment: P<LabExperiment> = (v, f) => {
       max_runs: at(l, 'max_runs', num, f), max_estimated_tokens: at(l, 'max_estimated_tokens', opt(num), f),
       max_estimated_cost_usd: at(l, 'max_estimated_cost_usd', opt(num), f), run_timeout_secs: at(l, 'run_timeout_secs', opt(num), f),
     },
-    created_at_utc_ms: at(r, 'created_at_utc_ms', num, f),
+    created_at_utc_ms: at(r, 'created_at_utc_ms', num, f), rubric: at(r, 'rubric', opt(parseRubric), f),
   };
 };
 const parseOutcome: P<JudgeOutcome> = (v, f) => {
@@ -266,6 +296,8 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
     startJudge: async (id, req) => send('POST', url(id, '/judge'), req, started),
     cancel: async (id) => send('POST', url(id, '/cancel'), {}, (v, f) => ({ cancelled: at(expectRecord(v, f), 'cancelled', expectBoolean, f) })),
     putMark: async (id, mark) => send('PUT', url(id, '/marks'), mark, parseMark),
+    putRubric: async (id, rubric) => send('PUT', url(id, '/rubric'), rubric, parseExperiment),
+    scores: async (id) => read(url(id, '/scores'), list(parseScore)),
     readOutput: async (runId) => {
       const view = await trials.getTrialRun(runId);
       const out = view.run.nodes.find((n) => n.node_id === 'trial_agent')?.outputs['text'];
