@@ -1,120 +1,156 @@
-import { useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
-import type { CardId, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import {
-  computePlanWaves,
-  findPartialGroupSelections,
-  useProjectStore,
-  useSessionStore,
-} from '@prometheon/domain';
-import { AlertTriangle, CheckCircle2, Folder, GitBranch, Link2 } from 'lucide-react';
-import { Button, FIELD_CLASS } from '@prometheon/ui';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { CardDependencyEdge, CardId, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { findPartialGroupSelections, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
+import { Button, cn } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
+import { PlanCardDrawer } from './PlanCardDrawer';
+import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 
-interface GroupedCardsBucket { readonly key: string; readonly groupId: string | null; readonly groupName: string; readonly cards: readonly SessionCard[]; }
+interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
+interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[]; readonly cap: number | null }
 
-function groupCardsByFeature(cards: readonly SessionCard[]): readonly GroupedCardsBucket[] {
-  const order: string[] = [];
-  const buckets = new Map<string, { groupId: string | null; groupName: string; cards: SessionCard[] }>();
+/** A token-based hatch for cards that wait on a blocked card. */
+const HATCH = 'bg-[image:repeating-linear-gradient(135deg,color-mix(in_oklch,var(--status-error)_16%,transparent)_0_5px,transparent_5px_10px)]';
+
+/** Cards by linked group (the default), or by target folder. */
+function bucketCards(cards: readonly SessionCard[], byFolder: boolean, folderLabel: (id: string) => string): Bucket[] {
+  const buckets = new Map<string, Bucket>();
   for (const card of cards) {
-    const groupId = card.group_id?.trim() || null;
-    const groupName = card.group_name?.trim() || (groupId ?? 'ungrouped');
-    const key = groupId !== null ? `gid:${groupId}` : `name:${groupName}`;
-    const existing = buckets.get(key);
-    if (existing === undefined) { order.push(key); buckets.set(key, { groupId, groupName, cards: [card] }); }
-    else existing.cards.push(card);
+    const groupId = byFolder ? null : card.group_id?.trim() || null;
+    const name = byFolder ? (card.folder_id ? folderLabel(card.folder_id) : 'No folder') : card.group_name?.trim() || (groupId ?? 'ungrouped');
+    const key = byFolder ? `fld:${card.folder_id ?? ''}` : groupId !== null ? `gid:${groupId}` : `name:${name}`;
+    const found = buckets.get(key);
+    if (found === undefined) buckets.set(key, { key, groupId, name, cards: [card] });
+    else found.cards.push(card);
   }
-  return order.map((key) => {
-    const b = buckets.get(key);
-    return { key, groupId: b?.groupId ?? null, groupName: b?.groupName ?? 'ungrouped', cards: b?.cards ?? [] };
-  });
+  return [...buckets.values()];
 }
 
-function getColumnPillClass(card: SessionCard): string {
+function columnPillClass(card: SessionCard): string {
   switch (card.column) {
-    case 'Done':
-      return 'bg-status-success/14 text-status-success';
-    case 'Blocked':
-      return 'bg-status-error/14 text-status-error';
-    case 'HumanReview':
-      return 'bg-status-warning/14 text-status-warning';
+    case 'Done': return 'bg-status-success/14 text-status-success';
+    case 'Blocked': return 'bg-status-error/14 text-status-error';
+    case 'HumanReview': return 'bg-status-warning/14 text-status-warning';
     case 'Backlog':
     case 'InProgress':
-    case 'ToTest':
-      return 'bg-secondary text-secondary-foreground';
-    default:
-      return card.column satisfies never;
+    case 'ToTest': return 'bg-secondary text-secondary-foreground';
+    default: return card.column satisfies never;
   }
 }
 
 export function PlanView(props: SessionViewProps): ReactElement {
   const { session } = props;
-  const plan = useMemo(() => computePlanWaves(session.cards), [session.cards]);
+  const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
+  const gates = useSessionStore((state) => state.gates);
   const projects = useProjectStore((state) => state.projects);
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
-  const [selectedCardIds, setSelectedCardIds] = useState<ReadonlySet<CardId>>(() => new Set<CardId>());
-  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selectedCardIds), [session.cards, selectedCardIds]);
+  const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<CardId>>(() => new Set(session.cards.filter((c) => c.preselected === true).map((c) => c.id)));
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [dragCode, setDragCode] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<{ readonly code: string; readonly message: string } | null>(null);
+  const [openCardId, setOpenCardId] = useState<CardId | null>(null);
+  const [byFolder, setByFolder] = useState(false);
+  const [showChain, setShowChain] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
 
-  const [targetCardId, setTargetCardId] = useState<string>(
-    session.cards[0]?.id ?? '',
-  );
-  const [prereqCode, setPrereqCode] = useState<string>(
-    session.cards[1]?.code ?? session.cards[0]?.code ?? '',
-  );
+  // One read per change of the session (a dependency edit answers with the session), never polled.
+  useEffect(() => { void useSessionStore.getState().loadPlan(session.id).then(setPlanError); }, [session]);
+  useEffect(() => { void useSessionStore.getState().loadGates(); }, []);
 
-  const handleAddDependency = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const targetCard = session.cards.find((c) => c.id === targetCardId);
-    if (
-      targetCard === undefined ||
-      prereqCode.trim().length === 0 ||
-      prereqCode === targetCard.code
-    ) {
-      return;
-    }
-    if (targetCard.depends_on_codes.includes(prereqCode)) {
-      return;
-    }
-    void useSessionStore.getState().updateCard(session.id, targetCard.id, {
-      depends_on_codes: [...targetCard.depends_on_codes, prereqCode],
+  const edges: readonly CardDependencyEdge[] = useMemo(() => plan?.edges ?? [], [plan]);
+  const byCode = useMemo(() => new Map(session.cards.map((c) => [c.code, c])), [session.cards]);
+  const later = new Set(plan?.later_codes ?? []);
+  const waiting = new Set(plan?.waiting_on_blocked_codes ?? []);
+  const chain = plan?.critical_path_codes ?? [];
+  const chainEdges = new Set(chain.slice(1).map((code, i) => `${chain[i] ?? ''}-${code}`));
+  const hoverOf = useMemo(() => hoverMarks(edges, hovered), [edges, hovered]);
+  const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
+  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
+  const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
+  const firstWaveIds = pick(plan?.waves[0]?.card_codes ?? []).map((c) => c.id);
+
+  const lanes: Lane[] = plan === null ? [] : [
+    { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
+    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: `Wave ${String(w.number)}`, cards: pick(w.card_codes), cap: plan.max_parallel_cards ?? null })),
+    { key: 'later', label: 'Later', cards: pick(plan.later_codes), cap: null },
+  ].filter((lane) => lane.cards.length > 0);
+
+  const laterReason = (card: SessionCard): string | null => {
+    if (!later.has(card.code)) return null;
+    if (card.later === true) return 'Put off for later because you chose to.';
+    const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
+    return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
+  };
+
+  const editDependency = (card: SessionCard, code: string, remove: boolean): void => {
+    void useSessionStore.getState().editCardDependency(session.id, card.id, code, remove).then((refusal) => {
+      setCardError(refusal === null ? null : { code: card.code, message: refusal });
     });
   };
 
-  const renderPlanCard = (card: SessionCard): ReactElement => (
-    <div key={card.id} data-testid={`plan-card-${card.code}`} className="rounded-lg bg-card p-3 text-xs shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selectedCardIds.has(card.id)} className="size-3.5 accent-primary" onChange={(e) => {
-            const checked = e.target.checked;
-            setSelectedCardIds((prev) => { const n = new Set(prev); if (checked) n.add(card.id); else n.delete(card.id); return n; });
-          }} />
-          <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
-          <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${getColumnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+  // Ticking a card also ticks every card it waits for that is still to do.
+  const toggle = (card: SessionCard, checked: boolean): void => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!checked) { next.delete(card.id); return next; }
+      next.add(card.id);
+      for (const c of pick([...walkEdges(edges, card.code, 'prerequisites')])) if (c.column !== 'Done') next.add(c.id);
+      return next;
+    });
+  };
+
+  const renderCard = (card: SessionCard): ReactElement => {
+    const state = card.column === 'Blocked' ? 'blocked' : waiting.has(card.code) ? 'waiting' : card.column === 'InProgress' ? 'running' : undefined;
+    const hover = hoverOf(card.code);
+    const reason = laterReason(card);
+    const dropTarget = dragCode !== null && dragCode !== card.code && card.column === 'Backlog';
+    return (
+      <div key={card.id} data-testid={`plan-card-${card.code}`} data-plan-code={card.code} data-state={state} data-hover={hover} draggable
+        onDragStart={(e) => { e.dataTransfer.setData('text/plain', card.code); setDragCode(card.code); }}
+        onDragEnd={() => { setDragCode(null); }}
+        onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
+        onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
+        onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
+        onClick={(e) => { if (!(e.target instanceof HTMLInputElement)) setOpenCardId(card.id); }}
+        className={cn('cursor-pointer rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow]',
+          state === 'blocked' && 'ring-1 ring-status-error', state === 'waiting' && HATCH,
+          showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id)} disabled={reason !== null}
+              className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
+            <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+          </div>
+          {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
+            : card.column === 'Done' ? <CheckCircle2 className="size-3.5 text-status-success" />
+            : state === 'blocked' ? <AlertTriangle className="size-3.5 text-status-error" /> : null}
         </div>
-        {card.column === 'Done' ? (
-          <CheckCircle2 className="size-3.5 text-status-success" />
-        ) : card.column === 'Blocked' || card.column === 'HumanReview' ? (
-          <AlertTriangle className="size-3.5 text-status-error" />
-        ) : null}
-      </div>
-      <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
-      {card.folder_id ? (
-        <div className="mt-1.5">
-          <span data-testid={`plan-card-folder-${card.code}`} className="inline-flex items-center gap-1 rounded-sm bg-primary/14 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-            <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
+        <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
+        {card.folder_id ? (
+          <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
           </span>
+        ) : null}
+        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
+          {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
         </div>
-      ) : null}
-      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
-        {card.depends_on_codes.length > 0 ? <span className="shrink-0 font-mono text-muted-foreground">&larr; {card.depends_on_codes.join(', ')}</span> : null}
+        {state === 'waiting' ? <p className="mt-1.5 text-[11px] text-status-error">Waits for a blocked card</p> : null}
+        {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-[11px] text-muted-foreground">{reason}</p> : null}
+        {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{cardError.message}</p> : null}
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderBuckets = (cards: readonly SessionCard[]): ReactElement => {
-    const buckets = groupCardsByFeature(cards);
-    const showLabels = buckets.some((b) => b.groupName !== 'ungrouped' || b.groupId !== null);
+    const buckets = bucketCards(cards, byFolder, folderLabel);
+    const showLabels = byFolder || buckets.some((b) => b.name !== 'ungrouped' || b.groupId !== null);
     return (
       <div className="space-y-3">
         {buckets.map((bucket) => (
@@ -122,7 +158,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             className={bucket.groupId !== null ? 'space-y-1.5 rounded-lg border border-status-accent/40 bg-status-accent/5 p-2' : 'space-y-1.5'}>
             {showLabels ? (
               <div className="flex items-center justify-between gap-1.5 px-1 text-[11px] text-muted-foreground">
-                <span className="truncate font-medium">{bucket.groupName}</span>
+                <span className="truncate font-medium">{bucket.name}</span>
                 {bucket.groupId !== null ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-status-accent/14 px-1.5 py-0.5 text-[10px] font-medium text-status-accent">
                     <Link2 className="size-2.5" aria-hidden="true" />{bucket.groupId}
@@ -130,93 +166,42 @@ export function PlanView(props: SessionViewProps): ReactElement {
                 ) : null}
               </div>
             ) : null}
-            {bucket.cards.map(renderPlanCard)}
+            {bucket.cards.map(renderCard)}
           </div>
         ))}
       </div>
     );
   };
 
+  const openCard = session.cards.find((c) => c.id === openCardId) ?? null;
   return (
-    <div
-      data-testid="session-view-plan"
-      className="space-y-4 px-4 pt-2 pb-6 text-foreground"
-    >
-      {/* One quiet bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-foreground">
-            <GitBranch className="size-3.5 text-muted-foreground" />
-            Longest chain: {String(plan.longestChainWaves)} wave
-            {plan.longestChainWaves === 1 ? '' : 's'}
-          </span>
-
-          {plan.hasCycle ? (
-            <span className="rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[11px] text-status-warning">
-              Dependency cycle detected
-            </span>
-          ) : null}
-
-          <span aria-hidden="true">·</span>
-          <span>
-            Linked groups:{' '}
-            {plan.linkedGroups.length === 0
-              ? 'none'
-              : plan.linkedGroups.map((group) => group.name).join(', ')}
-          </span>
-        </div>
-
-        {session.cards.length >= 2 ? (
-          <form
-            onSubmit={handleAddDependency}
-            className="flex flex-wrap items-center gap-2 text-xs"
-          >
-            <Link2 className="size-3.5 text-muted-foreground" />
-            <select
-              aria-label="Target card for dependency"
-              value={targetCardId}
-              onChange={(e) => {
-                setTargetCardId(e.target.value);
-              }}
-              className={`${FIELD_CLASS} max-w-64`}
-            >
-              {session.cards.map((card) => (
-                <option key={card.id} value={card.id}>
-                  {card.code}: {card.title.slice(0, 28)}
-                </option>
-              ))}
-            </select>
-            <span className="text-xs text-muted-foreground">depends on</span>
-            <select
-              aria-label="Prerequisite card code"
-              value={prereqCode}
-              onChange={(e) => {
-                setPrereqCode(e.target.value);
-              }}
-              className={FIELD_CLASS}
-            >
-              {session.cards.map((card) => (
-                <option key={card.id} value={card.code}>
-                  {card.code}
-                </option>
-              ))}
-            </select>
-            <Button
-              type="submit"
-              variant="secondary"
-              testId="plan-add-dependency-btn"
-            >
-              Add dependency
-            </Button>
-          </form>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            Add cards on the Board to schedule dependency waves.
-          </span>
-        )}
+    <div data-testid="session-view-plan" className="space-y-4 px-4 pt-2 pb-6 text-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" data-testid="plan-show-chain" checked={showChain} onChange={(e) => { setShowChain(e.target.checked); }} className="size-3.5 accent-primary" />
+          Longest chain <span className="tabular-nums">{String(chain.length)} cards</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" data-testid="plan-group-by-folder" checked={byFolder} onChange={(e) => { setByFolder(e.target.checked); }} className="size-3.5 accent-primary" />
+          Group by folder
+        </label>
+        <span>Drag a card onto a Backlog card to make it wait. Click an arrow to remove it.</span>
       </div>
 
-      {/* Horizontal wave lanes */}
+      {selectGate !== null ? (
+        <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{String(selected.size)} chosen</span></p>
+          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={firstWaveIds.length === 0} onClick={() => { setSelected(new Set(firstWaveIds)); }}>Select wave 1</Button>
+          <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={selected.size === 0 || busy}
+            onClick={() => {
+              setBusy(true);
+              void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: [...selected] }).finally(() => { setBusy(false); });
+            }}>
+            Implement selected
+          </Button>
+        </div>
+      ) : null}
+
       {partialGroupWarnings.length > 0 ? (
         <div data-testid="plan-partial-group-warnings" className="space-y-1 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
           {partialGroupWarnings.map((w) => (
@@ -224,42 +209,34 @@ export function PlanView(props: SessionViewProps): ReactElement {
           ))}
         </div>
       ) : null}
-      <div className="flex gap-2.5 overflow-x-auto pb-4">
-        {plan.doneCards.length > 0 ? (
-          <div className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
-            <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2">
-              <span className="text-xs font-medium text-foreground">Done</span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {String(plan.doneCards.length)}
-              </span>
-            </div>
-            {renderBuckets(plan.doneCards)}
-          </div>
-        ) : null}
 
-        {plan.waves.map((wave) => (
-          <div
-            key={wave.waveNumber}
-            className="w-72 shrink-0 rounded-lg bg-muted/40 p-2"
-          >
-            <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2">
-              <span className="text-xs font-medium text-foreground">
-                {wave.label}
-              </span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {String(wave.cards.length)}
-              </span>
+      {planError !== null && plan === null ? <p className="text-[13px] text-muted-foreground">{planError}</p> : null}
+      {plan !== null && lanes.length === 0 ? <p className="text-[13px] text-muted-foreground">No cards in this session yet.</p> : null}
+      <div className="overflow-x-auto pb-4">
+        <div ref={boxRef} className="relative flex w-max items-start gap-6">
+          {lanes.map((lane) => (
+            <div key={lane.key} data-testid={`plan-lane-${lane.key}`} className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
+              <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
+                <span className="font-medium text-foreground">{lane.label}</span>
+                <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>
+                {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">Can run {String(lane.cap)} at a time</span> : null}
+              </div>
+              {renderBuckets(lane.cards)}
             </div>
-            {renderBuckets(wave.cards)}
-          </div>
-        ))}
-
-        {plan.doneCards.length === 0 && plan.waves.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
-            No dependency cards scheduled in this session yet.
-          </p>
-        ) : null}
+          ))}
+          <PlanDependencyOverlay containerRef={boxRef} edges={edges} layoutKey={byFolder ? 'folder' : 'group'}
+            isHighlighted={(e) => (showChain && chainEdges.has(`${e.prerequisite_code}-${e.card_code}`)) || (hovered !== null && hoverOf(e.prerequisite_code) === 'related' && hoverOf(e.card_code) === 'related')}
+            isRemovable={(e) => byCode.get(e.card_code)?.column === 'Backlog'}
+            onRemove={(e) => { const card = byCode.get(e.card_code); if (card !== undefined) editDependency(card, e.prerequisite_code, true); }} />
+        </div>
       </div>
+
+      {openCard !== null ? (
+        <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
+          waitsFor={openCard.depends_on_codes} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
+          onSetLater={(value) => { void useSessionStore.getState().updateCard(session.id, openCard.id, { later: value }); }}
+          onClose={() => { setOpenCardId(null); }} />
+      ) : null}
     </div>
   );
 }
