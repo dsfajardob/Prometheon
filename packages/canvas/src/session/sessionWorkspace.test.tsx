@@ -23,6 +23,8 @@ import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionView
 import { TurnView } from './TurnView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
+import { SummaryView } from './SummaryView';
+import { formatDateTimeStamp } from './sessionFormatters';
 
 function makeStarterProject(): Project {
   return {
@@ -1402,5 +1404,96 @@ describe('Session delivery status bar', () => {
       for (const answer of pending.splice(0).reverse()) answer();
       expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
     });
+  });
+});
+
+describe('Summary: first version and the cards an ended session left', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const start = Date.UTC(2026, 11, 18, 9, 0);
+  const cardU = makeCard({ id: 'crd_u', session_id: 'ses_fv', code: 'U-1', column: 'InProgress', commits_count: 0 });
+  const cardC = makeCard({ id: 'crd_c', session_id: 'ses_fv', code: 'U-2', column: 'Backlog', commits_count: 2 });
+  const base = (over: Partial<Session> = {}): Session => makeSession({
+    id: 'ses_fv', status: 'Completed', created_at_utc_ms: start, cards: [cardU, cardC], ...over,
+  });
+  const props = { agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['summary', 'timeline'] as const, onSelectTurn: (): void => undefined, onAddTurn: (): void => undefined, onOpenView: (): void => undefined };
+  function Live(): ReactElement | null {
+    const session = useSessionStore((s) => s.sessions[0]);
+    return session === undefined ? null : <SummaryView session={session} {...props} visibleViewIds={[...props.visibleViewIds]} />;
+  }
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+  function stub(answer: (url: string, init?: RequestInit) => Response): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>((input, init) => Promise.resolve(answer(urlOf(input), init)));
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    return spy;
+  }
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
+
+  it('opens with the minutes from the stored first-version date, and the Timeline marks it with that date', () => {
+    const session = base({ first_version_at_utc_ms: start + 42 * 60_000 });
+    render(<SummaryView session={session} {...props} visibleViewIds={['summary']} />);
+    expect(screen.getByTestId('summary-first-version').textContent).toBe('First version after 42 minutes');
+    cleanup();
+    render(<TimelineView session={session} {...props} visibleViewIds={['timeline']} />);
+    expect(screen.getByTestId('timeline-first-version').textContent).toBe(`First version · ${formatDateTimeStamp(start + 42 * 60_000)}`);
+    cleanup();
+    render(<SummaryView session={base()} {...props} visibleViewIds={['summary']} />);
+    expect(screen.queryByTestId('summary-first-version')).toBeNull();
+  });
+
+  it.each([
+    ['Running', false], ['Paused', false], ['Failed', false], ['Completed', true], ['Stopped', true], ['Cancelled', true],
+  ] as const)('shows Keep and Delete for unfinished cards only once the session ended (%s)', (status, shown) => {
+    render(<SummaryView session={base({ status })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.queryByTestId('summary-keep-card-U-1') !== null).toBe(shown);
+    expect(screen.queryByTestId('summary-card-menu-U-1') !== null).toBe(shown);
+  });
+
+  it('Keep is saved on the daemon and the card then shows its branch kept', async () => {
+    const spy = stub((_url, init) => json(init?.method === 'PATCH' ? base({ cards: [{ ...cardU, keep_unfinished_branch: true }, cardC] }) : []));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-keep-card-U-1'));
+    expect(await screen.findByTestId('summary-kept-U-1')).toBeTruthy();
+    const patch = spy.mock.calls.find(([, init]) => init?.method === 'PATCH');
+    expect(patch === undefined ? '' : urlOf(patch[0])).toContain('/api/sessions/ses_fv/cards/crd_u');
+    expect(JSON.parse(typeof patch?.[1]?.body === 'string' ? patch[1].body : '{}')).toEqual({ keep_unfinished_branch: true });
+  });
+
+  it('asks before deleting a card with commits and confirms the loss only after the user agrees', async () => {
+    const spy = stub((url) => json(url.includes('confirm_delete_commits=true') ? base({ cards: [cardU] }) : []));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-2'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-2'));
+    expect(screen.getByTestId('summary-delete-card-dialog').textContent).toContain('Its 2 commits will be lost');
+    expect(spy.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(screen.getByTestId('summary-delete-card-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('summary-unfinished-U-2')).toBeNull(); });
+    const deletes = spy.mock.calls.filter(([, init]) => init?.method === 'DELETE').map(([input]) => urlOf(input));
+    expect(deletes).toEqual(['http://127.0.0.1:4310/api/sessions/ses_fv/cards/crd_c?confirm_delete_commits=true']);
+  });
+
+  it.each([
+    ['card_running', 'The card is still running. Stop it first, then delete it.'],
+    ['card_branch_moved', 'The card branch changed since it was read. Reload the session and try again.'],
+  ])('a refusal (%s) becomes one plain sentence and the list stays', async (code, sentence) => {
+    stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code, message: 'refused' }] }, 409));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    expect((await screen.findByTestId('summary-unfinished-error')).textContent).toBe(sentence);
+    expect(screen.getByTestId('summary-unfinished-U-1')).toBeTruthy();
+  });
+
+  it('uncommitted work found by the daemon asks the same question before deleting', async () => {
+    stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code: 'uncommitted_changes_would_be_lost', message: 'refused' }] }, 409));
+    useSessionStore.getState().setSessions([base()]);
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    expect((await screen.findByTestId('summary-delete-card-dialog')).textContent).toContain('uncommitted changes will be lost');
   });
 });

@@ -260,6 +260,56 @@ export function formatSessionStatusDotClass(status: SessionStatus): string {
   }
 }
 
+/** The session ended and does not go on: only then may its unfinished cards be kept or deleted. */
+export function isSessionEnded(status: SessionStatus): boolean {
+  switch (status) {
+    case 'Completed':
+    case 'Stopped':
+    case 'StoppedAtLimit':
+    case 'Cancelled':
+      return true;
+    case 'Running':
+    case 'NeedsYou':
+    case 'BlockedNeedsYou':
+    case 'Pausing':
+    case 'Paused':
+    case 'Failed':
+      return false;
+    default:
+      return status satisfies never;
+  }
+}
+
+/**
+ * "First version after N minutes", from the stored first-version date minus the session's
+ * start; null until the first version reached a target branch.
+ */
+export function formatFirstVersionMilestone(session: Session): string | null {
+  const at = session.first_version_at_utc_ms;
+  if (at === null || at === undefined) return null;
+  const minutes = Math.max(1, Math.round((at - session.created_at_utc_ms) / 60_000));
+  return `First version after ${String(minutes)} ${minutes === 1 ? 'minute' : 'minutes'}`;
+}
+
+/** One plain sentence for each reason the daemon refuses to delete a card (409 codes). */
+export function formatCardDeleteRefusal(code: string | undefined, detail: string): string {
+  switch (code) {
+    case 'card_running':
+      return 'The card is still running. Stop it first, then delete it.';
+    case 'card_has_commits':
+      return 'The card has commits that are not in the session yet.';
+    case 'uncommitted_changes_would_be_lost':
+      return 'The card has uncommitted changes that would be lost.';
+    case 'card_branch_moved':
+      return 'The card branch changed since it was read. Reload the session and try again.';
+    case 'worktree_missing_but_registered':
+      return 'The card folder is gone but Git still lists it. Run "git worktree prune" in the project, then try again.';
+    case undefined:
+    default:
+      return detail.trim().length > 0 ? detail : 'The card could not be deleted.';
+  }
+}
+
 export function formatBoardColumnLabel(column: BoardColumn): string {
   switch (column) {
     case 'Backlog':
