@@ -97,7 +97,8 @@ pub use folder_probe::{
 };
 pub use invocation_runner::{InvocationRequest, InvocationRunner};
 pub use lock::{
-    DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock,
+    DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOrigin, LockOwner,
+    StateDbLock, StateDbOwner, acquire_dir_lock, acquire_state_db_lock, format_state_db_locked,
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
@@ -140,6 +141,7 @@ pub struct RunningDaemon {
     server_handle: JoinHandle<Result<(), std::io::Error>>,
     trigger_ticks: JoinHandle<()>,
     trigger_stop: CancellationToken,
+    db_lock: StateDbLock,
 }
 
 impl RunningDaemon {
@@ -193,6 +195,7 @@ impl RunningDaemon {
 
         self.state.workspaces.close_all().await;
         self.state.db.pool().close().await;
+        self.db_lock.guard.release();
         self.state.dir_lock.release();
     }
 }
@@ -202,11 +205,20 @@ impl RunningDaemon {
 /// `127.0.0.1:0`), warms the CLI provider cache in the background, and spawns the Axum HTTP/WS
 /// server using the default host-native [`HostCliProviderDetector`].
 pub async fn start_daemon(config: DaemonConfig) -> Result<RunningDaemon, DaemonError> {
+    start_daemon_as(config, LockOrigin::Daemon).await
+}
+
+/// Same as [`start_daemon`], recording `origin` (the standalone daemon or the desktop app) as the
+/// holder of the data folder's `state.db` lock.
+pub async fn start_daemon_as(
+    config: DaemonConfig,
+    origin: LockOrigin,
+) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
     let detector = Arc::new(HostCliProviderDetector::from_registry(Arc::clone(
         &harness_registry,
     )));
-    start_daemon_inner(config, harness_registry, detector).await
+    start_daemon_inner(config, harness_registry, detector, origin).await
 }
 
 /// Same as [`start_daemon`], running the identical startup definition reconciliation while
@@ -216,13 +228,20 @@ pub async fn start_daemon_with_detector(
     provider_detector: Arc<dyn CliProviderDetector>,
 ) -> Result<RunningDaemon, DaemonError> {
     let harness_registry = definitions::build_harness_registry(Some(&config.data_dir));
-    start_daemon_inner(config, harness_registry, provider_detector).await
+    start_daemon_inner(
+        config,
+        harness_registry,
+        provider_detector,
+        LockOrigin::Daemon,
+    )
+    .await
 }
 
 async fn start_daemon_inner(
     config: DaemonConfig,
     harness_registry: Arc<dyn HarnessRegistry>,
     provider_detector: Arc<dyn CliProviderDetector>,
+    origin: LockOrigin,
 ) -> Result<RunningDaemon, DaemonError> {
     // Refused before the data directory, the lock or any socket is touched.
     let bind_ip = security::loopback_bind_ip(&config.host)?;
@@ -234,8 +253,15 @@ async fn start_daemon_inner(
             .await
             .map_err(|err| DaemonError::Internal(format!("directory lock task failed: {err}")))??,
     );
+    // The canonical state.db is locked before anything connects to, migrates or prunes it, so a
+    // second data folder aliasing the same SQLite file is refused untouched.
+    let db_dir = config.data_dir.clone();
+    let db_lock = tokio::task::spawn_blocking(move || lock::acquire_state_db_lock(&db_dir, origin))
+        .await
+        .map_err(|err| DaemonError::Internal(format!("state.db lock task failed: {err}")))??;
 
-    let db = DaemonDb::connect(&config.data_dir).await?;
+    // The store opens through the folder the lock was taken for, not the path passed in.
+    let db = DaemonDb::connect(&db_lock.data_dir).await?;
 
     agent_configs::seed_preconfigured_agents(&db, &config.data_dir, harness_registry.as_ref())
         .await?;
@@ -243,10 +269,7 @@ async fn start_daemon_inner(
     flow_configs::sync_disk_flows_into_db(&db, &config.data_dir).await?;
     definition_trash::sweep_expired_trash(&config.data_dir, flow_contracts::now_utc_ms()).await?;
 
-    let canonical_data_dir = tokio::fs::canonicalize(&config.data_dir)
-        .await
-        .unwrap_or_else(|_| config.data_dir.clone());
-    let workspaces = Arc::new(WorkspaceStores::with_data_dir(canonical_data_dir));
+    let workspaces = Arc::new(WorkspaceStores::with_data_dir(db_lock.data_dir.clone()));
     let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
         Arc::clone(&harness_registry),
     ));
@@ -395,5 +418,6 @@ async fn start_daemon_inner(
         server_handle,
         trigger_ticks,
         trigger_stop,
+        db_lock,
     })
 }
