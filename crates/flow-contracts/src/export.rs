@@ -87,6 +87,7 @@ use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
 };
+use crate::prompt_lab::*;
 
 #[must_use]
 pub fn collect_types() -> Types {
@@ -638,6 +639,28 @@ pub fn collect_types() -> Types {
         .register::<crate::disclaimer::DisclaimerStatus>()
         .register::<crate::disclaimer::DisclaimerView>()
         .register::<crate::disclaimer::AcceptDisclaimerRequest>()
+        // LAB-01: Prompt Lab experiment contracts
+        .register::<LabExperimentId>()
+        .register::<LabVariantId>()
+        .register::<LabCaseId>()
+        .register::<PromptTarget>()
+        .register::<PromptVariant>()
+        .register::<LabCase>()
+        .register::<LabCaseInput>()
+        .register::<LabScoring>()
+        .register::<LabLimits>()
+        .register::<LabExperiment>()
+        .register::<LabRunRef>()
+        .register::<LabPlannedRun>()
+        .register::<LabRunsPerPlan>()
+        .register::<LabLimitKind>()
+        .register::<LabPreflight>()
+        .register::<LabCell>()
+        .register::<LabMarkKind>()
+        .register::<LabMark>()
+        .register::<LabCriterionScore>()
+        .register::<JudgeVerdict>()
+        .register::<LabRunEvent>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -19,6 +19,7 @@ pub mod overrides;
 pub mod plugins;
 pub mod preferences;
 pub mod projects_agents;
+pub mod prompt_lab;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -118,6 +119,7 @@ pub use projects_agents::{
     UpdateProjectRequest, UpdateProjectSpecRequest, generate_linked_folder_id,
     generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
+pub use prompt_lab::*;
 pub use session_runtime::{
     Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
     ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,

@@ -2799,6 +2799,144 @@ export type InvocationResult = {
 	stuck?: StuckDetails | null,
 };
 
+/**  What a blind judge said about one cell. */
+export type JudgeVerdict = {
+	cell: LabRunRef,
+	judge_agent_id: AgentId,
+	judge_run_id: RunId,
+	scores: LabCriterionScore[],
+	summary: string,
+};
+
+/**  One input every variant is run against. Passes the shared secret scan wherever it is written. */
+export type LabCase = {
+	case_id: LabCaseId,
+	label: string,
+	input: LabCaseInput,
+};
+
+export type LabCaseId = string;
+
+export type LabCaseInput = { kind: "written"; text: string } | 
+/**  The recorded input of a past invocation (`GET /api/invocations/{id}`). */
+{ kind: "recorded_invocation"; invocation_id: string };
+
+/**  One variant run against one case. */
+export type LabCell = {
+	cell: LabRunRef,
+	status: RunStatus,
+	/**  The trial run behind the cell, once it started. */
+	run_id?: RunId | null,
+	output?: AssetHandle | null,
+	output_check?: OutputCheckResult | null,
+	duration_ms?: number | null,
+	usage?: TokenUsage | null,
+	/**  An estimate from catalog prices. */
+	estimated_cost_usd?: number | null,
+};
+
+/**  One criterion's score, kept as its own column. */
+export type LabCriterionScore = {
+	criterion: string,
+	score: number,
+	out_of: number,
+	reason: string,
+};
+
+export type LabExperiment = {
+	experiment_id: LabExperimentId,
+	name: string,
+	target: PromptTarget,
+	variants: PromptVariant[],
+	cases: LabCase[],
+	scoring: LabScoring,
+	limits: LabLimits,
+	created_at_utc_ms: number,
+};
+
+export type LabExperimentId = string;
+
+export type LabLimitKind = "runs" | "estimated_tokens" | "estimated_cost";
+
+/**  Bounds an experiment never passes. */
+export type LabLimits = {
+	/**  Variant and case runs plus judge runs. */
+	max_runs: number,
+	max_estimated_tokens?: number | null,
+	max_estimated_cost_usd?: number | null,
+	/**  Wall-clock cap of one run. */
+	run_timeout_secs?: number | null,
+};
+
+/**  The user's own mark on a cell. */
+export type LabMark = {
+	cell: LabRunRef,
+	mark: LabMarkKind,
+	note?: string | null,
+	marked_at_utc_ms: number,
+};
+
+export type LabMarkKind = "good" | "bad";
+
+/**  One run the preflight plans for a cell. */
+export type LabPlannedRun = {
+	cell: LabRunRef,
+	harness_id: HarnessId,
+	model: string,
+};
+
+/**
+ *  What an experiment would cost, shown before anything runs. Tokens and cost are estimates
+ *  from catalog prices, never measurements; the user confirms by sending `preflight_hash` back.
+ */
+export type LabPreflight = {
+	experiment_id: LabExperimentId,
+	runs: LabPlannedRun[],
+	judge_runs: number,
+	runs_per_plan: LabRunsPerPlan[],
+	/**  An estimate. */
+	estimated_tokens: TokenUsage,
+	/**  An estimate; `None` when a model has no catalog price. */
+	estimated_cost_usd?: number | null,
+	/**  The limits this experiment would pass; it does not start while any is listed. */
+	exceeded_limits: LabLimitKind[],
+	preflight_hash: Blake3Hash,
+};
+
+/**  Pushed while an experiment runs. */
+export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
+/**  The experiment stopped before its last run because a limit was reached. */
+{ kind: "limit_reached"; experiment_id: LabExperimentId; limit: LabLimitKind } | { kind: "finished"; experiment_id: LabExperimentId; status: RunStatus };
+
+/**  Where a lab run came from: one cell of one experiment. */
+export type LabRunRef = {
+	experiment_id: LabExperimentId,
+	case_id: LabCaseId,
+	variant_id: LabVariantId,
+};
+
+/**  How many runs land on one CLI and subscription plan. */
+export type LabRunsPerPlan = {
+	harness_id: HarnessId,
+	/**  The plan as the CLI reports it; `None` when it reports none. */
+	plan_label?: string | null,
+	runs: number,
+};
+
+/**
+ *  How cells are scored. Scores stay separate columns, never one number (D-089). Rubrics a
+ *  later scoring choice names pass the shared secret scan wherever they are written.
+ */
+export type LabScoring = 
+/**  The target's output check only. */
+{ kind: "output_check" } | 
+/**  The output check and the user's own marks. */
+{ kind: "marks" } | 
+/**  The output check and a judge agent that sees the outputs without knowing their variant. */
+{ kind: "blind_judge"; judge_agent_id: AgentId };
+
+export type LabVariantId = string;
+
 export type LibraryCliSupport = {
 	harness_id: HarnessId,
 	level: LibrarySupportLevel,
@@ -4022,6 +4160,25 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
 "PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
+
+/**  The prompt an experiment varies. */
+export type PromptTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
+/**  The task of one agent node of a flow. */
+{ kind: "flow_node_task"; flow_id: FlowId; node_id: NodeId };
+
+/**  One draft of the target prompt. Passes the shared secret scan wherever it is written. */
+export type PromptVariant = {
+	variant_id: LabVariantId,
+	label: string,
+	text: string,
+	/**  The saved definition revision this text is, for the current version; `None` for a draft. */
+	from_revision?: number | null,
+	/**  A model to try instead of the target's own. */
+	model?: string | null,
+	effort?: EffortId | null,
+	/**  Add-ons this variant turns on or off, or whose settings it changes, by plugin id. */
+	plugins?: { [key in PluginId]: PluginOverride } | null,
+};
 
 export type QuestionId = string;
 
@@ -5386,6 +5543,8 @@ export type TrialRunSummary = {
 	finished_at_ms?: number | null,
 	/**  Whether the output met the agent's output contract. `None` until the run has finished. */
 	passed?: boolean | null,
+	/**  The Prompt Lab cell this trial ran for; `None` for a trial the user started by hand. */
+	lab?: LabRunRef | null,
 };
 
 /**  `GET /api/trials/{run_id}`: the run with what makes it a trial. */
