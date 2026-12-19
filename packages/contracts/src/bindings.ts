@@ -4327,9 +4327,15 @@ export type SessionPlanResponse = {
 	 *  session's default. `None` when no step runs one card at a time.
 	 */
 	max_parallel_cards?: number | null,
-	/**  Cards put off for later (`SessionCard::later`), in no wave. */
+	/**
+	 *  Cards put off for later (`SessionCard::later`) and the cards that wait on them, in no
+	 *  wave.
+	 */
 	later_codes: string[],
-	/**  Cards still to do that wait, directly or through other cards, on a Blocked card. */
+	/**
+	 *  Cards still to do that wait, directly or through other cards, on a Blocked card or on a
+	 *  card that no longer exists.
+	 */
 	waiting_on_blocked_codes: string[],
 };
 

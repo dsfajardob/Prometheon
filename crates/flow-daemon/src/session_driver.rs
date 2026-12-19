@@ -1009,6 +1009,7 @@ impl Driver {
             plan_limit_hold: self.plan_limit_held().await?,
             waiting_delivery: false,
             gone: self.gone.clone(),
+            pick: flow_engine::session_engine::waves::yolo_pick(&session.cards),
         };
         self.limit_held = ctx.plan_limit_hold;
         'again: loop {

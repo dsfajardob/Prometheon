@@ -274,9 +274,11 @@ pub struct SessionPlanResponse {
     /// session's default. `None` when no step runs one card at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
-    /// Cards put off for later (`SessionCard::later`), in no wave.
+    /// Cards put off for later (`SessionCard::later`) and the cards that wait on them, in no
+    /// wave.
     pub later_codes: Vec<String>,
-    /// Cards still to do that wait, directly or through other cards, on a Blocked card.
+    /// Cards still to do that wait, directly or through other cards, on a Blocked card or on a
+    /// card that no longer exists.
     pub waiting_on_blocked_codes: Vec<String>,
 }
 

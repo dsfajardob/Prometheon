@@ -2,7 +2,9 @@
 //! waiting on a Blocked card, the dependency cycle guard and the card selection helpers. Cards
 //! are named by code, as in `depends_on_codes`. Done cards satisfy their dependents and are in
 //! no wave; cards put off for later (and the cards that wait on them) are in no wave, never
-//! preselected and never picked by YOLO. A dependency on a code no card has is left out. Pure.
+//! preselected and never picked by YOLO. A dependency on a code no card has is never satisfied
+//! (as in `decide`): like a Blocked prerequisite, it has no edge and does not move the card to
+//! a later wave, but the card and every card waiting on it wait on a missing card. Pure.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,11 +30,17 @@ pub struct DependencyCycle {
 pub enum YoloPick {
     /// The Backlog cards to run (none put off for later).
     Cards(Vec<CardId>),
-    /// Only cards put off for later remain: YOLO ends here and says which.
+    /// Only cards put off for later are left on the Backlog: YOLO ends here and says which.
     OnlyLaterLeft {
         later_codes: Vec<String>,
         summary: String,
     },
+}
+
+impl Default for YoloPick {
+    fn default() -> Self {
+        Self::Cards(Vec::new())
+    }
 }
 
 /// The cards by index, with each code's card (the first, when a code repeats).
@@ -54,6 +62,13 @@ impl<'a> Graph<'a> {
         let deps = self.cards.get(i).map(|c| c.depends_on_codes.as_slice());
         let deps = deps.unwrap_or_default().iter();
         deps.filter_map(|code| self.by_code.get(code.as_str()).copied())
+    }
+
+    /// The card waits for a code no card has.
+    fn missing_prerequisite(&self, i: usize) -> bool {
+        let deps = self.cards.get(i).map(|c| c.depends_on_codes.as_slice());
+        let mut deps = deps.unwrap_or_default().iter();
+        deps.any(|code| !self.by_code.contains_key(code.as_str()))
     }
 
     fn done(&self, i: usize) -> bool {
@@ -132,6 +147,9 @@ pub fn compute_waves(
     for &i in waves.iter().flatten() {
         // Every prerequisite still to do is in an earlier wave, so it is already measured.
         let mut best: (usize, Option<usize>) = (1, None);
+        if g.missing_prerequisite(i) {
+            waiting.insert(i);
+        }
         for p in g.prerequisites(i) {
             if let Some(&(len, _)) = critical.get(&p) {
                 if len.saturating_add(1) > best.0 {
@@ -267,16 +285,24 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
 }
 
 /// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
-/// the end of YOLO when only cards put off for later remain.
+/// the end of YOLO when no other Backlog card remains (cards still at work aside).
 #[must_use]
 pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
     let g = Graph::new(cards);
     let Analysis { deferred, .. } = analyse(&g);
-    let only_later = (0..cards.len()).all(|i| g.done(i) || deferred.contains(&i));
-    if only_later && !deferred.is_empty() {
-        let later_codes = g.codes(|i| deferred.contains(&i));
+    let backlog = |i: usize| {
+        g.cards
+            .get(i)
+            .is_some_and(|c| c.column == BoardColumn::Backlog)
+    };
+    let pickable: Vec<usize> = (0..cards.len())
+        .filter(|&i| backlog(i) && !deferred.contains(&i))
+        .collect();
+    let later_backlog = |i: usize| backlog(i) && deferred.contains(&i);
+    if pickable.is_empty() && (0..cards.len()).any(later_backlog) {
+        let later_codes = g.codes(later_backlog);
         let summary = format!(
-            "Only cards put off for later remain ({}); YOLO stops here until you choose them.",
+            "Only cards put off for later are left to choose ({}); YOLO stops here until you choose them.",
             later_codes.join(", ")
         );
         return YoloPick::OnlyLaterLeft {
@@ -284,16 +310,15 @@ pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
             summary,
         };
     }
-    let picked = cards
-        .iter()
-        .enumerate()
-        .filter(|(i, c)| c.column == BoardColumn::Backlog && !deferred.contains(i));
-    YoloPick::Cards(picked.map(|(_, c)| c.id.clone()).collect())
+    let picked = pickable.into_iter().filter_map(|i| cards.get(i));
+    YoloPick::Cards(picked.map(|c| c.id.clone()).collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{FlowValue, tools::ToolGrantSet};
+    use flow_contracts::{
+        CardsBy, CreateSessionRequest, FlowConfigFile, FlowValue, TurnId, tools::ToolGrantSet,
+    };
     use serde_json::json;
 
     use super::super::{
@@ -301,8 +326,9 @@ mod tests {
             EngineCommand, decide,
             tests::{Res, card as engine_card, key, pass, run, sess, turn},
         },
+        launch::skipped_step_ids,
         spec_check::{CheckContext, CheckEvent, CheckPhase, step_check},
-        state::{EngineEvent, SessionState},
+        state::{EngineEvent, PlannedTurn, SessionState},
     };
     use super::*;
 
@@ -369,12 +395,13 @@ mod tests {
                         card("A", "Backlog", &[], true)?,
                         backlog("B", &["A"])?,
                         backlog("C", &["Z"])?,
+                        backlog("F", &["C"])?,
                     ],
-                    vec![vec!["C"]],
-                    vec!["C"],
+                    vec![vec!["C"], vec!["F"]],
+                    vec!["C", "F"],
                 ),
                 vec!["A", "B"],
-                vec![],
+                vec!["C", "F"],
             ),
             (
                 (
@@ -484,7 +511,8 @@ mod tests {
         let done = |code: &str, deps: &[&str]| card(code, "Done", deps, false);
         let only_later = vec![
             done("A", &[])?,
-            done("B", &["A"])?,
+            card("B", "InProgress", &[], false)?,
+            card("C", "Blocked", &[], false)?,
             cards[4].clone(),
             cards[5].clone(),
         ];
@@ -500,7 +528,7 @@ mod tests {
                 only_later,
                 YoloPick::OnlyLaterLeft {
                     later_codes: strs(&["D", "E"]),
-                    summary: "Only cards put off for later remain (D, E); YOLO stops here until you choose them.".to_owned(),
+                    summary: "Only cards put off for later are left to choose (D, E); YOLO stops here until you choose them.".to_owned(),
                 },
             ),
             (vec![done("A", &[])?], YoloPick::Cards(Vec::new())),
@@ -510,26 +538,23 @@ mod tests {
         Ok(())
     }
 
-    fn started_turns(commands: &[EngineCommand]) -> Vec<(String, Option<String>)> {
-        let started = commands.iter().filter_map(|c| {
-            let EngineCommand::StartTurn { key, .. } = c else {
-                return None;
-            };
-            Some((
-                key.turn_id.0.clone(),
-                key.card_id.as_ref().map(|c| c.0.clone()),
-            ))
-        });
-        started.collect()
-    }
-
-    /// Runs the whole-step turn `id` once, passing, and completes it.
-    fn complete(state: SessionState, id: &str) -> Res<SessionState> {
+    /// Completes the whole-step turn `id`, then names the units `decide` starts (`turn/card`).
+    fn complete_and_start(state: SessionState, id: &str) -> Res<Vec<String>> {
         let k = key(id, None, 1)?;
         let done = EngineEvent::TurnCompleted {
             turn_id: k.turn_id.clone(),
         };
-        run(pass(state, &k)?, &[done])
+        let commands = decide(&run(pass(state, &k)?, &[done])?);
+        let started = commands.into_iter().filter_map(|c| {
+            let EngineCommand::StartTurn { key, .. } = c else {
+                return None;
+            };
+            Some(match key.card_id {
+                Some(card) => format!("{}/{}", key.turn_id.0, card.0),
+                None => key.turn_id.0,
+            })
+        });
+        Ok(started.collect())
     }
 
     #[test]
@@ -563,31 +588,51 @@ mod tests {
             };
             let outcome = step_check(&checking.phase, checked, &ctx).map_err(fail)?;
             // The driver completes a checked step's turn only once its check passed.
-            let next = if outcome.phase == CheckPhase::Passed {
-                complete(state.clone(), "spec")?
+            let passed = outcome.phase == CheckPhase::Passed;
+            let started = if passed {
+                complete_and_start(state.clone(), "spec")?
             } else {
-                state.clone()
+                Vec::new()
             };
-            let plan_started =
-                started_turns(&decide(&next)).contains(&("trn_plan".to_owned(), None));
-            assert_eq!(plan_started, moves_on, "{verdict}");
+            assert_eq!(started == ["trn_plan"], moves_on, "{verdict}");
         }
         Ok(())
     }
 
     #[test]
     fn user_written_cards_skip_the_cards_step_and_start_wave_one() -> Res<()> {
-        // The cards step is left out (`skippable_when: user_authored_cards`), so the per-card
-        // step follows the spec at once with the user's cards, wave 1 first.
-        let spec = turn("spec", 1, json!({}))?;
-        let build = turn(
-            "impl",
-            2,
-            json!({"step_mode": "per_card_loop", "max_parallel_cards": 3}),
-        )?;
+        let step = |id: &str, i: u32, extra: serde_json::Value| {
+            let mut def = json!({"id": id, "order_index": i, "title": id, "description": ""});
+            if let (Some(d), Some(e)) = (def.as_object_mut(), extra.as_object()) {
+                d.extend(e.clone());
+            }
+            def
+        };
+        let flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_t", "name": "T", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "inputs": [], "loops": [], "agents": [], "connections": [],
+            "turns": [step("spec", 1, json!({})),
+                step("plan", 2, json!({"output_kind": "Cards", "skippable_when": "user_authored_cards"})),
+                step("impl", 3, json!({"step_mode": "per_card_loop", "max_parallel_cards": 3}))],
+        }))
+        .map_err(|e| e.to_string())?;
+        let req = CreateSessionRequest {
+            cards_by: Some(CardsBy::User),
+            ..CreateSessionRequest::default()
+        };
+        let skipped = skipped_step_ids(&flow, &req);
+        let turns = (flow.turns.iter().filter(|s| !skipped.contains(&s.id)))
+            .map(|s| PlannedTurn {
+                turn_id: TurnId::new(format!("trn_{}", s.id)),
+                step: s.clone(),
+            })
+            .collect();
         let written = [("A", vec![]), ("B", vec!["A"]), ("C", vec![])];
         let added: Vec<_> = written.iter().map(|(c, d)| engine_card(c, d)).collect();
-        let state = complete(sess(vec![spec, build], &added)?, "spec")?;
+        let started = complete_and_start(sess(turns, &added)?, "spec")?;
         let cards: Vec<SessionCard> = written
             .iter()
             .map(|(c, d)| backlog(c, d))
@@ -597,14 +642,11 @@ mod tests {
             .first()
             .map(|w| w.card_codes.clone())
             .unwrap_or_default();
-        let started: Vec<String> = started_turns(&decide(&state))
-            .into_iter()
-            .filter_map(|(t, c)| {
-                (t == "trn_impl").then_some(c?.trim_start_matches("crd_").to_owned())
-            })
-            .collect();
-        assert_eq!(started, first);
-        assert_eq!(first, preselected_codes(&cards));
+        let want: Vec<String> = first.iter().map(|c| format!("trn_impl/crd_{c}")).collect();
+        assert_eq!(
+            (started, preselected_codes(&cards)),
+            (want, strs(&["A", "C"]))
+        );
         Ok(())
     }
 }
