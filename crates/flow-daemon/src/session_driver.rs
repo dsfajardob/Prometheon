@@ -1955,9 +1955,8 @@ impl Driver {
         };
         let project = db.get_workspace_project().await;
         let project = project.map_err(|e| DaemonError::Internal(e.to_string()))?;
-        let patterns = (project.and_then(|p| p.settings))
-            .and_then(|s| s.clean_code_patterns)
-            .unwrap_or_default();
+        let patterns = (project.and_then(|p| p.settings)).and_then(|s| s.clean_code_patterns);
+        let patterns = flow_engine::effective_clean_code_patterns(patterns);
         let folders = load_probed_project_folders(&self.store, session.project_id.as_ref(), 0)
             .await
             .map_err(|e| DaemonError::Internal(e.0.detail))?;

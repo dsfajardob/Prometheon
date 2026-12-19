@@ -123,6 +123,13 @@ function normalizePatterns(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
+/** An empty field keeps the built-in list (`null`), unless the project already turned the check off with an empty list. */
+function cleanCodePatternsToSave(text: string, stored: readonly string[] | null | undefined): string[] | null {
+  const patterns = normalizePatterns(text);
+  if (patterns.length > 0) return patterns;
+  return stored !== null && stored !== undefined && stored.length === 0 ? [] : null;
+}
+
 function nullableTrimmed(value: string): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -301,7 +308,7 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
       commit_author_mode: draft.commitAuthorMode,
       card_commits: draft.cardCommits,
       tidy_up: draft.tidyUp,
-      clean_code_patterns: normalizePatterns(draft.cleanCodePatternsText),
+      clean_code_patterns: cleanCodePatternsToSave(draft.cleanCodePatternsText, project.settings?.clean_code_patterns),
       note_limit: noteLimitParsed.value,
       documents_folder: nullableTrimmed(draft.documentsFolder),
       env_names: [...draft.envNames],
@@ -487,6 +494,13 @@ export function ProjectSettingsTab(props: ProjectSettingsTabProps): ReactElement
                   onChange={(e): void => { updateDraft({ cleanCodePatternsText: e.target.value }); }}
                 />
                 <p className="text-[11px] text-muted-foreground">One pattern per line, such as agent notes or prompt files.</p>
+                {normalizePatterns(draft.cleanCodePatternsText).length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground" data-testid="project-settings-clean-code-default">
+                    {project.settings?.clean_code_patterns?.length === 0
+                      ? 'Off for this project: no files are refused.'
+                      : 'Empty uses the built-in list: .prometheon/, merge leftovers (*.orig, *.rej), OS files, local .env files and editor backups.'}
+                  </p>
+                ) : null}
               </SettingsField>
 
               <div className="space-y-2">
