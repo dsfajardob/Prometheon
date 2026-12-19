@@ -12,6 +12,18 @@ use specta::Type;
 
 use crate::AppSettings;
 
+/// The `schema_version` of a flow file (`flows/<id>.json`, `flow-templates/<id>.json`) this app
+/// reads and writes.
+pub const FLOW_FILE_SCHEMA_VERSION: u32 = 1;
+/// The `schema_version` of an agent file (`agents/<id>.json`) this app reads and writes.
+pub const AGENT_FILE_SCHEMA_VERSION: u32 = 1;
+/// The `schema_version` of a session template file (`session-templates/<id>.json`).
+pub const SESSION_TEMPLATE_FILE_SCHEMA_VERSION: u32 = 1;
+/// The `schema_version` of a project settings file (`<workspace>/.prometheon/settings.json`).
+pub const PROJECT_SETTINGS_SCHEMA_VERSION: u32 = 1;
+/// The `schema_version` of the app settings file (`{data_dir}/settings.json`).
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
 /// Keys of a stored JSON object that this version of the app does not know, kept as they were.
 pub type UnknownKeys = BTreeMap<String, serde_json::Value>;
 

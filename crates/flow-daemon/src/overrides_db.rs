@@ -13,7 +13,7 @@ use flow_contracts::{
 };
 use sqlx::{Executor, Row, Sqlite, sqlite::SqliteRow};
 
-use crate::{db::WorkspaceDb, definitions::atomic_write_file, error::DaemonError};
+use crate::{db::WorkspaceDb, error::DaemonError};
 
 /// Scope key stored in `project_agent_overrides` for project-wide (`__all__`) agent defaults.
 pub const ALL_AGENTS_SCOPE_KEY: &str = "__all__";
@@ -332,13 +332,6 @@ pub async fn sync_settings_file_overrides(
     all_agents: Option<&ProjectAgentOverrideRow>,
     agent_overrides: &[ProjectAgentOverrideRow],
 ) -> Result<(), DaemonError> {
-    let mut settings = match tokio::fs::read_to_string(settings_path).await {
-        Ok(raw) => serde_json::from_str::<ProjectSettingsFile>(&raw)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-    settings.schema_version = settings.schema_version.or(Some(1));
-
     let mut items = Vec::new();
     if let Some(all) = all_agents {
         items.push(ProjectAgentOverride {
@@ -356,8 +349,9 @@ pub async fn sync_settings_file_overrides(
             changes: row.override_patch.clone(),
         });
     }
-    settings.agent_overrides = (!items.is_empty()).then_some(items);
-    let pretty = format!("{}\n", serde_json::to_string_pretty(&settings)?);
-    atomic_write_file(settings_path, &pretty).await?;
-    Ok(())
+    crate::stored_files::update_project_settings_file(settings_path, |settings| {
+        settings.agent_overrides = (!items.is_empty()).then_some(items);
+        Ok(())
+    })
+    .await
 }

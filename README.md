@@ -160,7 +160,7 @@ cargo run -p flow-daemon -- \
 
 | Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
-| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), the same one the desktop app uses. The OS data home is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_DATA_HOME` (or `~/.local/share`) on Linux. Folders the app creates there are 0700 and its files 0600 on Unix. |
+| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `<OS data home>/dev.prometheon.flow` | App data folder (definitions, settings, `state.db`), the same one the desktop app uses. The OS data home is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `$XDG_DATA_HOME` (or `~/.local/share`) on Linux. Folders the app creates there are 0700 and its files 0600 on Unix; a folder that already exists (an existing `--data-dir`, say) keeps its permissions. A file or store written by a newer Prometheon (the SQLite stores and the flow, agent, session-template, app settings and project settings files) is never written over: a change to it answers 409 and leaves it as it is. Keys a newer version added to those files are kept when this version writes them. |
 | `--host <HOST>` | — | `127.0.0.1` | Local bind host address. |
 | `--port <PORT>` | — | `3000` | Local bind port (`0` selects an OS-assigned ephemeral port). |
 | `--static-dir <PATH>` | — | *(none)* | Optional directory containing built frontend static assets (SPA fallback to `index.html`). |

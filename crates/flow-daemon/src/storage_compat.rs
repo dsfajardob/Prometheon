@@ -64,12 +64,6 @@ fn set_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Creates the app's own folder `dir` and makes it private (0700 on Unix), also when it existed.
-pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    set_mode(dir, PRIVATE_DIR_MODE)
-}
-
 /// Creates `dir` and the folders above it that are missing, making only the folders it creates
 /// private (0700 on Unix): a folder that already existed keeps its permissions.
 pub fn create_private_dirs(dir: &Path) -> std::io::Result<()> {

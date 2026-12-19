@@ -33,6 +33,7 @@ use crate::{
     projects_db::*,
     projects_routes::*,
     routes::AppState,
+    stored_files::definition_file_body,
     workspace_stores::*,
 };
 
@@ -761,14 +762,18 @@ async fn save_draft(
                 );
             }
         }
-        let body = format!(
-            "{}\n",
-            serde_json::to_string_pretty(&a.config).map_err(DaemonError::from)?
-        );
-        let (hash, path) = (
-            content_hash(&body),
-            (!proj).then(|| agent_config_path(&st.data_dir, &p.id)),
-        );
+        let path = (!proj).then(|| agent_config_path(&st.data_dir, &p.id));
+        let stored = match &path {
+            Some(path) => tokio::fs::read_to_string(path).await.ok(),
+            None => None,
+        };
+        let body = definition_file_body(
+            &a.config,
+            stored.as_deref(),
+            &format!("agent '{}'", p.id),
+            flow_contracts::AGENT_FILE_SCHEMA_VERSION,
+        )?;
+        let hash = content_hash(&body);
         agents.push(SavedAgentWrite {
             profile: p,
             config: a.config,

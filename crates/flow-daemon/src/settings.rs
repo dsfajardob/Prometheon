@@ -10,7 +10,10 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, routing::get};
-use flow_contracts::{AppSettings, FieldValidationError, HarnessId};
+use flow_contracts::{
+    AppSettings, DaemonSettingsFile, FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION,
+    UnknownKeys,
+};
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -19,6 +22,7 @@ use crate::{
     definitions::{atomic_write_file, ensure_no_secret},
     error::Spec002ApiError,
     routes::AppState,
+    stored_files::{merge_over_stored, refuse_newer_file},
 };
 
 pub(crate) const KNOWN_KEYS: [&str; 19] = [
@@ -190,6 +194,24 @@ async fn read_settings_raw(path: &Path) -> Result<Option<String>, Spec002ApiErro
     }
 }
 
+/// The settings file as a JSON object, `None` when there is none. A file that does not parse is
+/// an error (it is never replaced), and one stamped with a newer `schema_version` than
+/// [`SETTINGS_SCHEMA_VERSION`] is refused (409) so this version never writes over it.
+async fn read_settings_file(path: &Path) -> Result<Option<Map<String, Value>>, Spec002ApiError> {
+    let Some(text) = read_settings_raw(path).await? else {
+        return Ok(None);
+    };
+    let stored = serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
+        Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
+    })?;
+    refuse_newer_file(
+        &stored,
+        &path.display().to_string(),
+        SETTINGS_SCHEMA_VERSION,
+    )?;
+    Ok(Some(stored))
+}
+
 async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, Spec002ApiError> {
     read_user_settings(&state.data_dir).await.map(Json)
 }
@@ -323,26 +345,23 @@ async fn write_settings(
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = validate_settings(state, raw, changed)?;
     let path = settings_file_path(&state.data_dir);
-    let mut merged = match read_settings_raw(&path).await? {
-        None => Map::new(),
-        Some(text) => {
-            let parsed: Value = serde_json::from_str(&text).map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-            })?;
-            let Some(mut obj) = parsed.as_object().cloned() else {
-                return Err(Spec002ApiError::internal(
-                    "Existing settings file does not contain a JSON object",
-                ));
-            };
-            obj.retain(|k, _| !KNOWN_KEYS.contains(&k.as_str()));
-            obj
-        }
+    let stored = read_settings_file(&path).await?.unwrap_or_default();
+    // The header is stamped on every write; the keys this version does not own, at any depth
+    // (a newer version's keys inside `appearance`, say), are kept with the new settings laid over
+    // them.
+    let typed = serde_json::to_value(DaemonSettingsFile {
+        schema_version: Some(SETTINGS_SCHEMA_VERSION),
+        app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        settings: settings.clone(),
+        extra: UnknownKeys::new(),
+    })
+    .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
+    let Value::Object(mut merged) = merge_over_stored::<DaemonSettingsFile>(&typed, &stored).0
+    else {
+        return Err(Spec002ApiError::internal(
+            "Settings did not serialize to a JSON object",
+        ));
     };
-    if let Value::Object(known) = serde_json::to_value(&settings)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?
-    {
-        merged.extend(known);
-    }
     for (key, value) in kept {
         merged.entry(key).or_insert(value);
     }
@@ -453,12 +472,9 @@ async fn patched_file(
             format!("'{key}' is not a setting."),
         ));
     }
-    let mut merged = match read_settings_raw(&settings_file_path(&state.data_dir)).await? {
-        None => Map::new(),
-        Some(text) => serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-        })?,
-    };
+    let mut merged = read_settings_file(&settings_file_path(&state.data_dir))
+        .await?
+        .unwrap_or_default();
     let kept = set_aside_unparsed(&mut merged, patch);
     for (key, value) in patch {
         if value.is_null() {

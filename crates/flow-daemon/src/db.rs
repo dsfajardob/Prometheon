@@ -224,11 +224,12 @@ impl DaemonDb {
     /// Opens (or creates) `{data_dir}/state.db` in WAL mode and runs idempotent app-level schema
     /// migrations (`flows`, `workspaces`, global `agent_profiles`, `agent_ui_metadata`).
     ///
-    /// The data folder is made private (0700) and `state.db` 0600. A `state.db` stamped newer
+    /// A data folder this creates is made private (0700; an existing one keeps its mode, so
+    /// `--data-dir ~` never changes the home folder) and `state.db` 0600. A `state.db` stamped newer
     /// than [`DAEMON_SCHEMA_VERSION`] is refused before anything is written to it; an older one
     /// is backed up beside itself first and restored if a migration fails.
     pub async fn connect(data_dir: &Path) -> Result<Self, DaemonError> {
-        storage_compat::create_private_dir(data_dir)?;
+        storage_compat::create_private_dirs(data_dir)?;
         let db_path = data_dir.join(DB_FILENAME);
         let stored = storage_compat::check_store_version(&db_path, DAEMON_SCHEMA_VERSION).await?;
         storage_compat::prepare_private_sqlite_file(&db_path)?;

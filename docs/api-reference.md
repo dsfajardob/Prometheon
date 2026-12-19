@@ -145,7 +145,7 @@ All SPEC-001 handlers (`/api/flows*`, `/api/runs*`, `/api/assets/{hash}`) and th
 | `404 Not Found` | `NOT_FOUND` | Unknown `/api/*` endpoint, missing flow ID, or missing run ID (including before WebSocket upgrade). |
 | `404 Not Found` | `ASSET_NOT_FOUND` | Valid 64-hex BLAKE3 hash whose blob does not exist in `{FLOW_DATA_DIR}/cas/blobs/`. |
 | `422 Unprocessable Entity` | `VALIDATION_FAILED` | Flow graph failed static validation (`validate_flow`). `validation_errors` contains all detected `ValidationError` entries. |
-| `409 Conflict` | `STORE_NEWER_THAN_APP` | A store or definition file written by a newer Prometheon (its `schema_version` is newer than this version knows). It is left unchanged; install a newer Prometheon to change it. |
+| `409 Conflict` | `STORE_NEWER_THAN_APP` | A write that would change something a newer Prometheon wrote (its `schema_version` is newer than this version knows): the SQLite stores (`state.db`, a workspace's `store.db`), a flow or flow-template file, an agent file, a session-template file, the app settings file (`{FLOW_DATA_DIR}/settings.json`) or a project settings file (`<workspace>/.prometheon/settings.json`). Nothing is written; install a newer Prometheon to change it. Routes that answer `{ detail, fields, status }` (agents, settings, projects, session templates) send the same 409 with the message in `detail`. |
 | `500 Internal Server Error` | `ENGINE_ERROR` | Unexpected coordinator / execution engine failure. |
 | `500 Internal Server Error` | `INTERNAL_ERROR` | Database, filesystem I/O, Git, harness, or serialization error. |
 

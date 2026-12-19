@@ -9,11 +9,21 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
+use async_trait::async_trait;
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+};
+use flow_contracts::{
+    CliProviderDetector, HarnessDetection, HarnessId, LoginState, WorkspacePaths,
+};
 use flow_daemon::{
-    DaemonDb, DaemonError, WorkspaceDb,
-    agent_configs::preconfigured_flow_graph_templates,
+    DaemonConfig, DaemonDb, DaemonError, RunningDaemon, WorkspaceDb,
+    agent_configs::{agent_config_path, preconfigured_flow_graph_templates},
+    db::{DAEMON_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION},
     error::error_to_http_parts,
     flow_configs::{flow_config_path, persist_flow_file_first},
     storage_compat::{
@@ -21,8 +31,10 @@ use flow_daemon::{
         prepare_private_sqlite_file,
     },
 };
+use serde_json::{Value, json};
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
+use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -273,13 +285,13 @@ async fn prior_version_fixtures_upgrade_and_user_files_keep_unknown_keys() -> Te
             data_dir.join("state.db"),
             include_str!("fixtures/storage/state_v0.sql"),
             "SELECT name FROM flows WHERE id = 'flow_old'",
-            1,
+            i64::from(DAEMON_SCHEMA_VERSION),
         ),
         (
             ws_dir.join("store.db"),
             include_str!("fixtures/storage/store_v0.sql"),
             "SELECT status FROM runs WHERE id = 'run_old'",
-            26,
+            WORKSPACE_SCHEMA_VERSION,
         ),
     ];
     for (path, fixture, probe, version) in cases {
@@ -332,5 +344,215 @@ async fn prior_version_fixtures_upgrade_and_user_files_keep_unknown_keys() -> Te
         (409, "STORE_NEWER_THAN_APP")
     );
     assert_eq!(std::fs::read_to_string(&file)?, newer_text);
+    Ok(())
+}
+
+/// Reports every shipped CLI as installed without starting any of them.
+struct FakeClis;
+
+#[async_trait]
+impl CliProviderDetector for FakeClis {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        [
+            "Antigravity",
+            "ClaudeCode",
+            "Codex",
+            "Hermes",
+            "OpenCode",
+            "Pi",
+        ]
+        .into_iter()
+        .map(|id| HarnessDetection {
+            harness_id: HarnessId::new(id),
+            installed: true,
+            version: Some("1.0.0-test".to_owned()),
+            resolved_path: None,
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        })
+        .collect()
+    }
+}
+
+async fn boot(data_dir: &Path) -> Result<RunningDaemon, Box<dyn std::error::Error>> {
+    let config = DaemonConfig {
+        data_dir: data_dir.to_path_buf(),
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        static_dir: None,
+        allowed_origins: Vec::new(),
+    };
+    Ok(flow_daemon::start_daemon_with_detector(config, Arc::new(FakeClis)).await?)
+}
+
+async fn send(
+    daemon: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, daemon.addr().to_string())
+        .header(header::ORIGIN, daemon.origin());
+    let req = match body {
+        Some(val) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&val)?))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = daemon.router().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 8 * 1024 * 1024).await?;
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+fn read_json(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+/// Writes `value` to `path` and returns the bytes written, for the byte-for-byte checks.
+fn plant(path: &Path, value: &Value) -> Result<String, Box<dyn std::error::Error>> {
+    let text = serde_json::to_string_pretty(value)?;
+    std::fs::write(path, &text)?;
+    Ok(text)
+}
+
+fn assert_newer_refused(status: StatusCode, body: &Value) {
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("newer than this Prometheon"), "{body}");
+}
+
+#[tokio::test]
+async fn agent_and_settings_files_keep_unknown_keys_and_refuse_newer_files() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = boot(&data_dir).await?;
+
+    // An agent file: a PUT keeps a future top-level key; a newer file is refused untouched.
+    let (status, agents) = send(&daemon, Method::GET, "/api/agents", None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let agent = (agents.as_array().ok_or("agents is not a list")?.iter())
+        .find(|a| a["project_id"].is_null() && a["runtime"]["runtime_kind"] == "cli_harness")
+        .ok_or("no global CLI agent")?
+        .clone();
+    let id = agent["id"].as_str().ok_or("agent has no id")?.to_owned();
+    let uri = format!("/api/agents/{id}");
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(agent.clone())).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let file = agent_config_path(&data_dir, &flow_contracts::AgentId::new(id.as_str()));
+    let mut raw = read_json(&file)?;
+    let future = json!({ "nested": [1, "two"] });
+    raw["future_key"] = future.clone();
+    plant(&file, &raw)?;
+    let mut renamed = agent.clone();
+    renamed["name"] = json!("Renamed");
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(renamed.clone())).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = read_json(&file)?;
+    assert_eq!(
+        (saved.get("future_key"), saved["name"].as_str()),
+        (Some(&future), Some("Renamed"))
+    );
+    assert_eq!(saved["schema_version"], json!(1));
+    raw["schema_version"] = json!(2);
+    let newer = plant(&file, &raw)?;
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(renamed)).await?;
+    assert_newer_refused(status, &body);
+    assert_eq!(std::fs::read_to_string(&file)?, newer);
+
+    // The app settings: a PATCH of one group keeps a nested unknown key in another group and a
+    // future top-level key, and stamps the header; a newer file is refused untouched.
+    let settings = data_dir.join("settings.json");
+    plant(
+        &settings,
+        &json!({
+            "notifications": { "enabled": true, "future_nested": { "a": 1 } },
+            "future_top": "kept",
+        }),
+    )?;
+    let patch = json!({ "appearance": { "theme": "dark" } });
+    let (status, body) = send(&daemon, Method::PATCH, "/api/settings", Some(patch.clone())).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = read_json(&settings)?;
+    assert_eq!(
+        saved["notifications"],
+        json!({ "enabled": true, "future_nested": { "a": 1 } })
+    );
+    assert_eq!(saved["appearance"]["theme"], json!("dark"));
+    assert_eq!(saved["future_top"], json!("kept"));
+    assert_eq!(saved["schema_version"], json!(1));
+    assert_eq!(
+        saved["app_version"].as_str(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let mut newer = saved.clone();
+    newer["schema_version"] = json!(2);
+    let newer = plant(&settings, &newer)?;
+    let (status, body) = send(&daemon, Method::PATCH, "/api/settings", Some(patch)).await?;
+    assert_newer_refused(status, &body);
+    assert_eq!(std::fs::read_to_string(&settings)?, newer);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (data_dir, workspace) = (tmp.path().join("data"), tmp.path().join("ws"));
+    std::fs::create_dir_all(&workspace)?;
+    let daemon = boot(&data_dir).await?;
+    let (status, project) = send(
+        &daemon,
+        Method::POST,
+        "/api/projects",
+        Some(json!({
+            "name": "Durability", "description": "", "root_path": workspace,
+            "asset_output_subdir": ".", "core_instruction": "",
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let uri = format!(
+        "/api/projects/{}/agent-overrides",
+        project["id"].as_str().ok_or("project has no id")?
+    );
+    let write = json!({ "updates": [{
+        "agent_id": null, "override_patch": { "env_names": ["RUST_LOG"] },
+        "expected_revision": null, "replace": false,
+    }] });
+    let settings = WorkspacePaths::of(&workspace).settings_file;
+    std::fs::create_dir_all(settings.parent().ok_or("no parent")?)?;
+
+    let broken = "{ \"schema_version\": 1, \"env_names\": [";
+    std::fs::write(&settings, broken)?;
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(write.clone())).await?;
+    assert!(!status.is_success(), "{status} {body}");
+    assert!(body.to_string().contains("settings.json"), "{body}");
+    assert_eq!(std::fs::read_to_string(&settings)?, broken);
+
+    let newer = plant(&settings, &json!({ "schema_version": 2, "future": true }))?;
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(write)).await?;
+    assert_newer_refused(status, &body);
+    assert_eq!(std::fs::read_to_string(&settings)?, newer);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_existing_data_folder_keeps_its_mode() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new()?;
+    let existing = tmp.path().join("shared");
+    std::fs::create_dir(&existing)?;
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o755))?;
+    DaemonDb::connect(&existing).await?;
+    assert_eq!(mode(&existing)?, 0o755);
+    assert_eq!(mode(&existing.join("state.db"))?, 0o600);
     Ok(())
 }

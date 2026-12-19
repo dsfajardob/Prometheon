@@ -344,7 +344,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
 
         Ok(FlowConfigFile {
             extra: Default::default(),
-            schema_version: 1,
+            schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
             flow_id: graph.id.clone(),
             name: graph.name.clone(),
             description: graph.description.clone(),
@@ -379,10 +379,11 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
     }
 
     fn compile_config_to_graph(&self, config: &FlowConfigFile) -> ContractResult<FlowGraph> {
-        if config.schema_version != 1 {
+        if config.schema_version != flow_contracts::FLOW_FILE_SCHEMA_VERSION {
             return Err(ContractError::InvalidInput(format!(
-                "unsupported flow config schema_version {}; expected 1",
-                config.schema_version
+                "unsupported flow config schema_version {}; expected {}",
+                config.schema_version,
+                flow_contracts::FLOW_FILE_SCHEMA_VERSION
             )));
         }
 

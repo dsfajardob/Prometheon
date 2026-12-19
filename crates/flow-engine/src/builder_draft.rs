@@ -327,7 +327,7 @@ pub fn validate_builder_draft(
         } else {
             prof.name.as_str()
         };
-        if da.config.schema_version != 1 {
+        if da.config.schema_version != flow_contracts::AGENT_FILE_SCHEMA_VERSION {
             errors.push(diag(
                 "invalid_schema_version",
                 format!("Agent '{lbl}' schema_version {}", da.config.schema_version),

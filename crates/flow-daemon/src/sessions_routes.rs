@@ -29,13 +29,14 @@ use flow_contracts::{
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
     LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
-    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
+    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -83,6 +84,7 @@ use crate::{
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
+    stored_files::definition_file_body,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
@@ -3268,12 +3270,13 @@ fn validate_session_template_config(
     config: &SessionTemplateConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
     let mut errors = Vec::new();
-    if config.schema_version != 1 {
+    if config.schema_version != SESSION_TEMPLATE_FILE_SCHEMA_VERSION {
         errors.push(FieldValidationError {
             field: "schema_version".to_owned(),
             code: "unsupported_schema_version".to_owned(),
             message: format!(
-                "Unsupported session template schema_version {}; expected 1",
+                "Unsupported session template schema_version {}; expected \
+                 {SESSION_TEMPLATE_FILE_SCHEMA_VERSION}",
                 config.schema_version
             ),
         });
@@ -3503,10 +3506,14 @@ async fn import_session_template(
         ));
     }
 
-    let pretty = serde_json::to_string_pretty(&config)
-        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-    let raw_json = format!("{pretty}\n");
     let dest_path = session_template_path(&state.data_dir, &config.template_id);
+    let stored = tokio::fs::read_to_string(&dest_path).await.ok();
+    let raw_json = definition_file_body(
+        &config,
+        stored.as_deref(),
+        &format!("session template '{}'", config.template_id),
+        SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    )?;
     atomic_write_session_template(&dest_path, &raw_json)
         .await
         .map_err(|err| {
