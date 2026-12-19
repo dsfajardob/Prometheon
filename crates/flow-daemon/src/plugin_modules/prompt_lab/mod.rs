@@ -1,8 +1,10 @@
 //! The Prompt Lab host module (FTR-LAB, plugin `prompt-lab`): dormant until a plugin naming
 //! `prompt_lab` is on. It offers no tool and no session hook, and starts nothing by itself: an
-//! experiment runs only when the user confirms its preflight (D-088). Its records live in its own
+//! experiment runs only when the user confirms its preflight through its routes (D-088), and
+//! Emergency Stop ends every running one. Its records live in its own
 //! file in the plugin's data folder of the chosen workspace ([`store::LabStore`]).
 
+mod routes;
 pub mod runner;
 pub mod store;
 
@@ -25,6 +27,6 @@ impl PluginHostModule for PromptLabModule {
     }
 
     fn router(&self) -> Router<AppState> {
-        Router::new()
+        routes::router()
     }
 }
