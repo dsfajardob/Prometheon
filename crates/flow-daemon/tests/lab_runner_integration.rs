@@ -31,6 +31,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceStore,
+    plugin_context::PluginHold,
     plugin_modules::prompt_lab::{runner, store::LabStore},
     start_daemon_with_detector,
 };
@@ -73,9 +74,11 @@ async fn api(
         .header(header::CONTENT_TYPE, "application/json");
     let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
     let resp = d.router().oneshot(req.body(body)?).await?;
-    Ok(serde_json::from_slice(
-        &to_bytes(resp.into_body(), 1 << 22).await?,
-    )?)
+    let bytes = to_bytes(resp.into_body(), 1 << 22).await?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
@@ -143,6 +146,30 @@ async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> 
     };
     let d = start_daemon_with_detector(support::accepted(config), Arc::new(Fake(bin))).await?;
     d.state().db.ensure_workspace_registered(&ws).await?;
+    // The runner goes on only while the prompt-lab plugin is on for the project.
+    let pkg = tmp.join("pkg");
+    std::fs::create_dir_all(&pkg)?;
+    let manifest = json!({"schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
+        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab"});
+    std::fs::write(pkg.join("prometheon-plugin.json"), manifest.to_string())?;
+    let source = json!({"kind": "local_folder", "path": pkg});
+    let shown = api(
+        &d,
+        Method::POST,
+        "/api/plugins/preview",
+        Some(source.clone()),
+    )
+    .await?;
+    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"]});
+    api(&d, Method::POST, "/api/plugins/install", Some(install)).await?;
+    let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
+    api(
+        &d,
+        Method::PUT,
+        "/api/plugins/prompt-lab/enablement",
+        Some(on),
+    )
+    .await?;
     let tools =
         json!({"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []});
     let agent = json!({"name": "Fixer", "role": "Engineer", "output_contract": {"kind": "any"},
@@ -151,6 +178,14 @@ async fn boot(tmp: &Path) -> TestResult<(RunningDaemon, PathBuf, AgentProfile)> 
         "budgets": {"timeout_secs": 60}});
     let agent = serde_json::from_value(api(&d, Method::POST, "/api/agents", Some(agent)).await?)?;
     Ok((d, ws, agent))
+}
+
+/// The hold of the lab's plugin a runner keeps for its whole life.
+fn hold(d: &RunningDaemon) -> TestResult<PluginHold> {
+    let inflight = &d.state().tool_service.plugin_inflight;
+    Ok(inflight
+        .hold(&PluginId::new("prompt-lab"))
+        .ok_or("no hold")?)
 }
 
 fn job(ws: &Path, exp: Value, target: &AgentProfile) -> TestResult<runner::LabJob> {
@@ -251,6 +286,13 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
         marked_at_utc_ms: 1,
     };
     lab.save_mark(&mark).await?;
+    // A verdict kept from an earlier run of the same cells.
+    let stale: flow_contracts::JudgeVerdict = serde_json::from_value(
+        json!({"experiment_id": "lab_1",
+        "case_id": "c0", "compared": [{"kind": "baseline"}, {"kind": "variant", "variant_id": "v1"}],
+        "outcome": {"kind": "tie"}, "judge_agent_id": agent.id, "judge_run_id": "run_old", "summary": "old"}),
+    )?;
+    lab.save_verdict(&stale).await?;
     // The CLI is held before anything starts: the first cell waits until a probe clears it.
     let store = state.workspaces.open(&ws).await?;
     state
@@ -265,7 +307,8 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
         )
         .await;
     let (tx, mut rx) = broadcast::channel(64);
-    let handle = runner::start(state.clone(), job, tx).map_err(|e| format!("{e:?}"))?;
+    let handle =
+        runner::start(state.clone(), job, (tx, hold(&d)?)).map_err(|e| format!("{e:?}"))?;
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await??;
         if let LabRunEvent::Paused { reason, .. } = ev {
@@ -324,11 +367,14 @@ async fn cells_run_one_at_a_time_hold_on_a_limit_and_leave_repo_and_agent_alone(
     assert!(stored.iter().all(|c| c.usage.is_some_and(|u| u.total() > 0)
         && c.duration_ms.is_some()
         && c.output_check.is_some()));
+    // The cells ran again: the mark and the verdict given for their earlier output are gone, and
+    // only this run's verdict is kept.
     let verdicts = lab.verdicts(&"lab_1".into()).await?;
     assert_eq!(
         (lab.marks(&"lab_1".into()).await?, verdicts.len()),
-        (vec![mark], 1)
+        (vec![], 1)
     );
+    assert_ne!(verdicts[0].judge_run_id.as_str(), "run_old");
     // The judge's JSON reply is stored unblinded: A's scores first, then B's, and B won.
     let v = &verdicts[0];
     let rows: Vec<_> = (v.scores.iter())
@@ -375,7 +421,7 @@ async fn lab_runs_take_a_place_from_the_run_pool() -> TestResult {
         );
         exp["experiment_id"] = json!(id);
         let (tx, rx) = broadcast::channel(64);
-        let started = runner::start(d.state().clone(), job(&ws, exp, &agent)?, tx);
+        let started = runner::start(d.state().clone(), job(&ws, exp, &agent)?, (tx, hold(&d)?));
         handles.push((started.map_err(|e| format!("{e:?}"))?, rx));
     }
     for (handle, mut rx) in handles {
@@ -504,7 +550,7 @@ async fn a_stop_a_limit_or_a_timeout_starts_no_further_cell() -> TestResult {
             starts(tmp.path()),
         );
         let (tx, mut rx) = broadcast::channel(64);
-        let handle = runner::start(state.clone(), job(&ws, exp, &agent)?, tx)
+        let handle = runner::start(state.clone(), job(&ws, exp, &agent)?, (tx, hold(&d)?))
             .map_err(|e| format!("{e:?}"))?;
         let mut events = Vec::new();
         if act == Act::CancelBeforeAStep {
@@ -591,6 +637,72 @@ async fn a_stop_a_limit_or_a_timeout_starts_no_further_cell() -> TestResult {
             );
         }
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_cli_start_counts_against_the_run_limit() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, agent) = boot(tmp.path()).await?;
+    let (state, claude) = (d.state().clone(), HarnessId::new("ClaudeCode"));
+    let store = state.workspaces.open(&ws).await?;
+    // Two cells under a limit of two runs; the first is cut by its quota and starts again once
+    // the hold clears, which spends the second run.
+    let mut exp = experiment(
+        &agent,
+        &["CUT", "Two"],
+        json!([]),
+        json!({"kind": "checks_only"}),
+        None,
+    );
+    exp["limits"]["max_runs"] = json!(2);
+    let (tx, mut rx) = broadcast::channel(64);
+    let handle = runner::start(state.clone(), job(&ws, exp, &agent)?, (tx, hold(&d)?))
+        .map_err(|e| format!("{e:?}"))?;
+    while starts(tmp.path()) == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (state.limit_holds)
+        .record_hit(
+            &store,
+            &agent.id,
+            &claude,
+            LimitWhy::Quota,
+            now_utc_ms(),
+            None,
+        )
+        .await;
+    std::fs::write(tmp.path().join("go"), "")?;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await??;
+        if matches!(ev, LabRunEvent::Paused { .. }) {
+            break;
+        }
+    }
+    clear_holds(&store).await?;
+    let events = until_finished(&mut rx).await?;
+    handle.done.await?;
+    let runs = LabStopReason::Limit {
+        limit: LabLimitKind::Runs,
+    };
+    assert_eq!(
+        cells(&events),
+        [
+            ("c0".to_owned(), LabCellStatus::Succeeded),
+            (
+                "c1".to_owned(),
+                LabCellStatus::Skipped {
+                    reason: runs.clone()
+                }
+            )
+        ]
+    );
+    assert!(matches!(
+        events.last(),
+        Some(LabRunEvent::Finished { status: RunStatus::Cancelled, stopped: Some(r), .. }) if *r == runs
+    ));
+    assert_eq!(starts(tmp.path()), 2);
     d.shutdown().await;
     Ok(())
 }

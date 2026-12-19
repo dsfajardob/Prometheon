@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { LabArm, LabCell, LabExperimentView, LabMarkKind, LabRunRef, RunId } from '@prometheon/contracts';
+import type { AgentId, LabArm, LabCell, LabExperimentView, LabMarkKind, LabRunRef, RunId } from '@prometheon/contracts';
 import { Badge, Button } from '@prometheon/ui';
 
 export const sameArm = (a: LabArm, b: LabArm): boolean =>
@@ -14,6 +14,8 @@ export interface ExperimentMatrixProps {
   readonly disabled: boolean;
   readonly onMark: (cell: LabRunRef, mark: LabMarkKind) => void;
   readonly readOutput: (runId: RunId) => Promise<string>;
+  /** The name an agent is shown by (the judge's, under a verdict). */
+  readonly agentName: (agentId: AgentId) => string;
 }
 
 function statusText(cell: LabCell): string {
@@ -28,13 +30,15 @@ function statusText(cell: LabCell): string {
   }
 }
 
-function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMarkKind | undefined; readonly cellRef: LabRunRef } & Omit<ExperimentMatrixProps, 'view'>): ReactElement {
+function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMarkKind | undefined; readonly cellRef: LabRunRef } & Omit<ExperimentMatrixProps, 'view' | 'agentName'>): ReactElement {
   const { cell, mark, cellRef, disabled, onMark, readOutput } = props;
-  const [output, setOutput] = useState<string | null>(null);
+  // Kept with the run it was read from: a cell that runs again shows no earlier output.
+  const [loaded, setLoaded] = useState<{ readonly runId: RunId; readonly text: string } | null>(null);
   const key = `${cellRef.case_id}-${armKey(cellRef.arm)}`;
   if (cell === undefined) return <span className="text-xs text-muted-foreground">Not run</span>;
   const check = cell.output_check == null ? null : !cell.output_check.findings.some((f) => f.severity === 'error');
   const runId = cell.run_id ?? null;
+  const output = loaded !== null && loaded.runId === runId ? loaded.text : null;
   const tokens = cell.usage == null ? null : cell.usage.input_tokens + cell.usage.output_tokens;
   return (
     <div className="space-y-1.5" data-testid={`lab-cell-${key}`}>
@@ -50,8 +54,10 @@ function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMar
       <div className="flex items-center gap-1">
         {runId !== null ? (
           <Button size="xs" variant="ghost" testId={`lab-output-${key}`} onClick={(): void => {
-            if (output !== null) { setOutput(null); return; }
-            readOutput(runId).then(setOutput, (e: unknown) => { setOutput(e instanceof Error ? e.message : 'The output could not be read.'); });
+            if (output !== null) { setLoaded(null); return; }
+            readOutput(runId).then((text) => { setLoaded({ runId, text }); }, (e: unknown) => {
+              setLoaded({ runId, text: e instanceof Error ? e.message : 'The output could not be read.' });
+            });
           }}>{output === null ? 'Output' : 'Hide output'}</Button>
         ) : null}
         {(['good', 'bad'] as const).map((m) => (
@@ -66,7 +72,7 @@ function Cell(props: { readonly cell: LabCell | undefined; readonly mark: LabMar
 
 /** The current version first, then each variant; one row per case, the judge's verdicts under it. */
 export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
-  const { view, ...rest } = props;
+  const { view, agentName, ...rest } = props;
   const { experiment: exp, cells, marks, verdicts } = view;
   const arms: { readonly arm: LabArm; readonly label: string }[] = [
     { arm: { kind: 'baseline' }, label: 'Current version' },
@@ -104,7 +110,7 @@ export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
                     <div key={v.judge_run_id} className="space-y-1 rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-verdict">
                       <p>
                         <span className="font-medium">The judge&apos;s verdict</span>{' '}
-                        <span className="font-mono text-muted-foreground">{v.judge_agent_id}</span>{': '}
+                        <span className="text-muted-foreground">{agentName(v.judge_agent_id)}</span>{': '}
                         {v.outcome.kind === 'winner' ? `${armLabel(v.outcome.arm)} is better` : v.outcome.kind === 'tie' ? 'a tie' : `no verdict (${v.outcome.reason})`}
                         {` (${armLabel(v.compared[0])} against ${armLabel(v.compared[1])})`}
                       </p>

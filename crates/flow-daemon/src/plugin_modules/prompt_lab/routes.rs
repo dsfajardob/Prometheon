@@ -2,7 +2,10 @@
 //! `?project_id=`): experiments with their cases and variants, the preflight, start, cancel,
 //! progress over a WebSocket, the user's marks and judge requests. An experiment starts only here,
 //! from a user's confirmed preflight hash and within its limits (D-088); nothing else starts one.
-//! GETs read the lab file read-only and start nothing.
+//! GETs read the lab file read-only and start nothing. Every write holds the plugin while it runs
+//! (a running experiment for its whole life), so no uninstall deletes the lab file under it, and
+//! nothing is read or written through a symlinked folder. Cancel is also served outside the gate,
+//! for a lab still running after its plugin was turned off.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -18,10 +21,10 @@ use async_trait::async_trait;
 use axum::{
     Extension, Json, Router,
     extract::{
-        Path as AxumPath, State,
+        Path as AxumPath, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
+    http::{StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -30,19 +33,23 @@ use flow_contracts::{
     FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabExperiment,
     LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark,
     LabPreflight, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse, LabVariantId,
-    NodeKind, PromptTarget, PromptVariant, TokenUsage,
+    NodeKind, PluginRefusal, ProjectId, PromptTarget, PromptVariant, TokenUsage,
     traits::{EmergencyStopHook, HostModuleScope},
 };
 use flow_engine::{HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog};
+use serde::Deserialize;
 use sqlx::Row;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use super::{runner, store::LabStore};
+use super::{MODULE_ID, runner, store::LabStore};
 use crate::{
     catalog_routes::read_catalog,
     definition_history::{agent_history_dir_for, current_revision, flow_history_dir},
     error::Spec002ApiError,
+    plugin_context::PluginHold,
+    plugin_host_routes::{PluginScope, effective_for},
+    plugin_modules::{not_enabled, open_scope},
     projects_routes::find_agent_location,
     routes::AppState,
     secret_scan::ensure_no_secret,
@@ -63,8 +70,8 @@ struct Live {
     feed: broadcast::Sender<LabRunEvent>,
 }
 
-/// The experiments this daemon is running (one router, so one set, per daemon); a lab leaves
-/// the set when its runner ends.
+/// The experiments this daemon is running (one module, so one set, per daemon, shared by the
+/// gated routes and the stop route); a lab leaves the set when its runner ends.
 #[derive(Default)]
 pub(super) struct Labs {
     started: Mutex<HashMap<LabKey, Arc<Live>>>,
@@ -114,7 +121,7 @@ impl EmergencyStopHook for LabsStopHook {
     }
 }
 
-pub(super) fn router() -> Router<AppState> {
+pub(super) fn router(labs: Arc<Labs>) -> Router<AppState> {
     let exp = "/experiments/{id}";
     Router::new()
         .route("/experiments", get(list).post(create))
@@ -128,11 +135,18 @@ pub(super) fn router() -> Router<AppState> {
         )
         .route(&format!("{exp}/preflight"), post(preflight))
         .route(&format!("{exp}/start"), post(start))
-        .route(&format!("{exp}/cancel"), post(cancel))
         .route(&format!("{exp}/ws"), get(progress))
         .route(&format!("{exp}/marks"), put(put_mark))
         .route(&format!("{exp}/judge"), post(judge))
-        .layer(Extension(Arc::new(Labs::default())))
+        .layer(Extension(labs))
+}
+
+/// Cancel, outside the module gate: it stops a lab this daemon runs even after its plugin was
+/// turned off, and with nothing to stop it refuses like the gate while the plugin is off.
+pub(super) fn stop_router(labs: Arc<Labs>) -> Router<AppState> {
+    Router::new()
+        .route("/experiments/{id}/cancel", post(cancel))
+        .layer(Extension(labs))
 }
 
 fn root(scope: &HostModuleScope) -> ApiResult<&Path> {
@@ -155,9 +169,39 @@ fn safe_id(field: &str, id: &str) -> ApiResult<()> {
     Err(field_err(field, "unsafe_id", msg))
 }
 
-fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
+/// The lab file of the scope's workspace; 409 `symlinked_workspace_folder` when a folder on its
+/// way (or the file) is a symlink, so nothing is read or written through it.
+async fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
     let unsafe_id = || Spec002ApiError::internal("The plugin id is not a safe folder name");
-    LabStore::of(root(scope)?, &scope.plugin_id).ok_or_else(unsafe_id)
+    let store = LabStore::of(root(scope)?, &scope.plugin_id).ok_or_else(unsafe_id)?;
+    if store.through_symlink().await {
+        let detail = "A workspace's .prometheon folder or one inside it is a symlink: the lab does not use it.";
+        let mut err = Spec002ApiError::conflict(detail, Vec::new());
+        err.0.plugin_refusal = Some(Box::new(PluginRefusal::SymlinkedWorkspaceFolder));
+        return Err(err);
+    }
+    Ok(store)
+}
+
+/// A hold of the scope's plugin for a write, taken after the gate: 409 while it is being
+/// uninstalled, and the gate's 404 when it was turned off or uninstalled since.
+async fn hold(st: &AppState, scope: &HostModuleScope) -> ApiResult<PluginHold> {
+    let Some(hold) = st.tool_service.plugin_inflight.hold(&scope.plugin_id) else {
+        let mut err = Spec002ApiError::conflict("The plugin is being uninstalled.", Vec::new());
+        err.0.plugin_refusal = Some(Box::new(PluginRefusal::RunInProgress));
+        return Err(err);
+    };
+    let on = PluginScope::Project(root(scope)?);
+    if effective_for(&st.data_dir, on, scope.plugin_id.as_str())
+        .await
+        .is_none()
+    {
+        let mut err =
+            Spec002ApiError::not_found(format!("No plugin naming module '{MODULE_ID}' is on here"));
+        err.0.plugin_refusal = Some(Box::new(PluginRefusal::PluginNotEnabled));
+        return Err(err);
+    }
+    Ok(hold)
 }
 
 async fn load(store: &LabStore, id: &LabExperimentId) -> ApiResult<LabExperiment> {
@@ -166,6 +210,7 @@ async fn load(store: &LabStore, id: &LabExperimentId) -> ApiResult<LabExperiment
 }
 
 async fn create(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     Json(exp): Json<LabExperiment>,
@@ -182,7 +227,8 @@ async fn create(
         safe_id(&format!("variants[{i}].variant_id"), v.variant_id.as_str())?;
     }
     ensure_no_secret(&exp)?;
-    let store = lab_store(&scope)?;
+    let store = lab_store(&scope).await?;
+    let _hold = hold(&st, &scope).await?;
     let _edit = labs.edits.lock().await;
     if store.experiment(&exp.experiment_id).await?.is_some() {
         let msg = format!("Experiment '{}' already exists", exp.experiment_id);
@@ -196,7 +242,7 @@ async fn list(
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
 ) -> ApiResult<Json<Vec<LabExperimentSummary>>> {
-    let all = lab_store(&scope)?.experiments().await?;
+    let all = lab_store(&scope).await?.experiments().await?;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(all.len());
     for e in all {
@@ -215,12 +261,12 @@ async fn list(
 
 /// Changes a stored experiment under the edit lock; 409 while it runs.
 async fn edit(
-    scope: &HostModuleScope,
-    labs: &Labs,
+    (st, scope, labs): (&AppState, &HostModuleScope, &Labs),
     id: &LabExperimentId,
     change: impl FnOnce(&mut LabExperiment),
 ) -> ApiResult<Json<LabExperiment>> {
-    let store = lab_store(scope)?;
+    let store = lab_store(scope).await?;
+    let _hold = hold(st, scope).await?;
     let _edit = labs.edits.lock().await;
     labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
@@ -230,6 +276,7 @@ async fn edit(
 }
 
 async fn put_case(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
@@ -237,7 +284,7 @@ async fn put_case(
 ) -> ApiResult<Json<LabExperiment>> {
     safe_id("case_id", case.case_id.as_str())?;
     ensure_no_secret(&case)?;
-    edit(&scope, &labs, &id, |exp| {
+    edit((&st, &scope, &labs), &id, |exp| {
         match exp.cases.iter_mut().find(|c| c.case_id == case.case_id) {
             Some(old) => *old = case,
             None => exp.cases.push(case),
@@ -247,17 +294,19 @@ async fn put_case(
 }
 
 async fn delete_case(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath((id, case_id)): AxumPath<(LabExperimentId, LabCaseId)>,
 ) -> ApiResult<Json<LabExperiment>> {
-    edit(&scope, &labs, &id, |exp| {
+    edit((&st, &scope, &labs), &id, |exp| {
         exp.cases.retain(|c| c.case_id != case_id);
     })
     .await
 }
 
 async fn put_variant(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
@@ -265,7 +314,7 @@ async fn put_variant(
 ) -> ApiResult<Json<LabExperiment>> {
     safe_id("variant_id", variant.variant_id.as_str())?;
     ensure_no_secret(&variant)?;
-    edit(&scope, &labs, &id, |exp| {
+    edit((&st, &scope, &labs), &id, |exp| {
         let old = (exp.variants.iter_mut()).find(|v| v.variant_id == variant.variant_id);
         match old {
             Some(old) => *old = variant,
@@ -276,11 +325,12 @@ async fn put_variant(
 }
 
 async fn delete_variant(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath((id, variant_id)): AxumPath<(LabExperimentId, LabVariantId)>,
 ) -> ApiResult<Json<LabExperiment>> {
-    edit(&scope, &labs, &id, |exp| {
+    edit((&st, &scope, &labs), &id, |exp| {
         exp.variants.retain(|v| v.variant_id != variant_id);
     })
     .await
@@ -291,7 +341,7 @@ async fn get_experiment(
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
 ) -> ApiResult<Json<LabExperimentView>> {
-    let store = lab_store(&scope)?;
+    let store = lab_store(&scope).await?;
     let experiment = load(&store, &id).await?;
     Ok(Json(LabExperimentView {
         experiment,
@@ -476,7 +526,7 @@ async fn preflight(
     Extension(scope): Extension<HostModuleScope>,
     AxumPath(id): AxumPath<LabExperimentId>,
 ) -> ApiResult<Json<LabPreflight>> {
-    let exp = load(&lab_store(&scope)?, &id).await?;
+    let exp = load(&lab_store(&scope).await?, &id).await?;
     let job = gather(&st, &scope, exp, Blake3Hash::new(String::new())).await?;
     Ok(Json(compute(&job)?))
 }
@@ -492,7 +542,7 @@ async fn judge(
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(req): Json<LabJudgeRequest>,
 ) -> ApiResult<Response> {
-    let (store, key) = (lab_store(&scope)?, key(&scope, &id)?);
+    let (store, key) = (lab_store(&scope).await?, key(&scope, &id)?);
     let _edit = labs.edits.lock().await;
     labs.idle(&key)?;
     let exp = load(&store, &id).await?;
@@ -519,7 +569,8 @@ async fn judge(
     if confirmed.is_none() {
         return Ok(Json(preflight).into_response());
     }
-    let started = launch(&st, &labs, key, |tx| {
+    let held = hold(&st, &scope).await?;
+    let started = launch(&st, &labs, (key, held), |tx| {
         runner::judge(st.clone(), job, &outputs, tx)
     })?;
     Ok(started.into_response())
@@ -534,23 +585,27 @@ async fn start(
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(req): Json<LabStartRequest>,
 ) -> ApiResult<(StatusCode, Json<LabStartResponse>)> {
-    let (store, key) = (lab_store(&scope)?, key(&scope, &id)?);
+    let (store, key) = (lab_store(&scope).await?, key(&scope, &id)?);
     // Held until the lab is registered, so no edit lands between what runs and what is kept.
     let _edit = labs.edits.lock().await;
     let exp = load(&store, &id).await?;
     let job = gather(&st, &scope, exp, req.confirmed_preflight_hash).await?;
-    launch(&st, &labs, key, |tx| runner::start(st.clone(), job, tx))
+    let held = hold(&st, &scope).await?;
+    launch(&st, &labs, (key, held), |tx| {
+        runner::start(st.clone(), job, tx)
+    })
 }
 
 type Started = Result<runner::LabRunHandle, LabRefusal>;
 
-/// Registers a lab that `run` starts, keeps its events for later sockets and feeds them live,
-/// and drops it when its runner ends. Emergency Stop reaches it from before it starts.
+/// Registers a lab that `run` starts with the plugin hold it keeps for its whole life, keeps its
+/// events for later sockets and feeds them live, and drops it when its runner ends. Emergency Stop
+/// reaches it from before it starts.
 fn launch(
     st: &AppState,
     labs: &Arc<Labs>,
-    key: LabKey,
-    run: impl FnOnce(broadcast::Sender<LabRunEvent>) -> Started,
+    (key, held): (LabKey, PluginHold),
+    run: impl FnOnce((broadcast::Sender<LabRunEvent>, PluginHold)) -> Started,
 ) -> ApiResult<(StatusCode, Json<LabStartResponse>)> {
     if !labs.stop_hooked.swap(true, Ordering::SeqCst) {
         let labs = Arc::clone(labs);
@@ -563,7 +618,7 @@ fn launch(
             let msg = format!("Experiment '{}' is already running", key.1);
             return Err(Spec002ApiError::conflict(msg, Vec::new()));
         }
-        let handle = run(tx).map_err(refusal)?;
+        let handle = run((tx, held)).map_err(refusal)?;
         let live = Arc::new(Live {
             cancel: handle.cancel,
             log: Mutex::default(),
@@ -598,21 +653,44 @@ fn launch(
     ))
 }
 
+#[derive(Deserialize)]
+struct ProjectQuery {
+    project_id: Option<ProjectId>,
+}
+
+/// Stops a lab this daemon runs in the project, whether or not its plugin is still on; reads and
+/// writes nothing. With nothing running there, 404 `plugin_not_enabled` while the plugin is off
+/// (as the gate answers), otherwise `cancelled: false`.
 async fn cancel(
-    Extension(scope): Extension<HostModuleScope>,
+    State(st): State<AppState>,
     Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
-) -> ApiResult<Json<LabCancelResponse>> {
-    let live = labs.live(&key(&scope, &id)?);
-    if let Some(live) = &live {
+    uri: Uri,
+) -> Response {
+    let query = Query::<ProjectQuery>::try_from_uri(&uri).ok();
+    let project = query.and_then(|Query(q)| q.project_id);
+    let root = match &project {
+        Some(p) => st
+            .db
+            .get_workspace(p)
+            .await
+            .ok()
+            .flatten()
+            .map(|w| w.root_path),
+        None => None,
+    };
+    if let Some(live) = root.and_then(|r| labs.live(&(r, id))) {
         live.cancel.cancel();
+        return Json(LabCancelResponse { cancelled: true }).into_response();
     }
-    Ok(Json(LabCancelResponse {
-        cancelled: live.is_some(),
-    }))
+    if open_scope(&st, MODULE_ID, project.as_ref()).await.is_none() {
+        return not_enabled(MODULE_ID);
+    }
+    Json(LabCancelResponse { cancelled: false }).into_response()
 }
 
 async fn put_mark(
+    State(st): State<AppState>,
     Extension(scope): Extension<HostModuleScope>,
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(mark): Json<LabMark>,
@@ -622,7 +700,8 @@ async fn put_mark(
         return Err(field_err("cell.experiment_id", "other_experiment", msg));
     }
     ensure_no_secret(&mark)?;
-    let store = lab_store(&scope)?;
+    let store = lab_store(&scope).await?;
+    let _hold = hold(&st, &scope).await?;
     load(&store, &id).await?;
     store.save_mark(&mark).await?;
     Ok(Json(mark))
@@ -640,7 +719,7 @@ async fn progress(
         let log = guard(&live.log);
         (log.clone(), Some(live.feed.subscribe()))
     } else {
-        let store = lab_store(&scope)?;
+        let store = lab_store(&scope).await?;
         load(&store, &id).await?;
         let cells = store.cells(&id).await?.into_iter();
         let verdicts = store.verdicts(&id).await?.into_iter();

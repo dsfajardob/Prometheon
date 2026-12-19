@@ -620,6 +620,14 @@ pub trait PluginHostModule: Send + Sync {
     /// Mounted under `/api/modules/{module id}`, behind the host's enablement gate.
     fn router(&self) -> Self::Routes;
 
+    /// Routes that only stop work this module already started, mounted beside [`Self::router`]
+    /// without the enablement gate, so turning the plugin off never leaves that work unstoppable.
+    /// They start nothing and write nothing, and refuse like the gate when there is nothing of
+    /// theirs to stop.
+    fn stop_router(&self) -> Option<Self::Routes> {
+        None
+    }
+
     /// Offered through the tool service to an agent whose node has the plugin on.
     fn tool_specs(&self) -> Vec<HostModuleToolSpec> {
         Vec::new()

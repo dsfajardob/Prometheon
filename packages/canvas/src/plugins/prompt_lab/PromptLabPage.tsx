@@ -69,6 +69,15 @@ export function lineDiff(a: string, b: string): DiffLine[] {
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : 'The request failed.');
+const isList = (v: unknown): v is readonly unknown[] => Array.isArray(v);
+/** Whether the daemon refused a start because the figures changed since the preflight shown (409 `preflight_changed`). */
+const preflightChanged = (e: unknown): boolean => {
+  if (typeof e !== 'object' || e === null || !('fields' in e)) return false;
+  const { fields } = e;
+  return isList(fields) && fields.some((f) => typeof f === 'object' && f !== null && 'code' in f && f.code === 'preflight_changed');
+};
+/** A preflight waiting for the user's confirmation; `changed` when it replaced one whose figures went stale. */
+type Pending = { readonly judge: AgentId | null; readonly preflight: LabPreflight; readonly changed: boolean };
 const newId = (prefix: string): string => `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const sameTarget = (a: PromptTarget, b: PromptTarget): boolean => JSON.stringify(a) === JSON.stringify(b);
 const NEW = '';
@@ -84,7 +93,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [draft, setDraft] = useState<PromptVariant>({ variant_id: NEW, label: '', text: '' });
   const [caseForm, setCaseForm] = useState({ kind: 'written', label: '', value: '' });
   const [judge, setJudge] = useState('');
-  const [pending, setPending] = useState<{ readonly judge: AgentId | null; readonly preflight: LabPreflight } | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   const [live, setLive] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, paused: '' });
 
@@ -156,11 +165,19 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     const experiment = await work(id);
     setView((v) => v && { ...v, experiment });
   });
-  const confirm = (p: { readonly judge: AgentId | null; readonly preflight: LabPreflight }): void => attempt(async () => {
+  const confirm = (p: Pending): void => attempt(async () => {
     if (id === null) return;
     const hash = p.preflight.preflight_hash;
-    if (p.judge === null) await client.start(id, { confirmed_preflight_hash: hash });
-    else await client.startJudge(id, { judge_agent_id: p.judge, confirmed_preflight_hash: hash });
+    try {
+      if (p.judge === null) await client.start(id, { confirmed_preflight_hash: hash });
+      else await client.startJudge(id, { judge_agent_id: p.judge, confirmed_preflight_hash: hash });
+    } catch (e: unknown) {
+      if (!preflightChanged(e)) throw e;
+      // The figures changed since they were shown: show the new ones, never the stale card.
+      const fresh = p.judge === null ? await client.preflight(id) : await client.judgePreflight(id, p.judge);
+      setPending({ judge: p.judge, preflight: fresh, changed: true });
+      return;
+    }
     setProgress({ done: 0, total: p.preflight.runs.length + p.preflight.judge_runs, paused: '' });
     setPending(null);
     setLive(true);
@@ -171,17 +188,17 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
       <PageHeader title="Prompt Lab" description="Try drafts of one prompt on a set of cases, beside its current version." />
       <ErrorBanner messages={error === null ? [] : [error]} onDismiss={(): void => { setError(null); }} testId="lab-error" />
       <div className="grid grid-cols-[1fr_auto] items-end gap-3">
-        <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment"
+        <NativeSelect id="lab-experiment" label="Experiment" value={id ?? NEW} placeholder="Choose an experiment" testId="lab-experiment" disabled={running}
           options={experiments.map((e) => ({ value: e.experiment_id, label: `${e.name}${e.running ? ' (running)' : ''}` }))}
           onChange={(v): void => { setPending(null); attempt(() => refresh(v)); }} />
       </div>
       <div className="grid grid-cols-[2fr_3fr_1fr_1fr_auto] items-end gap-3">
-        <Input ariaLabel="Experiment name" placeholder="New experiment name" value={form.name} onChange={(e): void => { setForm({ ...form, name: e.target.value }); }} />
-        <NativeSelect id="lab-target" label="Prompt to vary" value={form.target} placeholder="An agent's prompt or a step's task" testId="lab-target"
+        <Input ariaLabel="Experiment name" placeholder="New experiment name" value={form.name} disabled={running} onChange={(e): void => { setForm({ ...form, name: e.target.value }); }} />
+        <NativeSelect id="lab-target" label="Prompt to vary" value={form.target} placeholder="An agent's prompt or a step's task" testId="lab-target" disabled={running}
           options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={(v): void => { setForm({ ...form, target: v }); }} />
-        <Input type="number" ariaLabel="Most runs" min={1} value={form.maxRuns} className="tabular-nums" onChange={(e): void => { setForm({ ...form, maxRuns: e.target.value }); }} />
-        <Input type="number" ariaLabel="Most tokens" min={1000} value={form.maxTokens} className="tabular-nums" onChange={(e): void => { setForm({ ...form, maxTokens: e.target.value }); }} />
-        <Button variant="secondary" testId="lab-create" onClick={create}>New experiment</Button>
+        <Input type="number" ariaLabel="Most runs" min={1} value={form.maxRuns} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxRuns: e.target.value }); }} />
+        <Input type="number" ariaLabel="Most tokens" min={1000} value={form.maxTokens} className="tabular-nums" disabled={running} onChange={(e): void => { setForm({ ...form, maxTokens: e.target.value }); }} />
+        <Button variant="secondary" testId="lab-create" disabled={running} onClick={create}>New experiment</Button>
       </div>
 
       {exp !== null ? (
@@ -256,15 +273,16 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
             </div>
           ) : (
             <div className="flex items-end gap-3">
-              <Button variant="primary" testId="lab-run" onClick={(): void => { attempt(async () => { if (id !== null) setPending({ judge: null, preflight: await client.preflight(id) }); }); }}>Run experiment</Button>
+              <Button variant="primary" testId="lab-run" onClick={(): void => { attempt(async () => { if (id !== null) setPending({ judge: null, preflight: await client.preflight(id), changed: false }); }); }}>Run experiment</Button>
               <NativeSelect id="lab-judge" label="Judge" value={judge} placeholder="Choose a judge agent" testId="lab-judge-agent"
                 options={judges.map((t) => ({ value: t.agentId, label: t.agentName }))} onChange={setJudge} />
               <Button variant="secondary" disabled={judge === ''} testId="lab-judge" onClick={(): void => {
-                attempt(async () => { if (id !== null) setPending({ judge, preflight: await client.judgePreflight(id, judge) }); });
+                attempt(async () => { if (id !== null) setPending({ judge, preflight: await client.judgePreflight(id, judge), changed: false }); });
               }}>Ask the judge</Button>
             </div>
           )}
           <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput}
+            agentName={(agentId): string => targets.find((t) => t.agentId === agentId)?.agentName ?? agentId}
             onMark={(cell, mark): void => attempt(async () => {
               if (id === null) return;
               const saved = await client.putMark(id, { cell, mark, note: null, marked_at_utc_ms: Date.now() });
@@ -277,12 +295,12 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
 }
 
 function Preflight(props: {
-  readonly value: { readonly judge: AgentId | null; readonly preflight: LabPreflight };
+  readonly value: Pending;
   readonly limits: LabExperiment['limits'];
   readonly onBack: () => void;
   readonly onConfirm: () => void;
 }): ReactElement {
-  const { preflight: p, judge } = props.value;
+  const { preflight: p, judge, changed } = props.value;
   const { limits } = props;
   const total = p.runs.length + p.judge_runs;
   const past = p.estimated_from_past_runs ?? 0;
@@ -296,10 +314,11 @@ function Preflight(props: {
     <Card testId="lab-preflight">
       <CardHeader><CardTitle>{judge === null ? 'Before the experiment runs' : 'Before the judge runs'}</CardTitle></CardHeader>
       <CardContent className="space-y-1.5 text-sm">
+        {changed ? <p role="status" className="text-status-warning" data-testid="lab-preflight-changed">The figures changed since you looked: these are the new ones. Check them, then start.</p> : null}
         <p className="tabular-nums" data-testid="lab-preflight-runs">{`${String(total)} runs: ${String(p.runs.length)} prompt runs and ${String(p.judge_runs)} judge runs`}</p>
         {p.runs_per_plan.map((r) => (
           <p key={`${r.harness_id}-${r.plan_label ?? ''}`} className="tabular-nums">
-            <span className="font-mono">{r.harness_id}</span> · {r.plan_label ?? 'plan not reported'} · {r.runs} runs
+            <span className="font-mono">{r.harness_id}</span>{r.plan_label == null ? '' : ` · ${r.plan_label}`} · {r.runs} runs
           </p>
         ))}
         <p className="tabular-nums">{`Estimated tokens: ${p.estimated_tokens.input_tokens.toLocaleString()} in, ${p.estimated_tokens.output_tokens.toLocaleString()} out (an estimate${past > 0 ? ` from ${String(past)} past runs` : ' from the texts alone'})`}</p>
