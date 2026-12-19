@@ -14,6 +14,7 @@ use flow_git_cas::{
     worktree::ensure_workspace_git_exclude,
 };
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
@@ -169,9 +170,20 @@ pub struct WorkspaceStore {
     /// settings file path for the whole daemon, so two stores briefly open on the same workspace
     /// (one evicted, still held by a request) share it too.
     settings_file: Arc<Mutex<()>>,
+    /// Cancelled once this store is no longer the one the daemon hands out: another store
+    /// replaced it in the cache (a read-only one upgraded for a write), or it was closed. A
+    /// holder that keeps reading still can; one that follows live events (a session socket)
+    /// ends, so its client reconnects to the store now open.
+    superseded: CancellationToken,
 }
 
 impl WorkspaceStore {
+    /// Cancelled once this store is replaced or closed (see `superseded`).
+    #[must_use]
+    pub fn superseded(&self) -> CancellationToken {
+        self.superseded.clone()
+    }
+
     /// Takes the lock of this workspace's project settings file (see `settings_file`).
     pub async fn lock_settings_file(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.settings_file).lock_owned().await
@@ -210,6 +222,7 @@ impl WorkspaceStore {
     }
 
     async fn close(&self) {
+        self.superseded.cancel();
         self.db.pool().close().await;
         if let Some(lock) = &self.dir_lock {
             lock.release();
@@ -709,7 +722,21 @@ impl WorkspaceStores {
             worktree_driver,
             dir_lock,
             settings_file,
+            superseded: CancellationToken::new(),
         })
+    }
+
+    /// Caches `store` for its workspace; a store it replaces is told it was superseded (its
+    /// pool stays open for whoever still reads through it).
+    async fn cache_store(&self, store: &Arc<WorkspaceStore>) {
+        let replaced = self
+            .stores
+            .write()
+            .await
+            .insert(store.paths.workspace_root.clone(), Arc::clone(store));
+        if let Some(old) = replaced.filter(|old| !Arc::ptr_eq(old, store)) {
+            old.superseded.cancel();
+        }
     }
 
     async fn try_reuse_cached(
@@ -753,7 +780,8 @@ impl WorkspaceStores {
         }
         // An upgrade to writing leaves the read-only store cached (and its pool open) until the
         // writable one replaces it in one insert: a request still reading through it finishes,
-        // and its pool closes once the last holder drops it. It holds no folder lock.
+        // and its pool closes once the last holder drops it. It holds no folder lock. The insert
+        // marks it superseded, so a live session socket on it ends and its client reconnects.
         Ok(None)
     }
 
@@ -784,11 +812,8 @@ impl WorkspaceStores {
                 return Err(err);
             }
         };
-        let store = self.build_store(workspace.clone(), db, None);
-        self.stores
-            .write()
-            .await
-            .insert(workspace.workspace_root, Arc::clone(&store));
+        let store = self.build_store(workspace, db, None);
+        self.cache_store(&store).await;
         Ok(Some(store))
     }
 
@@ -843,10 +868,7 @@ impl WorkspaceStores {
             store.close().await;
             return Err(err);
         }
-        self.stores
-            .write()
-            .await
-            .insert(workspace.workspace_root, Arc::clone(&store));
+        self.cache_store(&store).await;
         Ok(store)
     }
 
