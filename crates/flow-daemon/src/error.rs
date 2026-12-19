@@ -49,6 +49,15 @@ pub enum DaemonError {
         message: String,
         current_version: i64,
     },
+    /// A store written by a newer Prometheon: it is never written or downgraded by this one.
+    #[error("{0}")]
+    NewerStore(String),
+    /// A store migration failed; `note` names the pre-migration backup and whether it was put back.
+    #[error("store migration failed: {source}; {note}")]
+    MigrationFailed {
+        source: Box<DaemonError>,
+        note: String,
+    },
 }
 
 impl From<sqlx::Error> for DaemonError {
@@ -163,9 +172,14 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
             StatusCode::CONFLICT,
             api_error("CONCURRENCY_CONFLICT", message.clone()),
         ),
+        DaemonError::NewerStore(message) => (
+            StatusCode::CONFLICT,
+            api_error("STORE_NEWER_THAN_APP", message.clone()),
+        ),
         DaemonError::Database(_)
         | DaemonError::Io(_)
         | DaemonError::Serialization(_)
+        | DaemonError::MigrationFailed { .. }
         | DaemonError::Internal(_)
         | DaemonError::NonLoopbackBind(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -282,6 +296,7 @@ impl From<DaemonError> for Spec002ApiError {
             }
             DaemonError::Unprocessable(message) => Self::unprocessable(message, Vec::new()),
             DaemonError::Locked(lock_err) => Self::conflict(lock_err.to_string(), Vec::new()),
+            DaemonError::NewerStore(message) => Self::conflict(message, Vec::new()),
             DaemonError::Conflict {
                 message,
                 current_version,
@@ -298,6 +313,7 @@ impl From<DaemonError> for Spec002ApiError {
             | DaemonError::Engine(_)
             | DaemonError::Io(_)
             | DaemonError::Serialization(_)
+            | DaemonError::MigrationFailed { .. }
             | DaemonError::Internal(_)
             | DaemonError::NonLoopbackBind(_) => Self::internal(err.to_string()),
         }

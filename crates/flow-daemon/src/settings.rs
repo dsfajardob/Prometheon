@@ -10,7 +10,10 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, routing::get};
-use flow_contracts::{AppSettings, FieldValidationError, HarnessId};
+use flow_contracts::{
+    AppSettings, DaemonSettingsFile, FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION,
+    UnknownKeys,
+};
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -19,6 +22,7 @@ use crate::{
     definitions::{atomic_write_file, ensure_no_secret},
     error::Spec002ApiError,
     routes::AppState,
+    stored_files::{SETTINGS_NESTED_GROUPS, merge_over_stored, refuse_newer_file},
 };
 
 pub(crate) const KNOWN_KEYS: [&str; 19] = [
@@ -190,6 +194,24 @@ async fn read_settings_raw(path: &Path) -> Result<Option<String>, Spec002ApiErro
     }
 }
 
+/// The settings file as a JSON object, `None` when there is none. A file that does not parse is
+/// an error (it is never replaced), and one stamped with a newer `schema_version` than
+/// [`SETTINGS_SCHEMA_VERSION`] is refused (409) so this version never writes over it.
+async fn read_settings_file(path: &Path) -> Result<Option<Map<String, Value>>, Spec002ApiError> {
+    let Some(text) = read_settings_raw(path).await? else {
+        return Ok(None);
+    };
+    let stored = serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
+        Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
+    })?;
+    refuse_newer_file(
+        &stored,
+        &path.display().to_string(),
+        SETTINGS_SCHEMA_VERSION,
+    )?;
+    Ok(Some(stored))
+}
+
 async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>, Spec002ApiError> {
     read_user_settings(&state.data_dir).await.map(Json)
 }
@@ -307,42 +329,50 @@ async fn put_settings(
     Json(raw): Json<Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let _writing = state.settings_writes.lock().await;
-    write_settings(&state, &raw, Map::new(), None).await
+    let stored = stored_settings(&state).await?;
+    write_settings(&state, &raw, Map::new(), None, &stored).await
+}
+
+/// The settings file as stored, empty when there is none (see [`read_settings_file`]).
+async fn stored_settings(state: &AppState) -> Result<Map<String, Value>, Spec002ApiError> {
+    Ok(read_settings_file(&settings_file_path(&state.data_dir))
+        .await?
+        .unwrap_or_default())
 }
 
 /// Saves `raw` as the whole settings and applies its concurrency caps to the live pool. The
 /// caller holds `settings_writes`, so no two writes interleave. `kept` holds stored values that
 /// do not parse and were not changed; they are written back as they were. `changed` names the
 /// top-level keys a patch sets: only they pass the preference rule, so a stored value the write
-/// does not change never refuses it (D-065); `None` checks the whole body.
+/// does not change never refuses it (D-065); `None` checks the whole body. `stored` is the
+/// document the write lies over, read under the same lock: the file as stored, or for a merge
+/// patch the file with the patch applied, so a `null` that deletes an unknown key sticks.
 async fn write_settings(
     state: &AppState,
     raw: &Value,
     kept: Map<String, Value>,
     changed: Option<&Map<String, Value>>,
+    stored: &Map<String, Value>,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let settings = validate_settings(state, raw, changed)?;
     let path = settings_file_path(&state.data_dir);
-    let mut merged = match read_settings_raw(&path).await? {
-        None => Map::new(),
-        Some(text) => {
-            let parsed: Value = serde_json::from_str(&text).map_err(|err| {
-                Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-            })?;
-            let Some(mut obj) = parsed.as_object().cloned() else {
-                return Err(Spec002ApiError::internal(
-                    "Existing settings file does not contain a JSON object",
-                ));
-            };
-            obj.retain(|k, _| !KNOWN_KEYS.contains(&k.as_str()));
-            obj
-        }
+    // The header is stamped on every write; the keys this version does not own (at the top
+    // level, and at any depth inside the groups of `SETTINGS_NESTED_GROUPS`) are kept with the new
+    // settings laid over them.
+    let typed = serde_json::to_value(DaemonSettingsFile {
+        schema_version: Some(SETTINGS_SCHEMA_VERSION),
+        app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        settings: settings.clone(),
+        extra: UnknownKeys::new(),
+    })
+    .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
+    let Value::Object(mut merged) =
+        merge_over_stored::<DaemonSettingsFile>(&typed, stored, SETTINGS_NESTED_GROUPS).0
+    else {
+        return Err(Spec002ApiError::internal(
+            "Settings did not serialize to a JSON object",
+        ));
     };
-    if let Value::Object(known) = serde_json::to_value(&settings)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?
-    {
-        merged.extend(known);
-    }
     for (key, value) in kept {
         merged.entry(key).or_insert(value);
     }
@@ -417,10 +447,17 @@ async fn apply_settings_patch(
     nested_merge: bool,
 ) -> Result<Json<AppSettings>, Spec002ApiError> {
     let Some(patch) = raw.as_object() else {
-        return write_settings(state, &raw, Map::new(), None).await;
+        let stored = stored_settings(state).await?;
+        return write_settings(state, &raw, Map::new(), None, &stored).await;
     };
-    let (merged, kept) = patched_file(state, patch, nested_merge).await?;
-    write_settings(state, &merged, kept, Some(patch)).await
+    let (merged, kept, stored) = patched_file(state, patch, nested_merge).await?;
+    // A merge patch lies over the patched document; a caller sending whole values over the file
+    // as stored, so the unknown keys inside a group it replaces are kept.
+    let base = merged
+        .as_object()
+        .filter(|_| nested_merge)
+        .unwrap_or(&stored);
+    write_settings(state, &merged, kept, Some(patch), base).await
 }
 
 /// Checks, without writing, what `patch_settings_locked` would write for `patch`: the whole
@@ -430,7 +467,7 @@ pub(crate) async fn check_settings_patch_locked(
     state: &AppState,
     patch: &Map<String, Value>,
 ) -> Result<(AppSettings, Vec<String>), Spec002ApiError> {
-    let (merged, _) = patched_file(state, patch, false).await?;
+    let (merged, _, _) = patched_file(state, patch, false).await?;
     let settings = validate_settings(state, &merged, Some(patch))?;
     let typed = serde_json::to_value(&settings)
         .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize settings: {err}")))?;
@@ -439,13 +476,13 @@ pub(crate) async fn check_settings_patch_locked(
     Ok((settings, dropped))
 }
 
-/// The settings file with `patch` applied, and the stored values that do not parse and that the
-/// patch leaves alone (written back as they were).
+/// The settings file with `patch` applied, the stored values that do not parse and that the
+/// patch leaves alone (written back as they were), and the file as stored.
 async fn patched_file(
     state: &AppState,
     patch: &Map<String, Value>,
     nested_merge: bool,
-) -> Result<(Value, Map<String, Value>), Spec002ApiError> {
+) -> Result<(Value, Map<String, Value>, Map<String, Value>), Spec002ApiError> {
     if let Some(key) = patch.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
         return Err(invalid_field(
             key,
@@ -453,12 +490,8 @@ async fn patched_file(
             format!("'{key}' is not a setting."),
         ));
     }
-    let mut merged = match read_settings_raw(&settings_file_path(&state.data_dir)).await? {
-        None => Map::new(),
-        Some(text) => serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
-            Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-        })?,
-    };
+    let stored = stored_settings(state).await?;
+    let mut merged = stored.clone();
     let kept = set_aside_unparsed(&mut merged, patch);
     for (key, value) in patch {
         if value.is_null() {
@@ -479,7 +512,7 @@ async fn patched_file(
             return Err(invalid_field(&path, "unknown_setting", message));
         }
     }
-    Ok((merged, kept))
+    Ok((merged, kept, stored))
 }
 
 #[cfg(test)]

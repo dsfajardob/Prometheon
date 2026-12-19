@@ -327,7 +327,7 @@ pub fn validate_builder_draft(
         } else {
             prof.name.as_str()
         };
-        if da.config.schema_version != 1 {
+        if da.config.schema_version != flow_contracts::AGENT_FILE_SCHEMA_VERSION {
             errors.push(diag(
                 "invalid_schema_version",
                 format!("Agent '{lbl}' schema_version {}", da.config.schema_version),
@@ -840,6 +840,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),
@@ -896,6 +897,7 @@ mod tests {
 
     fn sample_flow_config(flow_id: &str, name: &str, agent_id: Option<&str>) -> FlowConfigFile {
         FlowConfigFile {
+            extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new(flow_id),
             name: name.to_owned(),
