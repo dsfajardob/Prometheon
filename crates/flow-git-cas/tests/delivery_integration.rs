@@ -1026,3 +1026,59 @@ async fn a_symbolic_target_is_refused_and_moves_nothing() -> TestResult {
     assert_eq!((fx.head("main").await?, fx.head(&fx.session).await?), heads);
     Ok(())
 }
+
+/// FIRST-02: deleting a card branch is a compare-and-swap on the head the caller counted, and
+/// only of an app branch that no checkout has open and that is no symbolic ref; a branch that
+/// is already gone is fine. A worktree whose folder is gone is forgotten alone.
+#[tokio::test]
+async fn delete_card_branch_refuses_all_but_our_unopened_unmoved_card_branch() -> TestResult {
+    use flow_git_cas::delivery::CardBranchDeletion as Del;
+    if !in_isolated_home("delete_card_branch_refuses_all_but_our_unopened_unmoved_card_branch")
+        .await?
+    {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let main = fx.head("main").await?;
+    let (d, repo) = (&fx.driver, fx.repo.as_path());
+    assert!(d.delete_card_branch(repo, "main", &main).await.is_err());
+    git(
+        repo,
+        &["symbolic-ref", "refs/heads/prometheon/x", "refs/heads/main"],
+    )
+    .await?;
+    assert!(
+        d.delete_card_branch(repo, "prometheon/x", &main)
+            .await
+            .is_err()
+    );
+    assert_eq!(fx.head("main").await?, main);
+    // Open in a worktree: refused while it is, forgotten alone once its folder is gone.
+    let open = fx.card("open", &fx.session).await?;
+    let other = fx.card("other", &fx.session).await?;
+    let (wt, wt2) = (fx.repo.join("../wt"), fx.repo.join("../wt2"));
+    git(repo, &["worktree", "add", "-q", "../wt", &open]).await?;
+    git(repo, &["worktree", "add", "-q", "../wt2", &other]).await?;
+    let head = fx.head(&open).await?;
+    assert!(d.delete_card_branch(repo, &open, &head).await.is_err());
+    tokio::fs::remove_dir_all(&wt).await?;
+    tokio::fs::remove_dir_all(&wt2).await?;
+    assert!(!d.forget_missing_worktree(repo, &wt, &other).await?);
+    assert!(d.forget_missing_worktree(repo, &wt, &open).await?);
+    let listed = git(repo, &["worktree", "list", "--porcelain"]).await?;
+    assert!(listed.contains(&format!("refs/heads/{other}")), "{listed}");
+    // Moved since it was counted: left as it is.
+    let moved = fx.card("moved", &fx.session).await?;
+    let counted = main.clone();
+    assert_eq!(
+        d.delete_card_branch(repo, &moved, &counted).await?,
+        Del::Moved
+    );
+    assert_eq!(fx.head(&moved).await?, fx.head(&fx.session).await?);
+    assert_eq!(
+        d.delete_card_branch(repo, &open, &head).await?,
+        Del::Deleted
+    );
+    assert_eq!(d.delete_card_branch(repo, &open, &head).await?, Del::Gone);
+    Ok(())
+}

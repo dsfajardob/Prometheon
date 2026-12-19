@@ -149,39 +149,10 @@ async fn writer_daemon_with(
     };
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
-    let agent = flow_contracts::CreateAgentProfileRequest {
-        project_id: None,
-        name: "writer".to_owned(),
-        role: "Writer".to_owned(),
-        avatar_cas_hash: None,
-        runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
-            provider: flow_contracts::HarnessId::from("Hermes"),
-            model: "hermes-default".to_owned(),
-            effort: None,
-            system_prompt: String::new(),
-            main_prompt: "Write the notes.".to_owned(),
-            tools: flow_contracts::ToolPermissions {
-                read: true,
-                edit: true,
-                shell: false,
-                web: false,
-                library_item_ids: Vec::new(),
-            },
-        },
-        output_contract: flow_contracts::OutputContract::Text {
-            expected_files: vec!["notes.md".to_owned()],
-        },
-        budgets: flow_contracts::InvocationBudgets {
-            timeout_secs: std::num::NonZeroU32::MIN.saturating_add(29),
-            max_turns: None,
-            max_consults: None,
-        },
-        ui_meta: None,
-        loop_guard: None,
+    let contract = flow_contracts::OutputContract::Text {
+        expected_files: vec!["notes.md".to_owned()],
     };
-    let agent = serde_json::to_value(agent)?;
-    let (status, agent) = send(&d, Method::POST, "/api/agents", agent).await?;
-    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent = add_agent(&d, "writer", contract).await?;
     let flow: flow_contracts::FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_docs", "name": "docs", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
@@ -199,6 +170,47 @@ async fn writer_daemon_with(
     let project = json!({"name": "P", "description": "", "root_path": ws});
     let (_, project) = send(&d, Method::POST, "/api/projects", project).await?;
     Ok((d, project))
+}
+
+/// Adds the global agent `name` on the fake Hermes, declaring `contract`.
+#[cfg(unix)]
+async fn add_agent(
+    d: &RunningDaemon,
+    name: &str,
+    contract: flow_contracts::OutputContract,
+) -> TestResult<Value> {
+    let agent = flow_contracts::CreateAgentProfileRequest {
+        project_id: None,
+        name: name.to_owned(),
+        role: "Writer".to_owned(),
+        avatar_cas_hash: None,
+        runtime: flow_contracts::AgentRuntimeConfig::CliHarness {
+            provider: flow_contracts::HarnessId::from("Hermes"),
+            model: "hermes-default".to_owned(),
+            effort: None,
+            system_prompt: String::new(),
+            main_prompt: "Write the notes.".to_owned(),
+            tools: flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+        },
+        output_contract: contract,
+        budgets: flow_contracts::InvocationBudgets {
+            timeout_secs: std::num::NonZeroU32::MIN.saturating_add(29),
+            max_turns: None,
+            max_consults: None,
+        },
+        ui_meta: None,
+        loop_guard: None,
+    };
+    let agent = serde_json::to_value(agent)?;
+    let (status, agent) = send(d, Method::POST, "/api/agents", agent).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    Ok(agent)
 }
 
 /// Launches a session of the flow targeting `main` (with `extra` fields) and waits until it
@@ -447,5 +459,251 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
         assert_eq!(std::fs::read_dir(&outside)?.count(), 0);
     }
     daemon.shutdown().await;
+    Ok(())
+}
+
+/// A daemon whose fake Hermes prints cards K-1 and K-2 and then runs `k1` for K-1 (K-2 writes
+/// `two.txt`), the flow `flw_cards` (a Cards step, then a per-card step) and the project.
+#[cfg(unix)]
+async fn cards_daemon(root: &Path, ws: &Path, k1: &str) -> TestResult<(RunningDaemon, Value)> {
+    use flow_contracts::FlowEngineBackend as _;
+    let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
+    );
+    let (d, project) = writer_daemon_with(root, ws, &script).await?;
+    let mut ids = Vec::new();
+    for name in ["plan", "build"] {
+        let agent = add_agent(&d, name, flow_contracts::OutputContract::Any).await?;
+        ids.push(agent["id"].clone());
+    }
+    let link = |from: &str, port: &str, to: &str| json!({"id": to, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let flow: flow_contracts::FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
+        "inputs": [], "loops": [],
+        "agents": [{"node_id": "plan", "label": "plan", "agent_id": ids[0], "turn_id": "plan", "position": {"x": 1, "y": 0}},
+            {"node_id": "build", "label": "build", "agent_id": ids[1], "turn_id": "build", "position": {"x": 2, "y": 0}}],
+        "connections": [link("start", "out", "plan"), link("plan", "text", "build")],
+    }))?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
+    let (status, body) = send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok((d, project))
+}
+
+/// FIRST-02: a session whose Cards step makes K-1 and K-2 and whose per-card step writes one
+/// file each delivers after each card: its first version is recorded once, with one
+/// `FirstVersionDelivered`. The cards show their real branches and their commits not yet in
+/// the session; Keep is kept; deleting a card with such commits needs the user's confirmation
+/// and then removes its branch, and nothing else in the repository changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let before = fingerprint(&ws)?;
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
+    let done = completed_session(&d, &project, extra).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    assert!(done["first_version_at_utc_ms"].is_i64(), "{done}");
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(sid.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let firsts = (events.iter())
+        .filter(|e| {
+            matches!(
+                e.payload,
+                EventPayload::Session(SessionEvent::FirstVersionDelivered { .. })
+            )
+        })
+        .count();
+    assert_eq!(firsts, 1);
+    assert_eq!(store.db().list_session_deliveries(&sid).await?.len(), 2);
+
+    // One commit on K-2's branch that the session does not hold.
+    let branch = |code: &str| flow_contracts::card_branch_name(&sid, code).ok_or("no name");
+    let (k1, k2) = (branch("K-1")?, branch("K-2")?);
+    let head = git(&ws, &["rev-parse", &k2])?;
+    let extra_commit = git(
+        &ws,
+        &[
+            "commit-tree",
+            &format!("{k2}^{{tree}}"),
+            "-p",
+            &head,
+            "-m",
+            "more",
+        ],
+    )?;
+    git(
+        &ws,
+        &[
+            "update-ref",
+            &format!("refs/heads/{k2}"),
+            &extra_commit,
+            &head,
+        ],
+    )?;
+    let uri = format!("/api/sessions/{sid}");
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let card = |s: &Value, code: &str| {
+        (s["cards"].as_array().into_iter().flatten())
+            .find(|c| c["code"] == code)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (c1, c2) = (card(&now, "K-1"), card(&now, "K-2"));
+    assert_eq!(
+        (c1["branch_name"].as_str(), c1["commits_count"].as_u64()),
+        (Some(k1.as_str()), Some(0))
+    );
+    assert_eq!(
+        (c2["branch_name"].as_str(), c2["commits_count"].as_u64()),
+        (Some(k2.as_str()), Some(1))
+    );
+
+    let patch = json!({"title": null, "brief": null, "column": null, "group_name": null, "tags": null,
+        "depends_on_codes": null, "assigned_agent_name": null, "size": null, "keep_unfinished_branch": true});
+    let (status, kept) = send(
+        &d,
+        Method::PATCH,
+        &format!("{uri}/cards/{}", c1["id"].as_str().ok_or("no id")?),
+        patch,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(card(&kept, "K-1")["keep_unfinished_branch"], json!(true));
+
+    // K-1's checkout is back, with an untracked file.
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?;
+    let c1_id = flow_contracts::CardId::new(c1["id"].as_str().ok_or("no id")?);
+    let dest = (WorkspacePaths::of(&ws).card_worktree(&sid, folder, &c1_id)).ok_or("no path")?;
+    git(
+        &ws,
+        &["worktree", "add", "-q", &dest.to_string_lossy(), &k1],
+    )?;
+    std::fs::write(dest.join("scratch.txt"), "mine\n")?;
+    // (card, query, answer, refusal code, its branch and checkout left afterwards)
+    let c2_uri = format!("{uri}/cards/{}", c2["id"].as_str().ok_or("no id")?);
+    let c1_uri = format!("{uri}/cards/{c1_id}");
+    let confirm = "?confirm_delete_commits=true";
+    let (refused, ok) = (StatusCode::CONFLICT, StatusCode::OK);
+    for (target, query, expected, code, left) in [
+        (&c2_uri, "", refused, "card_has_commits", true),
+        (
+            &c2_uri,
+            "?confirm_delete_commits=false",
+            refused,
+            "card_has_commits",
+            true,
+        ),
+        (&c2_uri, confirm, ok, "", false),
+        (
+            &c1_uri,
+            "",
+            refused,
+            "uncommitted_changes_would_be_lost",
+            true,
+        ),
+        (&c1_uri, confirm, ok, "", false),
+    ] {
+        let (status, body) =
+            send(&d, Method::DELETE, &format!("{target}{query}"), Value::Null).await?;
+        assert_eq!(status, expected, "{query}: {body}");
+        assert!(body.to_string().contains(code), "{query}: {body}");
+        let refs = git(
+            &ws,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/prometheon/",
+            ],
+        )?;
+        let name = if target == &c2_uri { &k2 } else { &k1 };
+        assert_eq!(refs.lines().any(|r| r == name), left, "{query}: {refs}");
+        if target == &c1_uri {
+            assert_eq!(dest.exists(), left, "{query}");
+        }
+    }
+    let (_, after) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(after["cards"].as_array().map(Vec::len), Some(0), "{after}");
+    // Deliveries moved `main` (and its open checkout); the config, the stash, the status and
+    // the one worktree are as they were: the card worktrees are gone.
+    let now = fingerprint(&ws)?;
+    let kept = |f: &[String]| {
+        [
+            f[1].clone(),
+            f[2].lines().count().to_string(),
+            f[3].clone(),
+            f[5].clone(),
+        ]
+    };
+    assert_eq!(kept(&now), kept(&before));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// FIRST-02: a card its step is running cannot be deleted, even confirmed: 409 `card_running`,
+/// and its branch stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_running_card_is_not_deleted() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "sleep 20").await?;
+    let folder = &project["linked_folders"][0]["id"];
+    let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let k1 = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
+    let uri = format!("/api/sessions/{sid}");
+    let mut running = None;
+    for _ in 0..300 {
+        let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let card = (now["cards"].as_array().into_iter().flatten()).find(|c| c["code"] == "K-1");
+        let cps = store.db().list_checkpoints(&sid).await?;
+        if let Some(card) = card
+            && cps.iter().any(|cp| {
+                cp.card_id.as_ref().map(flow_contracts::CardId::as_str) == card["id"].as_str()
+                    && cp.state == flow_contracts::CardExecutionState::Running
+                    && cp.run_id.is_some()
+            })
+        {
+            running = card["id"].as_str().map(str::to_owned);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let card_id = running.ok_or("K-1 never ran")?;
+    let target = format!("{uri}/cards/{card_id}?confirm_delete_commits=true");
+    let (status, body) = send(&d, Method::DELETE, &target, Value::Null).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("card_running"), "{body}");
+    git(&ws, &["rev-parse", "--verify", &k1])?;
+    d.shutdown().await;
     Ok(())
 }

@@ -1096,6 +1096,14 @@ pub enum SessionCommand {
     TidyBranches {
         folder_id: String,
     },
+    /// Delete the card with its own worktree and its own branch in every Git folder of the
+    /// session. Refused while the card runs or is about to, and while its branch holds commits
+    /// not yet in the session or its checkout holds uncommitted changes, unless the user
+    /// confirmed losing them (`confirm_delete_commits`).
+    DeleteCard {
+        card_id: CardId,
+        confirm_delete_commits: bool,
+    },
     /// Commit the session's changed documents of record onto its own branch, when the project
     /// syncs them (DOCUMENTS-04); a failure is said on `turn_id` and never fails anything.
     CommitDocuments {

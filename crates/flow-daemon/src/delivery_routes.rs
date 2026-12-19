@@ -63,7 +63,7 @@ async fn ask(
     drivers.ask(store, runs, sid.clone(), commands).await
 }
 
-fn unexpected() -> Spec002ApiError {
+pub(crate) fn unexpected() -> Spec002ApiError {
     Spec002ApiError::from(crate::error::DaemonError::Internal(
         "the session's driver gave another answer".to_owned(),
     ))
@@ -112,9 +112,10 @@ async fn bring_target(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::BroughtIn(outcome)) => Ok(Json(outcome)),
-        Some(Answer::Delivered(_) | Answer::Tidied(_) | Answer::Committed) | None => {
-            Err(unexpected())
-        }
+        Some(
+            Answer::Delivered(_) | Answer::Tidied(_) | Answer::Committed | Answer::CardDeleted(_),
+        )
+        | None => Err(unexpected()),
     }
 }
 
@@ -129,9 +130,13 @@ async fn tidy(
     let answers = ask(&state, store, &sid, vec![command]).await?;
     match answers.into_iter().next() {
         Some(Answer::Tidied(deleted)) => Ok(Json(deleted)),
-        Some(Answer::Delivered(_) | Answer::BroughtIn(_) | Answer::Committed) | None => {
-            Err(unexpected())
-        }
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_),
+        )
+        | None => Err(unexpected()),
     }
 }
 
