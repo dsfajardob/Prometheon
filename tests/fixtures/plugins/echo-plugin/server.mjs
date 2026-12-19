@@ -18,6 +18,13 @@ const tools = {
   fail: () => text({ error: 'asked to fail' }, true),
   // The two folders the host gave the server (paths only, never another variable's value).
   where: () => text({ workspace_root: process.env.PROMETHEON_WORKSPACE_ROOT, data_dir: process.env.PROMETHEON_PLUGIN_DATA_DIR }),
+  // The values of the PROMETHEON_* variables the host gave the plugin (the helper's ticket and
+  // URL excepted) and of the one harmless variable the env tests let it read.
+  env: () => text({
+    prometheon: Object.fromEntries(Object.entries(process.env)
+      .filter(([k]) => k.startsWith('PROMETHEON_') && k !== 'PROMETHEON_RUN_TICKET' && k !== 'PROMETHEON_TOOL_URL')),
+    reads: process.env.CARGO_MANIFEST_DIR ?? null,
+  }),
   flood: () => text('x'.repeat(2 * 1024 * 1024)),
   grandchild: () => text({ pid: grandchild().pid }),
   // A server-to-client request that reuses the call's id comes before the real reply.

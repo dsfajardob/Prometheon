@@ -227,6 +227,42 @@ async fn a_host_module_answers_offers_tools_and_hears_session_ends_only_where_it
     ));
     assert_eq!(HANDLER_CALLS.load(Ordering::SeqCst), before + 2);
 
+    // One error envelope (`status`, `detail`, `fields`, `plugin_refusal`) on paths that each
+    // answered in their own shape before: a field error of the plugin routes, a roll back with
+    // nothing to go back to, a path an open module does not serve, and a module's record error.
+    let envelope = |(s, b): &(StatusCode, Value)| {
+        b["status"] == json!(s.as_u16()) && b["detail"].is_string() && b["fields"].is_array()
+    };
+    let bad_url = json!({ "kind": "git", "url": "ftp://example.invalid/x" });
+    let got = call(Method::POST, "/api/plugins/preview", bad_url, None).await?;
+    assert!(
+        envelope(&got) && got.1["fields"][0]["field"] == json!("source.url"),
+        "{got:?}"
+    );
+    let got = call(
+        Method::POST,
+        "/api/plugins/records-plugin/rollback",
+        Value::Null,
+        None,
+    )
+    .await?;
+    assert!(
+        envelope(&got) && refusal(&got.1) == "no_earlier_version",
+        "{got:?}"
+    );
+    let unserved = format!("/api/modules/{MODULE_ID}/nope?project_id={on_id}");
+    let got = call(Method::GET, &unserved, Value::Null, None).await?;
+    assert!(got.0 == StatusCode::NOT_FOUND && envelope(&got), "{got:?}");
+    std::fs::write(data_dir.join("big.json"), vec![b' '; 3 << 20])?;
+    let big = format!("/api/modules/{MODULE_ID}/records/big.json?project_id={on_id}");
+    let got = call(Method::GET, &big, Value::Null, None).await?;
+    assert!(
+        got.0 == StatusCode::PAYLOAD_TOO_LARGE
+            && envelope(&got)
+            && refusal(&got.1) == "data_file_too_large",
+        "{got:?}"
+    );
+
     // Tools: offered to a node's work only as its own resolution says; a consult of the same node
     // is not offered the work's modules; a call is bounded and logged.
     let (run, tools) = (RunId::from("run_m"), &d.state().tool_service);
