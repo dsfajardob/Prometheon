@@ -401,6 +401,11 @@ fn inspect(dir: &Path) -> Inspected {
     })
 }
 
+/// The content hash of the package in `dir` as it is now; `None` when it cannot be read.
+pub(crate) fn package_content_hash(dir: &Path) -> Option<Blake3Hash> {
+    inspect(dir).ok().map(|p| p.content_hash)
+}
+
 async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
     tokio::task::spawn_blocking(move || inspect(&dir))
         .await

@@ -321,6 +321,7 @@ async fn consult(
             system_parts: (peer.consult_system_parts.clone())
                 .unwrap_or_else(|| peer.prompt.system_parts.clone()),
             main_parts: Vec::new(),
+            warnings: Vec::new(),
         },
         invocation: AgentInvocation {
             read_only_dirs: None,
