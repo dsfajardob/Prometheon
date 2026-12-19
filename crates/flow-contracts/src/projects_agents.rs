@@ -845,6 +845,10 @@ pub struct AgentUiMetadata {
     /// The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
+    /// The plugin whose definition file this agent comes from, while that plugin is on; missing
+    /// for shipped and user agents. Read-only: an edit writes the user's own copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plugin_id: Option<crate::PluginId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

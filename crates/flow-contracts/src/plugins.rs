@@ -658,6 +658,14 @@ pub struct SetPluginSettingsRequest {
     pub settings: BTreeMap<String, serde_json::Value>,
 }
 
+/// A session that still uses a plugin's contributed agent or flow (titles are not unique).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginSessionUse {
+    pub workspace: PathBuf,
+    pub session_id: crate::SessionId,
+    pub title: String,
+}
+
 /// Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", rename_all = "snake_case")]
@@ -670,6 +678,10 @@ pub enum PluginRefusal {
     InUse {
         agents: Vec<AgentId>,
         flows: Vec<FlowId>,
+        /// Unfinished sessions that name the plugin's contributed agents or flows (boxed so
+        /// every API error stays small).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sessions: Option<Box<Vec<PluginSessionUse>>>,
     },
     PluginNotEnabled,
     NotApproved,

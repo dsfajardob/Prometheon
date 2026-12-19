@@ -76,11 +76,11 @@ pub use plugins::{
     PluginGraphEdge, PluginGraphNode, PluginHostApiRange, PluginHostModuleId, PluginId,
     PluginIncompatibility, PluginKeyValue, PluginLayer, PluginListEntry, PluginOverride,
     PluginPermissions, PluginPin, PluginPreview, PluginProjectQuery, PluginRefusal, PluginRunKind,
-    PluginServerEnv, PluginSessionView, PluginSettingScope, PluginSlot, PluginSourceRequest,
-    PluginState, PluginSurfaceDef, PluginToolOutcome, PluginToolResult, PluginTraceFile,
-    PluginTraceList, PluginTraceQuery, PluginTraceStep, PluginTrustDiff, PluginTrustReview,
-    PluginUpdatePreview, PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
-    SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
+    PluginServerEnv, PluginSessionUse, PluginSessionView, PluginSettingScope, PluginSlot,
+    PluginSourceRequest, PluginState, PluginSurfaceDef, PluginToolOutcome, PluginToolResult,
+    PluginTraceFile, PluginTraceList, PluginTraceQuery, PluginTraceStep, PluginTrustDiff,
+    PluginTrustReview, PluginUpdatePreview, PluginViewCard, PluginViewData, PluginViewKind,
+    PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,
