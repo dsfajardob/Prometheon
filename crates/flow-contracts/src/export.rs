@@ -34,21 +34,21 @@ use crate::{
     FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
     FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
-    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
-    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
-    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
-    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
-    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
-    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
-    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTemplateListEntry, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck,
+    FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision,
+    GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode,
+    HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
+    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
+    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
+    HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest, ImportQuarantineReport,
+    InstantiateTemplateRequest, InstantiateTemplateResponse, InvocationBudgets, InvocationPreview,
+    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
+    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
+    NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
+    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
     ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
     ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
@@ -449,6 +449,7 @@ pub fn collect_types() -> Types {
         .register::<ImportQuarantineReport>()
         .register::<ImportFlowResponse>()
         .register::<FlowConfigFileDocument>()
+        .register::<FlowTemplateListEntry>()
         .register::<InstantiateTemplateRequest>()
         .register::<InstantiateTemplateResponse>()
         // SPEC-006: Declarative Session Templates & Structured PM Card Sync
@@ -558,6 +559,9 @@ pub fn collect_types() -> Types {
         .register::<PluginProjectQuery>()
         .register::<PluginTraceQuery>()
         .register::<PluginTraceFile>()
+        .register::<PluginScopesQuery>()
+        .register::<PluginScopeEntry>()
+        .register::<PluginScopesResponse>()
         .register::<PluginTraceList>()
         .register::<PluginEnablementResult>()
         .register::<PluginEnvVarStatus>()

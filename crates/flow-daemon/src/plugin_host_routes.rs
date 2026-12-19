@@ -10,8 +10,11 @@
 //! manifest declares. Every route answers only for a plugin effective in the named project, found
 //! by the same resolver path runs use; anything else is 404. A GET reads only inside the plugin's
 //! data folder, follows no symlink, creates nothing and starts no process.
+//! `/api/plugins/scopes` (PLUGAPI-01) reads back a project's and an agent's plugin layers and
+//! the effective result outside a run, through the same wrapper over the resolver.
 
 use std::{
+    collections::BTreeMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -25,8 +28,9 @@ use axum::{
 };
 use flow_contracts::*;
 use flow_engine::{
-    InstalledPluginInput, PluginLayerInputs, collect_secret_pattern_hits, invalid_plugin_settings,
-    library_inject::PLUGIN_ACTION_INVOCATION_KIND, resolve_effective_plugins,
+    InstalledPluginInput, PluginLayerInputs, PluginOverrides, collect_secret_pattern_hits,
+    invalid_plugin_settings, library_inject::PLUGIN_ACTION_INVOCATION_KIND,
+    resolve_effective_plugins,
 };
 use flow_harnesses::{PluginCallLimits, PluginServerSpec, run_plugin_tool};
 use serde_json::{Value, json};
@@ -41,6 +45,7 @@ use crate::{
     projects_routes::open_project_store_for_write,
     routes::AppState,
     run_manager::project_agent_plugins,
+    workspace_stores::WorkspaceLookup,
 };
 
 /// The largest data or trace file the host reads.
@@ -138,18 +143,9 @@ pub(crate) async fn effective_for(
         PluginScope::Project(root) => (vec![root.to_path_buf()], true, Some(root)),
     };
     // An unreadable settings file means no plugin, as in a run (fail closed).
-    let ps: ProjectSettingsFile = match project {
+    let ps = match project {
         None => ProjectSettingsFile::default(),
-        Some(root) => {
-            let file = WorkspacePaths::of(root).settings_file;
-            match tokio::fs::read_to_string(&file).await {
-                Ok(raw) => serde_json::from_str(&raw).ok()?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    ProjectSettingsFile::default()
-                }
-                Err(_) => return None,
-            }
-        }
+        Some(root) => read_settings(root).await?,
     };
     let cfg = LibraryConfigStore::new(app_data_dir).load().ok()?;
     let (c, i) = (cfg.clone(), id.to_owned());
@@ -159,29 +155,61 @@ pub(crate) async fn effective_for(
     if entry.manifest.plugin_id != id {
         return None;
     }
-    let plugin = {
-        let record = entry.record.as_ref()?;
-        let input = InstalledPluginInput {
-            record,
-            manifest: &entry.manifest,
-            compatibility: &entry.compatibility,
-            review_hash: &entry.review_hash,
-            pin_matches: matches!(entry.state, PluginState::Off | PluginState::On),
-        };
-        let every_agent =
-            project.and_then(|_| project_agent_plugins(&AgentId::new(ALL_AGENTS_SCOPE_KEY), &ps));
-        let layers = PluginLayerInputs {
-            app_settings: &cfg.plugin_settings,
-            project: &ps,
-            agent_file: None,
-            agent: every_agent.as_ref(),
-            flow_node: None,
-            session: None,
-        };
-        let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, true);
-        resolved.into_iter().find(|p| p.enabled)?
-    };
+    let plugin = resolve_outside_run(&cfg, &entry, &ps, None).filter(|p| p.enabled)?;
     Some(OnHere { cfg, entry, plugin })
+}
+
+/// The project's settings file; `None` when it cannot be read or parsed (a missing file is the
+/// default settings).
+async fn read_settings(root: &Path) -> Option<ProjectSettingsFile> {
+    let file = WorkspacePaths::of(root).settings_file;
+    match tokio::fs::read_to_string(&file).await {
+        Ok(raw) => serde_json::from_str(&raw).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(ProjectSettingsFile::default()),
+        Err(_) => None,
+    }
+}
+
+/// An agent's own layers outside a run: its id (for the project's change to it) and its profile's
+/// `ui_meta.plugins`.
+#[derive(Clone, Copy)]
+struct AgentLayers<'a> {
+    id: &'a AgentId,
+    file: Option<&'a PluginOverrides>,
+}
+
+/// The resolver over one listed plugin with the layers outside a run: the app layer, the
+/// project's settings and the project's change to every agent and, with `agent`, that agent's
+/// own layers, applied as a run applies them (its profile can turn the plugin off but not on).
+/// `None` when the plugin has no installed record. Whether it is on is the caller's to read.
+fn resolve_outside_run(
+    cfg: &LibrarySourcesConfigFile,
+    entry: &PluginListEntry,
+    ps: &ProjectSettingsFile,
+    agent: Option<AgentLayers<'_>>,
+) -> Option<EffectivePlugin> {
+    let record = entry.record.as_ref()?;
+    let input = InstalledPluginInput {
+        record,
+        manifest: &entry.manifest,
+        compatibility: &entry.compatibility,
+        review_hash: &entry.review_hash,
+        pin_matches: matches!(entry.state, PluginState::Off | PluginState::On),
+    };
+    let all = AgentId::new(ALL_AGENTS_SCOPE_KEY);
+    let user = project_agent_plugins(agent.map_or(&all, |a| a.id), ps);
+    let agent_file = agent.and_then(|a| a.file);
+    let layers = PluginLayerInputs {
+        app_settings: &cfg.plugin_settings,
+        project: ps,
+        agent_file,
+        agent: user.as_ref(),
+        flow_node: None,
+        session: None,
+    };
+    let approved = agent_file.is_none_or(PluginOverrides::is_empty);
+    let resolved = resolve_effective_plugins(&[input], &layers, PluginRunKind::Work, approved);
+    resolved.into_iter().next()
 }
 
 /// [`effective`] for a workspace folder, with the app's data folder.
@@ -817,9 +845,133 @@ async fn post_action(
     Ok(Json(task.await.map_err(internal)??))
 }
 
+/// 409 `project_unavailable`: the project's store or settings file cannot be read.
+fn project_unavailable(root: &Path) -> Spec002ApiError {
+    let detail = format!(
+        "The project at '{}' cannot be read; open it first.",
+        root.display()
+    );
+    let workspace = root.to_path_buf();
+    refused(
+        StatusCode::CONFLICT,
+        detail,
+        PluginRefusal::ProjectUnavailable { workspace },
+    )
+}
+
+/// A global agent, else one of this project's own, read from its store opened read-only.
+async fn scope_agent(
+    st: &AppState,
+    project: &ProjectId,
+    root: &Path,
+    id: &AgentId,
+) -> Res<AgentProfile> {
+    let missing = || Spec002ApiError::not_found(format!("Agent '{id}' not found"));
+    if let Some(global) = st.db.get_agent(id).await? {
+        return Ok(global);
+    }
+    match st.workspaces.lookup(root).await? {
+        WorkspaceLookup::Open(store) => store
+            .db()
+            .get_agent(id, project)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing),
+        WorkspaceLookup::Uninitialized(_) => Err(missing()),
+        WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_) => {
+            Err(project_unavailable(root))
+        }
+    }
+}
+
+/// Pure. One layer's raw change to `id`, `None` when it sets nothing.
+fn layer_of(m: Option<&PluginOverrides>, id: &PluginId) -> Option<PluginOverride> {
+    m.and_then(|m| m.get(id)).cloned()
+}
+
+/// `GET /api/plugins/scopes?project_id=…[&agent_id=…]` (PLUGAPI-01): every installed plugin as
+/// the project, and the agent, see it outside a run: each layer's own change and the result of
+/// [`resolve_outside_run`]. Reads only: the project's settings file and, for one of its own
+/// agents, its store opened read-only; no lock, no Git, no process.
+async fn get_scopes(
+    State(st): State<AppState>,
+    Query(q): Query<PluginScopesQuery>,
+) -> Res<Json<PluginScopesResponse>> {
+    let project = &q.project_id;
+    let ws = (st.db.get_workspace(project).await?)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Project '{project}' not found")))?;
+    let root = ws.root_path;
+    let profile = match &q.agent_id {
+        Some(aid) => Some(scope_agent(&st, project, &root, aid).await?),
+        None => None,
+    };
+    let ps = read_settings(&root)
+        .await
+        .ok_or_else(|| project_unavailable(&root))?;
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    let (c, roots) = (cfg.clone(), vec![root.clone()]);
+    let listed = tokio::task::spawn_blocking(move || {
+        (c.installed_plugins.iter().flatten())
+            .map(|r| (r.clone(), listed_in(&c, &roots, true, r.plugin_id.as_str())))
+            .collect::<Vec<_>>()
+    });
+    let listed = listed.await.map_err(internal)?;
+    let changes = |aid: &str| {
+        (ps.agent_overrides.iter().flatten())
+            .find(|o| o.agent_id.as_str() == aid)
+            .and_then(|o| o.changes.plugins.as_ref())
+    };
+    let agent_file = (profile.as_ref())
+        .and_then(|p| p.ui_meta.as_ref())
+        .and_then(|m| m.plugins.as_ref());
+    let agent = (q.agent_id.as_ref()).map(|id| AgentLayers {
+        id,
+        file: agent_file,
+    });
+    let plugins = listed
+        .into_iter()
+        .map(|(record, entry)| {
+            let id = &record.plugin_id;
+            let off = || EffectivePlugin {
+                plugin_id: id.clone(),
+                enabled: false,
+                deciding_layer: None,
+                settings: BTreeMap::new(),
+                defaulted_keys: vec![],
+                forced_safe_keys: vec![],
+            };
+            let effective = (entry.as_ref())
+                .and_then(|e| resolve_outside_run(&cfg, e, &ps, agent))
+                .unwrap_or_else(off);
+            let app_settings = (cfg.plugin_settings.get(id.as_str()))
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let app = PluginOverride {
+                enabled: record.app_enabled.then_some(true),
+                settings: app_settings,
+                context_providers: None,
+            };
+            PluginScopeEntry {
+                plugin_id: id.clone(),
+                effective,
+                app: (app != PluginOverride::default()).then_some(app),
+                project: layer_of(ps.plugins.as_ref(), id),
+                project_all_agents: layer_of(changes(ALL_AGENTS_SCOPE_KEY), id),
+                agent: (q.agent_id.as_ref()).and_then(|a| layer_of(changes(a.as_str()), id)),
+                agent_file: layer_of(agent_file, id),
+            }
+        })
+        .collect();
+    Ok(Json(PluginScopesResponse {
+        project_id: q.project_id.clone(),
+        agent_id: q.agent_id.clone(),
+        plugins,
+    }))
+}
+
 /// Sub-router for the plugin host routes.
 pub fn plugin_host_router() -> Router<AppState> {
     Router::new()
+        .route("/plugins/scopes", get(get_scopes))
         .route("/plugins/{id}/actions/{action}", post(post_action))
         .route("/plugins/{id}/data/{*path}", get(get_data))
         .route("/plugins/{id}/traces", get(get_traces))
