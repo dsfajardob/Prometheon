@@ -429,6 +429,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_exec"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -706,6 +707,7 @@ fn build_single_agent_test_flow(
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 1,
                 title: "1 Execute".to_owned(),

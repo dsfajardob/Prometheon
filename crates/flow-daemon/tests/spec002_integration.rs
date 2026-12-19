@@ -3847,6 +3847,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
     let sid = SessionId::generate();
     let card_id = CardId::generate();
     let mut session = Session {
+        round_team: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints: None,
@@ -3882,6 +3883,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         guard_limits: None,
         turns: Vec::new(),
         cards: vec![SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,

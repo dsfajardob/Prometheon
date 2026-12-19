@@ -26,6 +26,7 @@ import type {
   SessionCard,
   SessionId,
   SessionPlanResponse,
+  RouteTarget,
   SessionPreflightResponse,
   SessionTurn,
   SpecCheckAttempt,
@@ -96,6 +97,23 @@ interface SessionStoreData {
   readonly takeBackClient: TakeBackApiClient | null;
   /** Each session's plan as the daemon last computed it; absent until read. */
   readonly plans: Readonly<Record<SessionId, SessionPlanResponse>>;
+  /** The owners a card may get, by `ownerRoutesKey(session, folder)`, as the daemon last answered. */
+  readonly ownerRoutes: Readonly<Record<string, readonly RouteTarget[]>>;
+  /** Sessions whose cards may go only to their folder's owner routes (`owners_checked`), as the daemon last answered. */
+  readonly ownersChecked: Readonly<Record<SessionId, boolean>>;
+  /** The daemon's words when the last card add or edit had no owner route (422 no_owner_route). */
+  readonly ownerRouteRefusal: string | null;
+}
+
+/** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
+export function ownerRoutesKey(sessionId: SessionId, folderId: string | null): string {
+  return `${sessionId}/${folderId ?? ''}`;
+}
+
+/** A refused card add or edit: the no-owner-route message goes by the form, anything else to the banner. */
+function cardRefusal(err: Spec002ApiError): Partial<SessionStoreData> {
+  const refusal = err.fields.find((f) => f.code === 'no_owner_route')?.message;
+  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: err.detail };
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -408,6 +426,8 @@ export interface SessionStoreState extends SessionStoreData {
   readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
   /** Reads the session's plan from the daemon; answers why it could not be read, or null. */
   readonly loadPlan: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<string | null>;
+  /** Reads the owners a card in the folder may get, and whether owners are checked at all; a failed read leaves none. */
+  readonly loadOwnerRoutes: (sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient) => Promise<void>;
   /**
    * Makes the card wait for the card `code`, or no longer (`remove`), and keeps the session the
    * daemon answers with. Answers the daemon's refusal in its own words (a cycle, named), or null.
@@ -505,6 +525,9 @@ function createInitialData(): SessionStoreData {
     deliveries: {},
     takeBackClient: null,
     plans: {},
+    ownerRoutes: {},
+    ownersChecked: {},
+    ownerRouteRefusal: null,
   };
 }
 
@@ -1135,7 +1158,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       req: CreateSessionCardRequest,
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient !== undefined) {
         try {
@@ -1146,7 +1169,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set(cardRefusal(err));
             return null;
           }
         }
@@ -1207,7 +1230,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       req: UpdateSessionCardRequest,
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
 
       const preflightSession = get().sessions.find((s) => s.id === sessionId);
       if (req.column === 'InProgress' && preflightSession !== undefined) {
@@ -1246,7 +1269,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set(cardRefusal(err));
             return null;
           }
         }
@@ -1865,7 +1888,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     clearError(): void {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
     },
 
     async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
@@ -1982,6 +2005,19 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       } catch (err: unknown) {
         return planReads.get(sessionId) === read ? extractErrorMessage(err) : null;
       }
+    },
+
+    async loadOwnerRoutes(sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient): Promise<void> {
+      const active = client ?? get().client;
+      const answer = await active?.getSessionRoutes?.(sessionId, folderId).then((r) => r, () => null) ?? null;
+      if (answer === null) {
+        set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: [] } }));
+        return;
+      }
+      set((state) => ({
+        ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: answer.routes },
+        ownersChecked: { ...state.ownersChecked, [sessionId]: answer.owners_checked === true },
+      }));
     },
 
     async editCardDependency(sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient): Promise<string | null> {

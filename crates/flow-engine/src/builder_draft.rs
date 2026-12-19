@@ -918,6 +918,7 @@ mod tests {
             },
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step-1"),
                 order_index: 0,
                 title: "Build".to_owned(),

@@ -6,18 +6,18 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList,
-    FieldValidationError, FlowAgentBindingDef, FlowConfigFile, FlowEngineBackend, FlowGraph,
-    FlowNode, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId,
-    FlowValue, FolderAccessMode, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
-    HarnessRegistry, NodeId, NodeKind, OutputContract, OutputKind, OverrideLayer, Project,
-    ProjectFlowBinding, ProjectSettings, PromptPartOrigin, RagStrategyInfo, SlotReadiness, StepId,
-    ValidationError, documents_of_record_paths, ports,
+    AvailableRoutesResponse, ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind,
+    EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
+    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection, HarnessId,
+    HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
+    OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin,
+    RagStrategyInfo, SlotReadiness, StepId, ValidationError, documents_of_record_paths, ports,
 };
 
 use crate::{
     TurnRoundFlowEngine, agent_binding::bind_agent_nodes, custom_program::is_valid_env_var_name,
-    flow_portability::collect_secret_pattern_hits,
+    flow_portability::collect_secret_pattern_hits, session_engine::routing::describe_routes,
 };
 
 /// Character count threshold above which the Project Core System Instruction
@@ -180,6 +180,40 @@ pub fn compose_system_prompt_for_output(
         composed.rendered.push_str(CLEAN_REPO_FOOTER);
     }
     composed
+}
+
+/// The owner routes a Cards or Verdict agent is told, one line per folder, so each card or
+/// finding it hands in carries a tag that reaches an owner of its folder
+/// ([`PromptPartOrigin::RuntimeFooter`]). `None` for other outputs or when there are no routes.
+#[must_use]
+pub fn owner_routes_part(
+    output_kind: OutputKind,
+    routes: &[AvailableRoutesResponse],
+) -> Option<ComposedPromptPart> {
+    match output_kind {
+        OutputKind::Cards | OutputKind::Verdict => {}
+        OutputKind::Any
+        | OutputKind::Text
+        | OutputKind::Code
+        | OutputKind::Data
+        | OutputKind::Asset => return None,
+    }
+    let mut content = String::from(
+        "## Card owners\nTag each card with a route of its folder; a card no route takes is \
+         refused.",
+    );
+    for folder in routes.iter().filter(|f| !f.routes.is_empty()) {
+        let name = folder
+            .folder_id
+            .as_deref()
+            .map_or_else(|| "No folder".to_owned(), |id| format!("Folder `{id}`"));
+        let _ = write!(content, "\n- {name}: {}", describe_routes(&folder.routes));
+    }
+    content.contains("\n- ").then(|| ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("owner routes".to_owned()),
+        content,
+    })
 }
 
 /// Deterministically assembles a worker's system prompt without attached
@@ -1744,6 +1778,39 @@ mod tests {
     }
 
     #[test]
+    fn owner_routes_reach_cards_and_verdict_prompts_only() {
+        let route = |tag: &str| flow_contracts::RouteTarget {
+            tag: (!tag.is_empty()).then(|| tag.to_owned()),
+            node_id: NodeId::from("dev"),
+            agent_name: "Web Dev".to_owned(),
+            step_id: None,
+        };
+        let folder = |id: Option<&str>, routes| AvailableRoutesResponse {
+            session_id: flow_contracts::SessionId::new("ses_1"),
+            folder_id: id.map(str::to_owned),
+            routes,
+            owners_checked: Some(true),
+        };
+        let routes = [
+            folder(Some("web"), vec![route("ui"), route("")]),
+            folder(None, Vec::new()),
+        ];
+        let text = "## Card owners\nTag each card with a route of its folder; a card no route \
+                    takes is refused.\n- Folder `web`: `ui` → Web Dev, any tag → Web Dev";
+        // (output kind, routes, prompt part)
+        let cases = [
+            (OutputKind::Cards, &routes[..], Some(text)),
+            (OutputKind::Verdict, &routes[..], Some(text)),
+            (OutputKind::Code, &routes[..], None),
+            (OutputKind::Cards, &routes[1..], None),
+        ];
+        for (kind, routes, want) in cases {
+            let part = owner_routes_part(kind, routes);
+            assert_eq!(part.as_ref().map(|p| p.content.as_str()), want, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn compose_system_prompt_with_skills_orders_four_layers_and_carries_sources() {
         let project_with_rules = sample_project("## Global rules\n- Enforce strict contracts.\n");
         let composed = compose_system_prompt_with_skills(
@@ -2838,6 +2905,7 @@ mod tests {
                 None,
             )],
             vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 1,
                 title: "Build".to_owned(),

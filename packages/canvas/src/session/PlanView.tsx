@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardDependencyEdge, CardId, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import { findPartialGroupSelections, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
 import { Button, cn } from '@prometheon/ui';
-import { formatBoardColumnLabel } from './sessionFormatters';
+import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
 interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[]; readonly cap: number | null }
+/** A member of the round's team as the Plan shows it, with how many cards it works on. */
+interface TeamRow { readonly node_id: string; readonly agent_name: string; readonly role: RoundTeamRole; readonly count: number }
+
+/** The owner picker's value for Any owner (no name: the card goes where its tags lead). */
+const ANY_OWNER = 'any';
 
 /** A token-based hatch for cards that wait on a blocked card. */
 const HATCH = 'bg-[image:repeating-linear-gradient(135deg,color-mix(in_oklch,var(--status-error)_16%,transparent)_0_5px,transparent_5px_10px)]';
@@ -42,9 +47,12 @@ function columnPillClass(card: SessionCard): string {
 }
 
 export function PlanView(props: SessionViewProps): ReactElement {
-  const { session } = props;
+  const { session, agents } = props;
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
   const gates = useSessionStore((state) => state.gates);
+  const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
+  // Unknown until the routes are read; not checked: a card may go to any agent of the session.
+  const ownersChecked = useSessionStore((state) => state.ownersChecked[session.id]);
   const projects = useProjectStore((state) => state.projects);
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
   const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
@@ -66,6 +74,18 @@ export function PlanView(props: SessionViewProps): ReactElement {
   // One read per change of the session (a dependency edit answers with the session), never polled.
   useEffect(() => { void useSessionStore.getState().loadPlan(session.id).then(setPlanError); }, [session]);
   useEffect(() => { void useSessionStore.getState().loadGates(); }, []);
+  // The owners each folder of the session's cards may give, read again only when what they
+  // depend on changes: the cards' folders, the folder bindings and the launched flow.
+  const folderKey = [...new Set(session.cards.map((c) => c.folder_id ?? ''))].sort().join('\n');
+  const bindingsKey = JSON.stringify(session.folder_bindings ?? null);
+  const flowId = session.launch_snapshot?.flow.flow_id ?? null;
+  useEffect(() => {
+    for (const folder of folderKey.split('\n')) void useSessionStore.getState().loadOwnerRoutes(session.id, folder === '' ? null : folder);
+  }, [session.id, folderKey, bindingsKey, flowId]);
+  const routesOf = (card: SessionCard): readonly RouteTarget[] => ownerRoutes[ownerRoutesKey(session.id, card.folder_id ?? null)] ?? [];
+  // A card with no owner name has Any owner, never the first route that takes any tag.
+  const routeIndex = (card: SessionCard): number => card.assigned_agent_name == null ? -1
+    : routesOf(card).findIndex((r) => (r.tag ?? null) === (card.owner_tag ?? null) && r.agent_name === card.assigned_agent_name);
 
   const edges: readonly CardDependencyEdge[] = useMemo(() => plan?.edges ?? [], [plan]);
   const byCode = useMemo(() => new Map(session.cards.map((c) => [c.code, c])), [session.cards]);
@@ -127,6 +147,73 @@ export function PlanView(props: SessionViewProps): ReactElement {
     return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
   };
 
+  // The round's team. While a select gate is open it is worked out here from the ticked cards,
+  // as ticks change and with no daemon call: the owners their routes lead to, and the roster's
+  // agents that check one of those owners, each counting only the cards whose owner it checks.
+  // Otherwise each member counts the cards the daemon gave it.
+  const team = session.round_team ?? null;
+  // Approximate until dispatch: on the daemon a route that holds whatever the tag (no condition,
+  // or one on the folder only) also owns tagged cards, so its live count can differ.
+  const ownerNodesOf = (card: SessionCard): ReadonlySet<string> =>
+    new Set(routesOf(card).filter((r) => (r.tag ?? null) === (card.owner_tag ?? null)).map((r) => r.node_id));
+  const teamShown: readonly TeamRow[] = (() => {
+    if (team === null) return [];
+    if (gateId === null) return team.members.map((m) => ({ node_id: m.node_id, agent_name: m.agent_name, role: m.role, count: m.card_ids?.length ?? 0 }));
+    const ticked = chosen.flatMap((id) => byId.get(id) ?? []).map(ownerNodesOf);
+    // Only the agents of a step that routes cards (every such step, as the daemon checks them);
+    // an agent of another step is never on the team, even when it checks an owner's work.
+    const routedSteps = new Set(chosen.flatMap((id) => byId.get(id) ?? []).flatMap(routesOf).flatMap((r) => r.step_id ?? []));
+    const roster = (team.roster ?? []).filter((n) => n.step_id == null || routedSteps.size === 0 || routedSteps.has(n.step_id));
+    return roster.flatMap((n): TeamRow[] => {
+      const owned = ticked.filter((owners) => owners.has(n.node_id)).length;
+      if (owned > 0) return [{ node_id: n.node_id, agent_name: n.agent_name, role: 'owner', count: owned }];
+      const checked = ticked.filter((owners) => (n.checks ?? []).some((id) => owners.has(id))).length;
+      return checked > 0 ? [{ node_id: n.node_id, agent_name: n.agent_name, role: 'verifier', count: checked }] : [];
+    });
+  })();
+
+  // Gives the card an owner by name ('' for Any owner) and the tags that lead there.
+  const setOwner = (card: SessionCard, name: string, tags: readonly string[] = card.tags): void => {
+    void useSessionStore.getState().updateCard(session.id, card.id, { assigned_agent_name: name, tags: [...tags] }).then((saved) => {
+      const { ownerRouteRefusal, errorMessage } = useSessionStore.getState();
+      setCardError(saved !== null ? null : { code: card.code, message: ownerRouteRefusal ?? errorMessage ?? 'The owner was not changed.' });
+    });
+  };
+  const setRoute = (card: SessionCard, value: string): void => {
+    if (value === ANY_OWNER) { setOwner(card, ''); return; }
+    const route = routesOf(card)[Number(value)];
+    if (route === undefined) return;
+    setOwner(card, route.agent_name, route.tag != null && !card.tags.includes(route.tag) ? [...card.tags, route.tag] : card.tags);
+  };
+  const agentNames = [...new Set(agents.map((a) => a.name))];
+  const ownerPicker = (card: SessionCard): ReactElement | string => {
+    const name = card.assigned_agent_name ?? null;
+    const pickerClass = 'min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-[11px] text-foreground';
+    if (card.column !== 'Backlog' || ownersChecked === undefined) return name ?? 'no owner';
+    if (ownersChecked) {
+      const routes = routesOf(card);
+      if (routes.length === 0) return <span data-testid={`plan-card-no-owner-${card.code}`}>No agent can take cards in this folder</span>;
+      const index = routeIndex(card);
+      return (
+        <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
+          onChange={(e) => { setRoute(card, e.target.value); }} className={pickerClass}>
+          <option value={ANY_OWNER}>Any owner</option>
+          {name !== null && index < 0 ? <option value="-1">{name}</option> : null}
+          {routes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
+        </select>
+      );
+    }
+    if (agentNames.length === 0) return name ?? 'no owner';
+    return (
+      <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
+        onChange={(e) => { setOwner(card, e.target.value); }} className={pickerClass}>
+        <option value="">Any owner</option>
+        {name !== null && !agentNames.includes(name) ? <option value={name}>{name}</option> : null}
+        {agentNames.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+    );
+  };
+
   const editDependency = (card: SessionCard, code: string, remove: boolean): void => {
     const pending = pendingEdits.current;
     if (pending.has(card.id)) return;
@@ -161,7 +248,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
         onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
-        onClick={(e) => { if (!(e.target instanceof HTMLInputElement)) setOpenCardId(card.id); }}
+        onClick={(e) => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) setOpenCardId(card.id); }}
         className={cn('cursor-pointer rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow]',
           state === 'blocked' && 'ring-1 ring-status-error', state === 'waiting' && HATCH,
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
@@ -183,7 +270,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           </span>
         ) : null}
         <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
+          <span className="flex min-w-0 items-center gap-1 truncate">Size {card.size} &middot; {ownerPicker(card)}</span>
           {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
         </div>
         {state === 'waiting' ? (
@@ -246,6 +333,18 @@ export function PlanView(props: SessionViewProps): ReactElement {
             }}>
             Implement selected
           </Button>
+        </div>
+      ) : null}
+
+      {team !== null && teamShown.length > 0 ? (
+        <div data-testid="plan-round-team" className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">Round <span className="tabular-nums">{String(team.round)}</span> team</span>
+          {teamShown.map((m) => (
+            <span key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+              <span className="text-foreground">{m.agent_name}</span>{m.role === 'owner' ? 'Owner' : 'Checks the work'}
+              <span className="tabular-nums text-foreground">{String(m.count)}</span>
+            </span>
+          ))}
         </div>
       ) : null}
 

@@ -102,6 +102,25 @@ describe('definitionRegistry step transition fields', () => {
     }
   });
 
+  it('accepts whitelisted router route conditions and names an unknown word', () => {
+    const cases: readonly (readonly [string, string | null])[] = [
+      ["tag == 'a' && card.folder_id in ['web', 'api']", null],
+      ["tag == 'needs_fix' && iteration < 3", null],
+      ["card.folder_id == 'web' && card.title == 'x'", null],
+      ["folder == 'web'", "condition uses unknown name 'folder'"],
+      ["tag ~= 'a'", "condition uses unknown operator '~'"],
+    ];
+    for (const [when, expected] of cases) {
+      const errors = validateStepTransitionFields({
+        turns: [],
+        connections: [],
+        routers: [{ node_id: 'router-owner', routes: [{ id: 'r1', when }, { id: 'rest', is_default: true }] }],
+      });
+      if (expected === null) expect(errors, when).toEqual([]);
+      else expect(errors, when).toEqual([`Router 'router-owner' route 'r1' ${expected}`]);
+    }
+  });
+
   it('keeps the bundled flows valid with the new fields', () => {
     expect(loadBuiltInFlowConfigDefinitions().length).toBeGreaterThan(0);
   });

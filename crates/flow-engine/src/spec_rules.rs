@@ -846,6 +846,7 @@ mod tests {
         author_name: &str,
     ) -> SessionCard {
         SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
@@ -890,6 +891,7 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            round_team: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
@@ -1231,6 +1233,7 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::new("step_1"),
                         order_index: 1,
                         title: "Phase Alpha".to_owned(),
@@ -1257,6 +1260,7 @@ mod tests {
                         forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::new("step_2"),
                         order_index: 2,
                         title: "Phase Beta".to_owned(),

@@ -78,7 +78,7 @@ fn affected_downstream(graph: &FlowGraph, start_id: &NodeId) -> Vec<NodeId> {
     out.into_iter().collect()
 }
 
-fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
+pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
     let mut reduced = graph.clone();
     reduced.nodes.retain(|n| !disabled.contains(&n.id));
     for n in &mut reduced.nodes {
@@ -363,6 +363,7 @@ mod tests {
 
     fn turn_def(id: &str, output_name: Option<&str>) -> FlowTurnDef {
         FlowTurnDef {
+            allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: 0,
             title: id.to_owned(),

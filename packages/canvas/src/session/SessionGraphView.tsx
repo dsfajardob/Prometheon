@@ -240,6 +240,8 @@ export type GraphTurnNodeData = {
   readonly waitingToResume: boolean;
   /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
   readonly queueAhead?: Readonly<Record<string, number>> | undefined;
+  /** Agents of this turn off the round's team (no card this round), by agent key. */
+  readonly offRoundAgentKeys?: ReadonlySet<string> | undefined;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -738,6 +740,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       verdictAgentKeys,
       consultConversations = [],
       queueAhead,
+      offRoundAgentKeys,
     } = data;
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
@@ -776,12 +779,14 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const isLoopVariant = variant === 'loop';
       const execConsultTargets = collectAgentConsultTargets(exec);
       const showCanTalkFooter = showTalkLines && execConsultTargets.length > 0;
+      const offRound = offRoundAgentKeys?.has(agentKey) === true;
       return (
         <div
           key={agentKey}
           role="button"
           tabIndex={0}
           data-testid={`graph-turn-agent-${turn.id}-${agentKey}`}
+          data-off-round={offRound ? 'true' : undefined}
           onClick={(e) => {
             e.stopPropagation();
             data.onInspectAgent(turn.id, agentKey);
@@ -793,7 +798,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               data.onInspectAgent(turn.id, agentKey);
             }
           }}
-          className={`w-full cursor-pointer text-left text-[10px] transition-colors hover:bg-accent/70 ${
+          className={`w-full cursor-pointer text-left text-[10px] transition-colors hover:bg-accent/70 ${offRound ? 'opacity-50' : ''} ${
             isLoopVariant
               ? 'min-w-0 rounded-md px-2 py-1.5'
               : 'rounded-lg px-2.5 py-1.5'
@@ -817,6 +822,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
           </div>
+          {offRound ? (
+            <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-[9px] text-muted-foreground">No card this round</span>
+          ) : null}
           {queueAhead?.[agentKey] !== undefined ? (
             <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
               <Clock className="h-2.5 w-2.5 shrink-0" />
@@ -1121,6 +1129,24 @@ export function computeQueueAhead(
   return Object.keys(ahead).length > 0 ? ahead : undefined;
 }
 
+/**
+ * The agents of a turn of the round's card step that no card of the round uses: their nodes,
+ * found through the session's launched flow, are listed in `session.round_team.off_round_node_ids`.
+ * Nothing is off the round while its cards are being chosen (`choosing`: a select gate is open).
+ */
+export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, choosing = false): ReadonlySet<string> | undefined {
+  const team = session.round_team;
+  if (choosing || team == null || team.off_round_node_ids.length === 0 || turn.round !== team.round) return undefined;
+  const off = new Set(team.off_round_node_ids);
+  const bindings = (session.launch_snapshot?.flow.agents ?? []).filter((b) => (b.turn_id ?? null) === (turn.step_id ?? null));
+  // An agent on several nodes of the step is off the round only when every one of them is.
+  const keys = turn.agents.filter((e) => {
+    const nodes = bindings.filter((b) => ((b.agent_id ?? null) !== null ? e.agent_id === b.agent_id : e.agent_name === b.label));
+    return nodes.length > 0 && nodes.every((b) => off.has(b.node_id));
+  }).map(resolveTurnAgentKey);
+  return keys.length > 0 ? new Set(keys) : undefined;
+}
+
 export function buildSessionGraphTopology(params: {
   readonly session: Session;
   readonly filterMode: GraphFilterMode;
@@ -1164,6 +1190,7 @@ export function buildSessionGraphTopology(params: {
   } = params;
 
   const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
+  const choosingCards = (gates ?? []).some((g) => g.session_id === session.id && g.kind === 'select_items');
 
   const fallbackJumpToConsultTarget = (
     fromTurnId: TurnId,
@@ -1286,6 +1313,7 @@ export function buildSessionGraphTopology(params: {
         autoGate: isAutoGate(turnGateKind(session, turn), yolo),
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
+        offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,

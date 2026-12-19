@@ -287,6 +287,91 @@ pub struct SessionPlanResponse {
     pub preselected_codes: Vec<String>,
 }
 
+/// An agent node a card may be given to: where a router edge of the session's flow leads for
+/// a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+/// `card.folder_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RouteTarget {
+    /// The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+    /// leads here (a route with no condition, a default route, or a step with no router).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub node_id: NodeId,
+    /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// The owners a card in one folder of a session may get, computed from the flow's router edges
+/// on each read and never stored. `folder_id: None` is a card in no linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AvailableRoutesResponse {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub routes: Vec<RouteTarget>,
+    /// `Some(true)`: the session has a per-card step whose owners are checked, so a card may
+    /// get only one of `routes` (none at all when it is empty). Not set: owners are not
+    /// checked and a card may go to any agent of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owners_checked: Option<bool>,
+}
+
+/// What a member of a round team does with the round's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundTeamRole {
+    /// Owns selected cards of the round and does their work.
+    Owner,
+    /// Checks the work of the round's owners.
+    Verifier,
+}
+
+/// One agent node working in the session's round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamMember {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    pub role: RoundTeamRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    /// The selected cards it works on this round, as the daemon used them: an owner's cards
+    /// route to it, a verifier's are owned by a node it checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_ids: Vec<CardId>,
+}
+
+/// An agent node of a round's per-card step, whether or not it works this round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundRosterNode {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    /// The agent nodes of its step whose work it checks: those that hand work on to it,
+    /// directly or through other agents of the step. It checks the work of a round in which
+    /// one of them owns a card, and only those cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<NodeId>,
+}
+
+/// Who works in one numbered round of a session: the agent nodes the round's selected cards
+/// use, and the round's step nodes that none of them uses (off-round, shown dimmed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamSummary {
+    /// The session's round (`Session::current_round` when it started).
+    pub round: u32,
+    pub members: Vec<RoundTeamMember>,
+    /// Nodes of the round's steps that no selected card uses. Empty until the round's
+    /// selection is decided (written when its per-card step starts).
+    pub off_round_node_ids: Vec<NodeId>,
+    /// Every agent node of the round's per-card steps, so the team can be worked out from the
+    /// cards ticked while the selection is still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roster: Vec<RoundRosterNode>,
+}
+
 /// Makes a card wait for another card of its session; refused when it would close a cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AddCardDependencyRequest {
@@ -699,6 +784,10 @@ pub struct OutputEvidence {
     /// no limit; every changed file must fall under one of them otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// The owners a card may get, one entry per folder. A Cards output with a card no route
+    /// of its folder takes is refused. `None`: owners are not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_routes: Option<Vec<AvailableRoutesResponse>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

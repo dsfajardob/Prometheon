@@ -250,6 +250,21 @@ function validateStepCheckFields(fileName, turns, agents, agentContracts, errors
   }
 }
 
+// Router route conditions: the prefix and whitelist text of Rust `check_router_routes` and of
+// `DefinitionRegistry` (packages/domain). An owner route reads a card as the router reads an
+// output: `tag` is the card's tag and `card.folder_id` its folder.
+function validateRouterRoutes(fileName, routers, errors) {
+  for (const router of (Array.isArray(routers) ? routers : []).filter(isNonNullObject)) {
+    for (const route of (Array.isArray(router.routes) ? router.routes : []).filter(isNonNullObject)) {
+      if (route.when == null) continue;
+      const problem = typeof route.when === 'string' ? findConditionProblem(route.when) : 'must be a string';
+      if (problem !== null) {
+        errors.push(`${fileName}: Router '${String(router.node_id)}' route '${String(route.id)}' condition ${problem}`);
+      }
+    }
+  }
+}
+
 function validateStepTransitionFields(fileName, turns, connections, errors) {
   const steps = turns.filter(isNonNullObject);
   for (const turn of steps) {
@@ -493,6 +508,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
     }
 
     validateStepTransitionFields(fileName, turns, connections, errors);
+    validateRouterRoutes(fileName, data.routers, errors);
     validateStepCheckFields(fileName, turns, agents, agentContracts, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;

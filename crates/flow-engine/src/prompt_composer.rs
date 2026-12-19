@@ -9,13 +9,14 @@ use std::{
 };
 
 use flow_contracts::{
-    ComposedPromptBundle, ComposedPromptPart, FlowValue, HandoffMode, OutputContract, Project,
-    PromptPartOrigin, SessionCard,
+    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, FlowValue, HandoffMode,
+    OutputContract, Project, PromptPartOrigin, SessionCard,
 };
 
 use crate::consultations::{ConsultablePeer, format_talk_roster};
 use crate::project_rules::{
-    compose_system_prompt_for_output, render_agent_main_prompt, render_template_with_lookup,
+    compose_system_prompt_for_output, owner_routes_part, render_agent_main_prompt,
+    render_template_with_lookup,
 };
 
 /// The card an invocation works on and whether this agent is the first to hold it.
@@ -50,6 +51,8 @@ pub struct InvocationPromptInput<'a> {
     /// messages it has left.
     pub consultable_peers: &'a [ConsultablePeer<'a>],
     pub output_contract: &'a OutputContract,
+    /// The owners a card may get in each folder; told to Cards and Verdict agents.
+    pub owner_routes: &'a [AvailableRoutesResponse],
 }
 
 /// Composes the system and main prompts of one invocation as source-attributed parts.
@@ -130,6 +133,10 @@ pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedP
         PromptPartOrigin::RuntimeFooter,
         "",
         &render_runtime_footer(input.consultable_peers, input.output_contract),
+    ));
+    main_parts.extend(owner_routes_part(
+        input.output_contract.kind(),
+        input.owner_routes,
     ));
 
     ComposedPromptBundle {
@@ -304,6 +311,7 @@ mod tests {
 
     fn card() -> SessionCard {
         SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
@@ -384,6 +392,7 @@ mod tests {
             output_contract: &OutputContract::Code {
                 check_command: Some("cargo test".to_owned()),
             },
+            owner_routes: &[],
         })
     }
 

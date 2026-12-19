@@ -23,21 +23,23 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash,
-    BoardColumn, CardExecutionState, CardId, CopySessionDocsRequest, CopySessionDocsResponse,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, EventStore,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
-    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
-    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
-    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
-    Session, SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
+    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
+    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, RouteTarget, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session,
+    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
     SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
     SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest,
-    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths,
-    YoloConfig, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
+    SessionTurn, SpecDocument, StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet,
+    TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -49,6 +51,10 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
+        routing::{
+            available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
+        },
+        run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
         waves::{compute_waves, remove_card, validate_card_dependency_graph},
@@ -102,6 +108,11 @@ const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
 #[derive(Debug, Deserialize)]
 struct ListSessionsQuery {
     project_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RoutesQuery {
+    folder: Option<String>,
 }
 
 /// Builds the sub-router for SPEC-003 sessions, personalized turns, board cards, and home
@@ -164,6 +175,7 @@ pub fn sessions_router() -> Router<AppState> {
             patch(update_session_card).delete(delete_session_card),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
+        .route("/sessions/{id}/routes", get(get_session_routes))
         .route(
             "/sessions/{id}/cards/{card_id}/dependencies",
             post(add_card_dependency),
@@ -1679,6 +1691,7 @@ pub(crate) async fn create_session_as(
         launched_at_utc_ms: now,
     });
     let mut session = Session {
+        round_team: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -3012,6 +3025,7 @@ async fn create_session_card(
     let now = now_utc_ms();
     let new_deps = req.depends_on_codes.clone();
     let card = SessionCard {
+        owner_tag: None,
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
         later: None,
@@ -3061,6 +3075,7 @@ async fn create_session_card(
         stopped_by: None,
     };
 
+    let code = card.code.clone();
     session.cards.push(card);
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
@@ -3069,6 +3084,7 @@ async fn create_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    route_cards(&mut session, &[&code])?;
     // A cycle inside a linked group keeps its own answer (group_dependency_cycle).
     if !new_deps.is_empty() {
         check_card_dependencies(&session.cards, &new_deps)?;
@@ -3240,6 +3256,15 @@ async fn update_session_card(
         }
         card.updated_at_utc_ms = now;
     }
+    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
+        (&c.tags, &c.assigned_agent_name, &c.folder_id)
+            != (
+                &card_snapshot.tags,
+                &card_snapshot.assigned_agent_name,
+                &card_snapshot.folder_id,
+            )
+    });
 
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
@@ -3248,6 +3273,9 @@ async fn update_session_card(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    if owner_input_changed {
+        route_cards(&mut session, &[&card_snapshot.code])?;
+    }
     if deps_changed {
         check_card_dependencies(&session.cards, &added)?;
     }
@@ -3313,6 +3341,198 @@ async fn get_session_plan(
     let default = snap.and_then(|s| s.default_max_parallel_cards);
     let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
     Ok(Json(plan))
+}
+
+/// The graph a session runs and the per-card steps whose owners take its cards.
+pub(crate) struct CardRouting {
+    /// The session's run graph, the one its driver runs ([`session_run_graph`]).
+    pub(crate) graph: FlowGraph,
+    /// The per-card steps its turns run whose owners are checked ([`checks_owners`]: an entry
+    /// router leads into them), in order: the steps a card's runs start owners at.
+    pub(crate) steps: Vec<StepId>,
+    titles: BTreeMap<StepId, String>,
+}
+
+/// The session's run graph and the per-card steps whose owners take its cards. `None` when it
+/// has no flow or no such step; its cards then have no owner routes and are not checked.
+pub(crate) fn card_routing(session: &Session) -> Option<CardRouting> {
+    let snap = session.launch_snapshot.as_ref()?;
+    let graph = session_run_graph(snap).ok()?;
+    let mut defs: Vec<&flow_contracts::FlowTurnDef> = turn_steps(&session.turns, &snap.flow.turns)
+        .into_iter()
+        .filter(|(turn, _)| turn.status != TurnStatus::Skipped)
+        .filter_map(|(_, step)| step)
+        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop) && checks_owners(&graph, &s.id))
+        .collect();
+    defs.sort_by_key(|s| s.order_index);
+    defs.dedup_by(|a, b| a.id == b.id);
+    if defs.is_empty() {
+        return None;
+    }
+    let titles = (defs.iter()).map(|s| (s.id.clone(), s.title.clone()));
+    Some(CardRouting {
+        steps: defs.iter().map(|s| s.id.clone()).collect(),
+        titles: titles.collect(),
+        graph,
+    })
+}
+
+/// The folder a card with no folder of its own is put in, resolved as
+/// `validate_card_folder_scope` resolves it (the session's single writable bound folder);
+/// `folder` itself when it names one.
+fn card_folder(
+    session: &Session,
+    folder: Option<String>,
+    linked: &[LinkedFolder],
+) -> Option<String> {
+    if folder.is_some() {
+        return folder;
+    }
+    let probe = route_probe_card(&session.id)?;
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let resolved = validate_card_folder_scope(std::slice::from_ref(&probe), bindings, linked);
+    resolved.ok()?.remove(&probe.id)
+}
+
+/// A folderless card used only to ask the folder rule which folder such a card lands in; a test
+/// keeps it parsing, so a new required card field cannot silently turn routes folderless.
+fn route_probe_card(session_id: &SessionId) -> Option<SessionCard> {
+    let probe = serde_json::json!({"id": "crd_route_probe", "session_id": session_id, "code": "",
+        "title": "", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [],
+        "author_name": "", "round": 1, "iteration": 1, "max_iterations": 1, "size": "M",
+        "commits_count": 0, "passed_qa_first_try": false, "sent_back_count": 0,
+        "total_tokens": 0, "updated_at_utc_ms": 0});
+    serde_json::from_value(probe).ok()
+}
+
+/// The owner routes of each folder a card of the session may be in (no folder, its bound
+/// folders and its cards' folders), a missing folder resolved as a card's is; `None` when its
+/// cards have no owner routes.
+pub(crate) fn owner_routes(
+    session: &Session,
+    linked: &[LinkedFolder],
+) -> Option<Vec<AvailableRoutesResponse>> {
+    let routing = card_routing(session)?;
+    let bound = session
+        .folder_bindings
+        .iter()
+        .flatten()
+        .map(|b| Some(b.folder_id.clone()));
+    let folders: BTreeSet<Option<String>> = std::iter::once(None)
+        .chain(bound)
+        .chain(session.cards.iter().map(|c| c.folder_id.clone()))
+        .collect();
+    let routes = folders
+        .into_iter()
+        .map(|folder_id| AvailableRoutesResponse {
+            session_id: session.id.clone(),
+            routes: available_routes(
+                &routing.graph,
+                &routing.steps,
+                card_folder(session, folder_id.clone(), linked).as_deref(),
+            ),
+            folder_id,
+            owners_checked: Some(true),
+        });
+    Some(routes.collect())
+}
+
+/// Gives each card of `codes` its owner route ([`draft_owner`] over its folder's routes through
+/// every checked card step): its `owner_tag` is that route's tag. A card no route of its folder
+/// takes is refused (422, the card named with what would give it an owner). Cards of a session
+/// with no owner routes pass.
+pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), Spec002ApiError> {
+    let Some(routing) = card_routing(session) else {
+        return Ok(());
+    };
+    let mut errors = Vec::new();
+    for card in (session.cards.iter_mut()).filter(|c| codes.contains(&c.code.as_str())) {
+        let routes = available_routes(&routing.graph, &routing.steps, card.folder_id.as_deref());
+        match draft_owner(&card.tags, card.assigned_agent_name.as_deref(), &routes) {
+            Some(route) => card.owner_tag.clone_from(&route.tag),
+            None => errors.push(field_err(
+                format!("cards.{}", card.code),
+                "no_owner_route",
+                no_owner_message(&routing, card, &routes),
+            )),
+        }
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let detail = (errors.iter().map(|e| e.message.as_str())).collect::<Vec<_>>();
+    Err(Spec002ApiError::unprocessable(detail.join("; "), errors))
+}
+
+/// Why no agent takes `card` (its folder's `routes` through every checked step), in plain
+/// words, with what would give it one ([`owner_hint`]): "No agent takes card C-3 in this
+/// folder. Tag it with one of: `web` → Web Dev." With several card steps, a step the card's
+/// tags reach no owner at is named, with that step's routes.
+fn no_owner_message(routing: &CardRouting, card: &SessionCard, routes: &[RouteTarget]) -> String {
+    let (code, named) = (&card.code, card.assigned_agent_name.as_deref());
+    let name_fits = named
+        .filter(|n| !n.trim().is_empty())
+        .is_none_or(|n| routes.iter().any(|r| same_owner(&r.agent_name, n)));
+    let folder = card.folder_id.as_deref();
+    let blocked = (routing.steps.len() > 1 && (name_fits || routes.is_empty()))
+        .then(|| blocking_step(&routing.graph, &routing.steps, &card.tags, folder))
+        .flatten();
+    let (at, routes, named) = match blocked {
+        Some(step) => {
+            let title = routing
+                .titles
+                .get(step)
+                .map_or(step.as_str(), String::as_str);
+            let step_routes = available_routes(&routing.graph, std::slice::from_ref(step), folder);
+            (format!(" of step '{title}'"), step_routes, None)
+        }
+        None => (String::new(), routes.to_vec(), named),
+    };
+    match owner_hint(named, &routes) {
+        Some(hint) => format!("No agent{at} takes card {code} in this folder. {hint}"),
+        None => format!("No agent{at} takes card {code} in this folder, whatever its tags."),
+    }
+}
+
+/// The owners a card in `folder` may get (`GET /api/sessions/{id}/routes?folder=`), from the
+/// flow's router edges; a pure read. `owners_checked` is set when the session's cards have
+/// owner routes at all.
+async fn get_session_routes(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<RoutesQuery>,
+) -> Result<Json<AvailableRoutesResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| async move {
+            let Some(session) = store.db().get_session(sid, None).await? else {
+                return Ok(None);
+            };
+            let folders = load_probed_project_folders(&store, session.project_id.as_ref(), 0);
+            let folders = folders
+                .await
+                .map_err(|e| DaemonError::Internal(e.0.detail))?;
+            Ok(Some((session, folders)))
+        })
+        .await?;
+    let WorkspaceSearch::Found((session, folders)) = found else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let folder_id = card_folder(&session, trim_opt(query.folder), &folders);
+    let routing = card_routing(&session);
+    let owners_checked = routing.is_some().then_some(true);
+    let routes = routing.map_or_else(Vec::new, |r| {
+        available_routes(&r.graph, &r.steps, folder_id.as_deref())
+    });
+    Ok(Json(AvailableRoutesResponse {
+        session_id,
+        folder_id,
+        routes,
+        owners_checked,
+    }))
 }
 
 /// Makes the card wait for the card `prerequisite_code` (nothing changes when it already does).
@@ -3653,6 +3873,7 @@ pub(crate) fn apply_card_drafts(
     };
 
     let mut synced_summaries: Vec<String> = Vec::with_capacity(drafts.len());
+    let mut synced_codes: Vec<String> = Vec::with_capacity(drafts.len());
     let turn_round = session.turns.get(turn_idx).map_or(1, |t| t.round);
 
     for draft in drafts {
@@ -3724,13 +3945,16 @@ pub(crate) fn apply_card_drafts(
             existing.size = draft.size;
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
+            synced_codes.push(target_code.clone());
             continue;
         }
 
         let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
         synced_summaries.push(format!("{code}: {trimmed_title}"));
+        synced_codes.push(code.clone());
 
         session.cards.push(SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
@@ -3770,6 +3994,10 @@ pub(crate) fn apply_card_drafts(
         &mut session.cards,
         session.folder_bindings.as_deref(),
         linked_folders,
+    )?;
+    route_cards(
+        session,
+        &synced_codes.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
     check_card_dependencies(&session.cards, &[])?;
 
@@ -4761,6 +4989,11 @@ async fn revise_session_spec(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_route_probe_card_still_parses() {
+        assert!(super::route_probe_card(&flow_contracts::SessionId::from("ses_1")).is_some());
+    }
+
     use super::*;
     use serde_json::json;
 

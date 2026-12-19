@@ -915,6 +915,7 @@ mod tests {
         out_kind: Option<OutputKind>,
     ) -> FlowTurnDef {
         FlowTurnDef {
+            allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: order,
             title: id.to_owned(),
