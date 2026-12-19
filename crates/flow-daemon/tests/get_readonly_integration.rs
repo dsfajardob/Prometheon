@@ -761,6 +761,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         ("/api/limits", "/api/limits".to_owned(), StatusCode::OK),
         ("/api/plugins", "/api/plugins".to_owned(), StatusCode::OK),
         (
+            "/api/plugins/{id}/data/{*path}",
+            format!("/api/plugins/none/data/a.json?project_id={}", project.id),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/api/plugins/{id}/traces",
+            format!("/api/plugins/none/traces?project_id={}", project.id),
+            StatusCode::NOT_FOUND,
+        ),
+        (
             "/api/invocations/{id}/tool-calls",
             "/api/invocations/inv_missing/tool-calls".to_owned(),
             StatusCode::OK,
