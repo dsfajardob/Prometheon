@@ -1,0 +1,285 @@
+import type {
+  AgentId, JudgeOutcome, JudgeVerdict, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment,
+  LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabMark, LabPreflight,
+  LabRunEvent, LabRunRef, LabStartRequest, LabStartResponse, LabStopReason, LimitHoldReason, PluginOverride, ProjectId,
+  PromptTarget, PromptVariant, RunId, TokenUsage,
+} from '@prometheon/contracts';
+import { createFlowApiClient, parseRunStatus } from './apiClient';
+import { parseJsonValue } from './libraryApiClient';
+import { createSpec002ApiClient } from './spec002ApiClient';
+import { createTrialsApiClient } from './trialsApiClient';
+import {
+  expectArray, expectBoolean, expectNumber, expectRecord, expectString, expectStringArray, fetchJson, normalizeBaseUrl,
+} from './wireHelpers';
+
+/** One prompt an experiment may vary, with its current saved text (the baseline). */
+export interface LabTargetOption {
+  readonly key: string;
+  readonly label: string;
+  readonly agentId: AgentId;
+  readonly agentName: string;
+  readonly target: PromptTarget;
+  readonly current: string;
+}
+
+/** The Prompt Lab routes (`/api/modules/prompt_lab`, in the open project) plus what the workbench reads around them. */
+export interface LabApiClient {
+  readonly listTargets: () => Promise<readonly LabTargetOption[]>;
+  readonly listExperiments: () => Promise<readonly LabExperimentSummary[]>;
+  readonly createExperiment: (exp: LabExperiment) => Promise<LabExperiment>;
+  readonly getExperiment: (id: LabExperimentId) => Promise<LabExperimentView>;
+  readonly putCase: (id: LabExperimentId, c: LabCase) => Promise<LabExperiment>;
+  readonly deleteCase: (id: LabExperimentId, caseId: string) => Promise<LabExperiment>;
+  readonly putVariant: (id: LabExperimentId, v: PromptVariant) => Promise<LabExperiment>;
+  readonly deleteVariant: (id: LabExperimentId, variantId: string) => Promise<LabExperiment>;
+  readonly preflight: (id: LabExperimentId) => Promise<LabPreflight>;
+  readonly start: (id: LabExperimentId, req: LabStartRequest) => Promise<LabStartResponse>;
+  /** The judge's own preflight: its runs, no cell runs. */
+  readonly judgePreflight: (id: LabExperimentId, judgeAgentId: AgentId) => Promise<LabPreflight>;
+  readonly startJudge: (id: LabExperimentId, req: LabJudgeRequest) => Promise<LabStartResponse>;
+  readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
+  readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
+  /** A cell's output text, read through its trial run (`LabCell.output` stays empty). */
+  readonly readOutput: (runId: RunId) => Promise<string>;
+  /** Replays the experiment's events so far, then follows live ones; returns the unsubscribe. */
+  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void) => () => void;
+}
+
+type P<T> = (v: unknown, f: string) => T;
+const list = <T>(p: P<T>): P<T[]> => (v, f) => expectArray(v, f).map((x, i) => p(x, `${f}[${String(i)}]`));
+const opt = <T>(p: P<T>): P<T | null> => (v, f) => (v == null ? null : p(v, f));
+const oneOf = <T extends string>(all: readonly T[]): P<T> => (v, f) => {
+  const hit = all.find((a) => a === v);
+  if (hit === undefined) throw new Error(`Unexpected value for ${f}`);
+  return hit;
+};
+const bad = (f: string): never => { throw new Error(`Unexpected kind for ${f}`); };
+/** Reads `r[k]` with `p`, naming the field in the error. */
+const at = <T>(r: Record<string, unknown>, k: string, p: P<T>, f: string): T => p(r[k], `${f}.${k}`);
+const str: P<string> = expectString;
+const num: P<number> = expectNumber;
+const LIMITS: readonly LabLimitKind[] = ['runs', 'estimated_tokens', 'estimated_cost'];
+const HOLDS: readonly LimitHoldReason[] = ['quota', 'outage', 'login_gone'];
+
+const parseUsage: P<TokenUsage> = (v, f) => { const r = expectRecord(v, f); return { input_tokens: at(r, 'input_tokens', num, f), output_tokens: at(r, 'output_tokens', num, f) }; };
+const parseTarget: P<PromptTarget> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'agent_system_prompt': return { kind: 'agent_system_prompt', agent_id: at(r, 'agent_id', str, f) };
+    case 'agent_main_prompt': return { kind: 'agent_main_prompt', agent_id: at(r, 'agent_id', str, f) };
+    case 'flow_node_task': return { kind: 'flow_node_task', flow_id: at(r, 'flow_id', str, f), node_id: at(r, 'node_id', str, f) };
+    default: return bad(f);
+  }
+};
+const parseArm: P<LabArm> = (v, f) => {
+  const r = expectRecord(v, f);
+  if (r['kind'] === 'baseline') return { kind: 'baseline' };
+  return r['kind'] === 'variant' ? { kind: 'variant', variant_id: at(r, 'variant_id', str, f) } : bad(f);
+};
+const parseRef: P<LabRunRef> = (v, f) => {
+  const r = expectRecord(v, f);
+  return { experiment_id: at(r, 'experiment_id', str, f), case_id: at(r, 'case_id', str, f), arm: at(r, 'arm', parseArm, f) };
+};
+const parseStop: P<LabStopReason> = (v, f) => {
+  const r = expectRecord(v, f);
+  if (r['kind'] === 'user_stopped') return { kind: 'user_stopped' };
+  return r['kind'] === 'limit' ? { kind: 'limit', limit: at(r, 'limit', oneOf(LIMITS), f) } : bad(f);
+};
+const parseStatus: P<LabCellStatus> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'queued': case 'running': case 'succeeded': case 'failed': return { kind: r['kind'] };
+    case 'skipped': return { kind: 'skipped', reason: at(r, 'reason', parseStop, f) };
+    default: return bad(f);
+  }
+};
+const parseCell: P<LabCell> = (v, f) => {
+  const r = expectRecord(v, f);
+  const check = r['output_check'] == null ? null : {
+    findings: at(expectRecord(r['output_check'], f), 'findings', list((x, g) => {
+      const e = expectRecord(x, g);
+      return { severity: at(e, 'severity', oneOf(['error', 'warning'] as const), g), message: at(e, 'message', str, g), path: at(e, 'path', opt(str), g) };
+    }), f),
+  };
+  return {
+    cell: at(r, 'cell', parseRef, f), status: at(r, 'status', parseStatus, f), run_id: at(r, 'run_id', opt(str), f), output_check: check,
+    duration_ms: at(r, 'duration_ms', opt(num), f), usage: at(r, 'usage', opt(parseUsage), f), estimated_cost_usd: at(r, 'estimated_cost_usd', opt(num), f),
+  };
+};
+const parseOverride: P<PluginOverride> = (v, f) => {
+  const r = expectRecord(v, f);
+  const settings = r['settings'] == null ? null : Object.fromEntries(Object.entries(expectRecord(r['settings'], f)).map(([k, x]) => [k, parseJsonValue(x, `${f}.settings.${k}`)]));
+  return { enabled: at(r, 'enabled', opt(expectBoolean), f), settings, context_providers: at(r, 'context_providers', opt(expectStringArray), f) };
+};
+const parseVariant: P<PromptVariant> = (v, f) => {
+  const r = expectRecord(v, f);
+  const plugins = r['plugins'] == null ? null : Object.fromEntries(Object.entries(expectRecord(r['plugins'], f)).map(([k, x]) => [k, parseOverride(x, `${f}.plugins.${k}`)]));
+  return {
+    variant_id: at(r, 'variant_id', str, f), label: at(r, 'label', str, f), text: at(r, 'text', str, f),
+    model: at(r, 'model', opt(str), f), effort: at(r, 'effort', opt(str), f), plugins,
+  };
+};
+const parseCase: P<LabCase> = (v, f) => {
+  const r = expectRecord(v, f);
+  const i = expectRecord(r['input'], `${f}.input`);
+  const input: LabCase['input'] = i['kind'] === 'written' ? { kind: 'written', text: at(i, 'text', str, f) }
+    : i['kind'] === 'recorded_invocation' ? { kind: 'recorded_invocation', invocation_id: at(i, 'invocation_id', str, f) } : bad(f);
+  return { case_id: at(r, 'case_id', str, f), label: at(r, 'label', str, f), input };
+};
+const parseExperiment: P<LabExperiment> = (v, f) => {
+  const r = expectRecord(v, f);
+  const s = expectRecord(r['scoring'], `${f}.scoring`);
+  const l = expectRecord(r['limits'], `${f}.limits`);
+  return {
+    experiment_id: at(r, 'experiment_id', str, f), name: at(r, 'name', str, f), target: at(r, 'target', parseTarget, f),
+    variants: at(r, 'variants', list(parseVariant), f), cases: at(r, 'cases', list(parseCase), f),
+    scoring: s['kind'] === 'checks_only' ? { kind: 'checks_only' }
+      : s['kind'] === 'blind_judge' ? { kind: 'blind_judge', judge_agent_id: at(s, 'judge_agent_id', str, f) } : bad(f),
+    limits: {
+      max_runs: at(l, 'max_runs', num, f), max_estimated_tokens: at(l, 'max_estimated_tokens', opt(num), f),
+      max_estimated_cost_usd: at(l, 'max_estimated_cost_usd', opt(num), f), run_timeout_secs: at(l, 'run_timeout_secs', opt(num), f),
+    },
+    created_at_utc_ms: at(r, 'created_at_utc_ms', num, f),
+  };
+};
+const parseOutcome: P<JudgeOutcome> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'winner': return { kind: 'winner', arm: at(r, 'arm', parseArm, f) };
+    case 'tie': return { kind: 'tie' };
+    case 'no_verdict': return { kind: 'no_verdict', reason: at(r, 'reason', str, f) };
+    default: return bad(f);
+  }
+};
+const parseVerdict: P<JudgeVerdict> = (v, f) => {
+  const r = expectRecord(v, f);
+  const [a, b] = at(r, 'compared', list(parseArm), f);
+  if (a === undefined || b === undefined) return bad(`${f}.compared`);
+  const scores = at(r, 'scores', opt(list((x, g) => {
+    const s = expectRecord(x, g);
+    return {
+      arm: at(s, 'arm', parseArm, g),
+      criteria: at(s, 'criteria', list((y, h) => {
+        const c = expectRecord(y, h);
+        return { criterion: at(c, 'criterion', str, h), score: at(c, 'score', num, h), out_of: at(c, 'out_of', num, h), reason: at(c, 'reason', str, h) };
+      }), g),
+    };
+  })), f);
+  return {
+    experiment_id: at(r, 'experiment_id', str, f), case_id: at(r, 'case_id', str, f), compared: [a, b], outcome: at(r, 'outcome', parseOutcome, f),
+    judge_agent_id: at(r, 'judge_agent_id', str, f), judge_run_id: at(r, 'judge_run_id', str, f), summary: at(r, 'summary', str, f),
+    ...(scores !== null ? { scores } : {}),
+  };
+};
+const parseMark: P<LabMark> = (v, f) => {
+  const r = expectRecord(v, f);
+  return { cell: at(r, 'cell', parseRef, f), mark: at(r, 'mark', oneOf(['good', 'bad'] as const), f), note: at(r, 'note', opt(str), f), marked_at_utc_ms: at(r, 'marked_at_utc_ms', num, f) };
+};
+const parseView: P<LabExperimentView> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    experiment: at(r, 'experiment', parseExperiment, f), cells: at(r, 'cells', list(parseCell), f), marks: at(r, 'marks', list(parseMark), f),
+    verdicts: at(r, 'verdicts', list(parseVerdict), f), running: at(r, 'running', expectBoolean, f),
+  };
+};
+const parseSummary: P<LabExperimentSummary> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    experiment_id: at(r, 'experiment_id', str, f), name: at(r, 'name', str, f), target: at(r, 'target', parseTarget, f), case_count: at(r, 'case_count', num, f),
+    variant_count: at(r, 'variant_count', num, f), created_at_utc_ms: at(r, 'created_at_utc_ms', num, f), running: at(r, 'running', expectBoolean, f),
+  };
+};
+const parsePreflight: P<LabPreflight> = (v, f) => {
+  const r = expectRecord(v, f);
+  return {
+    experiment_id: at(r, 'experiment_id', str, f), baseline_revision: at(r, 'baseline_revision', num, f),
+    runs: at(r, 'runs', list((x, g) => { const e = expectRecord(x, g); return { cell: at(e, 'cell', parseRef, g), harness_id: at(e, 'harness_id', str, g), model: at(e, 'model', opt(str), g) }; }), f),
+    judge_runs: at(r, 'judge_runs', num, f),
+    runs_per_plan: at(r, 'runs_per_plan', list((x, g) => { const e = expectRecord(x, g); return { harness_id: at(e, 'harness_id', str, g), plan_label: at(e, 'plan_label', opt(str), g), runs: at(e, 'runs', num, g) }; }), f),
+    estimated_tokens: at(r, 'estimated_tokens', parseUsage, f), estimated_cost_usd: at(r, 'estimated_cost_usd', opt(num), f),
+    estimated_from_past_runs: at(r, 'estimated_from_past_runs', opt(num), f), exceeded_limits: at(r, 'exceeded_limits', list(oneOf(LIMITS)), f),
+    preflight_hash: at(r, 'preflight_hash', str, f),
+  };
+};
+export const parseLabRunEvent: P<LabRunEvent> = (v, f) => {
+  const r = expectRecord(v, f);
+  switch (r['kind']) {
+    case 'cell_changed': return { kind: 'cell_changed', cell: at(r, 'cell', parseCell, f) };
+    case 'verdict_recorded': return { kind: 'verdict_recorded', verdict: at(r, 'verdict', parseVerdict, f) };
+    case 'paused': return { kind: 'paused', experiment_id: at(r, 'experiment_id', str, f), reason: at(r, 'reason', oneOf(HOLDS), f) };
+    case 'finished': return {
+      kind: 'finished', experiment_id: at(r, 'experiment_id', str, f), status: parseRunStatus(r['status'], `${f}.status`), stopped: at(r, 'stopped', opt(parseStop), f),
+    };
+    default: return bad(f);
+  }
+};
+
+/** `projectId` is read at each call: the lab keeps experiments in the open project's workspace. */
+export function createLabApiClient(baseUrl: string, projectId: () => ProjectId | null): LabApiClient {
+  const base = normalizeBaseUrl(baseUrl);
+  const flows = createFlowApiClient(base);
+  const agents = createSpec002ApiClient(base);
+  const trials = createTrialsApiClient(base);
+  const url = (id: LabExperimentId | null, tail = ''): string => {
+    const project = projectId();
+    if (project === null) throw new Error('Open a project to use the Prompt Lab.');
+    const exp = id === null ? '' : `/${encodeURIComponent(id)}`;
+    return `${base}/api/modules/prompt_lab/experiments${exp}${tail}?project_id=${encodeURIComponent(project)}`;
+  };
+  const send = <T>(method: string, u: string, body: unknown, p: P<T>): Promise<T> =>
+    fetchJson(u, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, (raw) => p(raw, 'body'));
+  const read = <T>(u: string, p: P<T>): Promise<T> => fetchJson(u, { method: 'GET' }, (raw) => p(raw, 'body'));
+  const del = (u: string): Promise<LabExperiment> => fetchJson(u, { method: 'DELETE' }, (raw) => parseExperiment(raw, 'body'));
+  const started: P<LabStartResponse> = (v, f) => ({ experiment_id: at(expectRecord(v, f), 'experiment_id', str, f) });
+  return {
+    listTargets: async () => {
+      const project = projectId();
+      const [all, summaries] = await Promise.all([agents.listAgents(project ?? undefined), flows.listFlows()]);
+      const cli = all.flatMap((a) => (a.runtime.runtime_kind === 'cli_harness' ? [{ a, rt: a.runtime }] : []));
+      const out: LabTargetOption[] = cli.flatMap(({ a, rt }) => [
+        { key: `system:${a.id}`, label: `${a.name} · system prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_system_prompt', agent_id: a.id }, current: rt.system_prompt },
+        { key: `main:${a.id}`, label: `${a.name} · task prompt`, agentId: a.id, agentName: a.name, target: { kind: 'agent_main_prompt', agent_id: a.id }, current: rt.main_prompt },
+      ]);
+      for (const g of await Promise.all(summaries.map((s) => flows.getFlow(s.id)))) {
+        for (const n of g.nodes) {
+          const node = n.kind.Agent;
+          const agent = cli.find((c) => c.a.id === node?.agent_id);
+          if (node == null || agent === undefined) continue;
+          out.push({
+            key: `node:${g.id}:${n.id}`, label: `${g.name} · ${n.label}`, agentId: agent.a.id, agentName: agent.a.name,
+            target: { kind: 'flow_node_task', flow_id: g.id, node_id: n.id }, current: node.overrides?.main_prompt ?? agent.rt.main_prompt,
+          });
+        }
+      }
+      return out;
+    },
+    listExperiments: async () => read(url(null), list(parseSummary)),
+    createExperiment: async (exp) => send('POST', url(null), exp, parseExperiment),
+    getExperiment: async (id) => read(url(id), parseView),
+    putCase: async (id, c) => send('POST', url(id, '/cases'), c, parseExperiment),
+    deleteCase: async (id, caseId) => del(url(id, `/cases/${encodeURIComponent(caseId)}`)),
+    putVariant: async (id, v) => send('POST', url(id, '/variants'), v, parseExperiment),
+    deleteVariant: async (id, variantId) => del(url(id, `/variants/${encodeURIComponent(variantId)}`)),
+    preflight: async (id) => send('POST', url(id, '/preflight'), {}, parsePreflight),
+    start: async (id, req) => send('POST', url(id, '/start'), req, started),
+    judgePreflight: async (id, judgeAgentId) => send('POST', url(id, '/judge'), { judge_agent_id: judgeAgentId, confirmed_preflight_hash: null }, parsePreflight),
+    startJudge: async (id, req) => send('POST', url(id, '/judge'), req, started),
+    cancel: async (id) => send('POST', url(id, '/cancel'), {}, (v, f) => ({ cancelled: at(expectRecord(v, f), 'cancelled', expectBoolean, f) })),
+    putMark: async (id, mark) => send('PUT', url(id, '/marks'), mark, parseMark),
+    readOutput: async (runId) => {
+      const view = await trials.getTrialRun(runId);
+      const out = view.run.nodes.find((n) => n.node_id === 'trial_agent')?.outputs['text'];
+      return typeof out === 'object' && 'Text' in out ? out.Text : '';
+    },
+    follow: (id, onEvent) => {
+      const ws = new URL(url(id, '/ws'), globalThis.location?.href);
+      ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(ws.toString());
+      socket.onmessage = (m: MessageEvent<unknown>): void => {
+        if (typeof m.data !== 'string') return;
+        try { onEvent(parseLabRunEvent(JSON.parse(m.data), 'LabRunEvent')); } catch { /* a message this client cannot read is skipped */ }
+      };
+      return (): void => { socket.close(); };
+    },
+  };
+}

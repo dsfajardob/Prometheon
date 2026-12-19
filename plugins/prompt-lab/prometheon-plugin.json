@@ -63,6 +63,9 @@
     }
   ],
   "contributes": {
+    "surfaces": [
+      { "id": "lab", "title": "Prompt Lab", "slot": "app_page", "view": "text", "data_file": "lab.json" }
+    ],
     "agents": [
       "definitions/agents/agt_lab_judge.json",
       "definitions/agents/agt_lab_coach.json",
