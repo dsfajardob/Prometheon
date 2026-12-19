@@ -1942,8 +1942,7 @@ impl Driver {
             identity_source,
             taken_back: None,
         };
-        let db = self.store.db();
-        db.save_delivery(&record).await?;
+        self.store.db().save_delivery(&record).await?;
         // Sessions have no parent session yet: every session is a top-level one.
         let first = record_first_version(FirstVersionFacts {
             recorded_at_utc_ms: session.first_version_at_utc_ms,
@@ -1952,13 +1951,24 @@ impl Driver {
                 .unwrap_or(u32::MAX),
             delivered_at_utc_ms: at,
         });
-        // Set only while unset, so a replayed or recovered delivery never records it again.
+        // Set only while unset, so a replayed or recovered delivery never records it again. The
+        // delivery's record is kept already: a failure here is only noted.
         if let Some(at) = first
-            && db.set_first_version(&self.sid, at).await?
+            && let Err(err) = self.first_version(delivery_id, at).await
         {
+            self.note(format!("The first version was not recorded: {err}"))
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Records `at` as the session's first version, with its `FirstVersionDelivered`, unless one
+    /// is recorded already.
+    async fn first_version(&self, delivery_id: &DeliveryId, at: i64) -> Result<(), DaemonError> {
+        if self.store.db().set_first_version(&self.sid, at).await? {
             let delivery_id = delivery_id.clone();
-            self.event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
-                .await?;
+            let first = SessionEvent::FirstVersionDelivered { delivery_id };
+            self.event(first, None).await?;
         }
         Ok(())
     }
