@@ -432,6 +432,10 @@ async fn put_agent_overrides_sparse_merges_syncs_settings_and_resolves_provenanc
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             ..FlowGraphUiMeta::default()
         }),
@@ -697,6 +701,10 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_write"),
@@ -716,6 +724,10 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("step_final"),
@@ -735,6 +747,10 @@ async fn post_disabled_effects_and_flow_override_roundtrip() -> TestResult {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
             ],
             ..FlowGraphUiMeta::default()

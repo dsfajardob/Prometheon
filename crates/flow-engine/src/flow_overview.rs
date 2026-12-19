@@ -371,6 +371,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
                         id: StepId::from("turn_1"),
@@ -390,6 +394,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                 ],
                 talk_lines: Some(vec![FlowTalkLineDef {

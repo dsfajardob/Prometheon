@@ -51,15 +51,16 @@ use crate::{
     Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
     ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
     ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
-    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
-    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
-    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId,
-    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone,
+    ResolvedAgent, ResolvedAgentSettings, ReviseSessionSpecRequest, ReviseSessionSpecResponse,
+    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
+    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionEvent,
+    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
     SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
     StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
     StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
@@ -356,6 +357,8 @@ pub fn collect_types() -> Types {
         .register::<QuestionTarget>()
         .register::<FindingSeverity>()
         .register::<OutputFinding>()
+        .register::<SpecCheckAttempt>()
+        .register::<ProtectedDocumentSnapshot>()
         .register::<CheckCommandEvidence>()
         .register::<OutputEvidence>()
         .register::<OutputCheckContext>()

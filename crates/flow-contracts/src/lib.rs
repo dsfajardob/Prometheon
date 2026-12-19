@@ -115,15 +115,15 @@ pub use sessions_turns::{
     CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
     CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FsDirectoryEntry, FsShortcut, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
-    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
-    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+    FsDirectoryEntry, FsShortcut, ProtectedDocumentSnapshot, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionNodeOverride,
+    SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{
@@ -635,6 +635,19 @@ where
     }))
 }
 
+fn deserialize_opt_trimmed_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let list = Option::<Vec<String>>::deserialize(deserializer)?;
+    Ok(list.map(|items| {
+        items
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .collect()
+    }))
+}
+
 fn deserialize_opt_talk_lines<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<FlowTalkLineDef>>, D::Error>
@@ -731,7 +744,35 @@ pub struct FlowTurnDef {
     /// The most cards a `PerCardLoop` step runs at once. `None` means two at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
+    /// The agent node of this flow that checks this step's output, outside the graph, and
+    /// answers with a verdict. `None` means the output is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_by: Option<NodeId>,
+    /// How many times a failed check sends the output back for revision before a person is
+    /// asked; at most [`MAX_CHECK_RETRIES`]. `None` means [`DEFAULT_CHECK_RETRIES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_check_retries: Option<NonZeroU32>,
+    /// Documents of record of this step that later steps must not change once its check has
+    /// passed. Each is a path relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files`, kept trimmed: one file (no pattern) that this
+    /// step's own agents declare. Needs `check_by`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_trimmed_list"
+    )]
+    #[specta(type = Option<Vec<String>>)]
+    pub protected_documents: Option<Vec<String>>,
+    /// Whether later steps' agents are refused any change to this step's `protected_documents`
+    /// once its check has passed. `None` means no. Needs `check_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forbid_protected_doc_edits: Option<bool>,
 }
+
+/// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
+pub const MAX_CHECK_RETRIES: u32 = 5;
+/// The revisions a step check asks for when its step sets no cap.
+pub const DEFAULT_CHECK_RETRIES: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowRoundDef {
@@ -1705,6 +1746,10 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
                     id: StepId::from("turn_build"),
@@ -1724,6 +1769,10 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
             ],
             inputs: Vec::new(),
