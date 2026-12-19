@@ -1,0 +1,138 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
+import type { OutputFinding, SessionId, SessionTurn, SpecCheckAttempt, TurnId } from '@prometheon/contracts';
+import { failedSpecCheck, useSessionStore } from '@prometheon/domain';
+import type { SpecCheckAnswer } from '@prometheon/domain';
+import { RotateCcw } from 'lucide-react';
+import { ActionMenu, Button, DropdownMenuItem, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { formatDateTimeStamp } from './sessionFormatters';
+
+export interface SpecCheckActionsProps {
+  readonly sessionId: SessionId;
+  readonly turnId: TurnId;
+  /** Prefix of the test ids, so Home's rows and the turn's panel stay apart. */
+  readonly testId: string;
+  /** Home's rows keep their one action quiet; the turn's panel fills it. */
+  readonly variant: 'primary' | 'secondary';
+}
+
+/** Retry (the step revises its output for the findings), with a comment, or go on anyway. */
+export function SpecCheckActions(props: SpecCheckActionsProps): ReactElement {
+  const { sessionId, turnId, testId, variant } = props;
+  const [comment, setComment] = useState<string | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const answer = (next: SpecCheckAnswer): void => {
+    setBusy(true);
+    setRefusal(null);
+    void useSessionStore.getState().answerSpecCheck(sessionId, turnId, next).then((ok) => {
+      if (ok) setComment(null);
+      else setRefusal(useSessionStore.getState().errorMessage);
+    }).finally(() => { setBusy(false); });
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <Button variant={variant} size="sm" testId={`${testId}-retry`} disabled={busy} onClick={() => { answer({ action: 'revise' }); }}>
+          <RotateCcw />
+          Retry
+        </Button>
+        <ActionMenu ariaLabel="More ways to answer the check" testId={`${testId}-menu`}>
+          <DropdownMenuItem testId={`${testId}-comment`} disabled={busy} onSelect={() => { setComment(''); }}>Retry with a comment</DropdownMenuItem>
+          <DropdownMenuItem testId={`${testId}-go-on`} disabled={busy} onSelect={() => { answer({ action: 'go-on-anyway' }); }}>Go on anyway</DropdownMenuItem>
+        </ActionMenu>
+      </div>
+      {comment !== null ? (
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (comment.trim().length > 0) answer({ action: 'retry-with-comment', comment: comment.trim() });
+          }}
+        >
+          <input
+            aria-label="What should change"
+            data-testid={`${testId}-comment-text`}
+            value={comment}
+            autoFocus
+            onChange={(e) => { setComment(e.target.value); }}
+            placeholder="What should change?"
+            className={`${FIELD_CLASS} flex-1`}
+          />
+          <Button type="submit" variant="secondary" size="sm" testId={`${testId}-comment-send`} disabled={busy || comment.trim().length === 0}>Retry</Button>
+        </form>
+      ) : null}
+      {refusal !== null ? <p role="alert" className="text-xs text-status-error">{refusal}</p> : null}
+    </div>
+  );
+}
+
+function byDocument(findings: readonly OutputFinding[]): [string, OutputFinding[]][] {
+  const groups = new Map<string, OutputFinding[]>();
+  for (const f of findings) {
+    const doc = f.path ?? 'The output';
+    groups.set(doc, [...(groups.get(doc) ?? []), f]);
+  }
+  return [...groups.entries()];
+}
+
+function FindingGroups(props: { readonly findings: readonly OutputFinding[]; readonly testId: string }): ReactElement {
+  return (
+    <div data-testid={props.testId} className="space-y-1.5">
+      {byDocument(props.findings).map(([doc, items]) => (
+        <div key={doc}>
+          <p className="font-mono text-[11px] text-muted-foreground">{doc}</p>
+          <ul className="ml-3 list-disc text-foreground">
+            {items.map((f, i) => <li key={i}>{f.message}</li>)}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CheckAttempt(props: { readonly check: SpecCheckAttempt }): ReactElement {
+  const { check } = props;
+  const blocking = check.findings.filter((f) => f.severity === 'error');
+  const followUps = check.findings.filter((f) => f.severity === 'warning');
+  const n = String(check.attempt);
+  return (
+    <li data-testid={`spec-check-${n}`} className="space-y-2 px-3.5 py-2.5">
+      <p className="flex items-center gap-2">
+        <span aria-hidden="true" className={`size-2 rounded-full ${check.passed ? 'bg-status-success' : 'bg-status-error'}`} />
+        <span className="font-medium tabular-nums text-foreground">Check {n}</span>
+        <span className={check.passed ? 'text-status-success' : 'text-status-error'}>{check.passed ? 'Passed' : 'Failed'}</span>
+        <span className="ml-auto tabular-nums text-muted-foreground">{formatDateTimeStamp(check.checked_at_utc_ms)}</span>
+      </p>
+      {blocking.length > 0 ? <FindingGroups findings={blocking} testId={`spec-check-${n}-findings`} /> : null}
+      {followUps.length > 0 ? (
+        <div className="space-y-1">
+          <p className="text-muted-foreground">Follow-ups, not blocking</p>
+          <FindingGroups findings={followUps} testId={`spec-check-${n}-follow-ups`} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** Every check of the turn's output against the spec, oldest first, with the way on after a failed one. */
+export function SpecChecksPanel(props: { readonly turn: SessionTurn }): ReactElement | null {
+  const { turn } = props;
+  const checks = turn.spec_checks ?? [];
+  if (checks.length === 0) return null;
+  const waiting = failedSpecCheck(turn) !== null;
+  return (
+    <section data-testid="spec-checks-panel" aria-label="Check the spec" className="space-y-2 text-xs">
+      <SectionHeading title="Check the spec" count={checks.length} />
+      <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+        {checks.map((check) => <CheckAttempt key={check.attempt} check={check} />)}
+      </ul>
+      {waiting ? (
+        <div className="space-y-1.5">
+          <p className="text-muted-foreground">The check failed and has no retry left. Retry sends the findings back to the step.</p>
+          <SpecCheckActions sessionId={turn.session_id} turnId={turn.id} testId="spec-check" variant="primary" />
+        </div>
+      ) : null}
+    </section>
+  );
+}

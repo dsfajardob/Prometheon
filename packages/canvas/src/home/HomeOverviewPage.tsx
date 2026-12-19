@@ -26,6 +26,7 @@ import {
   createBuilderApiClient,
   describeSessionStand,
   differingFolders,
+  failedSpecCheck,
   findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
@@ -55,6 +56,7 @@ import {
   SectionHeading,
   StatTile,
 } from '@prometheon/ui';
+import { SpecCheckActions } from '../session/SpecChecksPanel';
 import {
   Folder,
   FolderOpen,
@@ -922,6 +924,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
+                // A turn held by a failed spec check is answered here, whichever list found it.
+                const checkTurn = sessions.find((x) => x.id === item.session_id)?.turns.find((t) => t.id === item.turn_id);
+                const checkFailed = failedSpecCheck(checkTurn) !== null;
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
@@ -997,7 +1002,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         </Button>
                       ) : null}
 
-                      {resolution !== null && onResolveAttention !== undefined ? (
+                      {checkFailed && checkTurn !== undefined ? (
+                        <SpecCheckActions sessionId={item.session_id} turnId={checkTurn.id} testId={`attention-check-${item.id}`} variant="secondary" />
+                      ) : resolution !== null && onResolveAttention !== undefined ? (
                         <Button
                           variant="secondary"
                           size="sm"

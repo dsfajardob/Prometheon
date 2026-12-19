@@ -58,6 +58,7 @@ import type {
   SessionTurn,
   SelectCardsRequest,
   SetBreakpointsRequest,
+  SpecCheckAttempt,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
@@ -158,6 +159,12 @@ export interface Spec003ApiClientOptions {
 /** A session-wide control: `POST /api/sessions/{id}/<action>`. */
 export type SessionControlAction = 'pause' | 'stop-now' | 'resume' | 'cancel' | 'finish';
 
+/** An answer to a failed spec check: `POST …/turns/{turn_id}/<action>`. */
+export type SpecCheckAnswer =
+  | { readonly action: 'revise' }
+  | { readonly action: 'retry-with-comment'; readonly comment: string }
+  | { readonly action: 'go-on-anyway' };
+
 export interface Spec003ApiClient {
   browseDirectory(
     path?: string,
@@ -219,6 +226,8 @@ export interface Spec003ApiClient {
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
   /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
   retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
+  /** Answers a turn that waits on a failed spec check; the daemon answers with the session. */
+  answerSpecCheck?: (sessionId: SessionId, turnId: TurnId, answer: SpecCheckAnswer) => Promise<Session>;
   /** Decides an open gate against the version the user saw; a 409 throws `GateConflictError`. */
   decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
   /** Chooses the cards that go on at a select-cards gate; a 409 throws `GateConflictError`. */
@@ -730,6 +739,27 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
         parseTurnActivityItem(item, `${field}.activity[${String(idx)}]`),
     ),
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
+    ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
+    ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+  };
+}
+
+function parseSpecCheckAttempt(value: unknown, field: string): SpecCheckAttempt {
+  const rec = expectRecord(value, field);
+  return {
+    attempt: expectNumber(rec['attempt'], `${field}.attempt`),
+    checker_node_id: expectString(rec['checker_node_id'], `${field}.checker_node_id`),
+    passed: expectBoolean(rec['passed'], `${field}.passed`),
+    findings: expectArray(rec['findings'], `${field}.findings`).map((item, i) => {
+      const f = expectRecord(item, `${field}.findings[${String(i)}]`);
+      const path = expectNullableString(f['path'], `${field}.findings[${String(i)}].path`);
+      return {
+        severity: f['severity'] === 'warning' ? 'warning' : 'error',
+        message: expectString(f['message'], `${field}.findings[${String(i)}].message`),
+        ...(path !== null ? { path } : {}),
+      };
+    }),
+    checked_at_utc_ms: expectNumber(rec['checked_at_utc_ms'], `${field}.checked_at_utc_ms`),
   };
 }
 
@@ -1135,6 +1165,7 @@ export function parseSession(
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
+    ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
@@ -1736,6 +1767,17 @@ export function createSpec003ApiClient(
       return fetchVoid(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/retry`,
         { method: 'POST' },
+      );
+    },
+
+    answerSpecCheck(sessionId: SessionId, turnId: TurnId, answer: SpecCheckAnswer): Promise<Session> {
+      const body = answer.action === 'retry-with-comment'
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ comment: answer.comment }) }
+        : {};
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/${answer.action}`,
+        { method: 'POST', ...body },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 
