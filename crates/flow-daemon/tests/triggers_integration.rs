@@ -13,6 +13,8 @@
 //! the ceiling starts the next day; only this computer runs a trigger; the emergency stop's
 //! hold outlives a restart; a session becomes a trigger without what was its own.
 
+mod support;
+
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use async_trait::async_trait;
@@ -92,6 +94,7 @@ async fn boot(data: &Path) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(config, Arc::new(NoClis)).await?)

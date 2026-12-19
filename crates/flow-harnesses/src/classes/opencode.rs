@@ -15,6 +15,10 @@ use super::{
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
 /// Concrete `CliHarnessBackend` implementation for OpenCode (`opencode`).
+///
+/// Read-only folders (`read_only_dirs`) are not passed: `opencode --help` and `opencode run --help`
+/// show no write-deny form at the checked version, so the class does not advertise read-only
+/// folders. Even with one, a shell tool could still write there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OpenCodeHarness;
 

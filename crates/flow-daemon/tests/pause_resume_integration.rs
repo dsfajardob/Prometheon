@@ -11,6 +11,8 @@
 //! gone) into a resumable record, finish lets the running step finish, a session left pausing
 //! by a restart is paused and resumes, and an ended session refuses to resume (409).
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -107,6 +109,7 @@ async fn start(dirs: &Dirs, secs: u32) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)

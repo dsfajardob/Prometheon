@@ -36,7 +36,6 @@ use flow_engine::{
     validate_asset_output_subdir, validate_ignored_files_to_copy, validate_project_settings,
     validate_spec_documents,
 };
-use flow_git_cas::{confirm_git_init, preview_git_init};
 use serde::Deserialize;
 
 use crate::{
@@ -55,6 +54,7 @@ use crate::{
         inspect_folder, inspect_folder_for_field, list_branches_readonly, probe_existing_folder,
         probe_folder_preflight_facts_readonly,
     },
+    git_init_routes::{init_folder, preview_folder, refuse_unless_writable},
     projects_db::{WorkspaceListEntry, WorkspaceProjectRecord},
     routes::AppState,
     run_manager::RunLaunch,
@@ -636,7 +636,12 @@ async fn update_project(
         {
             errors.push(secret_err);
         }
-        project.settings = Some(settings);
+        // The app keeps no Git name or address: commits use the repository's identity (D-069).
+        project.settings = Some(ProjectSettings {
+            git_name: None,
+            git_email: None,
+            ..settings
+        });
     }
 
     let folders_replaced = req.linked_folders.is_some();
@@ -953,7 +958,7 @@ async fn validate_folder_input(
     })
 }
 
-async fn find_folder_across_workspaces(
+pub(crate) async fn find_folder_across_workspaces(
     state: &AppState,
     folder_id: &str,
     for_write: bool,
@@ -975,7 +980,7 @@ async fn find_folder_across_workspaces(
         .await
 }
 
-async fn resolve_folder_write(
+pub(crate) async fn resolve_folder_write(
     state: &AppState,
     project_id: Option<String>,
     folder_id: Option<&str>,
@@ -1016,6 +1021,7 @@ async fn resolve_folder_write(
 }
 
 async fn save_folder_in_store(
+    identity: &crate::git_identity_cache::GitIdentityCache,
     store: &WorkspaceStore,
     existing: &[LinkedFolder],
     folder_id: String,
@@ -1038,38 +1044,18 @@ async fn save_folder_in_store(
         ));
     };
     if folder.is_git_repo != Some(true) && (init_git == Some(true) || confirm.is_some()) {
-        if folder.access != FolderAccessMode::ReadWrite || !folder.is_writable_on_disk {
-            return Err(Spec002ApiError::unprocessable(
-                "Folder must be ReadWrite and writable on disk to initialize Git",
-                vec![f_err(
-                    None,
-                    "access",
-                    "folder_not_writable",
-                    "Cannot initialize Git in a ReadOnly or unwritable folder",
-                )],
-            ));
-        }
+        refuse_unless_writable(&folder)?;
         if confirm != Some(true) {
-            let preview = preview_git_init(&folder.path)
-                .await
-                .map_err(DaemonError::Contract)?;
+            let preview = preview_folder(&folder.path).await?;
             return Ok((StatusCode::OK, Json(preview)).into_response());
         }
-        let settings = store
-            .db()
-            .get_workspace_project()
-            .await?
-            .and_then(|r| r.settings);
-        let (gn, ge) = (
-            settings.as_ref().and_then(|s| s.git_name.as_deref()),
-            settings.as_ref().and_then(|s| s.git_email.as_deref()),
-        );
-        confirm_git_init(&folder.path, gn, ge)
-            .await
-            .map_err(DaemonError::Contract)?;
-        probe_existing_folder(&mut folder, true).await;
+        init_folder(&mut folder, None).await?;
     }
     store.db().upsert_linked_folder(&folder).await?;
+    // A linked Git folder is read again: its identity may differ from the global one.
+    if folder.is_git_repo == Some(true) {
+        identity.reread(Some(&folder.path)).await;
+    }
     Ok((status_on_save, Json(folder)).into_response())
 }
 
@@ -1111,6 +1097,7 @@ async fn create_project_folder(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(generate_linked_folder_id);
     save_folder_in_store(
+        &state.git_identity,
         &store,
         &existing,
         fid,
@@ -1127,7 +1114,16 @@ async fn update_folder(
     Json(input): Json<LinkedFolderInput>,
 ) -> Result<Response, Spec002ApiError> {
     let (_, store, existing) = resolve_folder_write(&state, None, Some(&id)).await?;
-    save_folder_in_store(&store, &existing, id, input, None, StatusCode::OK).await
+    save_folder_in_store(
+        &state.git_identity,
+        &store,
+        &existing,
+        id,
+        input,
+        None,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn update_project_folder(
@@ -1136,7 +1132,16 @@ async fn update_project_folder(
     Json(input): Json<LinkedFolderInput>,
 ) -> Result<Response, Spec002ApiError> {
     let (_, store, existing) = resolve_folder_write(&state, Some(pid), Some(&fid)).await?;
-    save_folder_in_store(&store, &existing, fid, input, None, StatusCode::OK).await
+    save_folder_in_store(
+        &state.git_identity,
+        &store,
+        &existing,
+        fid,
+        input,
+        None,
+        StatusCode::OK,
+    )
+    .await
 }
 
 async fn delete_folder(
