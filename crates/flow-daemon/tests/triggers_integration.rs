@@ -392,6 +392,7 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
         )
         .await?;
         let session = first["session_id"].as_str().unwrap_or_default().to_owned();
+        assert!(!session.is_empty(), "{first}");
         let key = format!("q{round}");
         let queued = call(
             &d,
@@ -416,13 +417,15 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
                     .await?;
             }
         }
-        call(
+        let (status, body) = send(
             &d,
+            Some(SocketAddr::from(([127, 0, 0, 1], 50_000))),
             Method::POST,
             &format!("/api/sessions/{session}/cancel"),
             json!({}),
         )
         .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         // The cancel ends the session asynchronously: tick until the queued launch moves on,
         // bounded, so a slow cancel never reads as a launch that stayed queued.
         let mut run = Value::Null;
@@ -455,13 +458,15 @@ async fn queued_launches_survive_a_restart_and_are_checked_again_before_they_sta
             )
             .await?;
             assert_eq!(started["brief"], "second");
-            call(
+            let (status, body) = send(
                 &d,
+                Some(SocketAddr::from(([127, 0, 0, 1], 50_000))),
                 Method::POST,
                 &format!("/api/sessions/{sid}/cancel"),
                 json!({}),
             )
             .await?;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         } else if want == "blocked_preflight" {
             let attention = call(&d, Method::GET, "/api/attention", Value::Null).await?;
             let needs_you = attention
