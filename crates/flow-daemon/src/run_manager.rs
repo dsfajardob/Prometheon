@@ -31,7 +31,7 @@ use flow_engine::{
     LibraryInjectionItem, ValidationContext, assemble_library_injection, bind_flow_config,
     bind_flow_graph,
     branch_gate::QueueWaits,
-    compose_system_prompt_with_skills,
+    compose_system_prompt_for_output,
     coordinator::{
         CutRunProbe, NodePermitFacts, PermitGatedHarness, RunCheckpoint, RunControls, RunEnd,
     },
@@ -76,6 +76,7 @@ use crate::{
     },
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
+    session_storage::run_docs_snapshot,
     settings::read_local_model_server_url,
     trial_runs::{field_err, map_trial_bind_errors, start_trial_repo, store_trial_check},
     workspace_stores::{
@@ -1158,6 +1159,18 @@ impl RunManager {
         Ok(agents.into_iter().filter_map(cli).collect())
     }
 
+    /// The output contract of each agent a run in `workspace_root` can bind.
+    pub(crate) async fn agent_contracts(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
+        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        Ok(agents
+            .into_iter()
+            .map(|p| (p.id, p.output_contract))
+            .collect())
+    }
+
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
@@ -1656,6 +1669,12 @@ impl RunManager {
                     read_only_dirs.push(dir);
                 }
             }
+        }
+        // A session step run reads its session's documents from a fresh copy of its own:
+        // whatever it writes there is dropped, never synced back.
+        if let Some(bridge) = &session {
+            let snapshot = run_docs_snapshot(&workspace, &bridge.session_id, &run_id).await;
+            read_only_dirs.extend(snapshot);
         }
         let bridge = Arc::new(
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
@@ -2638,11 +2657,12 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let composed_for_node = match project {
-            Some(proj) => Some(compose_system_prompt_with_skills(
+            Some(proj) => Some(compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 proj,
                 &skills_and_rules,
+                resolved.output_contract.kind(),
             )),
             None => compose_agent_and_skills_without_project(
                 &resolved.system_prompt,
@@ -2675,11 +2695,12 @@ async fn apply_workspace_library_injection(
             } else {
                 &[]
             };
-            compose_system_prompt_with_skills(
+            compose_system_prompt_for_output(
                 &resolved.system_prompt,
                 Some(&resolved.name),
                 rp,
                 exec_skills,
+                resolved.output_contract.kind(),
             )
             .rendered
         } else {

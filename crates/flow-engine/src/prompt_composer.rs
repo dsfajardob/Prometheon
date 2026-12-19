@@ -15,7 +15,7 @@ use flow_contracts::{
 
 use crate::consultations::{ConsultablePeer, format_talk_roster};
 use crate::project_rules::{
-    compose_system_prompt_with_skills, render_agent_main_prompt, render_template_with_lookup,
+    compose_system_prompt_for_output, render_agent_main_prompt, render_template_with_lookup,
 };
 
 /// The card an invocation works on and whether this agent is the first to hold it.
@@ -56,11 +56,12 @@ pub struct InvocationPromptInput<'a> {
 /// a brief; later holders get the previous brief plus the card.
 #[must_use]
 pub fn compose_invocation_prompt(input: &InvocationPromptInput<'_>) -> ComposedPromptBundle {
-    let mut system_parts = compose_system_prompt_with_skills(
+    let mut system_parts = compose_system_prompt_for_output(
         input.agent_system_prompt,
         input.agent_name,
         input.project,
         input.attached_rules,
+        input.output_contract.kind(),
     )
     .parts;
     if !input.is_trial_run {

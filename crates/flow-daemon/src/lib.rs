@@ -64,6 +64,7 @@ pub mod routes;
 pub mod run_manager;
 pub mod secret_scan;
 pub mod session_driver;
+pub mod session_storage;
 pub mod session_ws_routes;
 pub mod sessions_db;
 pub mod sessions_routes;

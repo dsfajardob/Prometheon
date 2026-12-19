@@ -169,6 +169,13 @@ impl WorkspacePaths {
         )
     }
 
+    /// `runs/<run_id>/docs`: the fresh read-only copy of its session's documents a step run
+    /// gets; what the run writes there is dropped.
+    #[must_use]
+    pub fn run_docs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
+        Some(self.run_dir(run_id)?.join("docs"))
+    }
+
     /// `runs/<run_id>/logs`.
     #[must_use]
     pub fn run_logs_dir(&self, run_id: &RunId) -> Option<PathBuf> {
@@ -207,11 +214,57 @@ impl WorkspacePaths {
         card_id: &CardId,
     ) -> Option<PathBuf> {
         Some(
-            self.worktrees
-                .join("sessions")
-                .join(segment(session_id.as_str())?)
+            self.session_worktrees_dir(session_id)?
                 .join(segment(folder_id)?)
                 .join(segment(card_id.as_str())?),
+        )
+    }
+
+    /// `sessions/<session_id>`: a session's private files, never in the user's repository.
+    /// `None` when the id is not a plain path segment.
+    #[must_use]
+    pub fn session_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(
+            self.root
+                .join("sessions")
+                .join(segment(session_id.as_str())?),
+        )
+    }
+
+    /// `sessions/<session_id>/docs`: the session's documents (its spec and the documents of
+    /// record its steps wrote).
+    #[must_use]
+    pub fn session_docs_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_dir(session_id)?.join("docs"))
+    }
+
+    /// `sessions/<session_id>/cards`.
+    #[must_use]
+    pub fn session_cards_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_dir(session_id)?.join("cards"))
+    }
+
+    /// `sessions/<session_id>/artifacts`.
+    #[must_use]
+    pub fn session_artifacts_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_dir(session_id)?.join("artifacts"))
+    }
+
+    /// `sessions/<session_id>/staging`: where a copy to the project is put together before it
+    /// moves into place.
+    #[must_use]
+    pub fn session_staging_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(self.session_dir(session_id)?.join("staging"))
+    }
+
+    /// `worktrees/sessions/<session_id>`: the parent of the session's card checkouts
+    /// ([`Self::card_worktree`]).
+    #[must_use]
+    pub fn session_worktrees_dir(&self, session_id: &SessionId) -> Option<PathBuf> {
+        Some(
+            self.worktrees
+                .join("sessions")
+                .join(segment(session_id.as_str())?),
         )
     }
 
@@ -270,6 +323,11 @@ mod tests {
                 "{bad:?}"
             );
             assert_eq!(paths.plugin_data_dir(bad), None, "{bad:?}");
+            assert_eq!(
+                paths.session_docs_dir(&SessionId::new(bad)),
+                None,
+                "{bad:?}"
+            );
             assert_eq!(
                 paths.agent_avatar_file(&AgentId::new(bad), "png"),
                 None,
