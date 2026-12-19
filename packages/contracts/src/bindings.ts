@@ -1924,6 +1924,26 @@ export type FlowTurnDef = {
 	prerequisite_outputs?: string[] | null,
 	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
+	/**
+	 *  The agent node of this flow that checks this step's output, outside the graph, and
+	 *  answers with a verdict. `None` means the output is not checked.
+	 */
+	check_by?: NodeId | null,
+	/**
+	 *  How many times a failed check sends the output back for revision before a person is
+	 *  asked; at most [`MAX_CHECK_RETRIES`]. `None` means [`DEFAULT_CHECK_RETRIES`].
+	 */
+	max_check_retries?: number | null,
+	/**
+	 *  Workspace-relative files this step writes that later steps must not change once its
+	 *  check has passed.
+	 */
+	protected_documents?: string[] | null,
+	/**
+	 *  Whether this step's agents are refused any change to an earlier step's protected
+	 *  documents. `None` means no.
+	 */
+	forbid_protected_doc_edits?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -3454,6 +3474,16 @@ export type PrometheonPluginManifest = {
 
 export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
+/**  A document a passed check made read-only for later steps, as it was when it was locked. */
+export type ProtectedDocumentSnapshot = {
+	/**  Relative to the workspace. */
+	path: string,
+	content_hash: Blake3Hash,
+	/**  The step that declared it in `protected_documents`. */
+	step_id: StepId,
+	locked_at_utc_ms: number,
+};
+
 export type QuestionId = string;
 
 /**  Who a question is for. */
@@ -3812,6 +3842,10 @@ export type Session = {
 	 *  so a later change in Settings never changes a session that already started (D-066).
 	 */
 	launch_yolo?: YoloConfig | null,
+	/**  The documents passed step checks have locked, oldest first. */
+	protected_documents?: ProtectedDocumentSnapshot[] | null,
+	/**  Some turn's output went on without a passing check. */
+	spec_unchecked?: boolean | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -4049,7 +4083,12 @@ settings: FlowSettings } |
  */
 { type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
-{ type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
+{ type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | 
+/**
+ *  The step's `check_by` checker judged the turn's output. A failed check sends the
+ *  output back for revision or, past the step's retry cap, to a person.
+ */
+{ type: "spec_checked"; turn_id: TurnId; attempt: SpecCheckAttempt } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
 prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor; turn_id?: TurnId | null; 
 /**  The gate version the decision was made against. */
@@ -4363,6 +4402,10 @@ export type SessionTurn = {
 	 *  session read fills it from the turn's checkpoints.
 	 */
 	stopped_by?: AttemptEnd | null,
+	/**  Every check of this turn's output by its step's `check_by` checker, oldest first. */
+	spec_checks?: SpecCheckAttempt[] | null,
+	/**  The output went on without a passing check (a person let it through). */
+	spec_unchecked?: boolean | null,
 };
 
 /**
@@ -4430,6 +4473,23 @@ export type SpecCardColumnCounts = {
 	human_review: number,
 	done: number,
 	blocked: number,
+};
+
+/**  One check of a step's output by the agent node its step names in `check_by`. */
+export type SpecCheckAttempt = {
+	/**  1 for the first check, one more for each revision checked again. */
+	attempt: number,
+	checker_node_id: NodeId,
+	passed: boolean,
+	findings: SpecCheckFinding[],
+	checked_at_utc_ms: number,
+};
+
+/**  One thing a step checker found in the output it checked. */
+export type SpecCheckFinding = {
+	message: string,
+	/**  The workspace-relative document the finding is about, when it is about one. */
+	path?: string | null,
 };
 
 export type SpecDiffLine = {

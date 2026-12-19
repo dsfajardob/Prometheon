@@ -3916,6 +3916,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         assets: Vec::new(),
         created_at_utc_ms: 1000,
         updated_at_utc_ms: 1000,
+        protected_documents: None,
+        spec_unchecked: None,
     };
     store.db().create_session(&session).await?;
     sqlx::query("UPDATE sessions SET spec_id = ?1, spec_version = 2 WHERE id = ?2")

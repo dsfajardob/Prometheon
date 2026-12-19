@@ -19,8 +19,8 @@ use crate::{
     Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, DocumentSyncDirection, FlowId,
     FlowSettings, FlowValue, GitIdentitySource, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
     OutputContract, OutputKind, OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId,
-    RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId,
-    TurnStatus,
+    RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft, TokenUsage,
+    ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -804,6 +804,12 @@ pub enum SessionEvent {
         turn_id: TurnId,
         node_id: NodeId,
         result: OutputCheckResult,
+    },
+    /// The step's `check_by` checker judged the turn's output. A failed check sends the
+    /// output back for revision or, past the step's retry cap, to a person.
+    SpecChecked {
+        turn_id: TurnId,
+        attempt: SpecCheckAttempt,
     },
     GateOpened {
         gate_id: GateId,

@@ -228,6 +228,8 @@ pub fn build_session_turn(
         activity: Vec::new(),
         step_id: None,
         stopped_by: None,
+        spec_checks: None,
+        spec_unchecked: None,
     }
 }
 
@@ -1325,6 +1327,8 @@ mod tests {
             activity: Vec::new(),
             step_id: None,
             stopped_by: None,
+            spec_checks: None,
+            spec_unchecked: None,
         }
     }
 
@@ -1458,6 +1462,8 @@ mod tests {
             finishing_runs_count: None,
             finished_by_user_at_utc_ms: None,
             guard_limits: None,
+            protected_documents: None,
+            spec_unchecked: None,
         };
 
         db.create_session(&session).await?;

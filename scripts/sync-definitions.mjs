@@ -184,6 +184,45 @@ function findConditionProblem(raw) {
   return null;
 }
 
+// The most revisions a step check may ask for; the same cap as Rust `MAX_CHECK_RETRIES`.
+const MAX_CHECK_RETRIES = 5;
+
+function isSafeRelativePath(raw) {
+  if (typeof raw !== 'string' || raw.includes('\0')) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /^[/\\]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed)) return false;
+  const segments = trimmed.split(/[/\\]/);
+  return !segments.includes('..') && segments.some((s) => s.length > 0 && s !== '.');
+}
+
+function validateStepCheckFields(fileName, turns, agents, errors) {
+  const steps = turns.filter(isNonNullObject);
+  for (const turn of steps) {
+    const id = String(turn.id);
+    if (turn.check_by != null) {
+      const agent = agents.find((a) => isNonNullObject(a) && a.node_id === turn.check_by);
+      const kind = agent?.output_kind ?? steps.find((s) => agent && s.id === agent.turn_id)?.output_kind;
+      if (!agent) errors.push(`${fileName}: turn '${id}' check_by names unknown agent node '${String(turn.check_by)}'`);
+      else if (kind !== 'Verdict') errors.push(`${fileName}: turn '${id}' check_by names '${String(turn.check_by)}', which outputs no Verdict`);
+    }
+    const cap = turn.max_check_retries;
+    if (cap != null && (!Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES)) {
+      errors.push(`${fileName}: turn '${id}' max_check_retries must be an integer from 1 to ${MAX_CHECK_RETRIES}`);
+    } else if (cap != null && turn.check_by == null) {
+      errors.push(`${fileName}: turn '${id}' max_check_retries needs check_by`);
+    }
+    if (turn.protected_documents != null) {
+      const docs = Array.isArray(turn.protected_documents) ? turn.protected_documents : [turn.protected_documents];
+      for (const doc of docs.filter((d) => !isSafeRelativePath(d))) {
+        errors.push(`${fileName}: turn '${id}' protected_documents path '${String(doc)}' must stay inside the workspace`);
+      }
+    }
+    if (turn.forbid_protected_doc_edits != null && typeof turn.forbid_protected_doc_edits !== 'boolean') {
+      errors.push(`${fileName}: turn '${id}' forbid_protected_doc_edits must be true or false`);
+    }
+  }
+}
+
 function validateStepTransitionFields(fileName, turns, connections, errors) {
   const steps = turns.filter(isNonNullObject);
   for (const turn of steps) {
@@ -427,6 +466,7 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
     }
 
     validateStepTransitionFields(fileName, turns, connections, errors);
+    validateStepCheckFields(fileName, turns, agents, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;
     for (const conn of connections) {

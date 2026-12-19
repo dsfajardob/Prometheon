@@ -1087,6 +1087,14 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
       ? { prerequisite_outputs: rec.prerequisite_outputs === null ? null : expectStringArray(rec.prerequisite_outputs, `${field}.prerequisite_outputs`) }
       : {}),
     ...(rec.max_parallel_cards !== undefined ? { max_parallel_cards: expectNullableNumber(rec.max_parallel_cards, `${field}.max_parallel_cards`) } : {}),
+    ...(rec.check_by !== undefined ? { check_by: expectNullableString(rec.check_by, `${field}.check_by`) } : {}),
+    ...(rec.max_check_retries !== undefined ? { max_check_retries: expectNullableNumber(rec.max_check_retries, `${field}.max_check_retries`) } : {}),
+    ...(rec.protected_documents !== undefined
+      ? { protected_documents: rec.protected_documents === null ? null : expectStringArray(rec.protected_documents, `${field}.protected_documents`) }
+      : {}),
+    ...(rec.forbid_protected_doc_edits !== undefined
+      ? { forbid_protected_doc_edits: expectNullableBoolean(rec.forbid_protected_doc_edits, `${field}.forbid_protected_doc_edits`) }
+      : {}),
   };
 }
 

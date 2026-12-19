@@ -1694,6 +1694,8 @@ pub(crate) async fn create_session_as(
         assets: Vec::new(),
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
+        protected_documents: None,
+        spec_unchecked: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(

@@ -834,6 +834,8 @@ mod tests {
             activity: Vec::new(),
             step_id: None,
             stopped_by: None,
+            spec_checks: None,
+            spec_unchecked: None,
         }
     }
 
@@ -925,6 +927,8 @@ mod tests {
             assets: Vec::new(),
             created_at_utc_ms: 1_000,
             updated_at_utc_ms,
+            protected_documents: None,
+            spec_unchecked: None,
         }
     }
 
@@ -1245,6 +1249,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
                         id: StepId::new("step_2"),
@@ -1264,6 +1272,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                 ],
                 ..Default::default()

@@ -259,6 +259,10 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
             step_mode: None,
             prerequisite_outputs: None,
             max_parallel_cards: None,
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
         }],
         rounds: Some(vec![FlowRoundDef {
             id: "round_1".to_owned(),
