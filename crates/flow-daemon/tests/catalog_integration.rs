@@ -39,6 +39,7 @@ async fn start(data_dir: &Path, bin_dir: &Path) -> TestResult<RunningDaemon> {
         static_dir: None,
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
+        plugin_clone_dir: std::env::temp_dir(),
     };
     Ok(start_daemon_with_detector(support::accepted(config), detector).await?)
 }

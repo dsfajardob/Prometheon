@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use flow_contracts::{
-    AgentInvocation, ConversationMode, EffortId, HarnessStreamEvent, McpServerSpec, ScratchFile,
-    StreamSource, TokenUsage, ToolPermissions, UsageScope,
+    AgentInvocation, ConversationMode, EffortId, HarnessCommandLine, HarnessStreamEvent,
+    McpServerSpec, ScratchFile, StreamSource, TokenUsage, ToolPermissions, UsageScope,
 };
 use serde_json::{Map, Value};
 
@@ -147,6 +147,33 @@ pub(crate) fn build_mcp_json_scratch_file(servers: &[McpServerSpec]) -> ScratchF
         relative_path: "mcp.json".to_owned(),
         contents,
     }
+}
+
+/// Pure. Takes the MCP server `name` out of a built command line's MCP config (the files
+/// [`build_mcp_json_scratch_file`] and [`pi::pi_mcp_extension`] write), given every server the
+/// command was built with: each such file is written again with the other servers (an empty
+/// list leaves the CLI with no server of the run's own). `false` when no file carried servers,
+/// so the caller can refuse to start a command it could not change.
+#[must_use]
+pub fn drop_mcp_server(
+    cmd: &mut HarnessCommandLine,
+    servers: &[McpServerSpec],
+    name: &str,
+) -> bool {
+    let rest: Vec<McpServerSpec> = servers.iter().filter(|s| s.name != name).cloned().collect();
+    let mut changed = false;
+    for file in &mut cmd.scratch_files {
+        let rebuilt = if file.relative_path == "mcp.json" {
+            build_mcp_json_scratch_file(&rest)
+        } else if file.relative_path == pi::PI_MCP_EXTENSION_FILE {
+            pi::pi_mcp_extension(&rest)
+        } else {
+            continue;
+        };
+        *file = rebuilt;
+        changed = true;
+    }
+    changed
 }
 
 macro_rules! impl_cli_harness_backend {

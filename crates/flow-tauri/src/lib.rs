@@ -212,6 +212,7 @@ pub fn build_daemon_config(
         static_dir,
         allowed_origins,
         git_config_global: None,
+        plugin_clone_dir: std::env::temp_dir(),
     }
 }
 

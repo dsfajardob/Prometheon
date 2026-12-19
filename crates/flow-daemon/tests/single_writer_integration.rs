@@ -7,6 +7,8 @@
 
 //! LOCK-01: one writer per canonical `state.db`, whatever path reaches it.
 
+mod support;
+
 use std::{
     path::Path,
     process::{Command, Stdio},
@@ -39,6 +41,7 @@ async fn start(data_dir: &Path) -> Result<flow_daemon::RunningDaemon, DaemonErro
     let config = DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     start_daemon_with_detector(config, Arc::new(NoClis)).await

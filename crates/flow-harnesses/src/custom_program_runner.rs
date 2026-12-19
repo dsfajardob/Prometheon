@@ -32,7 +32,9 @@ pub const MAX_CUSTOM_PROGRAM_STREAM_BYTES: usize = 1024 * 1024;
 /// Default wall-clock timeout for [`prepare_custom_program`].
 pub const DEFAULT_PREPARE_TIMEOUT: Duration = Duration::from_secs(120);
 
-const BASELINE_RUNTIME_ENV_CSV: &str = "PATH,HOME,TMPDIR,TEMP,TMP,USER,LOGNAME,LANG,LC_ALL,LC_CTYPE,SSL_CERT_FILE,SSL_CERT_DIR,XDG_CACHE_HOME,XDG_DATA_HOME,VIRTUAL_ENV,PYTHONPATH,SYSTEMROOT,SYSTEMDRIVE,WINDIR,COMSPEC,PATHEXT,USERPROFILE,APPDATA,LOCALAPPDATA";
+const OS_BASELINE_ENV_CSV: &str = "PATH,HOME,TMPDIR,TEMP,TMP,USER,LOGNAME,LANG,LC_ALL,LC_CTYPE,SYSTEMROOT,SYSTEMDRIVE,WINDIR,COMSPEC,PATHEXT,USERPROFILE,APPDATA,LOCALAPPDATA";
+const RUNTIME_TOOL_ENV_CSV: &str =
+    "SSL_CERT_FILE,SSL_CERT_DIR,XDG_CACHE_HOME,XDG_DATA_HOME,VIRTUAL_ENV,PYTHONPATH";
 
 /// Invocation mode passed to a custom-program agent over JSON stdin.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,9 +191,25 @@ fn validate_source_path(path: &Path) -> Result<(), CustomProgramError> {
     Ok(())
 }
 
+/// Plain OS essentials a child process needs (paths, user, locale, Windows system folders):
+/// no tool prefix, so no tool's credential variables. What a plugin server inherits.
+#[must_use]
+pub fn is_os_baseline_env(name: &str) -> bool {
+    OS_BASELINE_ENV_CSV
+        .split(',')
+        .any(|key| name.eq_ignore_ascii_case(key))
+}
+
+/// The OS baseline variable NAMES (never values) `is_os_baseline_env` accepts.
+pub fn os_baseline_env_names() -> impl Iterator<Item = &'static str> {
+    OS_BASELINE_ENV_CSV.split(',')
+}
+
+/// The OS essentials plus the Python/uv runtime variables a custom program needs.
 fn is_baseline_runtime_env(name: &str) -> bool {
-    name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("UV_"))
-        || BASELINE_RUNTIME_ENV_CSV
+    is_os_baseline_env(name)
+        || name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("UV_"))
+        || RUNTIME_TOOL_ENV_CSV
             .split(',')
             .any(|key| name.eq_ignore_ascii_case(key))
 }

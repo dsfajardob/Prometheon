@@ -61,6 +61,7 @@ fn context(
         invocation_id: "inv_1".into(),
         run_id: RunId::new("run_1"),
         node_id: NodeId::new("node_1"),
+        kind: flow_contracts::session_runtime::InvocationKind::Work,
         session_id: Some(SessionId("ses_1".into())),
         turn_id: Some(TurnId("turn_1".into())),
         card_id: None,

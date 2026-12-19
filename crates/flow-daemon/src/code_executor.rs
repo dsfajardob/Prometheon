@@ -15,6 +15,10 @@ use flow_contracts::{
     NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RunEvent, RunEventSink, RunId,
     TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms, ports,
 };
+use flow_contracts::{
+    OutputContract, PluginRunKind, RunTicket, ToolEndpoint, ToolGrantSet,
+    session_runtime::InvocationKind,
+};
 use flow_engine::{
     code_output::parse_code_output, custom_program::is_valid_env_var_name,
     executors::LeaseTrackingWorktreeDriver,
@@ -22,7 +26,10 @@ use flow_engine::{
 use flow_git_cas::IdentityEnv;
 use flow_harnesses::{
     DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
+    tool_transport::{TICKET_VAR, URL_VAR, endpoint_url},
 };
+
+use crate::tool_service::{AgentToolService, ToolContext};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, process::Command, task::JoinHandle};
 
 const MAX_STREAM: usize = 1024 * 1024;
@@ -48,6 +55,28 @@ pub struct CodeExecutor {
     grace_period_ms: u64,
     /// The Git configuration of its hidden-ref commits.
     identity_env: IdentityEnv,
+    plugin_tools: Option<CodePluginTools>,
+}
+
+/// How a Code node reaches the tools of the plugins on for it: the `prometheon-tool` helper first
+/// on its `PATH` and a ticket with no built-in grant, for that node's run only.
+#[derive(Clone)]
+pub struct CodePluginTools {
+    pub service: AgentToolService,
+    pub endpoint: ToolEndpoint,
+    pub helper: PathBuf,
+}
+
+/// Issues a node's ticket when a plugin is on for its work, and revokes it when dropped.
+struct CodeTicket<'a> {
+    service: &'a AgentToolService,
+    ticket: RunTicket,
+}
+
+impl Drop for CodeTicket<'_> {
+    fn drop(&mut self) {
+        self.service.revoke(&self.ticket);
+    }
 }
 
 impl CodeExecutor {
@@ -72,6 +101,7 @@ impl CodeExecutor {
             uv_bin,
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
             identity_env: IdentityEnv::Process,
+            plugin_tools: None,
         }
     }
 
@@ -87,6 +117,50 @@ impl CodeExecutor {
     pub fn with_uv_bin(mut self, uv_bin: impl Into<PathBuf>) -> Self {
         self.uv_bin = uv_bin.into();
         self
+    }
+
+    #[must_use]
+    pub fn with_plugin_tools(mut self, tools: CodePluginTools) -> Self {
+        self.plugin_tools = Some(tools);
+        self
+    }
+
+    /// Puts the helper first on `cmd`'s `PATH` with a fresh ticket when a plugin is on for this
+    /// node's work; the ticket lives as long as the returned guard.
+    fn wire_plugin_tools(
+        &self,
+        req: &NodeExecutionRequest,
+        cmd: &mut Command,
+        timeout: Duration,
+    ) -> Option<CodeTicket<'_>> {
+        let tools = self.plugin_tools.as_ref()?;
+        let (run, node) = (&req.run_id, &req.node.id);
+        if !(tools.service.plugin_offers).has_offers(run, node, PluginRunKind::Work) {
+            return None;
+        }
+        let ctx = ToolContext {
+            invocation_id: format!("code_{run}_{node}_{}", req.iteration),
+            run_id: run.clone(),
+            node_id: node.clone(),
+            kind: InvocationKind::Work,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            workspace_root: req.workspace.workspace_root.clone(),
+            grants: ToolGrantSet::default(),
+            output_contract: OutputContract::Any,
+        };
+        let dirs = tools.helper.parent().map(Path::to_path_buf).into_iter();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).ok()?;
+        let ticket = tools.service.issue(ctx, timeout + Duration::from_secs(60));
+        cmd.env("PATH", path)
+            .env(TICKET_VAR, ticket.expose())
+            .env(URL_VAR, endpoint_url(&tools.endpoint));
+        Some(CodeTicket {
+            service: &tools.service,
+            ticket,
+        })
     }
 
     #[must_use]
@@ -223,14 +297,11 @@ impl NodeExecutor for CodeExecutor {
         .map_err(|e| ContractError::InvalidInput(format!("stdin JSON: {e}")))?;
         stdin.push(b'\n');
 
-        let child_res = self
-            .spawn_and_wait(
-                &req,
-                build_cmd(&self.uv_bin, language, &script_path, &workdir, env_names),
-                stdin,
-                Duration::from_secs(u64::from(timeout_secs)),
-            )
-            .await;
+        let timeout = Duration::from_secs(u64::from(timeout_secs));
+        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, env_names);
+        let ticket = self.wire_plugin_tools(&req, &mut cmd, timeout);
+        let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
+        drop(ticket);
         if !writes_code {
             match (wt_path.as_deref(), ng_snap.as_ref()) {
                 (Some(wt), _) => discard_git(wt).await?,
