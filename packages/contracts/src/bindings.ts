@@ -5789,11 +5789,24 @@ export type UpdateAgentProfileRequest = {
 	ui_meta?: AgentUiMetadata | null,
 	/**  The agent's loop guard. Kept as it was on update when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**
+	 *  Where this save comes from: only `lab_experiment` or `accepted_proposal` may be named;
+	 *  none is a manual edit.
+	 */
+	origin?: VersionOrigin | null,
 };
 
 export type UpdateFlowBindingRequest = {
 	slot_assignments: { [key in string]: AgentId },
 };
+
+/**
+ *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
+ *  from outside may name only `lab_experiment` or `accepted_proposal`; none is a manual edit.
+ */
+export type UpdateFlowRequest = {
+	origin?: VersionOrigin | null,
+} & FlowGraph;
 
 export type UpdateLibrarySourceRequest = {
 	apply: boolean,

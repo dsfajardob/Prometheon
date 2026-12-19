@@ -40,11 +40,11 @@ use serde::Deserialize;
 
 use crate::{
     agent_configs::{
-        build_harness_overviews, export_agent_config_file, persist_global_agent_profile_file_first,
+        build_harness_overviews, export_agent_config_file, persist_global_agent_profile_with_origin,
     },
     definition_history::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
-        lock_definition_writes, record_version_best_effort,
+        lock_definition_writes, record_version_with_origin, wire_origin_error,
     },
     definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
@@ -1996,6 +1996,7 @@ pub(crate) async fn save_agent(
     mut profile: AgentProfile,
     is_update: bool,
     restored_from: Option<u32>,
+    origin: Option<flow_contracts::VersionOrigin>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     if entry_opt.is_none() && matches!(profile.runtime, AgentRuntimeConfig::CustomProgram { .. }) {
         let msg = format!(
@@ -2059,22 +2060,25 @@ pub(crate) async fn save_agent(
                     || serde_json::to_value(&saved),
                     |cfg| serde_json::to_value(&cfg),
                 );
-            let rev = record_version_best_effort(
+            let rev = record_version_with_origin(
                 agent_history_dir_for(&state.data_dir, Some(entry), &saved.id),
                 def_val,
                 restored_from,
+                None,
+                origin,
             )
             .await;
             Ok((saved, rev))
         }
         None => {
-            persist_global_agent_profile_file_first(
+            persist_global_agent_profile_with_origin(
                 &state.db,
                 &state.data_dir,
                 &profile,
                 state.harness_registry.as_ref(),
                 is_update,
                 restored_from,
+                origin,
             )
             .await
         }
@@ -2114,7 +2118,8 @@ async fn create_agent(
         loop_guard: req.loop_guard,
     };
 
-    let (created, rev) = save_agent(&state, target_entry.as_ref(), profile, false, None).await?;
+    let (created, rev) =
+        save_agent(&state, target_entry.as_ref(), profile, false, None, None).await?;
     Ok((StatusCode::CREATED, etag_header(rev), Json(created)))
 }
 
@@ -2144,6 +2149,12 @@ async fn update_agent(
     headers: HeaderMap,
     Json(req): Json<UpdateAgentProfileRequest>,
 ) -> Result<Response, Spec002ApiError> {
+    if let Some(err) = wire_origin_error(req.origin.as_ref()) {
+        return Err(Spec002ApiError::unprocessable(
+            err.message.clone(),
+            vec![err],
+        ));
+    }
     let _write_guard = lock_definition_writes().await;
     let agent_id = AgentId::new(id);
     let (entry_opt, existing) = find_agent_location(&state, &agent_id, true)
@@ -2193,8 +2204,15 @@ async fn update_agent(
         loop_guard: req.loop_guard.or(existing.loop_guard),
     };
 
-    let (saved, new_rev) =
-        save_agent(&state, entry_opt.as_ref(), updated_profile, true, None).await?;
+    let (saved, new_rev) = save_agent(
+        &state,
+        entry_opt.as_ref(),
+        updated_profile,
+        true,
+        None,
+        req.origin,
+    )
+    .await?;
     Ok((etag_header(new_rev), Json(saved)).into_response())
 }
 

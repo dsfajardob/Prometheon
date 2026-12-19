@@ -13,8 +13,8 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, ConcurrencyConflictPayload, EntityVersionDetail,
-    EntityVersionSummary, FlowId, MAX_KEPT_VERSIONS, NodeId, PromptTarget, VersionDiffResponse,
-    VersionedEntityKind, WorkspacePaths, now_utc_ms, versions::VersionOrigin,
+    EntityVersionSummary, FieldValidationError, FlowId, MAX_KEPT_VERSIONS, NodeId, PromptTarget,
+    VersionDiffResponse, VersionOrigin, VersionedEntityKind, WorkspacePaths, now_utc_ms,
 };
 use flow_engine::{
     prompt_history::prompt_history,
@@ -276,6 +276,24 @@ pub(crate) async fn record_version_with_origin(
     next_rev
 }
 
+/// The 422 field error for an origin a save sent from outside may not name: only the restore
+/// route records a restore, and a save that names none is a manual edit.
+#[must_use]
+pub(crate) fn wire_origin_error(origin: Option<&VersionOrigin>) -> Option<FieldValidationError> {
+    match origin {
+        None
+        | Some(VersionOrigin::LabExperiment { .. } | VersionOrigin::AcceptedProposal { .. }) => {
+            None
+        }
+        Some(VersionOrigin::ManualEdit | VersionOrigin::Restore) => Some(FieldValidationError {
+            field: "origin".to_owned(),
+            code: "invalid_origin".to_owned(),
+            message: "A save may name only lab_experiment or accepted_proposal as its origin"
+                .to_owned(),
+        }),
+    }
+}
+
 /// Checks `If-Match` against `dir`; returns `Some(400/409 Response)` on malformed header or mismatch.
 #[must_use]
 pub(crate) fn check_if_match_response(
@@ -500,8 +518,15 @@ async fn restore_agent_version(
         restored.ui_meta = Some(next);
     }
 
-    let (_, new_rev) =
-        save_agent(&state, entry_opt.as_ref(), restored, true, Some(revision)).await?;
+    let (_, new_rev) = save_agent(
+        &state,
+        entry_opt.as_ref(),
+        restored,
+        true,
+        Some(revision),
+        None,
+    )
+    .await?;
     let detail = detail_at(
         VersionedEntityKind::Agent,
         &read_versions_ascending(&dir),
@@ -531,6 +556,7 @@ async fn restore_flow_version(
         &graph,
         Some(revision),
         Some(config.settings.unwrap_or_default()),
+        None,
     )
     .await?;
     let detail = detail_at(

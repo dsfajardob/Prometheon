@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+const FLOW_URL: &str = "/api/flows/flw_prompts";
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct StaticDetector;
@@ -169,7 +171,15 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
     )
     .await?;
 
-    // Agent: v1 creates, v2 changes only the model, v3 the system prompt.
+    let with = |mut body: Value, origin: Value| {
+        body["origin"] = origin;
+        body
+    };
+    let lab = json!({"kind": "lab_experiment", "experiment_id": "exp_1"});
+    let proposal = json!({"kind": "accepted_proposal", "proposal_id": "prop_1"});
+    let restore = json!({"kind": "restore"});
+
+    // Agent: v1 creates, v2 (an experiment) changes only the model, v3 the system prompt.
     let (st, created) = send(
         &d,
         Method::POST,
@@ -180,31 +190,47 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
     assert_eq!(st, StatusCode::CREATED, "{created}");
     let id = created["id"].as_str().unwrap_or_default().to_owned();
     let url = format!("/api/agents/{id}");
-    for body in [
-        agent("s1", "claude-opus-4-6")?,
-        agent("s2", "claude-opus-4-6")?,
-    ] {
-        assert_eq!(
-            send(&d, Method::PUT, &url, Some(body)).await?.0,
-            StatusCode::OK
-        );
-    }
-    // A version saved before origins existed, and one an experiment saved.
-    let hist = data_dir.path().join("agents/.history").join(&id);
-    for (rev, origin) in [
-        (1, None),
+    // v1 as a version saved before origins existed.
+    let v1 = data_dir
+        .path()
+        .join("agents/.history")
+        .join(&id)
+        .join("1.json");
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&v1)?)?;
+    file.as_object_mut().map(|o| o.remove("origin"));
+    std::fs::write(&v1, file.to_string())?;
+    let writes = [
         (
-            2,
-            Some(json!({"kind": "lab_experiment", "experiment_id": "exp_1"})),
+            url.clone(),
+            with(agent("s1", "claude-opus-4-6")?, lab.clone()),
+            StatusCode::OK,
         ),
-    ] {
-        let path = hist.join(format!("{rev}.json"));
-        let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
-        file["origin"] = origin.unwrap_or(Value::Null);
-        if file["origin"].is_null() {
-            file.as_object_mut().map(|o| o.remove("origin"));
+        (
+            url.clone(),
+            with(agent("s9", "claude-opus-4-6")?, restore.clone()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (url.clone(), agent("s2", "claude-opus-4-6")?, StatusCode::OK),
+        // Flow: v1, v2 renames the flow, v3 (an accepted proposal) changes the node's task.
+        (FLOW_URL.to_owned(), flow("t1", "F")?, StatusCode::OK),
+        (FLOW_URL.to_owned(), flow("t1", "F2")?, StatusCode::OK),
+        (
+            FLOW_URL.to_owned(),
+            with(flow("t9", "F2")?, restore),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            FLOW_URL.to_owned(),
+            with(flow("t2", "F2")?, proposal),
+            StatusCode::OK,
+        ),
+    ];
+    for (uri, body, status) in writes {
+        let (st, answer) = send(&d, Method::PUT, &uri, Some(body)).await?;
+        assert_eq!(st, status, "{uri}: {answer}");
+        if st == StatusCode::UNPROCESSABLE_ENTITY {
+            assert!(answer.to_string().contains("\"origin\""), "{answer}");
         }
-        std::fs::write(&path, file.to_string())?;
     }
     let (_, all) = send(&d, Method::GET, &format!("{url}/versions"), None).await?;
     let manual = json!("manual_edit");
@@ -212,7 +238,7 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
         rows(&all).iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
         [manual.clone(), json!("lab_experiment"), Value::Null]
     );
-    assert_eq!(all[1]["origin"]["experiment_id"], "exp_1");
+    assert_eq!(all[1]["origin"], lab);
     let old_keys: Vec<_> = all[2]
         .as_object()
         .map(|o| o.keys().cloned().collect())
@@ -228,18 +254,6 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
         (st, restored["version"]["origin"]["kind"].clone()),
         (StatusCode::OK, json!("restore"))
     );
-
-    // Flow: v1, v2 renames the flow, v3 changes the node's task.
-    for (task, name) in [("t1", "F"), ("t1", "F2"), ("t2", "F2")] {
-        let (st, body) = send(
-            &d,
-            Method::PUT,
-            "/api/flows/flw_prompts",
-            Some(flow(task, name)?),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK, "{body}");
-    }
 
     let s = |t: &str| json!(t);
     let cases = [
@@ -258,16 +272,15 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
             vec![(1, Value::Null, Value::Null, s("Do it."))],
         ),
         (
-            "/api/flows/flw_prompts/versions?prompt_target=flow_node_task&node_id=node_worker"
-                .to_owned(),
+            format!("{FLOW_URL}/versions?prompt_target=flow_node_task&node_id=node_worker"),
             StatusCode::OK,
             vec![
-                (3, manual.clone(), s("t1"), s("t2")),
+                (3, json!("accepted_proposal"), s("t1"), s("t2")),
                 (1, manual.clone(), Value::Null, s("t1")),
             ],
         ),
         (
-            "/api/flows/flw_prompts/versions?prompt_target=flow_node_task".to_owned(),
+            format!("{FLOW_URL}/versions?prompt_target=flow_node_task"),
             StatusCode::BAD_REQUEST,
             vec![],
         ),

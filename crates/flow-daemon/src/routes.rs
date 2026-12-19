@@ -806,8 +806,13 @@ async fn put_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
-    Json(mut graph): Json<FlowGraph>,
+    Json(flow_contracts::UpdateFlowRequest { mut graph, origin }): Json<
+        flow_contracts::UpdateFlowRequest,
+    >,
 ) -> Result<Response, DaemonError> {
+    if let Some(err) = crate::definition_history::wire_origin_error(origin.as_ref()) {
+        return Err(err.into());
+    }
     if id.trim().is_empty() {
         return Err(DaemonError::BadRequest(
             "flow id path parameter must not be empty".to_owned(),
@@ -837,7 +842,15 @@ async fn put_flow(
     validate_flow_for_write(&graph)?;
     graph = flow_engine::authored_graph(graph);
 
-    let rev = persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
+    let rev = crate::flow_configs::persist_flow_file_with_settings(
+        &state.db,
+        &state.data_dir,
+        &graph,
+        None,
+        None,
+        origin,
+    )
+    .await?;
     Ok((etag_header(rev), Json(graph)).into_response())
 }
 

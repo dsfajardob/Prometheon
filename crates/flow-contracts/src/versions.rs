@@ -9,12 +9,10 @@
 //! `ETag: "<revision>"`, a save sends `If-Match: "<revision>"`, and a save against an older
 //! revision is answered 409 with a [`ConcurrencyConflictPayload`].
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::{LabExperimentId, impl_branded_id};
+use crate::{FlowGraph, LabExperimentId, LabProposalId};
 
 /// How many earlier versions of one definition are kept; older ones are removed on save.
 pub const MAX_KEPT_VERSIONS: u32 = 20;
@@ -25,12 +23,6 @@ pub enum VersionedEntityKind {
     Agent,
     Flow,
 }
-
-/// A change to a prompt that a user accepted in the Prompt Lab.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
-#[serde(transparent)]
-pub struct LabProposalId(pub String);
-impl_branded_id!(LabProposalId);
 
 /// Where a saved version came from. A save that does not say is a manual edit; versions saved
 /// before origins existed carry none.
@@ -60,6 +52,16 @@ pub struct EntityVersionSummary {
     /// (`GET .../versions?prompt_target=...`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_change: Option<VersionDiffEntry>,
+}
+
+/// The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. A save sent
+/// from outside may name only `lab_experiment` or `accepted_proposal`; none is a manual edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct UpdateFlowRequest {
+    #[serde(flatten)]
+    pub graph: FlowGraph,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<VersionOrigin>,
 }
 
 /// One version with the definition as it was saved.

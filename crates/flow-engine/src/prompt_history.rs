@@ -32,6 +32,8 @@ pub fn prompt_text<'a>(definition: &'a Value, target: &PromptTarget) -> Option<&
 
 /// Reduces a history (oldest first, each summary with its saved definition) to the versions where
 /// `target`'s text changed, newest first, each carrying its change against the version before.
+/// When older versions were pruned (the oldest kept is not revision 1), the oldest kept is only
+/// the baseline: it did not introduce the prompt.
 #[must_use]
 pub fn prompt_history(
     versions: &[(EntityVersionSummary, &Value)],
@@ -52,8 +54,12 @@ pub fn prompt_history(
     };
     let mut previous = None;
     let mut out = Vec::new();
-    for (summary, definition) in versions {
+    for (index, (summary, definition)) in versions.iter().enumerate() {
         let text = prompt_text(definition, target);
+        if index == 0 && summary.revision > 1 {
+            previous = text;
+            continue;
+        }
         let change = diff_definitions(&wrap(previous), &wrap(text))
             .into_iter()
             .next()
@@ -93,13 +99,14 @@ mod tests {
     }
 
     fn changes(
+        first: u32,
         defs: &[Value],
         target: &PromptTarget,
     ) -> Vec<(u32, Option<String>, Option<String>)> {
         let versions: Vec<_> = defs
             .iter()
             .enumerate()
-            .map(|(i, d)| (summary(u32::try_from(i).unwrap_or(0) + 1), d))
+            .map(|(i, d)| (summary(u32::try_from(i).unwrap_or(0) + first), d))
             .collect();
         prompt_history(&versions, target)
             .into_iter()
@@ -131,6 +138,7 @@ mod tests {
         };
         let cases = [
             (
+                1,
                 vec![
                     agent("a", "x"),
                     agent("a", "y"),
@@ -142,12 +150,23 @@ mod tests {
                 },
                 vec![(3, s(Some("a")), s(Some("b"))), (1, None, s(Some("a")))],
             ),
+            // Revisions 1 to 4 were pruned: revision 5 is only the baseline.
             (
+                5,
+                vec![agent("a", "x"), agent("a", "y"), agent("b", "y")],
+                PromptTarget::AgentSystemPrompt {
+                    agent_id: agent_id.clone(),
+                },
+                vec![(7, s(Some("a")), s(Some("b")))],
+            ),
+            (
+                1,
                 vec![agent("a", "x"), agent("b", "x")],
                 PromptTarget::AgentMainPrompt { agent_id },
                 vec![(1, None, s(Some("m")))],
             ),
             (
+                1,
                 vec![
                     flow(None, "o"),
                     flow(Some("t1"), "o"),
@@ -158,8 +177,8 @@ mod tests {
                 vec![(4, s(Some("t1")), None), (2, None, s(Some("t1")))],
             ),
         ];
-        for (defs, target, want) in cases {
-            assert_eq!(changes(&defs, &target), want, "{target:?}");
+        for (first, defs, target, want) in cases {
+            assert_eq!(changes(first, &defs, &target), want, "{target:?}");
         }
     }
 }
