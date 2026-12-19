@@ -5,14 +5,15 @@
 //! nothing (D-076).
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use flow_contracts::{
     AgentId, EffectivePlugin, EnvChanges, HarnessCapabilities, LibraryItemKind, LibraryScannedItem,
     LibrarySourceId, LocalMcpServerConfig, McpServerSpec, NodeId, PLUGIN_HOST_API_VERSION,
-    PluginRunKind, RunId, ScratchFile, SessionId, ToolPermissions, TurnId, WorkspacePaths,
+    PluginId, PluginRunKind, PrometheonPluginManifest, RunId, ScratchFile, SessionId,
+    ToolPermissions, TurnId, WorkspacePaths,
 };
 
 const PLUGIN_ENV_KEYS: [&str; 11] = [
@@ -38,10 +39,19 @@ pub struct PluginRunContext<'a> {
     pub turn_id: Option<&'a TurnId>,
     /// A consult is read-only: no edit, no shell, no MCP server.
     pub kind: PluginRunKind,
-    /// The resolver's result; only an `enabled` entry adds anything.
-    pub plugins: &'a [EffectivePlugin],
+    /// The resolver's result with each plugin's installed source; only an `enabled` entry adds
+    /// anything, and only through a catalog item of that source.
+    pub plugins: &'a [RunPlugin],
     /// OS baseline variable NAMES a plugin's server inherits (never values).
     pub baseline_env_names: &'a [String],
+}
+
+/// An effective plugin and the source it was installed and approved from
+/// (`InstalledPluginRecord::source_id`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunPlugin {
+    pub plugin: EffectivePlugin,
+    pub source_id: LibrarySourceId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +104,12 @@ pub struct AssembledLibraryInjection {
     pub mcp_servers: Vec<McpServerSpec>,
     pub env: EnvChanges,
     pub scratch_files: Vec<ScratchFile>,
+    /// Effective plugins' skill texts as (name, text), for prompt composers that build the
+    /// system prompt themselves; the same texts are in the two prompt fields above.
+    pub plugin_skills: Vec<(String, String)>,
+    /// Enabled plugins whose MCP server was not attached: the run environment is one map per
+    /// node, so at most one plugin server (the first by plugin id) runs per node.
+    pub withheld_plugin_servers: Vec<PluginId>,
 }
 
 fn is_env_ident(raw: &str) -> bool {
@@ -195,6 +211,37 @@ pub fn assemble_library_injection(
         }
     };
 
+    // Each enabled plugin's catalog entry from its installed source, the first per plugin id.
+    type Picked<'p> = (
+        &'p LibraryInjectionItem,
+        &'p PrometheonPluginManifest,
+        &'p EffectivePlugin,
+    );
+    let mut picked: BTreeMap<&str, Picked<'_>> = BTreeMap::new();
+    for e in attached_items {
+        let Some(m) = e.item.plugin_manifest.as_ref() else {
+            continue;
+        };
+        let run = ctx.plugins.iter().find(|p| {
+            p.plugin.enabled
+                && p.plugin.plugin_id.as_str() == m.plugin_id
+                && p.source_id == e.item.source_id
+        });
+        if let Some(p) = run.filter(|_| e.item.kind == LibraryItemKind::Plugin) {
+            picked
+                .entry(m.plugin_id.as_str())
+                .or_insert((e, m, &p.plugin));
+        }
+    }
+    let server_on = !is_consult && harness_capabilities.mcp;
+    let mut with_server =
+        (picked.iter()).filter(|(_, (_, m, _))| server_on && m.mcp_server.is_some());
+    let server_plugin = with_server.next().map(|(id, _)| *id);
+    let withheld_plugin_servers = with_server
+        .map(|(_, (_, _, p))| p.plugin_id.clone())
+        .collect();
+    let mut plugin_skills = Vec::new();
+
     // A plugin's own `enabled` flag is ignored: the resolver alone decides (fail closed).
     let is_on = |e: &LibraryInjectionItem| e.item.kind == LibraryItemKind::Plugin || e.item.enabled;
     for entry in attached_items.iter().filter(|e| is_on(e)) {
@@ -232,26 +279,53 @@ pub fn assemble_library_injection(
                 }
             }
             LibraryItemKind::Plugin => {
-                let Some(m) = entry.item.plugin_manifest.as_ref() else {
+                let pid = entry
+                    .item
+                    .plugin_manifest
+                    .as_ref()
+                    .map(|m| m.plugin_id.as_str());
+                let chosen = pid.and_then(|id| picked.get(id));
+                let Some(&(_, m, effective)) = chosen.filter(|c| std::ptr::eq(c.0, entry)) else {
                     continue;
                 };
-                let effective = ctx
-                    .plugins
-                    .iter()
-                    .find(|p| p.plugin_id.as_str() == m.plugin_id);
-                let Some(effective) = effective.filter(|p| p.enabled) else {
-                    continue;
-                };
-                if !is_consult
-                    && harness_capabilities.mcp
-                    && let Some(mcp) = &m.mcp_server
-                {
+                if let Some(mcp) = m.mcp_server.as_ref().filter(|_| server_plugin == pid) {
+                    let kind = match ctx.kind {
+                        PluginRunKind::Work => "work",
+                        PluginRunKind::Consult => "consult",
+                        PluginRunKind::Trial => "trial",
+                    };
+                    let path = |d: PathBuf| d.to_string_lossy().into_owned();
+                    let values = [
+                        root.map(|d| path(d.to_path_buf())),
+                        Some(path(workspace_paths.workspace_root.clone())),
+                        workspace_paths.plugin_data_dir(&m.plugin_id).map(path),
+                        Some(run_id.as_str().to_owned()),
+                        serde_json::to_string(&effective.settings).ok(),
+                        Some(ctx.node_id.as_str().to_owned()),
+                        ctx.agent_id.map(|v| v.as_str().to_owned()),
+                        ctx.session_id.map(|v| v.as_str().to_owned()),
+                        ctx.turn_id.map(|v| v.as_str().to_owned()),
+                        Some(kind.to_owned()),
+                        Some(PLUGIN_HOST_API_VERSION.to_string()),
+                    ];
+                    // A PROMETHEON_* name reaches the server only when this run sets it; an
+                    // unset one is removed so a stale value from the daemon never leaks through.
+                    let mut set_keys = Vec::new();
+                    for (key, value) in PLUGIN_ENV_KEYS.iter().zip(values) {
+                        match value {
+                            Some(v) => {
+                                env.set.insert((*key).into(), v);
+                                set_keys.push((*key).to_owned());
+                            }
+                            None => env.remove.push((*key).into()),
+                        }
+                    }
                     let reads = m.permissions.iter().flat_map(|p| &p.reads_env);
                     let envs: Vec<_> = (ctx.baseline_env_names.iter())
                         .chain(&m.env_names)
                         .chain(reads)
                         .cloned()
-                        .chain(PLUGIN_ENV_KEYS.iter().map(|s| (*s).into()))
+                        .chain(set_keys)
                         .collect();
                     add_mcp(build_mcp(
                         m.plugin_id.clone(),
@@ -260,51 +334,10 @@ pub fn assemble_library_injection(
                         &envs,
                         root,
                     ));
-                    if let Some(d) = root {
-                        env.set
-                            .insert("PROMETHEON_PLUGIN_ROOT".into(), d.to_string_lossy().into());
-                    }
-                    env.set.insert(
-                        "PROMETHEON_WORKSPACE_ROOT".into(),
-                        workspace_paths.workspace_root.to_string_lossy().into(),
-                    );
-                    if let Some(d) = workspace_paths.plugin_data_dir(&m.plugin_id) {
-                        env.set.insert(
-                            "PROMETHEON_PLUGIN_DATA_DIR".into(),
-                            d.to_string_lossy().into(),
-                        );
-                    }
-                    env.set
-                        .insert("PROMETHEON_RUN_ID".into(), run_id.as_str().into());
-                    let settings = serde_json::to_string(&effective.settings).unwrap_or_default();
-                    let kind = match ctx.kind {
-                        PluginRunKind::Work => "work",
-                        PluginRunKind::Consult => "consult",
-                        PluginRunKind::Trial => "trial",
-                    };
-                    let ids = [
-                        ("PROMETHEON_PLUGIN_SETTINGS_JSON", Some(settings.as_str())),
-                        ("PROMETHEON_NODE_ID", Some(ctx.node_id.as_str())),
-                        ("PROMETHEON_AGENT_ID", ctx.agent_id.map(AgentId::as_str)),
-                        (
-                            "PROMETHEON_SESSION_ID",
-                            ctx.session_id.map(SessionId::as_str),
-                        ),
-                        ("PROMETHEON_TURN_ID", ctx.turn_id.map(TurnId::as_str)),
-                        ("PROMETHEON_INVOCATION_KIND", Some(kind)),
-                    ];
-                    for (key, value) in ids {
-                        if let Some(v) = value {
-                            env.set.insert(key.into(), v.into());
-                        }
-                    }
-                    env.set.insert(
-                        "PROMETHEON_HOST_API_VERSION".into(),
-                        PLUGIN_HOST_API_VERSION.to_string(),
-                    );
                 }
                 if let Some(c) = body {
                     add_skill(&m.plugin_id, &entry.item.name, c, &mut sections);
+                    plugin_skills.push((entry.item.name.clone(), c.to_owned()));
                 }
             }
             LibraryItemKind::McpServer
@@ -326,6 +359,8 @@ pub fn assemble_library_injection(
         mcp_servers,
         env,
         scratch_files,
+        plugin_skills,
+        withheld_plugin_servers,
     }
 }
 
@@ -357,7 +392,7 @@ mod tests {
     fn ctx<'a>(
         node: &'a NodeId,
         kind: PluginRunKind,
-        plugins: &'a [EffectivePlugin],
+        plugins: &'a [RunPlugin],
     ) -> PluginRunContext<'a> {
         PluginRunContext {
             node_id: node,
@@ -370,9 +405,13 @@ mod tests {
         }
     }
 
-    fn graph_rag(enabled: bool) -> EffectivePlugin {
-        EffectivePlugin {
-            plugin_id: PluginId::new("graph-rag"),
+    fn graph_rag(enabled: bool) -> RunPlugin {
+        plugin("graph-rag", enabled, "src_1")
+    }
+
+    fn plugin(id: &str, enabled: bool, source: &str) -> RunPlugin {
+        let plugin = EffectivePlugin {
+            plugin_id: PluginId::new(id),
             enabled,
             deciding_layer: None,
             settings: [
@@ -382,7 +421,9 @@ mod tests {
             .into(),
             defaulted_keys: Vec::new(),
             forced_safe_keys: Vec::new(),
-        }
+        };
+        let source_id = LibrarySourceId::new(source);
+        RunPlugin { plugin, source_id }
     }
 
     fn base_perms() -> ToolPermissions {
@@ -597,11 +638,7 @@ mod tests {
     fn plugin_injects_only_when_effective_and_an_off_plugin_costs_nothing() {
         let ws = WorkspacePaths::of(Path::new("/work/app"));
         let (run_id, node_id) = (RunId::new("run-3"), NodeId::from("n3"));
-        let (agent, session, turn) = (
-            AgentId::new("agt_a"),
-            SessionId::new("ses_s"),
-            TurnId::new("trn_t"),
-        );
+        let (agent, session) = (AgentId::new("agt_a"), SessionId::new("ses_s"));
         let caps = HarnessCapabilities {
             system_prompt: true,
             mcp: true,
@@ -611,72 +648,116 @@ mod tests {
             "../../../plugins/graph-rag/prometheon-plugin.json"
         ))
         .unwrap_or_else(|e| panic!("invalid plugin manifest: {e}"));
-        let mut plugin = base_item("plug_graph", LibraryItemKind::Plugin, &manifest.name, false);
-        plugin.plugin_manifest = Some(manifest);
+        let plugin_item = |id: &str, source: &str, text: &str| {
+            let mut item = base_item("plug", LibraryItemKind::Plugin, id, false);
+            item.source_id = LibrarySourceId::new(source);
+            item.plugin_manifest = Some(PrometheonPluginManifest {
+                plugin_id: id.into(),
+                ..manifest.clone()
+            });
+            let (resolved_content, root) = (
+                Some(text.to_owned()),
+                Some(PathBuf::from(format!("/p/{id}"))),
+            );
+            LibraryInjectionItem {
+                item,
+                resolved_content,
+                resolved_root_dir: root,
+                mcp_def: None,
+            }
+        };
         let rule = LibraryInjectionItem {
             item: base_item("rule1", LibraryItemKind::Rule, "R", true),
             resolved_content: Some("Keep it pure.".to_owned()),
             resolved_root_dir: None,
             mcp_def: None,
         };
+        // An unapproved copy of the same plugin id from another source comes first.
         let with_plugin = vec![
             rule.clone(),
-            LibraryInjectionItem {
-                item: plugin,
-                resolved_content: Some("Plugin skill text".to_owned()),
-                resolved_root_dir: Some(PathBuf::from("/p/graph-rag")),
-                mcp_def: None,
-            },
+            plugin_item("graph-rag", "src_2", "Rogue text"),
+            plugin_item("graph-rag", "src_1", "Plugin skill text"),
+            plugin_item("aaa", "src_1", "Other skill text"),
         ];
         let baseline = vec!["PATH".to_owned()];
-        let run = |items: &[LibraryInjectionItem], kind, plugins: &[EffectivePlugin]| {
+        let run = |kind, plugins: &[RunPlugin]| {
             let c = PluginRunContext {
                 node_id: &node_id,
                 agent_id: Some(&agent),
                 session_id: Some(&session),
-                turn_id: Some(&turn),
+                turn_id: None,
                 kind,
                 plugins,
                 baseline_env_names: &baseline,
             };
-            assemble_library_injection(&base_perms(), items, &caps, &ws, &run_id, &c)
+            assemble_library_injection(&base_perms(), &with_plugin, &caps, &ws, &run_id, &c)
         };
-        let other = EffectivePlugin {
-            plugin_id: PluginId::new("other"),
-            ..graph_rag(true)
+        let c = PluginRunContext {
+            node_id: &node_id,
+            agent_id: None,
+            session_id: None,
+            turn_id: None,
+            kind: PluginRunKind::Work,
+            plugins: &[],
+            baseline_env_names: &[],
         };
-        let without = run(&[rule], PluginRunKind::Work, &[]);
+        let without = assemble_library_injection(&base_perms(), &[rule], &caps, &ws, &run_id, &c);
         // (plugins given to the run, whether graph-rag is injected)
-        let table: Vec<(Vec<EffectivePlugin>, bool)> = vec![
+        let table: Vec<(Vec<RunPlugin>, bool)> = vec![
             (vec![], false),
             (vec![graph_rag(false)], false),
-            (vec![other], false),
+            (vec![plugin("other", true, "src_1")], false),
+            (vec![plugin("graph-rag", true, "src_3")], false),
             (vec![graph_rag(true)], true),
         ];
         for (i, (plugins, injected)) in table.iter().enumerate() {
-            let out = run(&with_plugin, PluginRunKind::Work, plugins);
+            let out = run(PluginRunKind::Work, plugins);
             assert_eq!(out == without, !injected, "row {i}");
+            assert!(!out.system_prompt_append.contains("Rogue text"), "row {i}");
         }
-        let on = run(&with_plugin, PluginRunKind::Trial, &[graph_rag(true)]);
-        let env = |k: &str| on.env.set.get(k).map(String::as_str);
-        assert!(on.system_prompt_append.contains("Plugin skill text"));
-        assert_eq!(on.mcp_servers.len(), 1);
-        assert!(on.mcp_servers[0].env_names.iter().any(|n| n == "PATH"));
-        assert!(
-            on.mcp_servers[0]
-                .env_names
-                .iter()
-                .any(|n| n == "PROMETHEON_TURN_ID")
+        let one = run(PluginRunKind::Trial, &[graph_rag(true)]);
+        assert_eq!(
+            one.system_prompt_append
+                .matches("Skill \"graph-rag\"")
+                .count(),
+            1
         );
+        assert_eq!(
+            one.plugin_skills,
+            vec![("graph-rag".to_owned(), "Plugin skill text".to_owned())]
+        );
+        let names = &one.mcp_servers[0].env_names;
+        assert!(
+            names.iter().any(|n| n == "PATH") && !names.iter().any(|n| n == "PROMETHEON_TURN_ID")
+        );
+        assert_eq!(one.env.remove, vec!["PROMETHEON_TURN_ID".to_owned()]);
+        let env = |k: &str| one.env.set.get(k).map(String::as_str);
+        assert_eq!(env("PROMETHEON_PLUGIN_ROOT"), Some("/p/graph-rag"));
         assert_eq!(env("PROMETHEON_NODE_ID"), Some("n3"));
         assert_eq!(env("PROMETHEON_AGENT_ID"), Some("agt_a"));
         assert_eq!(env("PROMETHEON_SESSION_ID"), Some("ses_s"));
-        assert_eq!(env("PROMETHEON_TURN_ID"), Some("trn_t"));
         assert_eq!(env("PROMETHEON_INVOCATION_KIND"), Some("trial"));
         assert_eq!(env("PROMETHEON_HOST_API_VERSION"), Some("1"));
         let settings: Value =
             serde_json::from_str(env("PROMETHEON_PLUGIN_SETTINGS_JSON").unwrap_or(""))
                 .unwrap_or(Value::Null);
         assert_eq!(settings, json!({ "note_limit": 25, "notes_subdir": "." }));
+        // Two plugins with servers: only the first by id runs one; the other is withheld.
+        let both = run(
+            PluginRunKind::Work,
+            &[graph_rag(true), plugin("aaa", true, "src_1")],
+        );
+        assert_eq!(
+            both.mcp_servers
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            ["aaa"]
+        );
+        assert_eq!(
+            both.withheld_plugin_servers,
+            vec![PluginId::new("graph-rag")]
+        );
+        assert!(both.system_prompt_append.contains("Plugin skill text"));
     }
 }

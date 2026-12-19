@@ -119,8 +119,8 @@ fn is_valid(f: &PluginSettingField, v: &Value) -> bool {
     }
 }
 
-/// Merges settings key by key; returns the settings, the defaulted (or dropped unknown) keys
-/// and the permission keys forced to their safe value.
+/// Merges settings key by key; returns the settings, the defaulted or dropped keys (unknown,
+/// out of scope or invalid) and the permission keys forced to their safe value.
 fn resolve_settings(
     schema: &[PluginSettingField],
     stack: &[Layer<'_>],
@@ -134,8 +134,8 @@ fn resolve_settings(
                 Some(f) if f.scopes.as_ref().is_none_or(|s| s.contains(&layer.scope)) => {
                     chosen.insert(f.key.as_str(), value);
                 }
-                Some(_) => {}
-                None => {
+                // Out of the field's scopes, or not in the schema: dropped and reported.
+                Some(_) | None => {
                     defaulted.insert(key.clone());
                 }
             }
@@ -163,7 +163,9 @@ fn resolve_settings(
 /// One [`EffectivePlugin`] per installed plugin. Settings resolve for every plugin (screens show
 /// them), but only an `enabled` entry may add anything to a run. Permission settings take their
 /// safe default on consult and trial runs and when `definitions_approved` is false (an imported
-/// agent or flow the user has not approved yet).
+/// agent or flow the user has not approved yet). A permission setting with no safe value
+/// (`default_value`) cannot be forced safe, so whenever forcing applies the plugin is off with no
+/// deciding layer, and that key is listed in `forced_safe_keys` but absent from `settings`.
 #[must_use]
 pub fn resolve_effective_plugins(
     installed: &[InstalledPluginInput<'_>],
@@ -181,9 +183,12 @@ pub fn resolve_effective_plugins(
                 .iter()
                 .rev()
                 .find_map(|l| l.enabled.map(|on| (l.layer, on)));
-            let decided = decided.filter(|_| is_eligible(p));
+            let schema = &p.manifest.settings_schema;
+            let unsafe_permission =
+                force_safe && (schema.iter()).any(|f| f.permission && f.default_value.is_none());
+            let decided = decided.filter(|_| is_eligible(p) && !unsafe_permission);
             let (settings, defaulted_keys, forced_safe_keys) =
-                resolve_settings(&p.manifest.settings_schema, &stack, force_safe);
+                resolve_settings(schema, &stack, force_safe);
             EffectivePlugin {
                 plugin_id: id.clone(),
                 enabled: decided.is_some_and(|(_, on)| on),
@@ -228,10 +233,13 @@ mod tests {
     }
 
     fn overrides(v: Value) -> Option<PluginOverrides> {
-        (!v.is_null()).then(|| serde_json::from_value(json!({ "p": v })).unwrap_or_default())
+        (!v.is_null()).then(|| {
+            serde_json::from_value(json!({ "p": v })).unwrap_or_else(|e| panic!("fixture: {e}"))
+        })
     }
 
     struct Case {
+        record_id: &'static str,
         app: bool,
         hash: Option<&'static str>,
         compatible: bool,
@@ -243,7 +251,8 @@ mod tests {
     }
 
     fn run(c: &Case, schema: Value, kind: PluginRunKind, approved: bool) -> EffectivePlugin {
-        let (m, r) = (manifest(schema), record(c.app, c.hash));
+        let (m, mut r) = (manifest(schema), record(c.app, c.hash));
+        r.plugin_id = PluginId::new(c.record_id);
         let compat = if c.compatible {
             PluginCompatibility::Compatible
         } else {
@@ -285,6 +294,7 @@ mod tests {
     }
 
     const OFF: Case = Case {
+        record_id: "p",
         app: false,
         hash: Some("now"),
         compatible: true,
@@ -377,6 +387,15 @@ mod tests {
             (
                 Case {
                     app: true,
+                    record_id: "q",
+                    ..OFF
+                },
+                false,
+                None,
+            ),
+            (
+                Case {
+                    app: true,
                     hash: Some("old"),
                     session: on.clone(),
                     ..OFF
@@ -436,7 +455,7 @@ mod tests {
                 wk,
                 true,
                 json!({ "n": 0.7, "e": "b", "i": 3, "w": true }),
-                vec!["i", "zz"],
+                vec!["e", "i", "zz"],
                 vec![],
             ),
             (
@@ -497,6 +516,16 @@ mod tests {
                 ),
                 "row {i}"
             );
+        }
+        // A permission setting with no safe value turns the plugin off wherever it is forced.
+        let no_safe =
+            json!([{ "key": "x", "label": "X", "field_type": "boolean", "permission": true }]);
+        let app_on = Case { app: true, ..OFF };
+        assert!(run(&app_on, no_safe.clone(), wk, true).enabled);
+        for (kind, approved) in [(PluginRunKind::Consult, true), (wk, false)] {
+            let got = run(&app_on, no_safe.clone(), kind, approved);
+            assert_eq!((got.enabled, got.deciding_layer), (false, None));
+            assert!(got.forced_safe_keys == ["x"] && !got.settings.contains_key("x"));
         }
     }
 }
