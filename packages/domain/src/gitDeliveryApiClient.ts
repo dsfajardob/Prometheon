@@ -1,9 +1,10 @@
 import type {
-  FolderIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview, MissingGitIdentity, ProjectId,
+  CopySessionDocsRequest, CopySessionDocsResponse, FolderIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
+  MissingGitIdentity, ProjectId, SessionDocumentItem, SessionDocumentKind, SessionId,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNullableString, expectRecord, expectString, expectStringArray, fetchJson, isRecord,
-  normalizeBaseUrl,
+  normalizeBaseUrl, tryParseApiErrorEnvelope,
 } from './wireHelpers';
 
 export { parseMissingGitIdentities } from './wireHelpers';
@@ -17,6 +18,44 @@ export interface GitDeliveryApiClient {
   readonly readIdentity: (projectId?: ProjectId) => Promise<IdentityOverview>;
   /** `GET /api/projects/{id}/folders/{folder_id}/branches`: the folder's local branches, without the app's own. */
   readonly listFolderBranches?: ((projectId: ProjectId, folderId: string) => Promise<readonly string[]>) | undefined;
+  /** `GET /api/sessions/{id}/documents`: the documents, cards and reports a session can copy to the project. */
+  readonly listSessionDocuments?: ((sessionId: SessionId) => Promise<readonly SessionDocumentItem[]>) | undefined;
+  /**
+   * `POST /api/sessions/{id}/copy-to-project`, all or nothing. A 409 is answered, not thrown: its
+   * `existing_paths` are the files that would be replaced, and nothing was written.
+   */
+  readonly copySessionDocuments?: ((sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>) | undefined;
+}
+
+const DOCUMENT_KINDS: readonly SessionDocumentKind[] = ['spec', 'card', 'report'];
+
+function parseSessionDocuments(raw: unknown): readonly SessionDocumentItem[] {
+  return expectArray(raw, 'SessionDocumentItem[]').map((v, i): SessionDocumentItem => {
+    const rec = expectRecord(v, `SessionDocumentItem[${String(i)}]`);
+    const kind = DOCUMENT_KINDS.find((k) => k === rec['kind']);
+    if (kind === undefined) throw new Error(`SessionDocumentItem[${String(i)}].kind is not a known document kind`);
+    return { relative_path: expectString(rec['relative_path'], 'SessionDocumentItem.relative_path'), kind, title: expectString(rec['title'], 'SessionDocumentItem.title') };
+  });
+}
+
+function parseCopyResponse(raw: unknown): CopySessionDocsResponse {
+  const rec = expectRecord(raw, 'CopySessionDocsResponse');
+  const existing = rec['existing_paths'];
+  return {
+    folder_id: expectString(rec['folder_id'], 'CopySessionDocsResponse.folder_id'),
+    written_paths: expectStringArray(rec['written_paths'], 'CopySessionDocsResponse.written_paths'),
+    ...(existing == null ? {} : { existing_paths: expectStringArray(existing, 'CopySessionDocsResponse.existing_paths') }),
+  };
+}
+
+async function postCopy(url: string, req: CopySessionDocsRequest): Promise<CopySessionDocsResponse> {
+  const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) });
+  const text = await response.text();
+  let raw: unknown = null;
+  try { raw = JSON.parse(text); } catch { raw = null; }
+  if (response.ok || response.status === 409) return parseCopyResponse(raw);
+  const envelope = tryParseApiErrorEnvelope(raw, response.status);
+  throw new Spec002ApiError(response.status, envelope?.detail ?? (text.length > 0 ? text : `HTTP ${String(response.status)}`), envelope?.fields ?? []);
 }
 
 const SOURCES: readonly GitIdentitySource[] = ['environment', 'worktree', 'local', 'global', 'system'];
@@ -72,6 +111,9 @@ export function createGitDeliveryApiClient(baseUrl: string): GitDeliveryApiClien
         { method: 'GET' },
         (raw) => expectStringArray(raw, 'branches'),
       ),
+    listSessionDocuments: (sessionId) =>
+      fetchJson(`${base}/api/sessions/${encodeURIComponent(sessionId)}/documents`, { method: 'GET' }, parseSessionDocuments),
+    copySessionDocuments: (sessionId, req) => postCopy(`${base}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`, req),
   };
 }
 
