@@ -27,6 +27,7 @@ import {
   Spec002ApiError,
   createBlankTurnAwareFlow,
   createFlowApiClient,
+  createGitDeliveryApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
@@ -50,6 +51,7 @@ import type {
   InvocationsApiClient,
   LimitsApiClient,
   FlowApiClient,
+  GitDeliveryApiClient,
   HarnessConfigApiClient,
   Spec002ApiClient,
   Spec003ApiClient,
@@ -76,6 +78,8 @@ export interface FlowWorkbenchProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly versionsClient?: VersionsApiClient | undefined;
+  /** Reads who Git commits as (`/api/git/identity`). */
+  readonly identityClient?: GitDeliveryApiClient | undefined;
   /** The model catalog client, injected by `main.tsx`. Without one the catalog is never fetched. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** The settings client, injected by `main.tsx`. Without one the local model server is never checked at start. */
@@ -140,6 +144,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     spec003Client,
     harnessClient,
     versionsClient,
+    identityClient,
     catalogClient,
     workerClient,
     artifactsClient,
@@ -178,6 +183,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const resolvedVersionsClient = useMemo<VersionsApiClient>(
     () => versionsClient ?? createVersionsApiClient(resolvedApiBaseUrl),
     [versionsClient, resolvedApiBaseUrl],
+  );
+
+  const resolvedIdentityClient = useMemo<GitDeliveryApiClient>(
+    () => identityClient ?? createGitDeliveryApiClient(resolvedApiBaseUrl),
+    [identityClient, resolvedApiBaseUrl],
   );
 
   const resolvedArtifactsClient = artifactsClient ?? null;
@@ -1235,6 +1245,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 apiClient={resolvedApiClient}
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
+                identityClient={resolvedIdentityClient}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
                 workerClient={workerClient ?? undefined}
@@ -1261,6 +1272,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             flows={knownFlows}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
+            identityClient={resolvedIdentityClient}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);
             }}

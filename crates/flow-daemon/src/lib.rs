@@ -37,6 +37,9 @@ pub mod flow_configs;
 pub mod folder_probe;
 pub mod fs_browse;
 pub mod gates_routes;
+pub mod git_identity_cache;
+pub mod git_identity_routes;
+pub mod git_init_routes;
 pub mod invocation_runner;
 pub mod invocations_db;
 pub mod invocations_routes;
@@ -114,6 +117,9 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
+    /// When set, every Git identity read uses this file as the global Git config, its folder
+    /// as `HOME` and no system config: tests point it at a sandbox, never the user's identity.
+    pub git_config_global: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -124,6 +130,7 @@ impl Default for DaemonConfig {
             port: 3000,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: None,
         }
     }
 }
@@ -338,6 +345,13 @@ async fn start_daemon_inner(
         concurrency,
         settings_writes: Arc::default(),
         triggers: Arc::default(),
+        // Read before the first request, so it finds the global identity.
+        git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(
+            git_identity_cache::GitProbe {
+                global_config: config.git_config_global.clone(),
+            },
+        ))
+        .await,
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

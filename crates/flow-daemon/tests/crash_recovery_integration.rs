@@ -12,6 +12,8 @@
 //! at the next start. A resume (by the person, or by the auto-resume policy) picks up from the
 //! cut run: the finished node never runs again and the cut one gets its changes back.
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -75,8 +77,9 @@ fn count(dirs: &Dirs, file: &str) -> usize {
 }
 
 /// Boots a daemon whose fake CLI logs each call, notes when it finds `dirty.txt` and
-/// `committed.txt` already in its folder, writes its call number into `round.txt`, and from its
-/// second call on, while `slow` exists, commits `committed.txt`, leaves `dirty.txt` and sleeps.
+/// `committed.txt` already in its folder, writes its call number into `round.txt` (chained nodes
+/// share that file: the later node's number is kept), and from its second call on, while `slow`
+/// exists, commits `committed.txt`, leaves `dirty.txt` and sleeps.
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(
@@ -90,6 +93,7 @@ async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: dirs.0.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)

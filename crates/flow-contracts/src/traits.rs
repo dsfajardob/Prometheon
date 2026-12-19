@@ -452,9 +452,10 @@ pub trait DeliveryDriver: Send + Sync {
 
     /// Creates the session's branch ([`crate::session_branch_name`]) from the head of
     /// `base_branch`. `known` is the session branch this session's folder binding already
-    /// names; an existing branch is adopted only when it is that one. An existing branch of
-    /// that name that `known` does not name (another session with the same short hash) is an
-    /// error and is never adopted.
+    /// names; an existing branch is adopted when it is that one. With no `known` (a start that
+    /// stopped before its binding was written), an existing branch is adopted only while its
+    /// head is in `base_branch` (no commit of its own); else it is an error, as is an existing
+    /// branch that `known` names otherwise. A symbolic ref is never adopted.
     async fn ensure_session_branch(
         &self,
         repo: &Path,
@@ -467,13 +468,17 @@ pub trait DeliveryDriver: Send + Sync {
     /// created at `dest`. The caller names the branch with [`crate::card_branch_name`] (and
     /// handles a code that gives none) and takes `dest` from `WorkspacePaths::card_worktree`,
     /// so the driver never decides names or where work is kept. Returns the existing checkout
-    /// when `dest` has one.
+    /// when `dest` (keyed by the card's id) has one on `branch`. An existing `branch` with no
+    /// checkout at `dest` is adopted only with `own_branch`: the caller recorded that this card
+    /// made it earlier (`SessionCard::branch_name`); else it is refused, so a card never takes
+    /// over a branch another card (one deleted, with the same code) left behind.
     async fn card_worktree(
         &self,
         repo: &Path,
         session_branch: &SessionBranch,
         branch: &str,
         dest: &Path,
+        own_branch: bool,
     ) -> ContractResult<CardWorktree>;
 
     /// Removes a card's checkout once its work is merged or abandoned. Its branch stays.
@@ -651,6 +656,21 @@ pub trait CliHarnessBackend: Send + Sync {
     /// What this class implements. Callers branch on these flags, never on the harness id.
     fn harness_capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities::default()
+    }
+
+    /// Pure. Refuses an invocation this class cannot pass faithfully, such as a read-only folder
+    /// its CLI's write-deny form cannot hold exactly; the error names what it refused. Callers
+    /// check it before `build_invocation`. The default accepts every invocation.
+    fn validate_invocation(&self, _invocation: &AgentInvocation) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    /// Pure. The arguments that keep the invocation's `read_only_dirs` read-only for this CLI,
+    /// added to a command line prepared without them. Each is one self-contained `--flag=value`
+    /// token, so it can go at any place among the options. The error names a folder this class
+    /// cannot hold. The default passes nothing: its CLI has no write-deny form.
+    fn read_only_args(&self, _invocation: &AgentInvocation) -> Result<Vec<String>, ContractError> {
+        Ok(Vec::new())
     }
 
     /// Pure. The command line of one agent run. This is the only place that knows this CLI's

@@ -67,6 +67,22 @@ impl CliHarnessBackend for FakeBackend {
     fn parse_stream_line(&self, line: &str, _: StreamSource) -> Vec<HarnessStreamEvent> {
         serde_json::from_str(line).map_or_else(|_| Vec::new(), |e| vec![e])
     }
+    /// What a consult's command line was told: its write tools and its read-only folders.
+    fn build_invocation(&self, inv: &AgentInvocation) -> HarnessCommandLine {
+        let p = &inv.permissions;
+        let mut args = vec![format!("edit={} shell={}", p.edit, p.shell)];
+        args.extend(
+            inv.read_only_dirs
+                .iter()
+                .flatten()
+                .map(|d| d.display().to_string()),
+        );
+        HarnessCommandLine {
+            program: "fake".into(),
+            args,
+            ..HarnessCommandLine::default()
+        }
+    }
 }
 
 struct FakeRegistry;
@@ -94,6 +110,8 @@ enum Mode {
 struct Fake {
     mode: Mutex<Mode>,
     running: AtomicUsize,
+    /// Each consult's working folder and arguments.
+    consults: Mutex<Vec<(PathBuf, Vec<String>)>>,
     submit: Mutex<Value>,
     tools: AgentToolService,
     stores: Arc<WorkspaceStores>,
@@ -118,6 +136,9 @@ impl HarnessAdapter for Fake {
                 .map_err(|_| ContractError::Other("tool".into()))?;
         } else {
             self.running.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut seen) = self.consults.lock() {
+                seen.push((req.workdir.clone(), req.command_line.args.clone()));
+            }
             let mode = self.mode.lock().map(|m| m.clone()).unwrap_or(Mode::Answer);
             match mode {
                 Mode::Hang => {
@@ -169,6 +190,7 @@ async fn fixture(mode: Mode) -> TestResult<Fx> {
     let fake = Arc::new(Fake {
         mode: Mutex::new(mode),
         running: AtomicUsize::new(0),
+        consults: Mutex::new(Vec::new()),
         submit: Mutex::new(Value::Null),
         tools: tools.clone(),
         stores,
@@ -248,6 +270,8 @@ fn asker(
             lines,
             max_consults,
             peers,
+            working_dir: fx.scratch.clone(),
+            read_only_dirs: Some(vec![fx.ws.join("ro")]),
             runner: fx.runner.clone(),
             cancel: cancel.clone(),
         },
@@ -332,6 +356,25 @@ async fn mutual_consults_run_concurrently_and_are_recorded() -> TestResult {
     db.list_conversations("ses_1", Some("turn_x"), None, &mut none)
         .await?;
     assert!(none.conversations.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_consult_runs_read_only_in_the_askers_folder() -> TestResult {
+    let fx = fixture(Mode::Answer).await?;
+    let cancel = CancellationToken::new();
+    let (_g, t) = asker(&fx, "inv_a", &["a"], vec![line("b", 4)], &cancel, None)?;
+    let answered = tokio::time::timeout(DEADLINE, caller(&fx, &t, "b")).await?;
+    assert!(answered.0, "{answered:?}");
+    let seen = fx
+        .fake
+        .consults
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let ro = fx.ws.join("ro").display().to_string();
+    let want = vec!["edit=false shell=false".to_owned(), ro];
+    assert_eq!(seen, vec![(fx.scratch.clone(), want)]);
     Ok(())
 }
 

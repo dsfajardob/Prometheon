@@ -69,13 +69,14 @@ use crate::{
     },
     folder_probe::{atomic_write_spec_documents_to_folder, probe_existing_folder},
     gates_routes::GateRouteError,
+    git_identity_cache::LaunchBlocker,
     overrides_routes::agent_override_option_errors,
     projects_db::WorkspaceListEntry,
     projects_routes::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::RUN_GONE,
+    session_driver::{RUN_GONE, remove_session_card_worktrees},
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
         compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
@@ -622,6 +623,89 @@ fn resolve_and_validate_session_folders(
     Ok(resolved)
 }
 
+/// Who the session starts as in each writable Git folder in scope; a folder without a Git
+/// identity blocks the start with the `git config` commands to copy (never run by the app).
+async fn check_git_identity(
+    state: &AppState,
+    bindings: &[SessionFolderBinding],
+    folders: &[LinkedFolder],
+) -> Result<Vec<(String, flow_contracts::GitIdentity)>, Spec002ApiError> {
+    let scoped: Vec<&LinkedFolder> = bindings
+        .iter()
+        .filter_map(|b| folders.iter().find(|f| f.id == b.folder_id))
+        .collect();
+    state
+        .git_identity
+        .check_launch(&scoped)
+        .await
+        .map_err(|blocked| {
+            let field = |folder_id: &str| {
+                let idx = bindings.iter().position(|b| b.folder_id == folder_id);
+                format!("folder_bindings.{}.folder_id", idx.unwrap_or_default())
+            };
+            let mut missing = Vec::new();
+            let fields = blocked
+                .into_iter()
+                .map(|blocker| match blocker {
+                    LaunchBlocker::Missing(m) => {
+                        let err = field_err(
+                            field(&m.folder_id),
+                            "missing_git_identity",
+                            format!(
+                                "Git has no name and email to commit with in '{}'. Set them, then \
+                                 start again.",
+                                m.path.display()
+                            ),
+                        );
+                        missing.push(m);
+                        err
+                    }
+                    LaunchBlocker::Unreadable { folder_id, path } => field_err(
+                        field(&folder_id),
+                        "git_identity_unreadable",
+                        format!(
+                            "Git could not be read in '{}' to find who commits there. Check that \
+                             Git is installed and the folder is reachable, then start again.",
+                            path.display()
+                        ),
+                    ),
+                })
+                .collect();
+            let mut err = Spec002ApiError::unprocessable("A folder cannot commit with Git", fields);
+            // The commands to copy travel as data, never inside a message.
+            err.0.missing_git_identity = (!missing.is_empty()).then_some(missing);
+            err
+        })
+}
+
+/// The writable Git folders a code flow could not commit in, as a launch would answer them.
+async fn preflight_missing_identity(
+    state: &AppState,
+    flow_id: &FlowId,
+    launch: &FlowLaunch,
+    folders: &[LinkedFolder],
+) -> Option<Vec<flow_contracts::MissingGitIdentity>> {
+    let graph = resolve_flow_graph_for_lookup(state, flow_id).await?;
+    let agents: BTreeMap<AgentId, AgentProfile> = launch
+        .agents
+        .iter()
+        .map(|a| (a.id.clone(), a.clone()))
+        .collect();
+    if !flow_outputs_code(&graph, &agents, &launch.disabled) {
+        return None;
+    }
+    let scoped: Vec<&LinkedFolder> = folders.iter().collect();
+    let blocked = state.git_identity.check_launch(&scoped).await.err()?;
+    let missing: Vec<_> = blocked
+        .into_iter()
+        .filter_map(|b| match b {
+            LaunchBlocker::Missing(m) => Some(m),
+            LaunchBlocker::Unreadable { .. } => None,
+        })
+        .collect();
+    (!missing.is_empty()).then_some(missing)
+}
+
 fn validate_and_resolve_cards(
     cards: &mut [SessionCard],
     folder_bindings: Option<&[SessionFolderBinding]>,
@@ -1147,12 +1231,12 @@ pub(crate) async fn preflight_session(
         || default_workspace_record(&entry.root_path, now_utc_ms(), project_id).linked_folders,
         |r| r.linked_folders,
     );
-    let existing: Vec<String> = probe_linked_folders(folders)
+    let present: Vec<LinkedFolder> = probe_linked_folders(folders)
         .await
         .into_iter()
         .filter(|f| f.link_status != Some(FolderLinkStatus::NotFound))
-        .map(|f| f.id)
         .collect();
+    let existing: Vec<String> = present.iter().map(|f| f.id.clone()).collect();
     let mut defaults = compute_launch_defaults(
         &prior,
         Some(project_id),
@@ -1172,7 +1256,9 @@ pub(crate) async fn preflight_session(
         user_yolo.as_ref(),
     );
     defaults.yolo = Some(yolo.await);
+    let missing_git_identity = preflight_missing_identity(&state, flow_id, &launch, &present).await;
     Ok(Json(SessionPreflightResponse {
+        missing_git_identity,
         defaults,
         inputs: launch.flow.inputs,
         report: launch.report,
@@ -1378,6 +1464,11 @@ pub(crate) async fn create_session_as(
         &linked_folders,
         flow_returns_code,
     )?;
+    let started_as = if flow_returns_code {
+        check_git_identity(&state, &resolved_bindings, &linked_folders).await?
+    } else {
+        Vec::new()
+    };
 
     let session_id = SessionId::generate();
     let turns: Vec<_> = if let Some(launch) = &launch {
@@ -1569,6 +1660,7 @@ pub(crate) async fn create_session_as(
             return Err(err.into());
         }
     };
+    state.git_identity.record_started(&created.id, started_as);
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
@@ -1814,13 +1906,15 @@ async fn delete_session(
     AxumPath(id): AxumPath<String>,
 ) -> Result<StatusCode, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, _) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let deleted = store.db().delete_session(&session_id).await?;
     if !deleted {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     }
+    // Its card checkouts go with it (their branches stay); one with changes is kept.
+    remove_session_card_worktrees(&store, &state.run_manager, &session).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2439,7 +2533,14 @@ async fn create_session_card(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map_or_else(|| next_card_code(&session.cards), str::to_owned);
+        .map(str::to_owned);
+    let code = match code {
+        Some(code) => code,
+        None => {
+            let issued = store.db().card_code_high(&session_id).await?;
+            next_card_code(&session.cards, issued)
+        }
+    };
 
     if req.column == BoardColumn::InProgress {
         let unfinished = find_unfinished_dependencies(&session.cards, &code, &req.depends_on_codes);
@@ -2969,7 +3070,8 @@ async fn turn_declares_cards_contract(
 
 /// Puts card drafts on the board the way a card sync does: a draft with the code of a card on
 /// the board updates that card, any other becomes a new Backlog card; the turn at `turn_idx`
-/// gets one Cards output that lists them.
+/// gets one Cards output that lists them. A new card without a code of its own gets the next
+/// code above `issued` ([`crate::db::WorkspaceDb::card_code_high`]).
 pub(crate) fn apply_card_drafts(
     session: &mut Session,
     turn_idx: usize,
@@ -2977,6 +3079,7 @@ pub(crate) fn apply_card_drafts(
     author_name: &str,
     linked_folders: &[LinkedFolder],
     now: i64,
+    issued: u32,
 ) -> Result<(), Spec002ApiError> {
     if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &drafts) {
         return Err(Spec002ApiError::unprocessable(
@@ -3070,7 +3173,7 @@ pub(crate) fn apply_card_drafts(
             continue;
         }
 
-        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards));
+        let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
         synced_summaries.push(format!("{code}: {trimmed_title}"));
 
         session.cards.push(SessionCard {
@@ -3192,6 +3295,7 @@ async fn sync_turn_cards(
     let now = now_utc_ms();
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+    let issued = store.db().card_code_high(&session_id).await?;
     apply_card_drafts(
         &mut session,
         turn_idx,
@@ -3199,6 +3303,7 @@ async fn sync_turn_cards(
         &req.author_name,
         &linked_folders,
         now,
+        issued,
     )?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);

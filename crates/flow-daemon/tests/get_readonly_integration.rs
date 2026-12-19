@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -242,6 +244,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         detector,
@@ -534,6 +537,17 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         ("/api/projects", "/api/projects".to_owned(), StatusCode::OK),
+        // The kept readings only: no git process, nothing written.
+        (
+            "/api/git/identity",
+            "/api/git/identity".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/git/identity",
+            format!("/api/git/identity?project_id={}", project.id),
+            StatusCode::OK,
+        ),
         (
             "/api/projects/{id}",
             format!("/api/projects/{}", project.id),
@@ -976,6 +990,7 @@ async fn legacy_schema_store_is_unavailable_and_byte_identical_on_get_until_writ
     let cfg = DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
 
@@ -1106,6 +1121,7 @@ async fn older_schema_store_preserves_project_record_on_patch_and_upgrades_on_wr
     let cfg = DaemonConfig {
         data_dir,
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
 

@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -438,6 +440,7 @@ async fn test_1_zero_code_external_definition_discovery_roundtrip_and_execution(
             port: 0,
             static_dir: None,
             allowed_origins: Vec::new(),
+            git_config_global: support::test_git_config(),
         },
         Arc::new(StubDetector { bin_dir }),
     )
@@ -582,6 +585,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     })
     .await?;
 
@@ -850,6 +854,7 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     })
     .await?;
 

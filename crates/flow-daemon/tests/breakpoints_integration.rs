@@ -13,6 +13,8 @@
 //! restart keeps the hold's id; a stop, or removing the breakpoint, releases a hold a pause
 //! kept, in the log too; a run cancelled under a hold closes it in the log once.
 
+mod support;
+
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -106,6 +108,7 @@ async fn start(data: &TempDir, bin: &TempDir) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
