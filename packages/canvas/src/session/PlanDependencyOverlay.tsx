@@ -37,6 +37,8 @@ export interface PlanDependencyOverlayProps {
   /** The box the cards (marked `data-plan-code`) are laid out in; the arrows are drawn over it. */
   readonly containerRef: RefObject<HTMLDivElement | null>;
   readonly edges: readonly CardDependencyEdge[];
+  /** Changes whenever the cards are laid out another way without the box changing size. */
+  readonly layoutKey: string;
   readonly isHighlighted: (edge: CardDependencyEdge) => boolean;
   /** Only a dependency of a Backlog card may be removed. */
   readonly isRemovable: (edge: CardDependencyEdge) => boolean;
@@ -47,7 +49,7 @@ interface DrawnArrow { readonly edge: CardDependencyEdge; readonly d: string }
 
 /** One arrow per dependency, from the card that goes first to the card that waits for it. */
 export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactElement {
-  const { containerRef, edges, isHighlighted, isRemovable, onRemove } = props;
+  const { containerRef, edges, layoutKey, isHighlighted, isRemovable, onRemove } = props;
   const markerId = useId();
   const [arrows, setArrows] = useState<readonly DrawnArrow[]>([]);
 
@@ -79,7 +81,7 @@ export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactE
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return (): void => { observer.disconnect(); };
-  }, [containerRef, edges]);
+  }, [containerRef, edges, layoutKey]);
 
   return (
     <svg data-testid="plan-arrows" className="pointer-events-none absolute inset-0 size-full overflow-visible">

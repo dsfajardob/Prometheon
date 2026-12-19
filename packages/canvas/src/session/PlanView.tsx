@@ -224,7 +224,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
               {renderBuckets(lane.cards)}
             </div>
           ))}
-          <PlanDependencyOverlay containerRef={boxRef} edges={edges}
+          <PlanDependencyOverlay containerRef={boxRef} edges={edges} layoutKey={byFolder ? 'folder' : 'group'}
             isHighlighted={(e) => (showChain && chainEdges.has(`${e.prerequisite_code}-${e.card_code}`)) || (hovered !== null && hoverOf(e.prerequisite_code) === 'related' && hoverOf(e.card_code) === 'related')}
             isRemovable={(e) => byCode.get(e.card_code)?.column === 'Backlog'}
             onRemove={(e) => { const card = byCode.get(e.card_code); if (card !== undefined) editDependency(card, e.prerequisite_code, true); }} />
