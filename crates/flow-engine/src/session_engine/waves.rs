@@ -286,6 +286,21 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
     g.codes(|i| first.contains(&i) && backlog(i) && !g.missing_prerequisite(i))
 }
 
+/// Removes the card `id` and, unless another card keeps its code, that code from every other
+/// card's dependencies, so that no card is left waiting for a card that is gone. Answers the
+/// code taken out of the dependencies, if any.
+pub fn remove_card(cards: &mut Vec<SessionCard>, id: &CardId) -> Option<String> {
+    let at = cards.iter().position(|c| &c.id == id)?;
+    let gone = cards.remove(at).code;
+    if cards.iter().any(|c| c.code == gone) {
+        return None;
+    }
+    for card in cards.iter_mut() {
+        card.depends_on_codes.retain(|code| code != &gone);
+    }
+    Some(gone)
+}
+
 /// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
 /// the end of YOLO when no other Backlog card remains (cards still at work aside).
 #[must_use]
@@ -512,6 +527,24 @@ mod tests {
         assert_eq!(preselected_codes(&cards), strs(&["B"]));
         let with_missing = vec![backlog("M", &["Z"])?, backlog("N", &[])?];
         assert_eq!(preselected_codes(&with_missing), strs(&["N"]));
+        // A deleted card leaves no card waiting for it, unless another card keeps its code.
+        let mut left = vec![
+            backlog("P", &[])?,
+            backlog("Q", &["P", "A"])?,
+            backlog("P", &[])?,
+        ];
+        let first_p = left[0].id.clone();
+        left[2].id = CardId::new("crd_P2");
+        assert_eq!(remove_card(&mut left, &first_p), None);
+        assert_eq!(left[0].depends_on_codes, strs(&["P", "A"]));
+        assert_eq!(
+            remove_card(&mut left, &CardId::new("crd_P2")),
+            Some("P".to_owned())
+        );
+        assert_eq!(
+            (left.len(), left[0].depends_on_codes.clone()),
+            (1, strs(&["A"]))
+        );
         // The plan carries the same preselection, not wave 1 wholesale.
         let mixed = vec![card("K", "Blocked", &[], false)?, backlog("L", &[])?];
         assert_eq!(plan(&mixed)?.waves[0].card_codes, strs(&["K", "L"]));

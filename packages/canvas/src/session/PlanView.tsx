@@ -9,6 +9,7 @@ import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
+interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
 interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[]; readonly cap: number | null }
 
 /** A token-based hatch for cards that wait on a blocked card. */
@@ -48,9 +49,9 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
   const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
   const [planError, setPlanError] = useState<string | null>(null);
-  // Ticks stay here until Implement selected sends them; they start from the plan's preselection.
-  const [selected, setSelected] = useState<ReadonlySet<CardId>>(() => new Set());
-  const [seeded, setSeeded] = useState(false);
+  // The ticks belong to one select gate and stay here until Implement selected sends them. They
+  // start from the plan's preselection, taken again while the user has not touched them.
+  const [ticks, setTicks] = useState<Ticks>({ gateId: null, ids: new Set(), touched: false, seededFrom: null });
   /** Cards whose dependency edit is on its way: another click or drop on them is ignored. */
   const pendingEdits = useRef(new Set<CardId>());
   const [hovered, setHovered] = useState<string | null>(null);
@@ -70,21 +71,44 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const byCode = useMemo(() => new Map(session.cards.map((c) => [c.code, c])), [session.cards]);
   const later = new Set(plan?.later_codes ?? []);
   const waiting = new Set(plan?.waiting_on_blocked_codes ?? []);
+  // Cards that wait, directly or through cards still to do, on a code no card has: never implemented.
+  const waitsOnMissing = useMemo(() => {
+    const found = new Set<string>();
+    for (const card of session.cards) {
+      const seen = new Set<string>([card.code]);
+      const todo = [card];
+      for (let at = todo.pop(); at !== undefined; at = todo.pop()) {
+        if (at.depends_on_codes.some((code) => !byCode.has(code))) { found.add(card.code); break; }
+        for (const code of at.depends_on_codes) {
+          const next = byCode.get(code);
+          if (next !== undefined && next.column !== 'Done' && !seen.has(next.code)) { seen.add(next.code); todo.push(next); }
+        }
+      }
+    }
+    return found;
+  }, [session.cards, byCode]);
   const chain = plan?.critical_path_codes ?? [];
   const chainEdges = new Set(chain.slice(1).map((code, i) => `${chain[i] ?? ''}-${code}`));
   const hoverOf = useMemo(() => hoverMarks(edges, hovered), [edges, hovered]);
   const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
+  const gateId = selectGate?.gate_id ?? null;
+  const selected = useMemo<ReadonlySet<CardId>>(() => (ticks.gateId === gateId ? ticks.ids : new Set()), [ticks, gateId]);
   const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
   const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
-  // A card put off for later or waiting on a blocked or missing card cannot be implemented.
-  const selectable = (card: SessionCard): boolean => !later.has(card.code) && !waiting.has(card.code);
+  // A card put off for later or waiting on a missing card cannot be implemented (one waiting on
+  // a Blocked card can, once that card is unblocked).
+  const selectable = (card: SessionCard): boolean => !later.has(card.code) && !waitsOnMissing.has(card.code);
   const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
   const byId = new Map(session.cards.map((c) => [c.id, c]));
   const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
-  // Seeded once, when the first plan arrives (state adjusted during render, not in an effect).
-  if (plan !== null && !seeded) {
-    setSeeded(true);
-    setSelected(new Set(preselectedIds));
+  const setSelected = (change: (prev: ReadonlySet<CardId>) => ReadonlySet<CardId>): void => {
+    setTicks((prev) => ({ gateId, ids: change(prev.gateId === gateId ? prev.ids : new Set()), touched: true, seededFrom: prev.seededFrom }));
+  };
+  // Seeded when a select gate is first seen with a plan, and again while untouched when the
+  // plan's preselection changes (state adjusted during render, not in an effect).
+  const seedKey = preselectedIds.join(',');
+  if (gateId !== null && plan !== null && (ticks.gateId !== gateId || (!ticks.touched && ticks.seededFrom !== seedKey))) {
+    setTicks({ gateId, ids: new Set(preselectedIds), touched: false, seededFrom: seedKey });
   }
 
   const lanes: Lane[] = plan === null ? [] : [
@@ -122,7 +146,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
   };
 
   const renderCard = (card: SessionCard): ReactElement => {
-    const state = card.column === 'Blocked' ? 'blocked' : waiting.has(card.code) ? 'waiting' : card.column === 'InProgress' ? 'running' : undefined;
+    const missing = waitsOnMissing.has(card.code);
+    const state = card.column === 'Blocked' ? 'blocked' : waiting.has(card.code) || missing ? 'waiting' : card.column === 'InProgress' ? 'running' : undefined;
     const hover = hoverOf(card.code);
     const reason = laterReason(card);
     const dropTarget = dragCode !== null && dragCode !== card.code && card.column === 'Backlog';
@@ -158,7 +183,9 @@ export function PlanView(props: SessionViewProps): ReactElement {
           <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
           {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
         </div>
-        {state === 'waiting' ? <p className="mt-1.5 text-[11px] text-status-error">Waits for a blocked card</p> : null}
+        {state === 'waiting' ? (
+          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{missing ? 'Waits for a card that no longer exists' : 'Waits for a blocked card'}</p>
+        ) : null}
         {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-[11px] text-muted-foreground">{reason}</p> : null}
         {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{cardError.message}</p> : null}
       </div>
@@ -208,7 +235,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {selectGate !== null ? (
         <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
           <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{String(chosen.length)} chosen</span></p>
-          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(new Set(preselectedIds)); }}>Select wave 1</Button>
+          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(() => new Set(preselectedIds)); }}>Select wave 1</Button>
           <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={chosen.length === 0 || busy}
             onClick={() => {
               setBusy(true);
@@ -250,7 +277,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
 
       {openCard !== null ? (
         <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
-          waitsFor={openCard.depends_on_codes} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
+          waitsFor={openCard.depends_on_codes} missingCodes={openCard.depends_on_codes.filter((code) => !byCode.has(code))}
+          onRemoveMissing={(code) => { editDependency(openCard, code, true); }} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
           onSetLater={(value) => {
             // A card put off for later is no longer chosen.
             if (value) setSelected((prev) => { const next = new Set(prev); next.delete(openCard.id); return next; });

@@ -54,6 +54,7 @@ use flow_engine::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
         take_back::cards_to_mark,
+        waves::remove_card,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
@@ -2035,8 +2036,16 @@ impl Driver {
                 }
             }
         }
-        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        // No card is left waiting for the card that is gone.
+        let mut gone = None;
+        self.edit(|s| gone = remove_card(&mut s.cards, card_id))
+            .await?;
         self.state.cards.retain(|c| &c.id != card_id);
+        if let Some(gone) = gone {
+            for card in &mut self.state.cards {
+                card.depends_on_codes.retain(|code| code != &gone);
+            }
+        }
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))
     }

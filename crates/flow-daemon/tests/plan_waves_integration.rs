@@ -379,6 +379,16 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
             Some("multiple_group_roots")
         )
     );
+    // A deleted card leaves no card waiting for it.
+    let e = add_card(&d, &sid, "E", "Backlog", &[]).await?;
+    add_card(&d, &sid, "F", "Backlog", &["E", "A"]).await?;
+    let s = ok(&d, Method::DELETE, &card(&e), Value::Null).await?;
+    let f = s["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["code"] == "F");
+    assert_eq!(f.map(|c| c["depends_on_codes"].clone()), Some(json!(["A"])));
     // A session that already holds a cycle still takes an edit that leaves dependencies alone.
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());

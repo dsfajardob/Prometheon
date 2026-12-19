@@ -51,7 +51,7 @@ use flow_engine::{
         },
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
-        waves::{compute_waves, validate_card_dependency_graph},
+        waves::{compute_waves, remove_card, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -3389,11 +3389,11 @@ async fn delete_session_card(
     let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
     let read = session.updated_at_utc_ms;
 
-    let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
+    if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
-    };
+    }
 
     // A session without a flow has no driver and its cards no branches: only the board changes.
     if session.launch_snapshot.is_some() {
@@ -3429,7 +3429,8 @@ async fn delete_session_card(
             | None => Err(crate::delivery_routes::unexpected()),
         };
     }
-    session.cards.remove(card_idx);
+    // No card is left waiting for the card that is gone.
+    remove_card(&mut session.cards, &card_id);
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 

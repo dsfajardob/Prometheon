@@ -13,12 +13,12 @@ const card = (code: string, column: 'Backlog' | 'Done' | 'Blocked' | 'InProgress
 const SESSION = makeSession({ id: S, cards: [
   card('C-1', 'Done'), card('C-2', 'Backlog', ['C-1'], { folder_id: 'fld_api' }), card('C-3', 'Backlog', ['C-2']),
   card('C-4', 'Blocked'), card('C-5', 'Backlog', ['C-4']), card('C-6', 'InProgress'),
-  card('C-7', 'Backlog', [], { later: true }), card('C-8', 'Backlog', ['C-7']),
+  card('C-7', 'Backlog', [], { later: true }), card('C-8', 'Backlog', ['C-7']), card('C-9', 'Backlog', ['GONE']),
 ] });
 const PLAN: SessionPlanResponse = {
-  session_id: S, waves: [{ number: 1, card_codes: ['C-2', 'C-4', 'C-6'] }, { number: 2, card_codes: ['C-3', 'C-5'] }],
+  session_id: S, waves: [{ number: 1, card_codes: ['C-2', 'C-4', 'C-6', 'C-9'] }, { number: 2, card_codes: ['C-3', 'C-5'] }],
   edges: [['C-1', 'C-2'], ['C-2', 'C-3'], ['C-4', 'C-5'], ['C-7', 'C-8']].map(([p, c]) => ({ prerequisite_code: p ?? '', card_code: c ?? '' })),
-  critical_path_codes: ['C-2', 'C-3'], max_parallel_cards: 2, later_codes: ['C-7', 'C-8'], waiting_on_blocked_codes: ['C-5'],
+  critical_path_codes: ['C-2', 'C-3'], max_parallel_cards: 2, later_codes: ['C-7', 'C-8'], waiting_on_blocked_codes: ['C-5', 'C-9'],
   preselected_codes: ['C-2'],
 };
 const GATE: OpenGate = { gate_id: 'gt_sel', session_id: S, kind: 'select_items', version: 3, prompt: 'Choose the cards to build', opened_at_utc_ms: 1 };
@@ -140,13 +140,46 @@ describe('Plan view', () => {
     expect(ticked('C-2', 'C-4', 'C-6', 'C-3')).toEqual([true, false, false, false]);
   });
 
-  it('never lets a card waiting on a blocked card be ticked', async () => {
+  it('lets a card waiting on a blocked card be ticked, as the server and Board do', async () => {
     useSessionStore.setState({ gates: [GATE] });
     render(<Live />);
     await screen.findByTestId('plan-lane-wave-1');
-    expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-5').disabled).toBe(true);
+    expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-5').disabled).toBe(false);
     fireEvent.click(screen.getByTestId('plan-card-select-C-5'));
-    expect(ticked('C-5', 'C-4')).toEqual([false, false]);
+    expect(ticked('C-5', 'C-4')).toEqual([true, true]);
+    expect(screen.getByTestId('plan-card-waiting-C-5').textContent).toBe('Waits for a blocked card');
+  });
+
+  it('says a card waits for a card that no longer exists, never ticks it, and removes the missing code from the drawer', async () => {
+    useSessionStore.setState({ gates: [GATE] });
+    render(<Live />);
+    await screen.findByTestId('plan-lane-wave-1');
+    expect(cardEl('C-9').textContent).toContain('Waits for a card that no longer exists');
+    expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-9').disabled).toBe(true);
+    fireEvent.click(cardEl('C-9'));
+    expect(screen.getByTestId('plan-card-drawer-missing').textContent).toContain('GONE');
+    fireEvent.click(screen.getByTestId('plan-card-drawer-remove-GONE'));
+    await waitFor(() => { expect(client.removeCardDependency).toHaveBeenCalledWith(S, 'crd_C-9', 'GONE'); });
+  });
+
+  it('seeds the ticks again while untouched when an empty first plan is followed by a fresh one', async () => {
+    client.getSessionPlan.mockImplementationOnce(async () => ({ ...PLAN, preselected_codes: [] }));
+    useSessionStore.setState({ gates: [GATE] });
+    render(<Live />);
+    await screen.findByTestId('plan-lane-wave-1');
+    expect(ticked('C-2')).toEqual([false]);
+    useSessionStore.setState({ sessions: [{ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 5 }] });
+    await waitFor(() => { expect(ticked('C-2')).toEqual([true]); });
+  });
+
+  it('keeps the ticks per select gate: the next gate starts from the preselection again', async () => {
+    useSessionStore.setState({ gates: [GATE] });
+    render(<Live />);
+    await waitFor(() => { expect(ticked('C-2')).toEqual([true]); });
+    fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
+    expect(ticked('C-2', 'C-3')).toEqual([true, true]);
+    useSessionStore.setState({ gates: [{ ...GATE, gate_id: 'gt_next', version: 4 }] });
+    await waitFor(() => { expect(ticked('C-2', 'C-3')).toEqual([true, false]); });
   });
 
   it('drops a ticked card the plan now puts off for later from the ticks and the selection sent', async () => {
