@@ -11,7 +11,20 @@ export interface DisclaimerApiClient {
   acceptDisclaimer(textVersion: number): Promise<DisclaimerView>;
 }
 
-const TOPICS: readonly DisclaimerTopic[] = ['user_permissions', 'file_edits', 'shell_commands', 'network', 'plan_costs', 'review_duty', 'no_app_telemetry'];
+/** Every topic once: a topic added to the generated type and missing here fails to compile. */
+const TOPIC_SET: Record<DisclaimerTopic, true> = {
+  user_permissions: true,
+  file_edits: true,
+  shell_commands: true,
+  network: true,
+  plan_costs: true,
+  review_duty: true,
+  no_app_telemetry: true,
+};
+
+function isTopic(value: unknown): value is DisclaimerTopic {
+  return typeof value === 'string' && Object.keys(TOPIC_SET).includes(value);
+}
 
 function parseStatus(value: unknown): DisclaimerStatus {
   const rec = expectRecord(value, 'DisclaimerView.status');
@@ -38,8 +51,8 @@ export function parseDisclaimerView(value: unknown): DisclaimerView {
       summary: expectString(d['summary'], 'disclaimer.summary'),
       sections: expectArray(d['sections'], 'disclaimer.sections').map((raw, i) => {
         const s = expectRecord(raw, `disclaimer.sections[${String(i)}]`);
-        const topic = TOPICS.find((t) => t === s['topic']);
-        if (topic === undefined) throw new Error(`Invalid DisclaimerTopic at disclaimer.sections[${String(i)}]`);
+        const topic = s['topic'];
+        if (!isTopic(topic)) throw new Error(`Invalid DisclaimerTopic at disclaimer.sections[${String(i)}]`);
         return { topic, heading: expectString(s['heading'], 'section.heading'), body: expectString(s['body'], 'section.body') };
       }),
       accept_label: expectString(d['accept_label'], 'disclaimer.accept_label'),
@@ -80,6 +93,8 @@ export function canAgentRunShell(agent: AgentProfile): boolean {
 export interface DisclaimerStoreState {
   readonly client: DisclaimerApiClient | null;
   readonly view: DisclaimerView | null;
+  /** Why the last read of the disclaimer failed; null when it was read or not tried. */
+  readonly loadError: string | null;
   /** The dialog a refused launch opens outside the new-session form. */
   readonly promptOpen: boolean;
   setClient(client: DisclaimerApiClient | null): void;
@@ -96,15 +111,20 @@ export interface DisclaimerStoreState {
 export const useDisclaimerStore: UseBoundStore<StoreApi<DisclaimerStoreState>> = create<DisclaimerStoreState>()((set, get) => ({
   client: null,
   view: null,
+  loadError: null,
   promptOpen: false,
-  setClient: (client) => { set({ client, view: null }); },
+  setClient: (client) => { set({ client, view: null, loadError: null }); },
   load: async () => {
     const client = get().client;
-    if (client === null) return;
+    if (client === null) {
+      set({ loadError: 'The daemon cannot be reached.' });
+      return;
+    }
+    set({ loadError: null });
     try {
       set({ view: await client.getDisclaimer() });
-    } catch {
-      // The launch itself is still refused by the daemon; the panel shows on the next try.
+    } catch (err: unknown) {
+      set({ loadError: err instanceof Error && err.message.length > 0 ? err.message : 'The disclaimer could not be read.' });
     }
   },
   accept: async () => {
@@ -120,7 +140,8 @@ export const useDisclaimerStore: UseBoundStore<StoreApi<DisclaimerStoreState>> =
     }
   },
   openPrompt: () => {
-    set({ promptOpen: true });
+    // A view read before the version was raised must never show as accepted.
+    set({ promptOpen: true, view: null, loadError: null });
     void get().load();
   },
   closePrompt: () => { set({ promptOpen: false }); },

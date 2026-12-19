@@ -494,6 +494,20 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     expect(useSessionStore.getState().errorMessage).toBe('Failed to fetch');
   });
 
+  it('a session refused for the disclaimer leaves no error message', async () => {
+    const refusal = new Spec002ApiError(409, 'Read and accept the local execution disclaimer before agents run.', [
+      { field: 'disclaimer', code: 'DISCLAIMER_REQUIRED', message: 'Read and accept.' },
+    ]);
+    const client = {
+      ...createSpec003ApiClient('http://127.0.0.1:4321'),
+      createSession: vi.fn<() => Promise<Session>>().mockRejectedValue(refusal),
+    };
+    await expect(useSessionStore.getState().createSession({
+      project_id: null, project_name: 'Demo', title: 'T', brief: '', yolo_enabled: false, turns: [],
+    }, client)).rejects.toBe(refusal);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+  });
+
   it('handles None / Optional / Required personalized turns', async () => {
     const custom = await useSessionStore.getState().createSession({
       project_id: null,

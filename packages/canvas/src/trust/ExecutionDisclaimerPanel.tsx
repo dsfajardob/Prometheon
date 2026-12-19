@@ -93,6 +93,7 @@ export function ExecutionDisclaimerPanel(props: ExecutionDisclaimerPanelProps): 
 export function ExecutionDisclaimerDialog(): ReactElement | null {
   const open = useDisclaimerStore((s) => s.promptOpen);
   const view = useDisclaimerStore((s) => s.view);
+  const loadError = useDisclaimerStore((s) => s.loadError);
   const [seenOpen, setSeenOpen] = useState<boolean>(false);
   const [returnTo, setReturnTo] = useState<HTMLElement | null>(null);
   if (open !== seenOpen) {
@@ -111,6 +112,15 @@ export function ExecutionDisclaimerDialog(): ReactElement | null {
         <div className="px-5 py-5">
           {view !== null && view.status.status === 'accepted' ? (
             <p className="text-xs text-muted-foreground">The disclaimer is accepted. Try again.</p>
+          ) : view === null && loadError !== null ? (
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <p role="alert" data-testid="execution-disclaimer-load-error" className="text-status-error">
+                The disclaimer could not be read: {loadError}
+              </p>
+              <Button type="button" variant="secondary" size="sm" testId="execution-disclaimer-retry" onClick={(): void => { void useDisclaimerStore.getState().load(); }}>
+                Try again
+              </Button>
+            </div>
           ) : view === null ? (
             <p className="text-xs text-muted-foreground">Reading the disclaimer…</p>
           ) : (
@@ -144,7 +154,7 @@ export function ShellFolderWarning(props: ShellFolderWarningProps): ReactElement
   const more = shell.length - NAMED_AGENTS;
   const names = shell.slice(0, NAMED_AGENTS).map((a) => a.name).join(', ');
   return (
-    <p role="note" data-testid={testId} className="flex items-start gap-2 rounded-lg bg-status-warning/10 px-3.5 py-2.5 text-xs text-foreground">
+    <p role="note" data-testid={testId} className="flex items-start gap-2 rounded-lg bg-status-warning/14 px-3.5 py-2.5 text-xs text-foreground">
       <Terminal className="mt-0.5 size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
       <span>
         {names}

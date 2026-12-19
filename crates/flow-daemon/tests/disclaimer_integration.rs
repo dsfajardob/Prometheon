@@ -235,10 +235,17 @@ async fn launches_need_the_current_disclaimer_version_accepted() -> TestResult {
     )?;
     let (_, view) = send(&d, Method::GET, "/api/disclaimer", Value::Null).await?;
     assert_eq!(view["status"]["status"], "outdated_version", "{view}");
-    let (st, answer) = send(&d, Method::POST, "/api/sessions", session).await?;
+    let (st, answer) = send(&d, Method::POST, "/api/sessions", session.clone()).await?;
     assert!(
         st == 409 && required(&answer),
         "after the bump: {st} {answer}"
+    );
+    // A text that does not parse is the app's fault: 500, never the refusal no accept could pass.
+    std::fs::write(&file, "{ not json")?;
+    let (st, answer) = send(&d, Method::POST, "/api/sessions", session).await?;
+    assert!(
+        st == 500 && !required(&answer),
+        "broken disclaimer: {st} {answer}"
     );
     d.shutdown().await;
     Ok(())

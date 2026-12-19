@@ -42,7 +42,7 @@ import { GateConflictError } from './spec003ApiClient';
 import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
-import { useDisclaimerStore } from './disclaimerApiClient';
+import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
 import type { YoloFlip } from './sessionYolo';
 
 interface SessionStoreData {
@@ -569,7 +569,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return created;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            // A disclaimer refusal is answered by the disclaimer itself, never by an error line.
+            if (!isDisclaimerRequired(err)) set({ errorMessage: err.detail });
             throw err;
           }
           // Daemon offline: fall back seamlessly to local creation
