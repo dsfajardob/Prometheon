@@ -1,14 +1,17 @@
+use std::path::{Component, Path};
+
 use flow_contracts::{
-    AgentInvocation, CliHarnessBackend, ConversationMode, EnvChanges, HarnessCapabilities,
-    HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent, LoginState,
-    StreamSource, UsageScope,
+    AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, EnvChanges,
+    HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessId, HarnessStreamEvent,
+    LoginState, StreamSource, UsageScope,
 };
+
 use serde_json::{Map, Value};
 
 use super::{
     build_mcp_json_scratch_file, build_usage_event, ev_session_started, ev_unknown_event,
     finalize_result_events, impl_cli_harness_backend, parse_structured_or_text_line,
-    push_optional_flags, resolve_resume_id,
+    push_optional_flags, read_only_paths, resolve_resume_id,
 };
 use crate::parser::{
     detect_quota_in_text, first_non_empty_str, parse_generic_json_events, value_summary,
@@ -17,6 +20,13 @@ use crate::parser::{
 const CLAUDE_MCP_TOOL_TIMEOUT_MS: &str = "300000";
 
 /// Concrete `CliHarnessBackend` implementation for Claude Code (`claude`).
+///
+/// Read-only folders (`read_only_dirs`) are passed as `--add-dir=<dir>` plus one
+/// `--disallowedTools=Edit(<dir>/**)` and `--disallowedTools=Write(<dir>/**)` deny rule each, the
+/// forms `claude --help` documents at the checked version. They bind Claude's file tools only: a
+/// shell tool (`Bash`) can still write there. A folder the rule syntax cannot hold exactly fails
+/// closed: `validate_invocation` refuses it by name, and `build_invocation` drops `Edit` and
+/// `Write` rather than run without its deny rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClaudeCodeHarness;
 
@@ -44,6 +54,7 @@ impl_cli_harness_backend! {
                 "slash-commands".to_owned(),
                 "mcp".to_owned(),
                 "worktree-aware".to_owned(),
+                "read-only-folders".to_owned(),
             ]
         }
 
@@ -65,7 +76,21 @@ impl_cli_harness_backend! {
             }
         }
 
+        fn validate_invocation(&self, invocation: &AgentInvocation) -> Result<(), ContractError> {
+            self.read_only_args(invocation).map(drop)
+        }
+
+        fn read_only_args(&self, invocation: &AgentInvocation) -> Result<Vec<String>, ContractError> {
+            let dirs = read_only_paths(invocation)
+                .iter()
+                .map(|dir| claude_rule_path(dir))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ContractError::InvalidInput)?;
+            Ok(read_only_rules(&dirs))
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+            let read_only = self.read_only_args(invocation);
             let mut args = vec![
                 "--print".to_owned(),
                 "--output-format".to_owned(),
@@ -90,7 +115,7 @@ impl_cli_harness_backend! {
             if p.read {
                 tools.extend(["Read", "Glob", "Grep"]);
             }
-            if p.edit {
+            if p.edit && read_only.is_ok() {
                 tools.extend(["Edit", "Write"]);
             }
             if p.shell {
@@ -101,6 +126,7 @@ impl_cli_harness_backend! {
             }
             args.push("--tools".to_owned());
             args.push(tools.join(","));
+            args.extend(read_only.unwrap_or_default());
 
             let is_fork = invocation.fork_session == Some(true)
                 || matches!(invocation.conversation, ConversationMode::Fork { .. });
@@ -172,6 +198,71 @@ impl_cli_harness_backend! {
             }
         }
     }
+}
+
+/// Every path is user data, so it only ever travels inside `--flag=value`. `--add-dir` and the
+/// deny rules use the same normalised absolute path, so they always name the same folder.
+fn read_only_rules(dirs: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = dirs.iter().map(|dir| format!("--add-dir={dir}")).collect();
+    for dir in dirs {
+        for tool in ["Edit", "Write"] {
+            // `//path` is absolute in Claude's permission rules (a single `/` is project-relative).
+            args.push(format!("--disallowedTools={tool}(/{dir}/**)"));
+        }
+    }
+    args
+}
+
+/// The folder as one normalised absolute path (`/a/b`, no `.`, `..`, doubled or trailing
+/// slashes), or why Claude's permission rules cannot hold it exactly. A rule that does not match
+/// the path Claude resolves an edit to would leave the folder writable, so anything ambiguous is
+/// refused: relative paths (they resolve against the agent's folder, and `~`, `!` and `#` change
+/// meaning in rules), `.` and `..` segments, Windows drive and UNC paths (no confirmed rule form),
+/// rule syntax characters, quotes, control characters and whitespace other than a plain space.
+fn claude_rule_path(dir: &Path) -> Result<String, String> {
+    let refuse = |why: &str| {
+        Err(format!(
+            "Claude Code cannot keep the read-only folder '{}' read-only: {why}",
+            dir.to_string_lossy()
+        ))
+    };
+    let Some(raw) = dir.to_str() else {
+        return refuse("its path is not valid UTF-8");
+    };
+    let mut chars = raw.chars();
+    if chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') {
+        return refuse("a Windows drive path has no confirmed rule form");
+    }
+    if let Some(c) = raw.chars().find(|c| {
+        c.is_control() || (c.is_whitespace() && *c != ' ') || "(),*?[]{}\\\"'".contains(*c)
+    }) {
+        return refuse(&format!("its path contains {c:?}"));
+    }
+    if !raw.starts_with('/') {
+        return refuse("it is not an absolute path");
+    }
+    let mut parts = Vec::new();
+    for component in dir.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(part) => match part.to_str() {
+                Some(part) => parts.push(part),
+                None => return refuse("its path is not valid UTF-8"),
+            },
+            Component::CurDir | Component::ParentDir => {
+                return refuse("its path has a '.' or '..' segment");
+            }
+            Component::Prefix(_) => return refuse("a Windows path has no confirmed rule form"),
+        }
+    }
+    // `Path::components` drops a `.` in the middle (`/a/./b`); refuse it like `..`.
+    if raw.split('/').any(|seg| seg == "." || seg == "..") {
+        return refuse("its path has a '.' or '..' segment");
+    }
+    if parts.is_empty() {
+        return refuse("the root folder cannot be a read-only folder");
+    }
+    Ok(format!("/{}", parts.join("/")))
 }
 
 fn claude_usage_from_obj(
@@ -388,11 +479,11 @@ fn parse_claude_json(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use flow_contracts::{
-        AgentInvocation, CliHarnessBackend, ConversationMode, HarnessStreamEvent, McpServerSpec,
-        StreamSource, TokenUsage, ToolPermissions, UsageScope,
+        AgentInvocation, CliHarnessBackend, ContractError, ConversationMode, HarnessStreamEvent,
+        McpServerSpec, StreamSource, TokenUsage, ToolPermissions, UsageScope,
     };
 
     use super::ClaudeCodeHarness;
@@ -497,6 +588,77 @@ mod tests {
         assert!(!no_tools.args.iter().any(|a| a == "--fork-session"));
         assert!(!no_tools.env.set.contains_key("MCP_TOOL_TIMEOUT"));
         assert_eq!(no_tools.stdin.as_deref(), Some("Run task"));
+    }
+
+    #[test]
+    fn read_only_folders_the_rule_syntax_cannot_hold_fail_closed() {
+        let held = [
+            ("/srv/shared docs", "/srv/shared docs"),
+            ("/srv/ro/", "/srv/ro"),
+            ("/srv//x", "/srv/x"),
+            ("/srv/-ro", "/srv/-ro"),
+        ];
+        for (dir, path) in held {
+            assert_eq!(super::claude_rule_path(Path::new(dir)).as_deref(), Ok(path));
+        }
+        // `read_only_args` is the one source of the rules `build_invocation` passes.
+        let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+        inv.read_only_dirs = Some(vec![PathBuf::from("/srv/ro/")]);
+        let rules = [
+            "--add-dir=/srv/ro",
+            "--disallowedTools=Edit(//srv/ro/**)",
+            "--disallowedTools=Write(//srv/ro/**)",
+        ];
+        let args = ClaudeCodeHarness.read_only_args(&inv).unwrap_or_default();
+        assert_eq!(args, rules);
+        let cmd = ClaudeCodeHarness.build_invocation(&inv).args;
+        assert!(cmd.windows(rules.len()).any(|w| w == rules), "{cmd:?}");
+        let refused = [
+            "/a(b",
+            "/a)b",
+            "/a,b",
+            "/a*b",
+            "/a?b",
+            "/a[b",
+            "/a]b",
+            "/a{b",
+            "/a}b",
+            "/a\nb",
+            "/a\u{7}b",
+            "/a\\b",
+            "C:\\x\\y",
+            "c:/x/y",
+            "/a\tb",
+            "/a\u{a0}b",
+            "/a\u{2028}b",
+            "/a\"b",
+            "/a'b",
+            "-ro",
+            "ro",
+            "~/x",
+            "!x",
+            "#x",
+            "/srv/a/../b",
+            "/srv/./b",
+            "/",
+            "//",
+        ];
+        for dir in refused {
+            let mut inv = preview_invocation(None, None, String::new(), "Go".to_owned());
+            inv.permissions.edit = true;
+            inv.read_only_dirs = Some(vec![PathBuf::from("/ok"), PathBuf::from(dir)]);
+            let err = ClaudeCodeHarness.validate_invocation(&inv);
+            assert!(
+                matches!(&err, Err(ContractError::InvalidInput(m)) if m.contains(dir)),
+                "{dir:?} must be refused by name, got {err:?}"
+            );
+            let cmd = ClaudeCodeHarness.build_invocation(&inv);
+            assert!(cmd.args.windows(2).any(|w| w == ["--tools", ""]), "{dir:?}");
+            assert!(
+                !cmd.args.iter().any(|a| a.starts_with("--add-dir")),
+                "{dir:?}"
+            );
+        }
     }
 
     #[test]

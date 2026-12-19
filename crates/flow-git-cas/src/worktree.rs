@@ -97,7 +97,7 @@ pub fn validate_hidden_ref(hidden_ref: &str) -> ContractResult<()> {
     Ok(())
 }
 
-fn validate_branch_ref(branch_name: &str) -> ContractResult<String> {
+pub(crate) fn validate_branch_ref(branch_name: &str) -> ContractResult<String> {
     let trimmed = branch_name.trim();
     if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('-') {
         return Err(ContractError::InvalidInput(format!(
@@ -1330,7 +1330,11 @@ impl WorktreeDriver for GitWorktreeDriver {
         {
             let repo_lock = self.repo_lock(&git_info.common_dir).await;
             let _guard = repo_lock.lock().await;
-            run_git(toplevel, ["update-ref", hidden_ref, &commit_sha]).await?;
+            run_git(
+                toplevel,
+                ["update-ref", "--no-deref", hidden_ref, &commit_sha],
+            )
+            .await?;
         }
 
         debug!(
@@ -1514,7 +1518,13 @@ impl WorktreeDriver for GitWorktreeDriver {
         let _guard = repo_lock.lock().await;
         run_git(
             &git_info.toplevel,
-            ["update-ref", full_ref.as_str(), rev.as_str(), ""],
+            [
+                "update-ref",
+                "--no-deref",
+                full_ref.as_str(),
+                rev.as_str(),
+                "",
+            ],
         )
         .await
         .map_err(|err| {
@@ -1535,7 +1545,13 @@ impl WorktreeDriver for GitWorktreeDriver {
         let _guard = repo_lock.lock().await;
         run_git(
             &git_info.toplevel,
-            ["update-ref", "-d", full_ref.as_str(), rev.as_str()],
+            [
+                "update-ref",
+                "--no-deref",
+                "-d",
+                full_ref.as_str(),
+                rev.as_str(),
+            ],
         )
         .await?;
         Ok(())

@@ -601,6 +601,7 @@ pub fn build_router(
         .merge(crate::emergency_stop::emergency_stop_router())
         .merge(crate::triggers_routes::triggers_router())
         .merge(crate::concurrency_pool::concurrency_router())
+        .merge(crate::git_init_routes::git_init_router())
         .merge(local_models_router())
         .merge(crate::catalog_routes::catalog_router())
         .merge(avatar_router())
