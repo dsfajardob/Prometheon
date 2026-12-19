@@ -114,6 +114,43 @@ impl GitDeliveryDriver {
         Ok(self.repo_lock(repo).await?.lock_owned().await)
     }
 
+    /// Commits every change of the checkout `worktree` (new, changed and deleted files; ignored
+    /// ones left out) on its HEAD, as this driver's identity with `message`: the work of an
+    /// agent that cannot run Git, committed when it hands its work in. `None` when nothing
+    /// changed or `worktree` is no Git checkout. Moves only the checkout's own HEAD.
+    ///
+    /// # Errors
+    /// The missing-identity error when Git has no identity there; when git fails.
+    pub async fn commit_worktree(
+        &self,
+        worktree: &Path,
+        message: &str,
+    ) -> ContractResult<Option<String>> {
+        let inside = git_raw(worktree, ["rev-parse", "--is-inside-work-tree"]).await?;
+        if inside.code != Some(0) || inside.stdout != "true" {
+            return Ok(None);
+        }
+        git(worktree, ["add", "-A"]).await?;
+        let tree = git(worktree, ["write-tree"]).await?;
+        let head = git(worktree, ["rev-parse", "--verify", "HEAD"]).await?;
+        if git(worktree, ["rev-parse", "HEAD^{tree}"]).await? == tree {
+            return Ok(None);
+        }
+        let commit = self.commit_tree(worktree, &tree, &[&head], message).await?;
+        git(worktree, ["update-ref", "HEAD", &commit, &head]).await?;
+        Ok(Some(commit))
+    }
+
+    /// Whether a node's checkpoint `commit` holds changes its agent left uncommitted: its tree
+    /// differs from its parent's (the agent's own last commit). Reads only.
+    ///
+    /// # Errors
+    /// When Git cannot read the commit or its parent.
+    pub async fn left_uncommitted(&self, repo: &Path, commit: &str) -> ContractResult<bool> {
+        let tree = git(repo, ["rev-parse", &format!("{commit}^{{tree}}")]).await?;
+        Ok(git(repo, ["rev-parse", &format!("{commit}^^{{tree}}")]).await? != tree)
+    }
+
     /// Whether a delivery that moved a target branch from `previous` to `delivered` brought
     /// the work of the app branch `card_branch` (the card `code`): its head became an ancestor
     /// of `delivered` (a `--no-ff` card merge), a squash of it (its `Prometheon-Card` trailer)

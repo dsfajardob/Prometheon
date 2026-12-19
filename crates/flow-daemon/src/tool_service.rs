@@ -231,6 +231,11 @@ impl AgentToolService {
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
             AgentToolName::GetArtifact => get_artifact(&ctx, args).await,
             AgentToolName::AskAgent => match parse::<AskAgentToolArgs>(args) {
+                Ok(args)
+                    if let Some(why) = off_round(&store, &ctx, args.agent_id.as_str()).await =>
+                {
+                    refused(why)
+                }
                 Ok(args) => match self.consultations.ask(&store, &ctx, args).await {
                     Ok((text, thread)) => {
                         let conversation_id = Some(thread);
@@ -314,6 +319,34 @@ impl AgentToolService {
         }
         reply(&record, true)
     }
+}
+
+/// Why `ask_agent` may not reach `wanted` (a node or agent id): the asking step keeps its
+/// agents to the round (`allow_off_round_consults: Some(false)`; `None` means they may ask
+/// anyone, D-028) and `wanted` is off the session's round team.
+async fn off_round(store: &WorkspaceStore, ctx: &ToolContext, wanted: &str) -> Option<String> {
+    let (sid, turn_id) = (ctx.session_id.as_ref()?, ctx.turn_id.as_ref()?);
+    let session = store.db().get_session(sid, None).await.ok().flatten()?;
+    let flow = &session.launch_snapshot.as_ref()?.flow;
+    let turn = session.turns.iter().find(|t| &t.id == turn_id)?;
+    let step = flow
+        .turns
+        .iter()
+        .find(|s| turn.step_id.as_ref() == Some(&s.id))?;
+    if step.allow_off_round_consults != Some(false) {
+        return None;
+    }
+    let off = &session.round_team.as_ref()?.off_round_node_ids;
+    let peer = (flow.agents.iter())
+        .filter(|a| off.contains(&a.node_id))
+        .find(|a| {
+            a.node_id.as_str() == wanted
+                || a.agent_id.as_ref().is_some_and(|id| id.as_str() == wanted)
+        })?;
+    Some(format!(
+        "{} does not work in this round, and this step consults only agents of the round.",
+        peer.label
+    ))
 }
 
 /// The plain segments of a safe relative path (`.`, `./docs`, `docs/` normalise alike); an

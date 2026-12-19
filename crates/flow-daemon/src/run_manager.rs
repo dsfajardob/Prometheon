@@ -1694,7 +1694,8 @@ impl RunManager {
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
                 .with_talk(talk)
-                .with_read_only(read_only_dirs),
+                .with_read_only(read_only_dirs)
+                .with_delivery(self.delivery_driver()),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());

@@ -347,6 +347,8 @@ pub struct SessionRunContext {
     pub resume: Option<RunId>,
     /// Where the run holds before nodes start; `None` holds nowhere.
     pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
+    /// The owners a card may get in each folder, told to Cards and Verdict agents.
+    pub owner_routes: Vec<flow_contracts::AvailableRoutesResponse>,
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -412,7 +414,7 @@ pub fn apply_session_context(
             }),
             consultable_peers: &peers,
             output_contract: &plan.snapshot.output_contract,
-            owner_routes: &[],
+            owner_routes: &ctx.owner_routes,
         });
         let mut extra: Vec<_> = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
@@ -461,6 +463,8 @@ pub struct InvocationBridge {
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     /// The project's read-only folders, set on every invocation.
     read_only: Vec<PathBuf>,
+    /// Commits a shell-less code agent's work when it hands it in; `None` commits nothing.
+    delivery: Option<flow_git_cas::GitDeliveryDriver>,
 }
 
 impl InvocationBridge {
@@ -477,7 +481,16 @@ impl InvocationBridge {
             session: None,
             talk: BTreeMap::new(),
             read_only: Vec::new(),
+            delivery: None,
         }
+    }
+
+    /// Commits, as `delivery`'s identity, the worktree changes of each code agent that cannot
+    /// run a shell (so cannot commit) once its CLI succeeded.
+    #[must_use]
+    pub fn with_delivery(mut self, delivery: flow_git_cas::GitDeliveryDriver) -> Self {
+        self.delivery = Some(delivery);
+        self
     }
 
     /// Sets `dirs` as the read-only folders of every invocation.
@@ -611,6 +624,7 @@ impl HarnessAdapter for InvocationBridge {
             expected_output: None,
             start_ref: None,
         };
+        let (workdir, node_id) = (req.workdir.clone(), req.node_id.clone());
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
             wired: !node.grants.tools.is_empty(),
@@ -651,6 +665,18 @@ impl HarnessAdapter for InvocationBridge {
                     .error_message
                     .unwrap_or_else(|| "The CLI did not run.".to_owned()),
             )),
+            // A code agent that cannot run a shell has its work committed on submit.
+            (_, Some(outcome))
+                if outcome.exit_code == 0
+                    && !snapshot.tools.shell
+                    && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
+            {
+                if let Some(delivery) = &self.delivery {
+                    let message = format!("Work of {node_id}, committed on submit");
+                    delivery.commit_worktree(&workdir, &message).await?;
+                }
+                Ok(outcome)
+            }
             // A non-zero exit or a quota signal is the engine's to judge, as before.
             (_, Some(outcome)) => Ok(outcome),
         }
