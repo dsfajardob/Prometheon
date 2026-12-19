@@ -11,7 +11,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{GitInitPreview, LinkedFolder, Project};
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -47,7 +47,7 @@ async fn git_init_previews_without_writing_and_needs_confirm_and_a_writable_fold
     tokio::fs::create_dir_all(&shared).await?;
     tokio::fs::write(root.join("README.md"), "# Hi\n").await?;
     tokio::fs::write(root.join("web/node_modules/pkg/i.js"), "x").await?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
@@ -191,7 +191,7 @@ async fn confirmed_git_init_commits_the_accepted_gitignore_on_both_paths() -> Te
         tokio::fs::write(dir.join("main.rs"), "fn main() {}\n").await?;
     }
     tokio::fs::create_dir_all(&root).await?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
@@ -308,7 +308,7 @@ async fn git_init_without_an_identity_answers_missing_git_identity() -> TestResu
     let root = tmp.path().join("proj");
     tokio::fs::create_dir_all(&root).await?;
     tokio::fs::write(root.join("main.rs"), "fn main() {}\n").await?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
         git_config_global: support::test_git_config(),

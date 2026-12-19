@@ -10,6 +10,8 @@
 //! lets a judge wait, resumes or restarts a held run, retries a consult once, and starts nothing
 //! on a held CLI (a flow node gets the quota break), and skips a fallback whose CLI is missing.
 
+mod support;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -211,7 +213,7 @@ async fn fixture(steps: &[Step], resume: bool) -> TestResult<Fx> {
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake", "alt", "alt2"])),
     };
     Ok(Fx {
         start: git(&ws, &["rev-parse", "HEAD"])?,
@@ -420,7 +422,8 @@ impl CliProviderDetector for AltMissing {
             harness_id: HarnessId::new(id),
             installed,
             version: None,
-            resolved_path: None,
+            // Where an installed CLI was found; the scripted adapter starts nothing.
+            resolved_path: installed.then(|| format!("/nonexistent/prometheon-test/{id}").into()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,

@@ -7,6 +7,8 @@
 
 //! The invocation runner over scripted fake adapters: never a real CLI, never a real server.
 
+mod support;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -22,7 +24,8 @@ use flow_contracts::{
     *,
 };
 use flow_daemon::{
-    AgentToolService, InvocationRequest, InvocationRunner, WorkspaceStore, WorkspaceStores,
+    AgentToolService, HarnessDetectionCache, InvocationRequest, InvocationRunner, WorkspaceStore,
+    WorkspaceStores,
     agent_executor::{InvocationBridge, PlannedNode},
 };
 use serde_json::json;
@@ -106,6 +109,8 @@ struct Scripted {
     steps: Mutex<VecDeque<Step>>,
     /// Per attempt: the command line's arguments and the ticket's granted tools.
     seen: Mutex<Vec<(Vec<String>, Vec<AgentToolName>)>>,
+    /// Per attempt: the program the command line starts.
+    programs: Mutex<Vec<String>>,
     tools: AgentToolService,
     stores: WorkspaceStores,
 }
@@ -124,6 +129,9 @@ impl HarnessAdapter for Scripted {
         let grants = ctx.map(|c| c.grants.tools.clone()).unwrap_or_default();
         if let Ok(mut seen) = self.seen.lock() {
             seen.push((req.command_line.args.clone(), grants));
+        }
+        if let Ok(mut programs) = self.programs.lock() {
+            programs.push(req.command_line.program.clone());
         }
         for line in [
             json!({ "type": "session_started", "session_id": "cli-1" }),
@@ -205,6 +213,7 @@ async fn fixture(steps: &[Step]) -> TestResult<Fx> {
     let adapter = Arc::new(Scripted {
         steps: Mutex::new(steps.iter().copied().collect()),
         seen: Mutex::new(Vec::new()),
+        programs: Mutex::new(Vec::new()),
         tools: tools.clone(),
         stores,
     });
@@ -218,7 +227,7 @@ async fn fixture(steps: &[Step]) -> TestResult<Fx> {
         helper: PathBuf::from("/nonexistent/prometheon-tool"),
         data_dir: None,
         holds: None,
-        detection: None,
+        detection: Some(support::nowhere_detection(&["fake"])),
     };
     Ok(Fx {
         ws: ws.path().to_path_buf(),
@@ -463,6 +472,69 @@ async fn timeout_and_cancellation_end_the_attempt() -> TestResult {
             .fetch_one(fx.store.db().pool())
             .await?;
     assert_eq!(error_class.as_deref(), Some("cancelled"));
+    Ok(())
+}
+
+/// The fake CLI detected at `Some(path)`, or not installed.
+struct FakeAt(Option<PathBuf>);
+
+#[async_trait]
+impl CliProviderDetector for FakeAt {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        vec![HarnessDetection {
+            harness_id: HarnessId::new("fake"),
+            installed: self.0.is_some(),
+            version: None,
+            resolved_path: self.0.clone(),
+            login: LoginState::Unknown,
+            checked_versions: None,
+            checked_version_notice: None,
+        }]
+    }
+}
+
+#[tokio::test]
+async fn an_invocation_runs_its_cli_from_the_detected_path_or_not_at_all() -> TestResult {
+    let detected = PathBuf::from("/nonexistent/prometheon-test/fake");
+    // (detection: none at all, or what it found; kind)
+    for (detection, kind) in [
+        (Some(Some(detected.clone())), InvocationKind::Consult),
+        (Some(None), InvocationKind::Consult),
+        (Some(Some(detected.clone())), InvocationKind::Work),
+        (None, InvocationKind::Work),
+    ] {
+        let mut fx = fixture(&[Step::Write]).await?;
+        let stop = CancellationToken::new();
+        fx.runner.detection = detection.clone().map(|found| {
+            HarnessDetectionCache::spawn_warmup(Arc::new(FakeAt(found)), stop.clone())
+        });
+        let result = run(
+            &fx,
+            plan(&fx, "inv_where", kind, budgets(60, None))?,
+            stop.clone(),
+        )
+        .await;
+        stop.cancel();
+        let programs = fx
+            .adapter
+            .programs
+            .lock()
+            .map(|p| p.clone())
+            .unwrap_or_default();
+        match detection.flatten() {
+            // Never the bare binary name, which the OS would look up on the daemon's PATH.
+            Some(path) => assert_eq!(programs, [path.to_string_lossy()], "{kind:?}"),
+            // Not detected, or no detection at all: nothing runs.
+            None => {
+                assert!(
+                    programs.is_empty(),
+                    "a CLI detection did not find ran: {programs:?}"
+                );
+                let class = result.error_class;
+                assert_eq!(class, Some(AdapterErrorClass::ProviderNotSupported));
+            }
+        }
+    }
     Ok(())
 }
 
