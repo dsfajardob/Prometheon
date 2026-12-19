@@ -16,7 +16,7 @@ use flow_contracts::{
     ContractError, FieldValidationError, FolderAccessMode, GitInitPreview, LinkedFolder,
 };
 use flow_engine::propose_gitignore;
-use flow_git_cas::{confirm_git_init, preview_git_init};
+use flow_git_cas::{confirm_git_init, preview_git_init, require_git_identity};
 use serde::Deserialize;
 
 use crate::{
@@ -152,6 +152,13 @@ async fn init_route(
     probe_existing_folder(&mut folder, true).await;
     refuse_unless_writable(&folder)?;
     refuse_if_repo(&folder)?;
+    // A missing identity gets its own code, so the UI can show the `git config` commands.
+    if let Err(err) = require_git_identity(&folder.path).await {
+        if let ContractError::InvalidInput(message) = err {
+            return Err(unprocessable("identity", "missing_git_identity", message));
+        }
+        return Err(DaemonError::Contract(err).into());
+    }
     init_folder(&mut folder, req.gitignore.as_deref()).await?;
     store.db().upsert_linked_folder(&folder).await?;
     Ok(Json(folder))

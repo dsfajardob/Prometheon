@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { GitInitPreview, LinkedFolder } from '@prometheon/contracts';
+import { Spec002ApiError } from '@prometheon/domain';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, ErrorBanner,
 } from '@prometheon/ui';
@@ -20,8 +21,17 @@ export interface GitInitConfirmModalProps {
   readonly onClose: () => void;
 }
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : 'Git init failed.';
+interface InitError {
+  readonly message: string;
+  /** The daemon answered `missing_git_identity`: show the `git config` commands. */
+  readonly missingIdentity: boolean;
+}
+
+function toInitError(err: unknown): InitError {
+  return {
+    message: err instanceof Error ? err.message : 'Git init failed.',
+    missingIdentity: err instanceof Spec002ApiError && err.fields.some((f) => f.code === 'missing_git_identity'),
+  };
 }
 
 /** Shows what Git init would commit and the proposed `.gitignore` before anything is written. */
@@ -29,20 +39,19 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
   const { folder, onPreview, onConfirm, onInitialized, onClose } = props;
   const [preview, setPreview] = useState<GitInitPreview | null>(null);
   const [unchecked, setUnchecked] = useState<ReadonlySet<string>>(() => new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<InitError | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
   useEffect(() => {
     let live = true;
     onPreview(folder.id).then(
       (p) => { if (live) setPreview(p); },
-      (err: unknown) => { if (live) setError(errorText(err)); },
+      (err: unknown) => { if (live) setError(toInitError(err)); },
     );
     return (): void => { live = false; };
   }, [folder.id, onPreview]);
 
   const proposal = preview?.proposed_gitignore ?? [];
-  const missingIdentity = error !== null && /git identity/i.test(error);
 
   function toggleLine(line: string): void {
     setUnchecked((prev) => {
@@ -58,7 +67,7 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
     try {
       onInitialized(await onConfirm(folder.id, proposal.filter((line) => !unchecked.has(line))));
     } catch (err: unknown) {
-      setError(errorText(err));
+      setError(toInitError(err));
     } finally {
       setSaving(false);
     }
@@ -108,8 +117,8 @@ export function GitInitConfirmModal(props: GitInitConfirmModalProps): ReactEleme
               ))}
             </fieldset>
           ) : null}
-          {error !== null ? <ErrorBanner title="Git was not set up" messages={[error]} testId="git-init-modal-error" /> : null}
-          {missingIdentity ? (
+          {error !== null ? <ErrorBanner title="Git was not set up" messages={[error.message]} testId="git-init-modal-error" /> : null}
+          {error?.missingIdentity === true ? (
             <div className="space-y-1">
               <p className="text-muted-foreground">Git needs your name and email. Run these in a terminal, then try again:</p>
               <pre data-testid="git-init-identity-commands" className="select-all rounded-md bg-muted p-2 font-mono text-[11px]">{IDENTITY_COMMANDS}</pre>

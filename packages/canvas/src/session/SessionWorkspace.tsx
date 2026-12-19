@@ -131,7 +131,7 @@ const ALL_DELIVERY_POLICIES: readonly DeliveryPolicy[] = [
 
 const COMMIT_AUTHOR_LABELS: Readonly<Record<CommitAuthorMode, string>> = {
   KeepAgentName: "Keep the agent's name",
-  UseGitConfig: 'Use git config',
+  UseGitConfig: 'Squash under my name',
 };
 
 const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
