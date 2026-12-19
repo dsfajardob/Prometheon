@@ -585,6 +585,12 @@ export type AvailableRoutesResponse = {
 	session_id: SessionId,
 	folder_id?: string | null,
 	routes: RouteTarget[],
+	/**
+	 *  `Some(true)`: the session has a per-card step whose owners are checked, so a card may
+	 *  get only one of `routes` (none at all when it is empty). Not set: owners are not
+	 *  checked and a card may go to any agent of the session.
+	 */
+	owners_checked?: boolean | null,
 };
 
 export type Blake3Hash = string;
@@ -4258,12 +4264,30 @@ export type ReviseSessionSpecResponse = {
 	replaced_card_ids: CardId[],
 };
 
+/**  An agent node of a round's per-card step, whether or not it works this round. */
+export type RoundRosterNode = {
+	node_id: NodeId,
+	agent_name: string,
+	step_id?: StepId | null,
+	/**
+	 *  The agent nodes of its step whose work it checks: those that hand work on to it,
+	 *  directly or through other agents of the step. It checks the work of a round in which
+	 *  one of them owns a card, and only those cards.
+	 */
+	checks?: NodeId[],
+};
+
 /**  One agent node working in the session's round. */
 export type RoundTeamMember = {
 	node_id: NodeId,
 	agent_name: string,
 	role: RoundTeamRole,
 	step_id?: StepId | null,
+	/**
+	 *  The selected cards it works on this round, as the daemon used them: an owner's cards
+	 *  route to it, a verifier's are owned by a node it checks.
+	 */
+	card_ids?: CardId[],
 };
 
 /**  What a member of a round team does with the round's cards. */
@@ -4281,8 +4305,16 @@ export type RoundTeamSummary = {
 	/**  The session's round (`Session::current_round` when it started). */
 	round: number,
 	members: RoundTeamMember[],
-	/**  Nodes of the round's steps that no selected card uses. */
+	/**
+	 *  Nodes of the round's steps that no selected card uses. Empty until the round's
+	 *  selection is decided (written when its per-card step starts).
+	 */
 	off_round_node_ids: NodeId[],
+	/**
+	 *  Every agent node of the round's per-card steps, so the team can be worked out from the
+	 *  cards ticked while the selection is still open.
+	 */
+	roster?: RoundRosterNode[],
 };
 
 /**

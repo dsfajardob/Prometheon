@@ -893,6 +893,7 @@ mod tests {
             session_id: flow_contracts::SessionId::new("ses_1"),
             folder_id: Some("web".into()),
             routes: vec![route("ui", "Web Dev")],
+            owners_checked: Some(true),
         }]);
         // (owner routes, folder, tags, named owner, passes)
         let cases: [OwnerCase<'_>; 6] = [

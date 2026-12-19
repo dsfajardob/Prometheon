@@ -311,6 +311,11 @@ pub struct AvailableRoutesResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
     pub routes: Vec<RouteTarget>,
+    /// `Some(true)`: the session has a per-card step whose owners are checked, so a card may
+    /// get only one of `routes` (none at all when it is empty). Not set: owners are not
+    /// checked and a card may go to any agent of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owners_checked: Option<bool>,
 }
 
 /// What a member of a round team does with the round's cards.
@@ -331,6 +336,24 @@ pub struct RoundTeamMember {
     pub role: RoundTeamRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_id: Option<StepId>,
+    /// The selected cards it works on this round, as the daemon used them: an owner's cards
+    /// route to it, a verifier's are owned by a node it checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_ids: Vec<CardId>,
+}
+
+/// An agent node of a round's per-card step, whether or not it works this round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundRosterNode {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    /// The agent nodes of its step whose work it checks: those that hand work on to it,
+    /// directly or through other agents of the step. It checks the work of a round in which
+    /// one of them owns a card, and only those cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<NodeId>,
 }
 
 /// Who works in one numbered round of a session: the agent nodes the round's selected cards
@@ -340,8 +363,13 @@ pub struct RoundTeamSummary {
     /// The session's round (`Session::current_round` when it started).
     pub round: u32,
     pub members: Vec<RoundTeamMember>,
-    /// Nodes of the round's steps that no selected card uses.
+    /// Nodes of the round's steps that no selected card uses. Empty until the round's
+    /// selection is decided (written when its per-card step starts).
     pub off_round_node_ids: Vec<NodeId>,
+    /// Every agent node of the round's per-card steps, so the team can be worked out from the
+    /// cards ticked while the selection is still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roster: Vec<RoundRosterNode>,
 }
 
 /// Makes a card wait for another card of its session; refused when it would close a cycle.

@@ -90,10 +90,16 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
 /// A daemon whose fake Hermes CLI acts on its prompt, over the folder `<root>/ws`, with a
 /// project on it; returns it, the project and its folder's id.
 async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value, String)> {
+    boot_with(root, r#"[{"code":"K-1","title":"One","brief":"x"}]"#).await
+}
+
+/// [`boot`] with the cards the Cards agent makes (`MAKE_CARDS`) given as JSON.
+async fn boot_with(root: &Path, cards: &str) -> TestResult<(RunningDaemon, Value, String)> {
     let (ws, cli, log) = (root.join("ws"), root.join("hermes"), root.display());
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"x\"}}]' ;;\n\
+        "#!/bin/sh\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
          *WEB*) echo web > web.txt; echo built ;;\n*QA*) [ -f web.txt ] && echo seen >> '{log}/qa.log'; echo ok ;;\n\
+         *DOCS*) echo docs > docs.txt; echo ran >> '{log}/docs.log'; echo docs ;;\n\
          *) echo ran >> '{log}/docs.log'; echo docs ;;\nesac\n"
     );
     std::fs::write(&cli, script)?;
@@ -161,11 +167,12 @@ async fn save_flow(
     Ok(())
 }
 
-/// A daemon over the Git repository `<root>/ws` and a session of a Cards step (card K-1) and
-/// a per-card code step: router `rt` sends cards of the workspace folder to `web_dev` (no
-/// shell), which hands its worktree to `qa`, and cards of other folders to `docs`. Returns
-/// once K-1's run ended, with the session then and the workspace folder's id.
-async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
+/// A daemon over the Git repository `<root>/ws` and a session of a Cards step (card K-1, then
+/// a select-cards gate where K-1 is chosen) and a per-card code step: router `rt` sends cards
+/// of the workspace folder to `web_dev` (no shell), which hands its worktree to `qa`, and
+/// cards of other folders to `docs`. Returns once K-1's run ended, with the session then, the
+/// workspace folder's id and the session as it was while the gate was open.
+async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String, Session)> {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws)?;
     for args in [
@@ -192,7 +199,7 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
         agents.push(agent(&d, node, step, prompt, kind).await?);
     }
     let rule = |id: &str, when: String| json!({"id": id, "when": when, "is_default": false});
-    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards", "gate": {"kind": "select_items"}},
         {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Code", "step_mode": "per_card_loop"}]);
     let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0},
         "routes": [rule("r_web", "card.folder_id != 'nowhere'".into()), rule("r_docs", format!("card.folder_id != '{folder}'")), json!({"id": "rest", "is_default": true})]}]);
@@ -211,6 +218,16 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
+    let gate = wait_select_gate(&d, &sid).await?;
+    let uri = format!("/api/sessions/{sid}");
+    let choosing: Session =
+        serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?.1)?;
+    let k1 = &choosing.cards.first().ok_or("no card")?.id;
+    let pick = json!({"expected_version": gate["version"], "card_ids": [k1]});
+    let gate_id = gate["gate_id"].as_str().ok_or("no gate id")?;
+    let uri = format!("/api/sessions/{sid}/gates/{gate_id}/select-cards");
+    let (status, body) = send(&d, Method::POST, &uri, pick).await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     // Until K-1 is Done, or its run failed (the checkpoints then say why).
     for _ in 0..300 {
         let cps = store
@@ -229,18 +246,32 @@ async fn ran(root: &Path) -> TestResult<(RunningDaemon, Session, String)> {
             .any(|c| c.card_id.is_some() && c.state == CardExecutionState::Failed);
         if failed || body["cards"][0]["column"] == "Done" {
             assert!(!failed, "{cps:?}");
-            return Ok((d, serde_json::from_value(body)?, folder));
+            return Ok((d, serde_json::from_value(body)?, folder, choosing));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Err("K-1 never ended".into())
 }
 
+/// The select-cards gate of session `sid`, once it is open.
+async fn wait_select_gate(d: &RunningDaemon, sid: &str) -> TestResult<Value> {
+    for _ in 0..300 {
+        let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
+        let gate = (items.as_array().into_iter().flatten())
+            .find(|i| i["session_id"] == json!(sid) && i["gate"]["kind"] == "select_items");
+        if let Some(item) = gate {
+            return Ok(item["gate"].clone());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("no select-cards gate opened".into())
+}
+
 #[tokio::test]
 async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let (d, s, folder) = ran(&root).await?;
+    let (d, s, folder, _) = ran(&root).await?;
     let names = |v: &Value| {
         (v["routes"].as_array().into_iter().flatten())
             .map(|r| r["agent_name"].clone())
@@ -251,8 +282,8 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
         let uri = format!("/api/sessions/{}/routes{query}", s.id);
         let (status, body) = send(&d, Method::GET, &uri, Value::Null).await?;
         assert_eq!(
-            (status, json!(names(&body))),
-            (StatusCode::OK, json!(["web_dev"])),
+            (status, json!(names(&body)), &body["owners_checked"]),
+            (StatusCode::OK, json!(["web_dev"]), &json!(true)),
             "{body}"
         );
     }
@@ -316,9 +347,136 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
             let field = &err["fields"][0];
             assert_eq!(field["code"], "no_owner_route", "{err}");
             let message = field["message"].as_str().unwrap_or_default();
-            assert!(message.contains("any tag → web_dev"), "{err}");
+            assert!(message.starts_with("No agent takes card "), "{err}");
+            assert!(
+                message.ends_with(" in this folder. Tag it with one of: any tag → web_dev."),
+                "{err}"
+            );
         }
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A round of two waves: K-2 (`web`, to `web_dev`, checked by `qa`) waits for K-1 (`docs`, to
+/// `docs`). When K-2 starts K-1 is Done, yet the round's team keeps K-1 and its owner. The
+/// router's routes also hold for a run with no card in view, so who runs is decided by the
+/// off-round nodes alone; outputs are `any` so no commit is asked of the agents.
+#[tokio::test]
+async fn a_finished_card_keeps_its_owner_and_card_on_the_round_team() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        let id = ["-c", "user.name=T", "-c", "user.email=t@x.invalid"];
+        git(&ws, &[&id[..], args].concat())?;
+    }
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","tags":["docs"]},{"code":"K-2","title":"Two","brief":"y","tags":["web"],"depends_on_codes":["K-1"]}]"#;
+    let (d, project, _) = boot_with(&root, cards).await?;
+    let mut agents = Vec::new();
+    for (node, step, prompt, kind) in [
+        ("n_plan", "plan", "MAKE_CARDS", "any"),
+        ("web_dev", "build", "WEB", "any"),
+        ("qa", "build", "QA", "any"),
+        ("docs", "build", "DOCS", "any"),
+    ] {
+        agents.push(agent(&d, node, step, prompt, kind).await?);
+    }
+    let rule = |id: &str, when: &str| json!({"id": id, "when": when, "is_default": false});
+    let turns = json!([{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+        {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}]);
+    let routers = json!([{"node_id": "rt", "label": "rt", "turn_id": "build", "position": {"x": 2, "y": 0},
+        "routes": [rule("r_web", "tag == 'web' || card.folder_id == null"), rule("r_docs", "tag == 'docs' || card.folder_id == null"), json!({"id": "rest", "is_default": true})]}]);
+    let connections = json!([
+        link("start", "out", "n_plan", "prompt"),
+        link("n_plan", "text", "rt", "in"),
+        link("rt", "r_web", "web_dev", "feedback"),
+        link("rt", "r_docs", "docs", "feedback"),
+        link("web_dev", "workspace", "qa", "workspace")
+    ]);
+    save_flow(&d, "flw_waves", turns, agents, routers, connections).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_waves", "title": "w", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["id"].as_str().ok_or("no id")?.to_owned();
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let mut done = None;
+    for _ in 0..300 {
+        let cps = store
+            .db()
+            .list_checkpoints(&SessionId::new(sid.clone()))
+            .await?;
+        let failed =
+            (cps.iter()).any(|c| c.card_id.is_some() && c.state == CardExecutionState::Failed);
+        assert!(!failed, "{cps:?}");
+        let uri = format!("/api/sessions/{sid}");
+        let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?.1)?;
+        let all_done = s.cards.len() == 2
+            && (s.cards.iter()).all(|c| c.column == flow_contracts::BoardColumn::Done);
+        if all_done {
+            done = Some(s);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let s = done.ok_or("K-1 and K-2 never ended")?;
+    let id = |code: &str| {
+        (s.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
+    };
+    let (k1, k2) = (id("K-1").ok_or("no K-1")?, id("K-2").ok_or("no K-2")?);
+    let team = s.round_team.as_ref().ok_or("no round team")?;
+    let work: Vec<_> = (team.members.iter())
+        .map(|m| (m.node_id.as_str(), m.role, m.card_ids.clone()))
+        .collect();
+    let (owner, verifier) = (RoundTeamRole::Owner, RoundTeamRole::Verifier);
+    assert_eq!(
+        work,
+        [
+            ("docs", owner, vec![k1]),
+            ("qa", verifier, vec![k2.clone()]),
+            ("web_dev", owner, vec![k2])
+        ],
+        "{team:?}"
+    );
+    assert!(team.off_round_node_ids.is_empty(), "{team:?}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A session with no per-card step checks no owners: its routes say so by leaving
+/// `owners_checked` out, so a card may still go to any agent of the session.
+#[tokio::test]
+async fn a_session_without_owner_checks_says_so_in_its_routes() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    std::fs::create_dir_all(root.join("ws"))?;
+    let (d, project, _) = boot(&root).await?;
+    let turns = json!([{"id": "solo", "order_index": 1, "title": "solo", "description": ""}]);
+    let agents = vec![agent(&d, "n_solo", "solo", "SOLO", "any").await?];
+    let connections = json!([link("start", "out", "n_solo", "prompt")]);
+    save_flow(&d, "flw_solo", turns, agents, json!([]), connections).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_solo", "title": "s", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let uri = format!(
+        "/api/sessions/{}/routes",
+        body["id"].as_str().ok_or("no id")?
+    );
+    let (status, routes) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{routes}");
+    assert_eq!(
+        (routes.get("owners_checked"), &routes["routes"]),
+        (None, &json!([])),
+        "{routes}"
+    );
     d.shutdown().await;
     Ok(())
 }
@@ -375,7 +533,29 @@ async fn off_round_nodes_never_start_and_shell_less_code_work_is_committed_on_su
 {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let (d, s, _) = ran(&root).await?;
+    let (d, s, _, choosing) = ran(&root).await?;
+    // While the cards were being chosen the round had only its roster: no member yet and no
+    // node off the round. `qa` checks `web_dev`'s work, the one agent that hands work to it.
+    let team = choosing
+        .round_team
+        .as_ref()
+        .ok_or("no round team while choosing")?;
+    assert_eq!(
+        (team.members.len(), team.off_round_node_ids.len()),
+        (0, 0),
+        "{team:?}"
+    );
+    let roster: Vec<_> = (team.roster.iter())
+        .map(|n| (n.node_id.as_str(), n.checks.clone()))
+        .collect();
+    assert_eq!(
+        roster,
+        [
+            ("docs", Vec::new()),
+            ("qa", vec!["web_dev".into()]),
+            ("web_dev", Vec::new())
+        ]
+    );
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
     // The off-round agent never ran; the verifier after the owner saw the owner's work in the
     // worktree the owner handed on.
@@ -397,6 +577,12 @@ async fn off_round_nodes_never_start_and_shell_less_code_work_is_committed_on_su
         ]
     );
     assert_eq!(team.off_round_node_ids, ["docs".into()]);
+    // Each member lists the cards the daemon gave it: K-1, owned by web_dev and checked by qa.
+    let k1 = &s.cards.first().ok_or("no card")?.id;
+    assert!(
+        team.members.iter().all(|m| m.card_ids == [k1.clone()]),
+        "{team:?}"
+    );
     // The shell-less code agent's change is a commit of its own, as the sandboxed identity,
     // and the card passed the code step's check (commits, clean tree) and its merge checks.
     let card = s.cards.first().ok_or("no card")?;

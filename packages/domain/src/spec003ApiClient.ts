@@ -859,9 +859,21 @@ function parseRoundTeam(value: unknown, field: string): RoundTeamSummary {
         agent_name: expectString(m['agent_name'], `${field}.members[${String(i)}].agent_name`),
         role: m['role'] === 'verifier' ? 'verifier' : 'owner',
         ...(m['step_id'] !== undefined ? { step_id: expectNullableString(m['step_id'], `${field}.members[${String(i)}].step_id`) } : {}),
+        ...(m['card_ids'] !== undefined ? { card_ids: expectStringArray(m['card_ids'], `${field}.members[${String(i)}].card_ids`) } : {}),
       };
     }),
     off_round_node_ids: expectStringArray(rec['off_round_node_ids'], `${field}.off_round_node_ids`),
+    ...(rec['roster'] !== undefined ? {
+      roster: expectArray(rec['roster'], `${field}.roster`).map((raw, i) => {
+        const n = expectRecord(raw, `${field}.roster[${String(i)}]`);
+        return {
+          node_id: expectString(n['node_id'], `${field}.roster[${String(i)}].node_id`),
+          agent_name: expectString(n['agent_name'], `${field}.roster[${String(i)}].agent_name`),
+          ...(n['step_id'] !== undefined ? { step_id: expectNullableString(n['step_id'], `${field}.roster[${String(i)}].step_id`) } : {}),
+          ...(n['checks'] !== undefined ? { checks: expectStringArray(n['checks'], `${field}.roster[${String(i)}].checks`) } : {}),
+        };
+      }),
+    } : {}),
   };
 }
 
@@ -1839,6 +1851,7 @@ export function createSpec003ApiClient(
           session_id: expectString(rec['session_id'], 'AvailableRoutesResponse.session_id'),
           ...(rec['folder_id'] !== undefined ? { folder_id: expectNullableString(rec['folder_id'], 'AvailableRoutesResponse.folder_id') } : {}),
           routes: expectArray(rec['routes'], 'AvailableRoutesResponse.routes').map((r, i) => parseRouteTarget(r, `AvailableRoutesResponse.routes[${String(i)}]`)),
+          ...(rec['owners_checked'] !== undefined ? { owners_checked: parseNullableBoolean(rec['owners_checked'], 'AvailableRoutesResponse.owners_checked') } : {}),
         };
       });
     },

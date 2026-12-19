@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind, PortId,
-    RoundTeamMember, RoundTeamRole, RoundTeamSummary, RouteTarget, SessionCard, StepId, ports,
+    CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowValue, NodeId, NodeKind,
+    PortId, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary, RouteTarget,
+    SessionCard, StepId, ports,
 };
 use serde_json::{Value, json};
 
@@ -222,9 +223,41 @@ pub fn describe_routes(routes: &[RouteTarget]) -> String {
         .join(", ")
 }
 
+/// Every agent of `step_id` with the agents of the step whose work it checks: those that hand
+/// work on to it, directly or through other agents of the step (never through a router or a
+/// loop, never back through a loop-back edge).
+#[must_use]
+pub fn step_roster(graph: &FlowGraph, step_id: &StepId) -> Vec<RoundRosterNode> {
+    let agents = step_agents(graph, step_id);
+    (agents.iter())
+        .map(|(id, node)| {
+            let mut checks: BTreeSet<&NodeId> = BTreeSet::new();
+            let mut frontier = vec![*id];
+            while let Some(to) = frontier.pop() {
+                let from = (graph.edges.iter())
+                    .filter(|e| hands_on(e) && &e.target_node == to)
+                    .map(|e| &e.source_node)
+                    .filter(|from| agents.contains_key(*from) && *from != *id);
+                for from in from {
+                    if checks.insert(from) {
+                        frontier.push(from);
+                    }
+                }
+            }
+            RoundRosterNode {
+                node_id: (*id).clone(),
+                agent_name: node.label.clone(),
+                step_id: Some(step_id.clone()),
+                checks: checks.into_iter().cloned().collect(),
+            }
+        })
+        .collect()
+}
+
 /// Who works in `round` of `step_id`: the owners the `selected` cards route to, the other
-/// agents of the step downstream of those owners through agents of the step (verifiers, the
-/// whole chain), and the step's remaining agents (off-round).
+/// agents of the step that check an owner's work ([`step_roster`]: verifiers, the whole chain
+/// downstream of the owners), each with the cards it works on, and the step's remaining
+/// agents (off-round). `roster` is the whole step.
 #[must_use]
 pub fn compute_round_team(
     graph: &FlowGraph,
@@ -232,53 +265,95 @@ pub fn compute_round_team(
     round: u32,
     selected: &[SessionCard],
 ) -> RoundTeamSummary {
-    let agents = step_agents(graph, step_id);
-    let owners: BTreeSet<NodeId> = (selected.iter())
-        .flat_map(|c| {
-            route_of(
+    let roster = step_roster(graph, step_id);
+    // Each selected card with the owner nodes it routes to.
+    let routed: Vec<(&SessionCard, BTreeSet<NodeId>)> = (selected.iter())
+        .map(|c| {
+            let owners = route_of(
                 graph,
                 step_id,
                 c.owner_tag.as_deref(),
                 c.folder_id.as_deref(),
-            )
+            );
+            (c, owners.into_iter().map(|t| t.node_id).collect())
         })
-        .map(|t| t.node_id)
         .collect();
-    // Every agent of the step downstream of an owner, through agents of the step only.
-    let mut verifiers: BTreeSet<&NodeId> = BTreeSet::new();
-    let mut frontier: Vec<&NodeId> = owners.iter().collect();
-    while let Some(from) = frontier.pop() {
-        let next = (graph.edges.iter())
-            .filter(|e| hands_on(e) && &e.source_node == from)
-            .map(|e| &e.target_node)
-            .filter(|to| agents.contains_key(*to) && !owners.contains(*to));
-        for to in next {
-            if verifiers.insert(to) {
-                frontier.push(to);
-            }
-        }
-    }
+    let owners: BTreeSet<&NodeId> = routed.iter().flat_map(|(_, o)| o).collect();
     let (mut members, mut off_round_node_ids) = (Vec::new(), Vec::new());
-    for (id, node) in agents {
-        let role = if owners.contains(id) {
-            RoundTeamRole::Owner
-        } else if verifiers.contains(id) {
-            RoundTeamRole::Verifier
+    for node in &roster {
+        let id = &node.node_id;
+        let (role, cards): (_, Vec<_>) = if owners.contains(id) {
+            let cards = (routed.iter()).filter(|(_, o)| o.contains(id));
+            (
+                RoundTeamRole::Owner,
+                cards.map(|(c, _)| c.id.clone()).collect(),
+            )
         } else {
-            off_round_node_ids.push(id.clone());
-            continue;
+            let checked = |o: &BTreeSet<NodeId>| node.checks.iter().any(|n| o.contains(n));
+            let cards: Vec<_> = (routed.iter()).filter(|(_, o)| checked(o)).collect();
+            if cards.is_empty() {
+                off_round_node_ids.push(id.clone());
+                continue;
+            }
+            (
+                RoundTeamRole::Verifier,
+                cards.iter().map(|(c, _)| c.id.clone()).collect(),
+            )
         };
         members.push(RoundTeamMember {
             node_id: id.clone(),
-            agent_name: node.label.clone(),
+            agent_name: node.agent_name.clone(),
             role,
             step_id: Some(step_id.clone()),
+            card_ids: cards,
         });
     }
     RoundTeamSummary {
         round,
         members,
         off_round_node_ids,
+        roster,
+    }
+}
+
+/// The team kept for a round once `live` was worked out at a per-card dispatch. `live` counts
+/// only the cards still open, so when `stored` is of the same round its members stay (a card
+/// that finished keeps its owner and checkers on the team): each member's cards are the union
+/// of both, a node that owned a card in either is an owner, and off-round are the nodes either
+/// left off that are no member. The roster is `live`'s.
+#[must_use]
+pub fn merge_round_team(
+    stored: Option<&RoundTeamSummary>,
+    live: RoundTeamSummary,
+) -> RoundTeamSummary {
+    let Some(stored) = stored.filter(|s| s.round == live.round) else {
+        return live;
+    };
+    let mut members: BTreeMap<NodeId, RoundTeamMember> = BTreeMap::new();
+    for member in stored.members.iter().cloned().chain(live.members) {
+        match members.get_mut(&member.node_id) {
+            Some(kept) => {
+                if member.role == RoundTeamRole::Owner {
+                    kept.role = RoundTeamRole::Owner;
+                }
+                let cards: BTreeSet<CardId> =
+                    kept.card_ids.drain(..).chain(member.card_ids).collect();
+                kept.card_ids = cards.into_iter().collect();
+            }
+            None => {
+                members.insert(member.node_id.clone(), member);
+            }
+        }
+    }
+    let off: BTreeSet<NodeId> = (stored.off_round_node_ids.iter().cloned())
+        .chain(live.off_round_node_ids)
+        .filter(|id| !members.contains_key(id))
+        .collect();
+    RoundTeamSummary {
+        round: live.round,
+        members: members.into_values().collect(),
+        off_round_node_ids: off.into_iter().collect(),
+        roster: live.roster,
     }
 }
 
@@ -327,7 +402,9 @@ pub fn follow_up_key(folder: Option<&str>, owner: &NodeId, title: &str) -> Strin
 mod tests {
     use std::num::NonZeroU32;
 
-    use flow_contracts::{FlowId, FlowNodeUiMeta, LoopPolicy, NodePosition, RouterBranchRule};
+    use flow_contracts::{
+        CardId, FlowId, FlowNodeUiMeta, LoopPolicy, NodePosition, RouterBranchRule,
+    };
 
     use super::*;
 
@@ -508,7 +585,11 @@ mod tests {
     }
 
     fn card(tag: Option<&str>, folder: &str) -> SessionCard {
-        let json = json!({"id":"crd_1","session_id":"ses_1","code":"C-1","title":"T","brief":"",
+        card_with_id("crd_1", tag, folder)
+    }
+
+    fn card_with_id(id: &str, tag: Option<&str>, folder: &str) -> SessionCard {
+        let json = json!({"id":id,"session_id":"ses_1","code":"C-1","title":"T","brief":"",
             "column":"Backlog","group_name":null,"folder_id":folder,"tags":[],"depends_on_codes":[],
             "assigned_agent_name":null,"author_name":"PM","round":1,"iteration":0,
             "max_iterations":3,"size":"M","branch_name":null,"commits_count":0,
@@ -593,6 +674,62 @@ mod tests {
             [NodeId::from("api_dev"), NodeId::from("docs")]
         );
         assert_eq!(team.round, 2);
+        // The roster is the whole step, each agent with the agents whose work it checks.
+        let roster: Vec<_> = (team.roster.iter())
+            .map(|n| {
+                (
+                    n.node_id.as_str(),
+                    n.checks.iter().map(NodeId::as_str).collect(),
+                )
+            })
+            .collect::<Vec<(&str, Vec<&str>)>>();
+        let none: Vec<&str> = Vec::new();
+        assert_eq!(
+            roster,
+            [
+                ("api_dev", none.clone()),
+                ("docs", none.clone()),
+                ("qa", vec!["api_dev", "web_dev"]),
+                ("web_dev", none),
+            ]
+        );
+        // A verifier works only on the cards whose owner it checks; each member lists its cards.
+        let cards = [
+            card_with_id("crd_web", Some("web"), "fld_web"),
+            card_with_id("crd_docs", Some("ops"), "fld_web"),
+        ];
+        let team = compute_round_team(&base, &build, 2, &cards);
+        let work: Vec<_> = (team.members.iter())
+            .map(|m| {
+                (
+                    m.node_id.as_str(),
+                    m.card_ids.iter().map(CardId::as_str).collect(),
+                )
+            })
+            .collect::<Vec<(&str, Vec<&str>)>>();
+        assert_eq!(
+            work,
+            [
+                ("docs", vec!["crd_docs"]),
+                ("qa", vec!["crd_web"]),
+                ("web_dev", vec!["crd_web"]),
+            ]
+        );
+        assert_eq!(team.off_round_node_ids, [NodeId::from("api_dev")]);
+        // A later dispatch of the round, once crd_docs finished, keeps docs and its card; a
+        // stored team of another round is replaced.
+        let later = compute_round_team(&base, &build, 2, &cards[..1]);
+        assert_eq!(
+            later.off_round_node_ids,
+            [NodeId::from("api_dev"), NodeId::from("docs")]
+        );
+        let kept = merge_round_team(Some(&team), later.clone());
+        assert_eq!(kept, team);
+        let other = RoundTeamSummary {
+            round: 1,
+            ..team.clone()
+        };
+        assert_eq!(merge_round_team(Some(&other), later.clone()), later);
         let impl_step = StepId::from("impl");
         let team = compute_round_team(&factory(true), &impl_step, 1, &[card(None, "fld")]);
         let roles: Vec<_> = (team.members.iter())

@@ -99,6 +99,8 @@ interface SessionStoreData {
   readonly plans: Readonly<Record<SessionId, SessionPlanResponse>>;
   /** The owners a card may get, by `ownerRoutesKey(session, folder)`, as the daemon last answered. */
   readonly ownerRoutes: Readonly<Record<string, readonly RouteTarget[]>>;
+  /** Sessions whose cards may go only to their folder's owner routes (`owners_checked`), as the daemon last answered. */
+  readonly ownersChecked: Readonly<Record<SessionId, boolean>>;
   /** The daemon's words when the last card add or edit had no owner route (422 no_owner_route). */
   readonly ownerRouteRefusal: string | null;
 }
@@ -424,7 +426,7 @@ export interface SessionStoreState extends SessionStoreData {
   readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
   /** Reads the session's plan from the daemon; answers why it could not be read, or null. */
   readonly loadPlan: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<string | null>;
-  /** Reads the owners a card in the folder may get; a failed read leaves none. */
+  /** Reads the owners a card in the folder may get, and whether owners are checked at all; a failed read leaves none. */
   readonly loadOwnerRoutes: (sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient) => Promise<void>;
   /**
    * Makes the card wait for the card `code`, or no longer (`remove`), and keeps the session the
@@ -524,6 +526,7 @@ function createInitialData(): SessionStoreData {
     takeBackClient: null,
     plans: {},
     ownerRoutes: {},
+    ownersChecked: {},
     ownerRouteRefusal: null,
   };
 }
@@ -2006,8 +2009,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     async loadOwnerRoutes(sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient): Promise<void> {
       const active = client ?? get().client;
-      const routes = await active?.getSessionRoutes?.(sessionId, folderId).then((r) => r.routes, () => []) ?? [];
-      set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: routes } }));
+      const answer = await active?.getSessionRoutes?.(sessionId, folderId).then((r) => r, () => null) ?? null;
+      if (answer === null) {
+        set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: [] } }));
+        return;
+      }
+      set((state) => ({
+        ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: answer.routes },
+        ownersChecked: { ...state.ownersChecked, [sessionId]: answer.owners_checked === true },
+      }));
     },
 
     async editCardDependency(sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient): Promise<string | null> {

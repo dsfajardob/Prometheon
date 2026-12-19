@@ -160,10 +160,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [newTags, setNewTags] = useState<string>('');
   const [newAcceptanceCriteria, setNewAcceptanceCriteria] = useState<string>('');
   const [newDependsOn, setNewDependsOn] = useState<string>('');
-  // The folder ('' lets the daemon pick it) and the owner route, by its place in that folder's routes.
+  // The folder ('' lets the daemon pick it) and the owner: a route, by its place in that
+  // folder's routes, when owners are checked; else an agent of the session, by name.
   const [newFolder, setNewFolder] = useState<string>('');
   const [newOwner, setNewOwner] = useState<string>('');
   const folderRoutes = useSessionStore((state) => state.ownerRoutes[ownerRoutesKey(session.id, newFolder || null)]) ?? [];
+  const ownersChecked = useSessionStore((state) => state.ownersChecked[session.id] === true);
   useEffect(() => {
     if (showAddForm) void useSessionStore.getState().loadOwnerRoutes(session.id, newFolder || null);
   }, [showAddForm, session.id, newFolder]);
@@ -297,8 +299,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
       .map((code) => code.trim())
       .filter((code) => code.length > 0);
     const acceptanceCriteria = newAcceptanceCriteria.trim();
-    const owner = folderRoutes[Number(newOwner)];
-    if (newOwner !== '' && owner?.tag != null && !tags.includes(owner.tag)) tags.push(owner.tag);
+    const owner = ownersChecked && newOwner !== '' ? folderRoutes[Number(newOwner)] : undefined;
+    if (owner?.tag != null && !tags.includes(owner.tag)) tags.push(owner.tag);
+    const ownerName = ownersChecked ? owner?.agent_name : newOwner || undefined;
     const req: CreateSessionCardRequest = {
       title: trimmed,
       brief: trimmed,
@@ -308,7 +311,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       group_name: newGroup.trim().length > 0 ? newGroup.trim() : null,
       tags,
       depends_on_codes: dependsOnCodes,
-      assigned_agent_name: newOwner !== '' && owner !== undefined ? owner.agent_name : null,
+      assigned_agent_name: ownerName ?? null,
       ...(newFolder !== '' ? { folder_id: newFolder } : {}),
       author_name: recordedName(),
       round: session.current_round,
@@ -528,7 +531,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
           />
           <select aria-label="Owner" data-testid="board-add-card-owner" value={newOwner} onChange={(e) => { setNewOwner(e.target.value); }} className={`${FIELD_CLASS} col-span-1 px-2`}>
             <option value="">Any owner</option>
-            {folderRoutes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
+            {ownersChecked
+              ? folderRoutes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)
+              : agents.map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
           </select>
           <select
             aria-label="Column"
@@ -593,6 +598,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
               {writableScopedFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
             </select>
           ) : null}
+          {ownersChecked && folderRoutes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-12 text-[11px] text-muted-foreground">No agent can take cards in this folder.</p> : null}
           {ownerRouteRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-12 text-[11px] text-status-error">{ownerRouteRefusal}</p> : null}
         </form>
       ) : null}

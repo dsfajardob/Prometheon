@@ -125,9 +125,9 @@ pub use session_runtime::{
     EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
     GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
     OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    PlanWave, QuestionId, QuestionTarget, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
-    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse, StepId,
-    StepMode, StepSkipCondition, StoredEvent,
+    PlanWave, QuestionId, QuestionTarget, RoundRosterNode, RoundTeamMember, RoundTeamRole,
+    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
+    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
