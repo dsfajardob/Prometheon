@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
+    flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::shallow_clone_git,
     project_settings_file::edit_project_settings_file,
@@ -378,7 +379,8 @@ fn inspect(dir: &Path) -> Inspected {
     // The root `.git` is not pinned, so the server may not be started from it.
     let mut words =
         (manifest.mcp_server.iter()).flat_map(|m| std::iter::once(&m.command).chain(&m.args));
-    if words.any(|w| w.split(['/', '\\', '=']).any(|s| s == ".git")) {
+    let into_git = |s: &str| s.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git");
+    if words.any(|w| w.split(['/', '\\', ':', '=']).any(into_git)) {
         let reason = "The plugin's MCP server points into its .git folder.".to_owned();
         return refuse("manifest.mcp_server", "git_path_refused", reason);
     }
@@ -597,11 +599,10 @@ fn drifted_entry(record: InstalledPluginRecord) -> PluginListEntry {
     e
 }
 
-/// The plugin as its files are now. Off or On only from a real read of the package whose trust
-/// review is the approved one; a Git copy must also be at the approved commit with the approved
-/// files, while a local folder may change in ways that leave the review as it was. A Git copy
-/// without `.git` counts as changed files; so does no copy when `missing_is_drift` (a run's own
-/// workspace), while the plugin list shows a Git plugin no workspace fetched yet from its record.
+/// The plugin as its files are now. Off or On only from a real read of the package whose hash is
+/// the approved one (and, for Git, at the approved commit). A Git copy without `.git` counts as
+/// changed files; so does no copy when `missing_is_drift` (a run's own workspace), while the
+/// plugin list shows a Git plugin no workspace fetched yet from its record.
 fn installed_entry(
     record: InstalledPluginRecord,
     cfg: &LibrarySourcesConfigFile,
@@ -644,12 +645,19 @@ fn installed_entry(
     match inspect(&dir) {
         Err(u) => unfit_entry(*u, Some(record)),
         Ok(p) => {
-            // A Git copy must still be at the approved commit AND hold the approved files: an
-            // uncommitted edit or an added file changes the hash, not HEAD.
-            let drifted = head.is_some_and(|head| {
-                head.as_ref() != Some(&record.pin)
-                    || record.content_hash.as_ref() != Some(&p.content_hash)
-            });
+            let drifted = match head {
+                // A Git copy must still be at the approved commit AND hold the approved files: an
+                // uncommitted edit or an added file changes the hash, not HEAD.
+                Some(head) => {
+                    head.as_ref() != Some(&record.pin)
+                        || record.content_hash.as_ref() != Some(&p.content_hash)
+                }
+                None => {
+                    let hash = p.content_hash.clone();
+                    record.content_hash.as_ref() != Some(&hash)
+                        || PluginPin::ContentHash { hash } != record.pin
+                }
+            };
             entry(p, Some(record), drifted)
         }
     }
@@ -1132,8 +1140,13 @@ fn switch(
         PluginPin::Commit { commit } => Some(commit.clone()),
         PluginPin::ContentHash { .. } => None,
     };
+    let previous_pin = if pin == from.pin {
+        from.previous_pin.clone()
+    } else {
+        Some(from.pin.clone())
+    };
     let mut next = approved_record(p, pin, from.source_id.clone());
-    next.previous_pin = Some(from.pin.clone());
+    next.previous_pin = previous_pin;
     let saved = store.mutate(|c| {
         let mut list = c.installed_plugins.iter_mut().flatten();
         let Some(slot) = list.find(|r| r.plugin_id == from.plugin_id && r.pin == from.pin) else {
@@ -1158,8 +1171,8 @@ fn switch(
 
 /// `POST /api/plugins/{id}/update`: reads the plugin's source again (the only call that reaches
 /// a Git plugin's remote, and only when the user asks) and shows what changed against the approved
-/// review. With `apply` it moves to that version, which needs the new review's hash when it lets
-/// the plugin do more; an incompatible version is refused and the old one stays.
+/// review. `apply` moves to that version only with the review hash and pin the preview showed
+/// (else 409); an incompatible version is refused and the old one stays.
 async fn update_plugin(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1197,24 +1210,26 @@ async fn update_plugin(
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         return Err(incompatible(reason.clone()));
     }
-    match &req.approved_review_hash {
-        Some(hash) if *hash != p.review_hash => {
-            let detail = "The plugin changed since the update was shown. Review it again.";
-            return Err(refused(
-                StatusCode::CONFLICT,
-                detail,
-                PluginRefusal::ReviewChanged,
-            ));
-        }
-        None if diff.widens => {
-            let detail = "This version lets the plugin do more. Approve its new review first.";
-            return Err(refused(
-                StatusCode::CONFLICT,
-                detail,
-                PluginRefusal::NotApproved,
-            ));
-        }
-        Some(_) | None => {}
+    let Some(hash) = &req.approved_review_hash else {
+        let detail = "Approve the review of this version first.";
+        return Err(refused(
+            StatusCode::CONFLICT,
+            detail,
+            PluginRefusal::NotApproved,
+        ));
+    };
+    if *hash != p.review_hash || req.expected_pin.as_ref() != Some(&pin) {
+        let detail = "The plugin changed since the update was shown. Review it again.";
+        return Err(refused(
+            StatusCode::CONFLICT,
+            detail,
+            PluginRefusal::ReviewChanged,
+        ));
+    }
+    let current = matches!(&record.approval,
+        PluginApproval::Approved { review_hash, .. } if *review_hash == p.review_hash);
+    if current && pin == record.pin {
+        return Ok(Json(entry(p, Some(record), false)).into_response());
     }
     let next = switch(&store, &record, &p, pin)?;
     Ok(Json(entry(p, Some(next), false)).into_response())
@@ -1262,9 +1277,14 @@ async fn rollback_plugin(
 fn data_dir(root: &Path, id: &str) -> Option<(PathBuf, bool)> {
     let paths = WorkspacePaths::of(root);
     let dir = paths.plugin_data_dir(id)?;
+    Some((dir.clone(), own_folder(&paths, &dir)))
+}
+
+/// Whether `dir`, a folder of `.prometheon/<kind>/`, is the workspace's own: neither
+/// `.prometheon` nor its `<kind>` folder is a symlink.
+fn own_folder(paths: &WorkspacePaths, dir: &Path) -> bool {
     let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    let own = !link(&paths.root) && !dir.parent().is_some_and(link);
-    Some((dir, own))
+    !link(&paths.root) && !dir.parent().is_some_and(link)
 }
 
 /// Bytes under `path` by metadata, never following a symlink.
@@ -1335,38 +1355,74 @@ fn defined_agents(
         .collect()
 }
 
-/// The agents whose file attaches the plugin, and the flows whose agent nodes attach it or name
-/// an agent it defines.
+/// The agents whose file attaches the plugin, and the flows, flow templates and project flow
+/// bindings whose agents attach it or are agents it defines. 409 for a workspace whose store
+/// cannot be read: a delete never skips one.
 async fn plugin_users(
     st: &AppState,
     id: &str,
     defined: &[AgentId],
     workspaces: &[WorkspaceListEntry],
-) -> Result<(Vec<AgentId>, Vec<FlowId>), Spec002ApiError> {
+) -> Res<(Vec<AgentId>, Vec<FlowId>)> {
     let pid = PluginId::new(id);
     let attaches =
         |m: Option<&BTreeMap<PluginId, PluginOverride>>| m.is_some_and(|m| m.contains_key(&pid));
-    let mut agents = st.db.list_agents().await?;
+    let mut agents = st.db.list_agents().await.map_err(api)?;
+    let mut bindings = Vec::new();
     for w in workspaces {
-        if let WorkspaceLookup::Open(ws) = st.workspaces.lookup(&w.root_path).await? {
-            agents.extend(ws.db().list_project_agents(&w.id).await?);
+        match st.workspaces.lookup(&w.root_path).await.map_err(api)? {
+            WorkspaceLookup::Open(ws) => {
+                agents.extend(ws.db().list_project_agents(&w.id).await.map_err(api)?);
+                bindings.extend(
+                    ws.db()
+                        .get_project_flow_bindings(&w.id)
+                        .await
+                        .map_err(api)?,
+                );
+            }
+            WorkspaceLookup::Uninitialized(_) => {}
+            WorkspaceLookup::Outdated(_) | WorkspaceLookup::Unavailable(_) => {
+                let detail = format!(
+                    "The project at '{}' cannot be checked for this plugin; open it first.",
+                    w.root_path.display()
+                );
+                let refusal = PluginRefusal::InUse {
+                    agents: vec![],
+                    flows: vec![],
+                };
+                return Err(refused(StatusCode::CONFLICT, &detail, refusal));
+            }
         }
     }
-    let agents = agents
-        .into_iter()
-        .filter(|a| attaches(a.ui_meta.as_ref().and_then(|m| m.plugins.as_ref())));
+    let attached: Vec<AgentId> = (agents.into_iter())
+        .filter(|a| attaches(a.ui_meta.as_ref().and_then(|m| m.plugins.as_ref())))
+        .map(|a| a.id)
+        .collect();
+    let uses_agent = |a: &AgentId| defined.contains(a) || attached.contains(a);
+    let uses = |n: &FlowNode| {
+        matches!(&n.kind, NodeKind::Agent { agent_id, overrides, .. }
+            if attaches(overrides.as_ref().and_then(|o| o.plugins.as_ref()))
+                || agent_id.as_ref().is_some_and(uses_agent))
+    };
     let mut flows = Vec::new();
     for f in st.db.list_flows().await? {
-        let uses = |n: &FlowNode| {
-            matches!(&n.kind, NodeKind::Agent { agent_id, overrides, .. }
-                if attaches(overrides.as_ref().and_then(|o| o.plugins.as_ref()))
-                    || agent_id.as_ref().is_some_and(|a| defined.contains(a)))
-        };
         if (st.db.get_flow(&f.id).await?).is_some_and(|g| g.nodes.iter().any(uses)) {
             flows.push(f.id);
         }
     }
-    Ok((agents.map(|a| a.id).collect(), flows))
+    let templates = list_flow_template_graphs(&st.data_dir).await?;
+    flows.extend(
+        (templates.into_iter())
+            .filter(|g| g.nodes.iter().any(uses))
+            .map(|g| g.id),
+    );
+    let bound = bindings
+        .into_iter()
+        .filter(|b| b.slot_assignments.values().any(uses_agent));
+    flows.extend(bound.map(|b| FlowId::new(b.flow_template_id.as_str())));
+    flows.sort();
+    flows.dedup();
+    Ok((attached, flows))
 }
 
 /// Drops every entry a project keeps for the plugin (`item` is its library item prefix).
@@ -1395,6 +1451,11 @@ fn remove_data_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    let joined = tokio::task::spawn_blocking(f).await;
+    joined.map_err(|e| ApiErr::from(DaemonError::Internal(e.to_string())))?
+}
+
 #[derive(serde::Deserialize)]
 struct UninstallQuery {
     #[serde(default)]
@@ -1402,8 +1463,9 @@ struct UninstallQuery {
 }
 
 /// `DELETE /api/plugins/{id}`: 409 while agents or flows use the plugin or a run is going; else
-/// drops every project's entries for it, its data folders when `delete_data` (through
-/// `WorkspacePaths::plugin_data_dir` only), then its record, source and app settings.
+/// drops every project's entries for it, its Git copies `.prometheon/library/<source>/`, its data
+/// folders when `delete_data` (through `WorkspacePaths::plugin_data_dir` only), and last its
+/// record, source and app settings, so a delete that fails partway can be run again.
 async fn uninstall_plugin(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1414,10 +1476,39 @@ async fn uninstall_plugin(
     let (record, src) = installed_plugin(&store.load()?, &id).map_err(spec_err)?;
     let workspaces = st.db.list_workspaces().await.map_err(api)?;
     let roots: Vec<PathBuf> = workspaces.iter().map(|w| w.root_path.clone()).collect();
-    let defined = defined_agents(src.as_ref(), &roots, record.manifest.as_ref());
-    let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces)
-        .await
-        .map_err(spec_err)?;
+    let delete_data = q.delete_data;
+    let (rs, ss, rm, pid, source_id) = (
+        roots.clone(),
+        src.clone(),
+        record.manifest.clone(),
+        id.clone(),
+        record.source_id.clone(),
+    );
+    // Every folder this delete would remove, and the projects whose settings name the plugin.
+    let (defined, dirs, mentioned) = blocking(move || {
+        let defined = defined_agents(ss.as_ref(), &rs, rm.as_ref());
+        let mut dirs = Vec::new();
+        for root in &rs {
+            let paths = WorkspacePaths::of(root);
+            let copy = paths.library_source_dir(&source_id);
+            let data = paths.plugin_data_dir(&pid).filter(|_| delete_data);
+            for dir in copy.into_iter().chain(data) {
+                if !own_folder(&paths, &dir) {
+                    let detail = "A workspace's .prometheon folder or one inside it is a symlink: nothing is deleted.";
+                    return Err(refused(StatusCode::CONFLICT, detail, PluginRefusal::DataPathRefused));
+                }
+                dirs.push(dir);
+            }
+        }
+        let names = |root: &&PathBuf| {
+            let raw = std::fs::read_to_string(WorkspacePaths::of(root).settings_file);
+            raw.is_ok_and(|raw| raw.contains(pid.as_str()))
+        };
+        let mentioned: Vec<PathBuf> = rs.iter().filter(names).cloned().collect();
+        Ok((defined, dirs, mentioned))
+    })
+    .await?;
+    let (agents, flows) = plugin_users(&st, &id, &defined, &workspaces).await?;
     let in_use = |detail: &str, agents, flows| {
         refused(
             StatusCode::CONFLICT,
@@ -1429,35 +1520,27 @@ async fn uninstall_plugin(
         let detail = "Agents or flows still use this plugin. Take it off them first.";
         return Err(in_use(detail, agents, flows));
     }
+    let running = "A run is in progress. Uninstall the plugin when it ends.";
     if st.run_manager.has_active_runs().await {
-        let detail = "A run is in progress. Uninstall the plugin when it ends.";
-        return Err(in_use(detail, vec![], vec![]));
-    }
-    let dirs: Vec<(PathBuf, bool)> = roots.iter().filter_map(|r| data_dir(r, &id)).collect();
-    if q.delete_data && dirs.iter().any(|(_, own)| !own) {
-        let detail =
-            "A workspace's .prometheon or plugins folder is a symlink: nothing is deleted.";
-        return Err(refused(
-            StatusCode::CONFLICT,
-            detail,
-            PluginRefusal::DataPathRefused,
-        ));
+        return Err(in_use(running, vec![], vec![]));
     }
     let item = format!("{}--Plugin--", record.source_id);
-    for root in &roots {
-        let raw = std::fs::read_to_string(WorkspacePaths::of(root).settings_file);
-        if raw.is_ok_and(|raw| raw.contains(id.as_str())) {
-            let drop = |ps: &mut ProjectSettingsFile| drop_plugin_entries(ps, &id, &item);
-            edit_project_settings(&st, root, drop)
-                .await
-                .map_err(spec_err)?;
-        }
+    for root in &mentioned {
+        let drop = |ps: &mut ProjectSettingsFile| drop_plugin_entries(ps, &id, &item);
+        edit_project_settings(&st, root, drop)
+            .await
+            .map_err(spec_err)?;
     }
-    if q.delete_data {
-        for (dir, _) in &dirs {
+    if st.run_manager.has_active_runs().await {
+        return Err(in_use(running, vec![], vec![]));
+    }
+    blocking(move || {
+        for dir in &dirs {
             remove_data_dir(dir)?;
         }
-    }
+        Ok(())
+    })
+    .await?;
     store.remove_plugin(&record.plugin_id)?;
     Ok(StatusCode::NO_CONTENT)
 }

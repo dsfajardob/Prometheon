@@ -266,7 +266,9 @@ impl LibraryConfigStore {
         rec: InstalledPluginRecord,
     ) -> Result<bool, DaemonError> {
         self.mutate(|c| {
-            let taken = c.sources.iter().any(|s| s.id == src.id);
+            let same =
+                |s: &LibrarySourceRecord| s.id.as_str().eq_ignore_ascii_case(src.id.as_str());
+            let taken = c.sources.iter().any(same);
             let list = c.installed_plugins.get_or_insert_with(Vec::new);
             if taken || list.iter().any(|p| p.plugin_id == rec.plugin_id) {
                 return (false, false);

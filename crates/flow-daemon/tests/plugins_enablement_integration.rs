@@ -446,11 +446,8 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         StatusCode::NO_CONTENT
     );
 
-    // What the plugin may do changed after approval: it needs approval and is never injected.
-    let manifest = plugin.join("prometheon-plugin.json");
-    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&manifest)?)?;
-    m["env_names"] = json!(["HOME"]);
-    std::fs::write(&manifest, m.to_string())?;
+    // Files changed after approval: listed as needing approval and never injected.
+    std::fs::write(plugin.join("server.mjs"), "// changed\n")?;
     let (_, drifted) = e.run(&on_ws, &[("kept", &kept)]).await?;
     assert!(
         !drifted[0].contains("server.mjs"),
