@@ -18,9 +18,9 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    AgentConfigFile, AgentId, AgentProfile, FieldValidationError, FlowConfigFile,
-    FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    AgentConfigFile, AgentId, AgentProfile, FLOW_FILE_SCHEMA_VERSION, FieldValidationError,
+    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId,
+    FlowNode, FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
     ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
     ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
@@ -47,6 +47,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
+    stored_files::definition_file_body,
     workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
 
@@ -338,20 +339,49 @@ pub(crate) fn builder_flow_config_for_save(
     flow_config_for_save(graph, Some(settings))
 }
 
+/// [`builder_flow_config_for_save`] and the text to write over the stored file `stored_file`
+/// (see [`flow_file_body`]).
+pub(crate) fn builder_flow_file_for_save(
+    graph: &mut FlowGraph,
+    written: Option<FlowSettings>,
+    stored_file: Option<&str>,
+) -> Result<(FlowConfigFile, String), DaemonError> {
+    let config = builder_flow_config_for_save(graph, written, stored_file)?;
+    let body = flow_file_body(&config, stored_file)?;
+    Ok((config, body))
+}
+
+/// The text to write for `config` over the stored flow file (`stored`: its text, when there is
+/// one); every write over a user's flow file goes through here (see
+/// [`definition_file_body`]): a newer file is refused, the keys this writer does not own are kept.
+pub(crate) fn flow_file_body(
+    config: &FlowConfigFile,
+    stored: Option<&str>,
+) -> Result<String, DaemonError> {
+    definition_file_body(
+        config,
+        stored,
+        &format!("flow '{}'", config.flow_id),
+        FLOW_FILE_SCHEMA_VERSION,
+    )
+}
+
+/// `stored` is the text of the file being written over (see [`flow_file_body`]).
 fn build_flow_config(
     graph: &FlowGraph,
     base: Option<FlowSettings>,
+    stored: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
     let config = flow_config_for_save(graph, base)?;
-    let body = format!("{}\n", serde_json::to_string_pretty(&config)?);
+    let body = flow_file_body(&config, stored)?;
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph, None)?.1)
+    Ok(build_flow_config(graph, None, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
@@ -379,7 +409,7 @@ pub(crate) async fn persist_flow_file_with_settings(
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
-    let (config, body) = build_flow_config(graph, base)?;
+    let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
@@ -618,9 +648,9 @@ fn validate_flow_config_structure(
     config: &FlowConfigFile,
     require_one_based_order: bool,
 ) -> Result<(), DaemonError> {
-    if config.schema_version != 1 {
+    if config.schema_version != FLOW_FILE_SCHEMA_VERSION {
         return Err(DaemonError::Unprocessable(format!(
-            "Unsupported flow schema_version {}; expected 1",
+            "Unsupported flow schema_version {}; expected {FLOW_FILE_SCHEMA_VERSION}",
             config.schema_version
         )));
     }
@@ -1392,8 +1422,8 @@ async fn import_flow_template(
     ensure_flow_templates_seeded(&state.data_dir).await?;
     let (config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
     let path = flow_template_config_path(&state.data_dir, &config.flow_id);
-    let pretty = serde_json::to_string_pretty(&config)?;
-    atomic_write_file(&path, &format!("{pretty}\n")).await?;
+    let stored = tokio::fs::read_to_string(&path).await.ok();
+    atomic_write_file(&path, &flow_file_body(&config, stored.as_deref())?).await?;
     Ok(import_flow_http_response(
         graph,
         report,
@@ -1846,6 +1876,54 @@ mod tests {
     use crate::agent_configs::preconfigured_flow_graph_templates;
 
     use super::*;
+
+    #[test]
+    fn builder_save_keeps_future_keys_drops_cleared_ones_and_refuses_newer_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut graph =
+            (preconfigured_flow_graph_templates().into_iter().next()).ok_or("no template")?;
+        let (config, body) = builder_flow_file_for_save(&mut graph, None, None)?;
+        let mut stored: serde_json::Value = serde_json::from_str(&body)?;
+        let future = serde_json::json!({ "nested": [1, "two"] });
+        stored["future_key"] = future.clone();
+        // A field the stored file has and the new content clears (an optional key left out).
+        let (cleared, old) = [
+            ("template_badge", serde_json::json!("b")),
+            ("prerequisites", serde_json::json!(["x"])),
+            ("sort_index", serde_json::json!(3)),
+            ("routers", serde_json::json!([])),
+            ("code_nodes", serde_json::json!([])),
+            ("talk_lines", serde_json::json!([])),
+            ("settings", serde_json::json!({ "max_rounds": 3 })),
+        ]
+        .into_iter()
+        .find(|(key, _)| stored.get(*key).is_none())
+        .ok_or_else(|| format!("no optional key left out: {stored}"))?;
+        stored[cleared] = old;
+        stored["description"] = serde_json::json!("old");
+        for written in [None, Some(FlowSettings::default())] {
+            let (_, saved) =
+                builder_flow_file_for_save(&mut graph.clone(), written, Some(&stored.to_string()))?;
+            let saved: serde_json::Value = serde_json::from_str(&saved)?;
+            assert_eq!(saved.get("future_key"), Some(&future));
+            assert_eq!(saved.get(cleared), None);
+            assert_eq!(saved["description"], serde_json::json!(config.description));
+        }
+        // A secret put into a kept key by hand is refused, never written back by the app.
+        let mut with_secret = stored.clone();
+        with_secret["future_key"] =
+            serde_json::json!({ "token": format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6") });
+        let leaked =
+            builder_flow_file_for_save(&mut graph.clone(), None, Some(&with_secret.to_string()));
+        assert!(
+            leaked.is_err(),
+            "a kept secret was written back: {leaked:?}"
+        );
+        stored["schema_version"] = serde_json::json!(2);
+        let refused = builder_flow_file_for_save(&mut graph, None, Some(&stored.to_string()));
+        assert!(matches!(refused, Err(DaemonError::NewerStore(_))));
+        Ok(())
+    }
 
     #[test]
     fn validates_safe_flow_ids_and_prevents_path_traversal() {

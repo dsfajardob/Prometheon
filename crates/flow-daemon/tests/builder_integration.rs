@@ -360,12 +360,12 @@ async fn run_e2e_child() -> TestResult {
     tokio::fs::create_dir_all(&ws_dir).await?;
 
     let daemon = start_daemon_with_detector(
-        DaemonConfig {
+        support::accepted(DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
             git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
-        },
+        }),
         Arc::new(AllInstalledDetector),
     )
     .await?;

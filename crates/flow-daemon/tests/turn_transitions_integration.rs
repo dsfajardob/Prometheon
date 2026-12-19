@@ -129,7 +129,8 @@ async fn boot_with(
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let agents = [
         ("agt_ok", "Go"),
         ("agt_slow", "#fake sleep_ms=1500\nGo"),
@@ -684,7 +685,8 @@ async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepte
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(None))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(None))).await?;
     // The boot step failed it already: a read shows the turn failed, with Retry to offer.
     let uri = format!("/api/sessions/{}", s.id);
     let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;

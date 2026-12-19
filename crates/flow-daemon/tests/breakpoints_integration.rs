@@ -111,7 +111,7 @@ async fn start(data: &TempDir, bin: &TempDir) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// [`start`], with a flow of one Text step `a` then `b`.

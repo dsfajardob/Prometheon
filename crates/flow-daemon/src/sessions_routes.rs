@@ -30,13 +30,14 @@ use flow_contracts::{
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
     LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAttachment, SessionCard, SessionCheckpoint,
-    SessionEvent, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionPreflightReport,
-    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTurn, SpecDocument, SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
+    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -86,6 +87,7 @@ use crate::{
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
+    stored_files::definition_file_body,
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore},
 };
 
@@ -1303,6 +1305,8 @@ pub(crate) async fn create_session_as(
     mut req: CreateSessionRequest,
     trigger_attribution: Option<TriggerAttribution>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
+    // Every session start passes here, a trigger's included (FTR-CONSENT).
+    crate::disclaimer::require_accepted(&state).await?;
     let mut errors = Vec::new();
     let flow_launch = req.turns.is_empty() && req.flow_id.is_some();
     if flow_launch {
@@ -2271,6 +2275,9 @@ async fn control_session_as(
     control: SessionControl,
     reason: PauseReason,
 ) -> Controlled {
+    if control == SessionControl::Resume {
+        crate::disclaimer::require_accepted(state).await?;
+    }
     let (store, _) = find_session_store_for_write(state, &sid).await?;
     let db = store.db();
     let lock = state.session_drivers.control(&sid);
@@ -2313,7 +2320,8 @@ async fn control_session_as(
         PauseReason::Restart
         | PauseReason::Quota { .. }
         | PauseReason::Limit { .. }
-        | PauseReason::Failure { .. } => Actor::System,
+        | PauseReason::Failure { .. }
+        | PauseReason::DisclaimerRequired => Actor::System,
     };
     let release_holds = |live_too: bool| {
         let (held, sid) = (&state.session_drivers.held, &sid);
@@ -3381,12 +3389,13 @@ fn validate_session_template_config(
     config: &SessionTemplateConfigFile,
 ) -> Result<(), Vec<FieldValidationError>> {
     let mut errors = Vec::new();
-    if config.schema_version != 1 {
+    if config.schema_version != SESSION_TEMPLATE_FILE_SCHEMA_VERSION {
         errors.push(FieldValidationError {
             field: "schema_version".to_owned(),
             code: "unsupported_schema_version".to_owned(),
             message: format!(
-                "Unsupported session template schema_version {}; expected 1",
+                "Unsupported session template schema_version {}; expected \
+                 {SESSION_TEMPLATE_FILE_SCHEMA_VERSION}",
                 config.schema_version
             ),
         });
@@ -3616,10 +3625,16 @@ async fn import_session_template(
         ));
     }
 
-    let pretty = serde_json::to_string_pretty(&config)
-        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
-    let raw_json = format!("{pretty}\n");
+    // One definition write at a time: the read, the merge and the write are not interleaved.
+    let _write_guard = crate::definition_history::lock_definition_writes().await;
     let dest_path = session_template_path(&state.data_dir, &config.template_id);
+    let stored = tokio::fs::read_to_string(&dest_path).await.ok();
+    let raw_json = definition_file_body(
+        &config,
+        stored.as_deref(),
+        &format!("session template '{}'", config.template_id),
+        SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
+    )?;
     atomic_write_session_template(&dest_path, &raw_json)
         .await
         .map_err(|err| {

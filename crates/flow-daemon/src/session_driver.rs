@@ -26,7 +26,7 @@ use flow_contracts::{
     StepGateDef, StepId, StructuredCardDraft, TimelineSpanKind, TokenUsage, TurnId,
     TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
     generate_prefixed_ulid, now_utc_ms, session_branch_name,
-    session_runtime::{GateDecision, GateId, OpenGate},
+    session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
@@ -3297,7 +3297,56 @@ impl Driver {
         let guard = Arc::clone(&self.control).lock_owned().await;
         let session = self.store.db().get_session(&self.sid, None).await?;
         let halt = session.and_then(|s| self.halt(&s));
-        Ok(halt.is_none().then_some(guard))
+        if halt.is_some() || self.paused_for_disclaimer().await? {
+            return Ok(None);
+        }
+        Ok(Some(guard))
+    }
+
+    /// Pauses the session with [`PauseReason::DisclaimerRequired`] when the current
+    /// disclaimer is not accepted, the turn left as it is; a resume after accepting goes on.
+    /// True when nothing may start.
+    async fn paused_for_disclaimer(&mut self) -> Result<bool, DaemonError> {
+        if crate::disclaimer::is_accepted(self.runs.data_dir()).await {
+            return Ok(false);
+        }
+        let reason = PauseReason::DisclaimerRequired;
+        let finishing_runs = u32::try_from(self.running.len()).unwrap_or(u32::MAX);
+        let mut moved = None;
+        self.try_edit(|s| {
+            let current = Lifecycle {
+                status: s.status,
+                pause_reason: s.pause_reason.clone(),
+                finishing_runs: s.finishing_runs_count.unwrap_or(0),
+            };
+            let request = LifecycleRequest::Pause {
+                reason: reason.clone(),
+                finishing_runs,
+            };
+            moved = transition(&current, &request, &self.state)
+                .ok()
+                .filter(|next| *next != current);
+            let Some(next) = moved.clone() else {
+                return Ok(false);
+            };
+            s.status = next.status;
+            s.pause_reason.clone_from(&next.pause_reason);
+            s.paused_at_utc_ms = Some(now_utc_ms());
+            s.finishing_runs_count =
+                (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
+            Ok(true)
+        })
+        .await?;
+        let event = match moved {
+            Some(next) if next.status == SessionStatus::Pausing => SessionEvent::SessionPausing {
+                reason,
+                finishing_runs_count: next.finishing_runs,
+            },
+            Some(_) => SessionEvent::SessionPaused { reason },
+            None => return Ok(true),
+        };
+        self.event(event, None).await?;
+        Ok(true)
     }
 
     /// Whether the session's finished-by-user mark predates its reopening.

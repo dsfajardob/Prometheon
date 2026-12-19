@@ -182,6 +182,10 @@ pub struct ProjectSettingsFile {
     pub enabled_plugins: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, serde_json::Value>,
+    /// Keys this version does not know, kept as they were (Rust-only).
+    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[specta(skip)]
+    pub extra: crate::storage::UnknownKeys,
 }
 
 /// Origin and harness-support status for a single resolved agent setting.

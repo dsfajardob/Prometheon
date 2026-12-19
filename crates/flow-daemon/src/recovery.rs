@@ -41,7 +41,6 @@ use serde_json::{Map, Value};
 
 use crate::{
     db::{DaemonDb, WorkspaceDb},
-    definitions::atomic_write_file,
     error::{DaemonError, Spec002ApiError},
     lock::acquire_dir_lock,
     routes::AppState,
@@ -463,7 +462,10 @@ async fn resume_each(state: &AppState, by: Actor, listed: &[Stopped]) {
 /// session an emergency stop paused, wait for the person.
 pub async fn auto_resume_at_boot(state: &AppState) {
     let app = app_policy(&state.data_dir).await;
+    // Without the current disclaimer accepted nothing resumes: the sessions stay paused, listed.
+    let accepted = crate::disclaimer::is_accepted(Some(&state.data_dir)).await;
     let auto: Vec<_> = (list_stopped(state).await.into_iter())
+        .filter(|_| accepted)
         .filter(|s| s.notice.pause_reason == PauseReason::Restart)
         .filter(|s| s.after_restart.unwrap_or(app) == AfterRestartPolicy::AutoResume)
         .collect();
@@ -555,10 +557,13 @@ async fn get_banner(State(state): State<AppState>) -> Json<RecoveryBannerSummary
 
 /// Resumes every listed session as the person's resume would, and answers 202 with what the
 /// banner still lists.
-async fn resume_all(State(state): State<AppState>) -> (StatusCode, Json<RecoveryBannerSummary>) {
+async fn resume_all(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<RecoveryBannerSummary>), Spec002ApiError> {
+    crate::disclaimer::require_accepted(&state).await?;
     resume_each(&state, Actor::User, &list_stopped(&state).await).await;
     let left = banner(&state).await;
-    (StatusCode::ACCEPTED, Json(left))
+    Ok((StatusCode::ACCEPTED, Json(left)))
 }
 
 /// Hides the strip: the listed notices are resolved, and no session status changes.
@@ -599,24 +604,12 @@ async fn patch_general_settings(
     State(state): State<AppState>,
     Json(general): Json<GeneralSettings>,
 ) -> Result<Json<GeneralSettings>, Spec002ApiError> {
-    // One settings write at a time, so a concurrent change of the caps is not lost.
+    // One settings write at a time, so a concurrent change of the caps is not lost. The one
+    // settings writer keeps every other key, refuses a newer file and scans what it writes.
     let _writing = state.settings_writes.lock().await;
-    let path = settings_file_path(&state.data_dir);
-    let internal = |err: &dyn std::fmt::Display| {
-        Spec002ApiError::internal(format!("Settings not saved: {err}"))
-    };
-    let mut settings = match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => serde_json::from_str::<Map<String, Value>>(&raw).map_err(|e| internal(&e))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(err) => return Err(internal(&err)),
-    };
-    let policy = serde_json::to_value(general.after_restart_policy).map_err(|e| internal(&e))?;
-    settings.insert("after_restart".to_owned(), policy);
-    // The keys kept from the existing file are written again: a secret someone put there by
-    // hand must not be stored a second time by the app (hard constraint 2).
-    let settings = Value::Object(settings);
-    crate::secret_scan::ensure_no_secret(&settings)?;
-    let pretty = serde_json::to_string_pretty(&settings).map_err(|e| internal(&e))?;
-    (atomic_write_file(&path, &format!("{pretty}\n")).await).map_err(|e| internal(&e))?;
+    let policy = serde_json::to_value(general.after_restart_policy)
+        .map_err(|err| Spec002ApiError::internal(format!("Settings not saved: {err}")))?;
+    let patch = Value::Object(Map::from_iter([("after_restart".to_owned(), policy)]));
+    let _saved = crate::settings::patch_settings_locked(&state, patch).await?;
     Ok(Json(general))
 }

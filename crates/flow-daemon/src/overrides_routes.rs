@@ -34,7 +34,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     overrides_db::{
         ALL_AGENTS_SCOPE_KEY, OverrideRevisionConflict, UpsertOverrideError, is_empty_override,
-        merge_agent_override, read_settings_file_overrides, sync_settings_file_overrides,
+        merge_agent_override, read_settings_file_overrides,
     },
     projects_routes::open_project_store_for_write,
     routes::AppState,
@@ -266,11 +266,13 @@ async fn put_project_agent_overrides(
     }
 
     let store = open_project_store_for_write(&state, &entry.root_path).await?;
-    let (all_agents, agent_overrides) = match store
+    let settings_file = store.lock_settings_file().await;
+    let upserted = store
         .db()
-        .upsert_project_agent_overrides(&req.updates, now_utc_ms())
-        .await
-    {
+        .upsert_project_agent_overrides(&req.updates, now_utc_ms(), &store.paths().settings_file)
+        .await;
+    drop(settings_file);
+    let (all_agents, agent_overrides) = match upserted {
         Ok(res) => res,
         Err(UpsertOverrideError::RevisionConflict(conflict)) => {
             let OverrideRevisionConflict {
@@ -297,13 +299,6 @@ async fn put_project_agent_overrides(
         }
         Err(UpsertOverrideError::Db(err)) => return Err(err.into()),
     };
-
-    sync_settings_file_overrides(
-        &store.paths().settings_file,
-        all_agents.as_ref(),
-        &agent_overrides,
-    )
-    .await?;
 
     let project_agents = store.db().list_project_agents(&project_id).await?;
     Ok(

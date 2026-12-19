@@ -801,6 +801,10 @@ pub struct AgentConfigFile {
     /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
+    /// Keys this version does not know, kept as they were (Rust-only).
+    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[specta(skip)]
+    pub extra: crate::storage::UnknownKeys,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

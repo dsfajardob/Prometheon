@@ -368,6 +368,7 @@ export function ProjectWorkspaceView(
             onCheckDirectory={onCheckDirectory}
             onCreateDirectory={onCreateDirectory}
             identityClient={identityClient}
+            agents={agents}
           />
         );
       case 'settings':

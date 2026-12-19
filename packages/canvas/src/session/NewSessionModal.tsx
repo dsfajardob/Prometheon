@@ -40,9 +40,11 @@ import {
   gitIdentityBlockers,
   flowOutputsCode,
   isFlowNodeDisabled,
+  isDisclaimerRequired,
   isYoloOn,
   parseAndValidateSessionTemplateJson,
   useAppSettingsStore,
+  useDisclaimerStore,
   useProjectStore,
   useSessionStore,
   withYoloSwitch,
@@ -75,6 +77,7 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
+import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -355,6 +358,10 @@ function NewSessionModalBody(
   const [impactOpen, setImpactOpen] = useState<boolean>(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [launchIdentityBlockers, setLaunchIdentityBlockers] = useState<readonly GitIdentityBlocker[]>([]);
+  // Opening the form reads whether the disclaimer is accepted; unaccepted, it shows inline.
+  const disclaimerView = useDisclaimerStore((s) => s.view);
+  const needsDisclaimer = disclaimerView !== null && disclaimerView.status.status !== 'accepted';
+  useEffect((): void => { void useDisclaimerStore.getState().load(); }, []);
   const seededLaunchRef = useRef<string>('');
 
   useEffect(() => {
@@ -764,7 +771,7 @@ function NewSessionModalBody(
     const { attachments: _files, ...req } = current;
     void useSessionStore.getState().preflightSession(req, spec003Client).then((res) => { if (res !== null) setPreflight(res); });
   };
-  const cannotStart = submitting || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0);
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
@@ -775,7 +782,12 @@ function NewSessionModalBody(
       onCreated(created);
       onClose();
     } catch (err: unknown) {
-      setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
+      // Refused for the disclaimer: read it again so the panel shows, keeping the form as it is.
+      // Without a panel to show (the text could not be read), the refusal is said in words.
+      const refused = isDisclaimerRequired(err);
+      if (refused) await useDisclaimerStore.getState().load();
+      const latest = useDisclaimerStore.getState().view;
+      if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : 'The session could not start.');
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
     } finally {
       setSubmitting(false);
@@ -1486,6 +1498,8 @@ function NewSessionModalBody(
               </Alert>
             ) : null}
           </div>
+
+          {needsDisclaimer ? <ExecutionDisclaimerPanel className="border-t border-border px-5 py-4" /> : null}
 
           <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
             <div className="flex items-center gap-3">

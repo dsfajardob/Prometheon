@@ -112,7 +112,7 @@ async fn start(dirs: &Dirs, secs: u32) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Launches a flow of `layout` whose fake CLI is slow until `<cli dir>/slow` goes away.

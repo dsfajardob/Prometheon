@@ -14,7 +14,7 @@ import type {
   RunStatus,
   StartRunResponse,
 } from '@prometheon/contracts';
-import { Spec002ApiError, useRunTelemetryStore } from '@prometheon/domain';
+import { Spec002ApiError, useDisclaimerStore, useRunTelemetryStore } from '@prometheon/domain';
 import type { FlowApiClient } from '@prometheon/domain';
 import {
   Badge,
@@ -29,6 +29,7 @@ import type { BadgeTone, NativeSelectOption } from '@prometheon/ui';
 import { CheckCircle2, ExternalLink, Play } from 'lucide-react';
 import { BaseFlowCanvas } from './BaseFlowCanvas';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
+import { ShellFolderWarning } from '../trust/ExecutionDisclaimerPanel';
 import { extractSubmissionError } from './shared';
 
 export interface FlowsTabProps {
@@ -324,6 +325,10 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
   );
 
   const isProjectUnavailable = project.available === false;
+  const boundAgents = useMemo<readonly AgentProfile[]>(() => {
+    const bound = new Set(projectFlows.flatMap((f) => Object.values(f.binding.slot_assignments)));
+    return agents.filter((a) => bound.has(a.id));
+  }, [agents, projectFlows]);
 
   const canRunSelectedFlow =
     !isProjectUnavailable &&
@@ -357,7 +362,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
         });
       }
     } catch (err: unknown) {
-      setLocalErrorMessages(collectApiErrorMessages(err));
+      // Refused for the disclaimer: it opens, and the person runs again after accepting.
+      if (!useDisclaimerStore.getState().promptIfRequired(err)) setLocalErrorMessages(collectApiErrorMessages(err));
     } finally {
       setLaunching(false);
     }
@@ -387,6 +393,8 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
             </span>
           </p>
         </div>
+
+        <ShellFolderWarning folders={project.linked_folders} agents={boundAgents} testId="flows-shell-warning" />
 
         <ErrorBanner
           title="Flow Validation Error"

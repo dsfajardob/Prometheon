@@ -86,7 +86,7 @@ async fn boot(dirs: &(TempDir, TempDir, TempDir)) -> TestResult<RunningDaemon> {
         ..DaemonConfig::default()
     };
     let cli = dirs.2.path().join("hermes");
-    Ok(start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?)
 }
 
 /// Boots a daemon whose Hermes prints two cards, a rejecting verdict or `done`, with a flow of

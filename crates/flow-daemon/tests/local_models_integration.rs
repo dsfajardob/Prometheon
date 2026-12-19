@@ -52,7 +52,7 @@ async fn boot(data_dir: &Path) -> TestResult<RunningDaemon> {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    Ok(start_daemon_with_detector(config, Arc::new(NoDetector)).await?)
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(NoDetector)).await?)
 }
 
 async fn send(
@@ -168,7 +168,11 @@ async fn settings_patch_updates_only_named_keys_and_refuses_secrets() -> TestRes
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
     assert_eq!(
         on_disk,
-        json!({ "local_model_server_url": "http://127.0.0.1:1234/v1", "future_flag": 1 })
+        json!({
+            "local_model_server_url": "http://127.0.0.1:1234/v1", "future_flag": 1,
+            "schema_version": flow_contracts::SETTINGS_SCHEMA_VERSION,
+            "app_version": env!("CARGO_PKG_VERSION"),
+        })
     );
     let (_, got) = send(&daemon, Method::GET, "/api/settings", None).await?;
     assert_eq!(

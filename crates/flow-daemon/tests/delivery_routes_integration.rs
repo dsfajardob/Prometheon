@@ -147,7 +147,8 @@ async fn writer_daemon_with(
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let agent = flow_contracts::CreateAgentProfileRequest {
         project_id: None,
         name: "writer".to_owned(),
@@ -370,7 +371,7 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let daemon = start_daemon_with_detector(config, Arc::new(NoClis)).await?;
+    let daemon = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
     let body = json!({ "name": "Shop", "description": "", "root_path": root });
     let (_, project) = send(&daemon, Method::POST, "/api/projects", body).await?;
     let folder_id = project["linked_folders"][0]["id"]

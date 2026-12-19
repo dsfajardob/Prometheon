@@ -623,6 +623,11 @@ pub fn build_router(
         .merge(crate::conversations_routes::conversations_router())
         .merge(crate::limits_routes::limits_router())
         .merge(crate::session_ws_routes::session_ws_router())
+        .merge(crate::disclaimer::disclaimer_router())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::disclaimer::launch_gate,
+        ))
         .fallback(api_not_found)
         .with_state(state.clone());
 
@@ -638,8 +643,13 @@ pub fn build_router(
         router = router.fallback_service(spa_service);
     }
 
+    // CORS answers only an Origin the boundary itself allows (never `*`, never mirrored).
+    let cors_policy = origin_policy.clone();
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
+        .allow_origin(AllowOrigin::predicate(move |_origin, parts| {
+            evaluate_request_headers(&parts.method, &parts.uri, &parts.headers, &cors_policy)
+                == OriginDecision::Allow
+        }))
         .allow_methods([
             Method::GET,
             Method::HEAD,
@@ -932,6 +942,12 @@ async fn start_flow_run(
                 fields: Some(fields),
             };
             Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response())
+        }
+        // The disclaimer refusal keeps its 409 and code.
+        Err(StartRunError::Spec002(refused))
+            if refused.0.status == StatusCode::CONFLICT.as_u16() =>
+        {
+            Ok(refused.into_response())
         }
         Err(err) => Err(DaemonError::from(err)),
     }
