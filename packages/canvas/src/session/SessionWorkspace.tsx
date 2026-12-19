@@ -62,6 +62,7 @@ import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 import { CopyToProjectModal } from './CopyToProjectModal';
+import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -371,18 +372,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     });
   };
 
-  const handleTakeBackDelivery = (): void => {
-    const nextRound = Math.max(0, session.delivered_round - 1);
-    void useSessionStore
-      .getState()
-      .updateSession(session.id, { delivered_round: nextRound });
-    setDeliveryNotice({
-      text: nextRound === 0
-        ? `Took back delivery of ${session.project_name}.`
-        : `Reverted delivery to round ${String(nextRound)}.`,
-      error: false,
-    });
-  };
+  const [takeBackOpen, setTakeBackOpen] = useState<boolean>(false);
 
   const handleCreateTurn = async (
     input: CreateSessionTurnInput,
@@ -684,13 +674,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                   <button
                     type="button"
                     data-testid="session-take-back-delivery"
-                    onClick={handleTakeBackDelivery}
+                    onClick={() => { setSessionMenuOpen(false); setDeliveryNotice(null); setTakeBackOpen(true); }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                   >
                     <Undo2 className="size-3.5 text-muted-foreground" />
-                    <span className="truncate">
-                      Take back the delivery of {session.project_name}
-                    </span>
+                    <span className="truncate">Take back a delivery...</span>
                   </button>
                 </div>
 
@@ -851,6 +839,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             setCopyDialogOpen(false);
             onCopyToProject?.(session);
           }}
+        />
+      ) : null}
+
+      {takeBackOpen ? (
+        <TakeBackDeliveryModal
+          session={session}
+          folders={projectFolders}
+          documentsOfRecord={effectiveProjects.find((p) => p.id === session.project_id)?.settings?.documents_of_record === true}
+          onClose={() => { setTakeBackOpen(false); }}
+          onTakenBack={(text) => { setTakeBackOpen(false); setDeliveryNotice({ text, error: false }); }}
         />
       ) : null}
 

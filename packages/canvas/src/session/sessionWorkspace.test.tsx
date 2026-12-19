@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -22,6 +22,7 @@ import { FoldersTab } from '../workspace/FoldersTab';
 import { NewSessionModal, SessionWorkspace } from './index';
 import { STARTER_SESSION_VIEW_PLUGINS, boardSessionViewPlugin, replaySessionViewPlugin, summarySessionViewPlugin } from './sessionViews';
 import { TurnView } from './TurnView';
+import { BoardView } from './BoardView';
 import { UsageView } from './UsageView';
 import { TimelineView } from './TimelineView';
 import { SummaryView } from './SummaryView';
@@ -1635,5 +1636,130 @@ describe('Summary: first version and the cards an ended session left', () => {
     fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
     fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
     expect((await screen.findByTestId('summary-delete-card-dialog')).textContent).toContain('uncommitted changes will be lost');
+  });
+});
+
+describe('Take back a delivery and send its cards back to the Backlog', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+  const taken = (id: string, code: string, title: string, mark: string | null): ReturnType<typeof makeCard> =>
+    makeCard({ id, session_id: 'ses_tb', code, title, column: 'Done', ...(mark === null ? {} : { taken_back_delivery_id: mark }) });
+  const session = makeSession({
+    id: 'ses_tb', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora',
+    cards: [taken('crd_a', 'K-1', 'Add the plot', 'dlv_1'), taken('crd_b', 'K-2', 'Zoom the plot', 'dlv_1'), taken('crd_c', 'K-3', 'Keep the keypad', null)],
+  });
+  const record = { delivery_id: 'dlv_1', repo: '/r', target_branch: 'main', previous_head: 'a1', delivered_head: 'b2', delivered_at_utc_ms: 1_765_000_000_000, folder_id: 'fld_starter_primary', cards: ['crd_a'] };
+  const preview = (blocked?: unknown): unknown => ({
+    delivery_id: 'dlv_1', commits: ['1234567890abc', 'fedcba9876543'], files: [{ path: 'src/plot.ts', status: 'modified', insertions: 12, deletions: 3 }], cards: ['crd_a'], ...(blocked === undefined ? {} : { blocked }),
+  });
+  const refusal = (code: string, detail: string): Response => json({ status: 409, detail, fields: [{ field: 'delivery_id', code, message: detail }] }, 409);
+
+  function stubDaemon(answers: Record<string, () => Response>): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>((input, init) => {
+      const url = urlOf(input);
+      const key = Object.keys(answers).find((k) => k.startsWith(`${init?.method ?? 'GET'} `) && url.endsWith(k.split(' ')[1] ?? ''));
+      return Promise.resolve(key === undefined ? json(url.endsWith('/delivery-status') ? [] : session) : (answers[key] ?? (() => json(null)))());
+    });
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    useSessionStore.getState().setTakeBackClient(createTakeBackApiClient('http://127.0.0.1:4310'));
+    return spy;
+  }
+  const posts = (spy: Mock<FetchStub>, suffix: string): number =>
+    spy.mock.calls.filter(([input, init]) => init?.method === 'POST' && urlOf(input).endsWith(suffix)).length;
+  const openPreview = async (): Promise<void> => {
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-take-back-delivery'));
+    fireEvent.click(await screen.findByTestId('take-back-choose-dlv_1'));
+  };
+
+  beforeEach(() => {
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setSessions([session]);
+    useProjectStore.setState({ projects: [{ ...makeStarterProject(), settings: { documents_of_record: true } }] });
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useProjectStore.getState().reset(); });
+
+  it('asks the preview only once a delivery is picked, shows what goes away, and confirming takes it back and reads the session again', async () => {
+    const spy = stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview()), 'POST /take-back': () => json({ ...record, taken_back: { revert_commit: 'c3', taken_back_at_utc_ms: 1 } }) });
+    render(<Harness initialSessionId="ses_tb" />);
+    fireEvent.click(screen.getByTestId('session-delivery-trigger'));
+    fireEvent.click(screen.getByTestId('session-take-back-delivery'));
+    await screen.findByTestId('take-back-choose-dlv_1');
+    expect(posts(spy, '/take-back/preview')).toBe(0);
+    fireEvent.click(screen.getByTestId('take-back-choose-dlv_1'));
+    const shown = (await screen.findByTestId('take-back-preview')).textContent;
+    for (const part of ['1234567', 'fedcba9', 'src/plot.ts', '+12', '−3', 'Add the plot']) expect(shown).toContain(part);
+    expect(screen.getByTestId('take-back-documents-note')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('take-back-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('take-back-dialog')).toBeNull(); });
+    expect(posts(spy, '/api/sessions/ses_tb/deliveries/dlv_1/take-back')).toBe(1);
+    expect(posts(spy, '/take-back/preview')).toBe(1);
+    expect(spy.mock.calls.some(([input, init]) => (init?.method ?? 'GET') === 'GET' && urlOf(input).endsWith('/api/sessions/ses_tb'))).toBe(true);
+  });
+
+  it.each([
+    [{ outcome: 'refused', reason: "The target's checkout has uncommitted changes", files: ['src/app.ts'] }, ["The target's checkout has uncommitted changes", 'src/app.ts']],
+    [{ outcome: 'conflict', files: ['src/calc.ts'] }, ['Later commits change the same lines', 'src/calc.ts']],
+    [{ outcome: 'already_taken_back', revert_commit: 'abcdef0123' }, ['already taken back by commit abcdef0']],
+  ])('a blocked preview (%o) shows why and offers no confirm', async (blocked, parts) => {
+    stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview(blocked)) });
+    render(<Harness initialSessionId="ses_tb" />);
+    await openPreview();
+    const banner = (await screen.findByTestId('take-back-blocked')).textContent;
+    for (const part of parts) expect(banner).toContain(part);
+    expect(screen.queryByTestId('take-back-confirm')).toBeNull();
+  });
+
+  it.each([
+    [refusal('session_busy', 'A step of the session is running'), 'A step of the session is running. Take it back once it has finished.'],
+    [refusal('later_commits_conflict', 'Later commits change the same lines: src/a.ts'), 'Later commits change the same lines, so this delivery cannot be taken back cleanly.'],
+    [json({ status: 409, detail: 'The daemon says no' }, 409), 'The daemon says no'],
+  ])('a refused take-back becomes one sentence and the dialog stays open (%#)', async (answer, sentence) => {
+    stubDaemon({ 'GET /deliveries': () => json([record]), 'POST /take-back/preview': () => json(preview()), 'POST /take-back': () => answer });
+    render(<Harness initialSessionId="ses_tb" />);
+    await openPreview();
+    fireEvent.click(await screen.findByTestId('take-back-confirm'));
+    expect((await screen.findByTestId('take-back-error')).textContent).toContain(sentence);
+    expect(screen.getByTestId('take-back-dialog')).toBeTruthy();
+  });
+
+  it('the board marks taken-back Done cards, filters to them, and sends one or all back to the Backlog', async () => {
+    const backlog = (ids: readonly string[]): Session => ({ ...session, cards: session.cards.map((c) => (ids.includes(c.id) ? { ...c, column: 'Backlog' as const, taken_back_delivery_id: null } : c)) });
+    let answer: () => Response = () => json(backlog(['crd_a']));
+    const spy = stubDaemon({ 'POST /cards/requeue-taken-back': () => answer() });
+    function Live(): ReactElement | null {
+      const live = useSessionStore((s) => s.sessions[0]);
+      return live === undefined ? null : <BoardView session={live} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['board']} onSelectTurn={() => undefined} onOpenView={() => undefined} onAddTurn={() => undefined} />;
+    }
+    render(<Live />);
+    expect(screen.getAllByTestId('board-col-Done')).toHaveLength(1);
+    expect(screen.getByTestId('session-view-board').querySelectorAll('[data-testid^="board-col-"]')).toHaveLength(6);
+    expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-taken-back-K-3')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+    expect(screen.queryByTestId('board-card-K-3')).toBeNull();
+    expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+
+    fireEvent.click(screen.getByTestId('board-backlog-K-1'));
+    await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
+    const bodies = spy.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : 'null'));
+    expect(bodies).toEqual([{ card_ids: ['crd_a'] }]);
+    expect(screen.queryByTestId('board-backlog-all')).toBeNull();
+
+    answer = () => refusal('card_has_commits', "Card K-2's branch holds 1 commit(s) not in the session");
+    fireEvent.click(screen.getByTestId('board-backlog-K-2'));
+    expect((await screen.findByTestId('board-backlog-error-crd_b')).textContent).toContain('The card branch has commits that are not in the session.');
+
+    cleanup();
+    useSessionStore.getState().setSessions([session]);
+    answer = () => json(backlog(['crd_a', 'crd_b']));
+    render(<Live />);
+    fireEvent.click(screen.getByTestId('board-backlog-all'));
+    await waitFor(() => { expect(screen.queryByTestId('board-filter-taken-back')).toBeNull(); });
+    const last = spy.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1);
+    expect(JSON.parse(typeof last?.[1]?.body === 'string' ? last[1].body : 'null')).toEqual({});
   });
 });

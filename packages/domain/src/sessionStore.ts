@@ -10,6 +10,7 @@ import type {
   CreateSessionRequest,
   CreateSessionTurnInput,
   DeliverResponse,
+  DeliveryId,
   DeliveryPolicy,
   EmergencyStopReport,
   FolderDeliveryStatus,
@@ -48,6 +49,8 @@ import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from 
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
+import { parseBackToBacklogRefusal, parseTakeBackRefusal, refusalText } from './gitDeliveryApiClient';
+import type { RefusalText, TakeBackApiClient } from './gitDeliveryApiClient';
 import type { YoloFlip } from './sessionYolo';
 
 interface SessionStoreData {
@@ -87,6 +90,8 @@ interface SessionStoreData {
   readonly focusedBreakpointId: string | null;
   /** What the delivery status bar of each session it was read for shows. */
   readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
+  /** Takes deliveries back and puts their cards back on the Backlog; null without a daemon. */
+  readonly takeBackClient: TakeBackApiClient | null;
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -346,6 +351,11 @@ export interface SessionStoreState extends SessionStoreData {
   readonly bringTargetIn: (sessionId: SessionId, folderId: string, client?: Spec003ApiClient) => Promise<void>;
   /** Switches the session's delivery timing mid-session, then reads the status again. */
   readonly setDeliveryTiming: (sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient) => Promise<void>;
+  readonly setTakeBackClient: (client: TakeBackApiClient | null) => void;
+  /** Takes one delivery back, then reads the session and its delivery status again; null when it was taken back. */
+  readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
+  /** Puts taken-back cards (every one when `cardIds` is missing) back on the Backlog; null when they went. */
+  readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -436,6 +446,7 @@ function createInitialData(): SessionStoreData {
     breakpointNotice: null,
     focusedBreakpointId: null,
     deliveries: {},
+    takeBackClient: null,
   };
 }
 
@@ -1840,6 +1851,41 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (saved !== undefined) set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
         return null;
       });
+    },
+
+    setTakeBackClient(takeBackClient: TakeBackApiClient | null): void {
+      set({ takeBackClient });
+    },
+
+    async takeBackDelivery(sessionId: SessionId, deliveryId: DeliveryId): Promise<RefusalText | null> {
+      const takeBack = get().takeBackClient;
+      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      try {
+        await takeBack.takeBack(sessionId, deliveryId);
+      } catch (err: unknown) {
+        return refusalText(err, parseTakeBackRefusal(err));
+      }
+      const client = get().client;
+      if (client !== null) {
+        // The take-back happened: a failed read here only leaves the old board until the next event.
+        await client.getSession(sessionId).then((fresh) => {
+          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        }).catch(() => undefined);
+        if (client.getDeliveryStatus !== undefined) await get().loadDeliveryStatus(sessionId, client);
+      }
+      return null;
+    },
+
+    async sendTakenBackToBacklog(sessionId: SessionId, cardIds?: readonly CardId[]): Promise<RefusalText | null> {
+      const takeBack = get().takeBackClient;
+      if (takeBack === null) return { sentence: NO_DAEMON, detail: null };
+      try {
+        const saved = await takeBack.requeueTakenBack(sessionId, cardIds);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalText(err, parseBackToBacklogRefusal(err));
+      }
     },
 
     reset(): void {

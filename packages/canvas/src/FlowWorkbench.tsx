@@ -29,6 +29,7 @@ import {
   createDisclaimerApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
+  createTakeBackApiClient,
   createHarnessConfigApiClient,
   createSpec002ApiClient,
   createSpec003ApiClient,
@@ -365,6 +366,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       if (useDisclaimerStore.getState().client === client) useDisclaimerStore.getState().setClient(null);
     };
   }, [disclaimerClient, resolvedApiBaseUrl]);
+
+  useEffect(() => {
+    const takeBack = createTakeBackApiClient(resolvedApiBaseUrl);
+    useSessionStore.getState().setTakeBackClient(takeBack);
+    return (): void => {
+      if (useSessionStore.getState().takeBackClient === takeBack) useSessionStore.getState().setTakeBackClient(null);
+    };
+  }, [resolvedApiBaseUrl]);
 
   useEffect(() => {
     useSessionStore.getState().setClient(resolvedSpec003Client);
