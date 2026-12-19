@@ -95,10 +95,15 @@ enum PluginCommand {
     },
 }
 
-/// `plugin check`: binds no port and never reads `--data-dir`.
+/// `plugin check`: binds no port and never reads `--data-dir`. Ctrl-C drops the check, which
+/// ends the plugin's process tree and removes the temporary folder, and exits 130.
 async fn plugin_check(command: &PluginCommand) -> ExitCode {
     let PluginCommand::Check { folder, smoke } = command;
-    match run_plugin_check(folder, *smoke).await {
+    let checked = tokio::select! {
+        checked = run_plugin_check(folder, *smoke) => checked,
+        _ = tokio::signal::ctrl_c() => return ExitCode::from(130),
+    };
+    match checked {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS

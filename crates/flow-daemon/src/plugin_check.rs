@@ -78,7 +78,8 @@ pub async fn run_plugin_check(folder: &Path, smoke: bool) -> Result<String, Chec
     report.push(format!("{} ({}) {}", m.name, m.plugin_id, m.version));
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
         report.push(format!("Not compatible: {}", incompatible_sentence(reason)));
-        let line = format!("Refused: {}", incompatible_field(reason));
+        let field = p.incompatible_field.as_deref().unwrap_or("manifest");
+        let line = format!("Refused: {field}");
         return Err(refuse(report, line));
     }
     report.push(format!(
@@ -128,22 +129,6 @@ fn incompatible_sentence(reason: &PluginIncompatibility) -> String {
             host_module,
             plugin_id,
         } => format!("The plugin {plugin_id} already uses the built-in module {host_module}."),
-    }
-}
-
-fn incompatible_field(reason: &PluginIncompatibility) -> &'static str {
-    match reason {
-        PluginIncompatibility::UnsupportedSchemaVersion { .. } => "manifest.schema_version",
-        PluginIncompatibility::HostApiOutOfRange { .. } => "manifest.host_api",
-        PluginIncompatibility::UnknownHostModule { .. }
-        | PluginIncompatibility::HostModuleTaken { .. } => "manifest.host_module",
-        PluginIncompatibility::UnknownCapability { capability }
-            if capability.starts_with("slot:") =>
-        {
-            "manifest.contributes.surfaces"
-        }
-        PluginIncompatibility::UnknownCapability { .. } => "manifest.capabilities",
-        PluginIncompatibility::PackageUnreadable { .. } => "source",
     }
 }
 
@@ -345,6 +330,13 @@ async fn smoke_calls(
         ));
     }
     for a in &c.actions {
+        if a.arguments.iter().any(|f| f.default_value.is_none()) {
+            lines.push(format!(
+                "Smoke check: action {} skipped: it needs arguments",
+                a.id
+            ));
+            continue;
+        }
         let args: serde_json::Map<String, Value> = (a.arguments.iter())
             .filter_map(|f| Some((f.key.clone(), f.default_value.clone()?)))
             .collect();
@@ -381,8 +373,10 @@ fn snapshot(root: &Path, skip: &Path) -> Result<BTreeMap<String, String>, String
                 stack.push(path);
                 "folder".to_owned()
             } else if meta.is_file() {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                blake3::hash(&bytes).to_hex().to_string()
+                let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+                let mut hasher = blake3::Hasher::new();
+                hasher.update_reader(file).map_err(|e| e.to_string())?;
+                hasher.finalize().to_hex().to_string()
             } else {
                 let target = std::fs::read_link(&path).unwrap_or_default();
                 format!("link {}", target.display())
