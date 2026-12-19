@@ -24,7 +24,7 @@ use flow_engine::{
     PluginManifestError, build_trust_review, check_plugin_compatibility,
     collect_secret_pattern_hits, trust_review_hash, validate_plugin_manifest,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     definition_history::lock_definition_writes,
@@ -66,21 +66,17 @@ fn refused(status: StatusCode, detail: &str, refusal: PluginRefusal) -> ApiErr {
 }
 
 fn manifest_err(e: PluginManifestError) -> ApiErr {
-    match e {
-        PluginManifestError::Malformed => field_err(
-            "manifest",
-            "invalid_manifest",
-            "prometheon-plugin.json does not have the manifest shape.",
-        ),
-        PluginManifestError::InvalidField { field } => {
-            let msg = format!("Manifest field '{field}' is not valid.");
-            field_err(format!("manifest.{field}"), "invalid_manifest", msg)
-        }
-        PluginManifestError::SecretValue { field, pattern } => {
-            let msg = format!("Manifest field '{field}' holds a secret ({pattern}).");
-            field_err(format!("manifest.{field}"), "forbidden_secret", msg)
-        }
-    }
+    let (field, code) = match e {
+        PluginManifestError::Malformed => (String::new(), "invalid_manifest"),
+        PluginManifestError::InvalidField { field } => (field, "invalid_manifest"),
+        PluginManifestError::SecretValue { field, .. } => (field, "forbidden_secret"),
+    };
+    let field = format!("manifest.{field}").trim_end_matches('.').to_owned();
+    field_err(
+        field.clone(),
+        code,
+        format!("The plugin's {field} is refused ({code})."),
+    )
 }
 
 /// A plugin package read from disk.
@@ -210,7 +206,7 @@ fn check_git_url(url: &str) -> Res<()> {
 /// Reads a package from its source with the pin and source record an install would keep. A Git
 /// package is cloned (hooks off, no submodules) into a temporary folder removed on return.
 async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, LibrarySourceRecord)> {
-    let (package, pin, kind, location, git_ref, commit) = match source {
+    let (package, pin, kind, location, git_ref) = match source {
         PluginSourceRequest::LocalFolder { path } => {
             let bad = |m: String| field_err("source.path", "invalid_path", m);
             if !path.is_absolute() {
@@ -220,13 +216,12 @@ async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, Library
             let package = inspect(&dir)?;
             let hash = package.content_hash.clone();
             let location = dir.to_string_lossy().into_owned();
-            let pin = PluginPin::ContentHash { hash };
+            let kind = LibrarySourceKind::LocalFolder;
             (
                 package,
-                pin,
-                LibrarySourceKind::LocalFolder,
+                PluginPin::ContentHash { hash },
+                kind,
                 location,
-                None,
                 None,
             )
         }
@@ -238,20 +233,19 @@ async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, Library
             let dir = temp.0.join("repo");
             let commit = shallow_clone_git(url, git_ref.as_deref(), &dir).await?;
             let package = inspect(&dir)?;
-            drop(temp);
-            let pin = PluginPin::Commit {
-                commit: commit.clone(),
-            };
-            let kind = LibrarySourceKind::GitHub;
+            let (kind, location) = (LibrarySourceKind::GitHub, url.to_owned());
             (
                 package,
-                pin,
+                PluginPin::Commit { commit },
                 kind,
-                url.to_owned(),
+                location,
                 git_ref.clone(),
-                Some(commit),
             )
         }
+    };
+    let pinned_commit = match &pin {
+        PluginPin::Commit { commit } => Some(commit.clone()),
+        PluginPin::ContentHash { .. } => None,
     };
     let record = LibrarySourceRecord {
         id: LibrarySourceId::new(format!("src_plugin_{}", package.manifest.plugin_id)),
@@ -259,7 +253,7 @@ async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, Library
         location,
         subpath: None,
         git_ref,
-        pinned_commit: commit,
+        pinned_commit,
         enabled_item_ids: vec![],
         added_at_utc_ms: now_utc_ms(),
     };
@@ -297,7 +291,7 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>) -> PluginListEntry {
 
 /// An installed plugin whose files are not on this machine (a Git plugin no workspace fetched
 /// yet), shown from its record and the review the user approved.
-fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
+fn recorded_entry(record: InstalledPluginRecord) -> Res<PluginListEntry> {
     let (review, review_hash) = match &record.approval {
         PluginApproval::Approved {
             review,
@@ -306,35 +300,20 @@ fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
         } => (review.clone(), review_hash.clone()),
         PluginApproval::Pending => (PluginTrustReview::default(), Blake3Hash::new("")),
     };
-    let manifest = PrometheonPluginManifest {
-        schema_version: 1,
-        plugin_id: record.plugin_id.to_string(),
-        name: record.plugin_id.to_string(),
-        version: record.version.clone(),
-        description: String::new(),
-        author: None,
-        homepage: None,
-        license: None,
-        capabilities: review.capabilities.clone(),
-        env_names: review.reads_env.clone(),
-        settings_schema: vec![],
-        mcp_server: None,
-        skill_file: review.skill_file.clone(),
-        inspector_trace: None,
-        host_api: None,
-        permissions: None,
-        contributes: None,
-        host_module: review.host_module.clone(),
-        ui_module: review.ui_module.clone(),
-    };
+    let manifest = serde_json::from_value(json!({
+        "schema_version": 1, "plugin_id": record.plugin_id, "name": record.plugin_id,
+        "version": record.version, "description": "", "capabilities": review.capabilities,
+        "env_names": review.reads_env, "settings_schema": []
+    }))?;
+    let (compatibility, content_hash) = (PluginCompatibility::Compatible, review_hash.clone());
     let package = Package {
         manifest,
-        compatibility: PluginCompatibility::Compatible,
-        content_hash: review_hash.clone(),
+        compatibility,
+        content_hash,
         review,
         review_hash,
     };
-    entry(package, Some(record))
+    Ok(entry(package, Some(record)))
 }
 
 /// Where an installed plugin's files are readable without fetching: its folder, or a workspace
@@ -369,7 +348,7 @@ async fn list_plugins(State(st): State<AppState>) -> Res<Json<PluginsListRespons
         out.installed
             .push(match dir.and_then(|d| inspect(&d).ok()) {
                 Some(package) => entry(package, Some(record)),
-                None => recorded_entry(record),
+                None => recorded_entry(record)?,
             });
     }
     for (_, dir) in store.discover_builtin_plugin_sources() {
