@@ -48,7 +48,11 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
   const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
   const [planError, setPlanError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<ReadonlySet<CardId>>(() => new Set(session.cards.filter((c) => c.preselected === true).map((c) => c.id)));
+  // Ticks stay here until Implement selected sends them; they start from the plan's preselection.
+  const [selected, setSelected] = useState<ReadonlySet<CardId>>(() => new Set());
+  const [seeded, setSeeded] = useState(false);
+  /** Cards whose dependency edit is on its way: another click or drop on them is ignored. */
+  const pendingEdits = useRef(new Set<CardId>());
   const [hovered, setHovered] = useState<string | null>(null);
   const [dragCode, setDragCode] = useState<string | null>(null);
   const [cardError, setCardError] = useState<{ readonly code: string; readonly message: string } | null>(null);
@@ -72,7 +76,16 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
   const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
   const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
-  const firstWaveIds = pick(plan?.waves[0]?.card_codes ?? []).map((c) => c.id);
+  // A card put off for later or waiting on a blocked or missing card cannot be implemented.
+  const selectable = (card: SessionCard): boolean => !later.has(card.code) && !waiting.has(card.code);
+  const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
+  const byId = new Map(session.cards.map((c) => [c.id, c]));
+  const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
+  // Seeded once, when the first plan arrives (state adjusted during render, not in an effect).
+  if (plan !== null && !seeded) {
+    setSeeded(true);
+    setSelected(new Set(preselectedIds));
+  }
 
   const lanes: Lane[] = plan === null ? [] : [
     { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
@@ -88,18 +101,22 @@ export function PlanView(props: SessionViewProps): ReactElement {
   };
 
   const editDependency = (card: SessionCard, code: string, remove: boolean): void => {
+    const pending = pendingEdits.current;
+    if (pending.has(card.id)) return;
+    pending.add(card.id);
     void useSessionStore.getState().editCardDependency(session.id, card.id, code, remove).then((refusal) => {
       setCardError(refusal === null ? null : { code: card.code, message: refusal });
-    });
+    }).finally(() => { pending.delete(card.id); });
   };
 
-  // Ticking a card also ticks every card it waits for that is still to do.
+  // Ticking a card also ticks every card it waits for that is still to do and may be implemented.
   const toggle = (card: SessionCard, checked: boolean): void => {
     setSelected((prev) => {
       const next = new Set(prev);
       if (!checked) { next.delete(card.id); return next; }
+      if (!selectable(card)) return prev;
       next.add(card.id);
-      for (const c of pick([...walkEdges(edges, card.code, 'prerequisites')])) if (c.column !== 'Done') next.add(c.id);
+      for (const c of pick([...walkEdges(edges, card.code, 'prerequisites')])) if (c.column !== 'Done' && selectable(c)) next.add(c.id);
       return next;
     });
   };
@@ -122,7 +139,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id)} disabled={reason !== null}
+            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={!selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
             <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
@@ -190,12 +207,12 @@ export function PlanView(props: SessionViewProps): ReactElement {
 
       {selectGate !== null ? (
         <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
-          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{String(selected.size)} chosen</span></p>
-          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={firstWaveIds.length === 0} onClick={() => { setSelected(new Set(firstWaveIds)); }}>Select wave 1</Button>
-          <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={selected.size === 0 || busy}
+          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{String(chosen.length)} chosen</span></p>
+          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(new Set(preselectedIds)); }}>Select wave 1</Button>
+          <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={chosen.length === 0 || busy}
             onClick={() => {
               setBusy(true);
-              void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: [...selected] }).finally(() => { setBusy(false); });
+              void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: chosen }).finally(() => { setBusy(false); });
             }}>
             Implement selected
           </Button>
@@ -234,7 +251,11 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {openCard !== null ? (
         <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
           waitsFor={openCard.depends_on_codes} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
-          onSetLater={(value) => { void useSessionStore.getState().updateCard(session.id, openCard.id, { later: value }); }}
+          onSetLater={(value) => {
+            // A card put off for later is no longer chosen.
+            if (value) setSelected((prev) => { const next = new Set(prev); next.delete(openCard.id); return next; });
+            void useSessionStore.getState().updateCard(session.id, openCard.id, { later: value });
+          }}
           onClose={() => { setOpenCardId(null); }} />
       ) : null}
     </div>

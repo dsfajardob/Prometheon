@@ -204,6 +204,7 @@ pub fn compute_waves(
             .map(|s| cards_at_once(s.max_parallel_cards, default_max_parallel_cards)),
         later_codes: g.codes(|i| deferred.contains(&i)),
         waiting_on_blocked_codes: g.codes(|i| waiting.contains(&i)),
+        preselected_codes: preselected_codes(cards),
     }
 }
 
@@ -511,6 +512,11 @@ mod tests {
         assert_eq!(preselected_codes(&cards), strs(&["B"]));
         let with_missing = vec![backlog("M", &["Z"])?, backlog("N", &[])?];
         assert_eq!(preselected_codes(&with_missing), strs(&["N"]));
+        // The plan carries the same preselection, not wave 1 wholesale.
+        let mixed = vec![card("K", "Blocked", &[], false)?, backlog("L", &[])?];
+        assert_eq!(plan(&mixed)?.waves[0].card_codes, strs(&["K", "L"]));
+        assert_eq!(plan(&mixed)?.preselected_codes, strs(&["L"]));
+        assert_eq!(plan(&with_missing)?.preselected_codes, strs(&["N"]));
         let done = |code: &str, deps: &[&str]| card(code, "Done", deps, false);
         let only_later = vec![
             done("A", &[])?,

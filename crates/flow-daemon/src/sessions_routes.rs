@@ -3329,7 +3329,8 @@ async fn remove_card_dependency(
 }
 
 /// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
-/// an unknown code or a cycle (422) before the session is saved.
+/// an unknown code or a cycle (422, checked before the linked groups so that a cycle inside a
+/// group is named) before the session is saved.
 async fn edit_card_dependencies(
     state: &AppState,
     id: String,
@@ -3347,6 +3348,8 @@ async fn edit_card_dependencies(
     };
     let added = edit(&mut card.depends_on_codes)?;
     card.updated_at_utc_ms = now;
+    // The cycle first: inside a linked group it is named, not answered as a group error.
+    check_card_dependencies(&session.cards, &added)?;
     let linked_folders =
         load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
@@ -3354,7 +3357,6 @@ async fn edit_card_dependencies(
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
-    check_card_dependencies(&session.cards, &added)?;
     session.updated_at_utc_ms = now;
     let Some(saved) = store.db().update_session(&session, read).await? else {
         return Err(Spec002ApiError::not_found(format!(

@@ -144,6 +144,8 @@ async function runDeliveryAction(
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
 const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+/** The number of each session's newest plan read: an older answer arriving later is dropped. */
+const planReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -1940,12 +1942,14 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async loadPlan(sessionId: SessionId, client?: Spec003ApiClient): Promise<string | null> {
       const active = client ?? get().client;
       if (active?.getSessionPlan === undefined) return 'The plan needs the Prometheon daemon.';
+      const read = (planReads.get(sessionId) ?? 0) + 1;
+      planReads.set(sessionId, read);
       try {
         const plan = await active.getSessionPlan(sessionId);
-        set((state) => ({ plans: { ...state.plans, [sessionId]: plan } }));
+        if (planReads.get(sessionId) === read) set((state) => ({ plans: { ...state.plans, [sessionId]: plan } }));
         return null;
       } catch (err: unknown) {
-        return extractErrorMessage(err);
+        return planReads.get(sessionId) === read ? extractErrorMessage(err) : null;
       }
     },
 
@@ -1957,7 +1961,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
         return null;
       } catch (err: unknown) {
-        return extractErrorMessage(err);
+        // A generic detail ("Card group validation failed") says less than the field that failed.
+        const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+        return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
       }
     },
 
@@ -1965,6 +1971,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
       deliveryReads.clear();
+      planReads.clear();
       set(createInitialData());
     },
   }));

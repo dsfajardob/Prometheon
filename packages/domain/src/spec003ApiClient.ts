@@ -849,6 +849,7 @@ function parseSessionPlan(value: unknown, field: string = 'SessionPlanResponse')
     max_parallel_cards: expectNullableNumber(rec['max_parallel_cards'], `${field}.max_parallel_cards`),
     later_codes: codes('later_codes'),
     waiting_on_blocked_codes: codes('waiting_on_blocked_codes'),
+    ...(rec['preselected_codes'] !== undefined ? { preselected_codes: codes('preselected_codes') } : {}),
   };
 }
 

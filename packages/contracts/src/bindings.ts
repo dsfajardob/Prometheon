@@ -4337,6 +4337,12 @@ export type SessionPlanResponse = {
 	 *  card that no longer exists.
 	 */
 	waiting_on_blocked_codes: string[],
+	/**
+	 *  The cards ticked in advance at the next selection, and the ones Select wave 1 ticks:
+	 *  the Backlog cards of wave 1 that wait on no missing card (never a card put off for
+	 *  later, Blocked or at work).
+	 */
+	preselected_codes?: string[],
 };
 
 /**  One finding of the checks run before a session launches. */
