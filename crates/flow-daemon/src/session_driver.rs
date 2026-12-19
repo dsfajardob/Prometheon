@@ -2157,10 +2157,19 @@ impl Driver {
             if let Some(record) = earliest {
                 let session = self.session().await?;
                 let at = (session.first_version_at_utc_ms).unwrap_or(record.delivered_at_utc_ms);
-                db.set_first_version(&self.sid, at).await?;
                 let delivery_id = record.delivery_id.clone();
-                self.event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
-                    .await?;
+                // A failure here is noted and retried at the next check; it never holds back
+                // the recovery of lost deliveries below.
+                let recorded = match db.set_first_version(&self.sid, at).await {
+                    Ok(_) => self
+                        .event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
+                        .await
+                        .map(|_| ()),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = recorded {
+                    tracing::warn!(session = %self.sid, error = %err, "first version not recorded yet");
+                }
             }
         }
         if lost.is_empty() {

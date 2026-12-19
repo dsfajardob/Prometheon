@@ -1718,7 +1718,9 @@ async fn with_stopped_by(
 
 /// Card commit counts already read, by repository, card head and base heads (the count only
 /// depends on them): an unchanged board costs one `for-each-ref` per repository.
-type CommitsKey = (PathBuf, String, Vec<String>);
+/// (repository, card branch, card head, base heads): the branch is part of the key because a
+/// squashed card is matched by its branch name.
+type CommitsKey = (PathBuf, String, String, Vec<String>);
 static CARD_COMMITS: std::sync::LazyLock<std::sync::Mutex<HashMap<CommitsKey, u32>>> =
     std::sync::LazyLock::new(Default::default);
 /// Past this many counts the cache starts over.
@@ -1771,7 +1773,12 @@ async fn with_card_git(state: &AppState, store: &WorkspaceStore, mut session: Se
             else {
                 continue;
             };
-            let key = (r.repo.clone(), head.clone(), base_heads.clone());
+            let key = (
+                r.repo.clone(),
+                branch.clone(),
+                head.clone(),
+                base_heads.clone(),
+            );
             let cached = card_commits_cache().get(&key).copied();
             let commits = match cached {
                 Some(commits) => commits,
