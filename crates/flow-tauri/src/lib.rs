@@ -210,6 +210,7 @@ pub fn build_daemon_config(
         port: 0,
         static_dir,
         allowed_origins,
+        plugin_clone_dir: std::env::temp_dir(),
     }
 }
 

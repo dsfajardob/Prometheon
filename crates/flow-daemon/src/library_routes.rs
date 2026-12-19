@@ -170,7 +170,8 @@ fn refuse_installed_plugin_source(
     cfg: &LibrarySourcesConfigFile,
     sid: &LibrarySourceId,
 ) -> Res<()> {
-    if InstalledPluginExclusions::of(cfg).source_ids.contains(sid) {
+    let installed = InstalledPluginExclusions::of(cfg).source_ids;
+    if (installed.iter()).any(|s| s.as_str().eq_ignore_ascii_case(sid.as_str())) {
         let detail = "this source belongs to an installed plugin; manage it from Plugins";
         return Err(Spec002ApiError::conflict(detail, vec![]).into());
     }
@@ -343,6 +344,13 @@ async fn install_source(
     Json(req): Json<InstallLibrarySourceRequest>,
 ) -> Res<Json<LibrarySourceRecord>> {
     seg(&raw, "source_id", "bad_id")?;
+    if raw.to_ascii_lowercase().starts_with("src_plugin_") {
+        return Err(fv(
+            "source_id",
+            "reserved_id",
+            "src_plugin_ ids belong to installed plugins.",
+        ));
+    }
     let sid = LibrarySourceId::new(raw.as_str());
     refuse_installed_plugin_source(&LibraryConfigStore::new(&st.data_dir).load()?, &sid)?;
     ensure_no_secret(&req)?;

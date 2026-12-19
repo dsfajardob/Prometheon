@@ -822,6 +822,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/plugins/{id}/data-usage",
+            "/api/plugins/fixture-notes/data-usage".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/invocations/{id}/tool-calls",
             "/api/invocations/inv_missing/tool-calls".to_owned(),
             StatusCode::OK,

@@ -3418,6 +3418,8 @@ export type PluginUpdatePreview = {
 	to_pin: PluginPin,
 	diff: PluginTrustDiff,
 	compatibility: PluginCompatibility,
+	/**  The new version's review hash: applying an update that widens the review needs it. */
+	review_hash?: Blake3Hash | null,
 };
 
 export type PluginViewCard = {
@@ -5159,10 +5161,15 @@ export type UpdateLibrarySourceRequest = {
 	apply: boolean,
 };
 
-/**  Check for an update, or apply it. An update that widens the review needs its hash. */
+/**  Check for an update, or apply it with the review hash and pin its preview showed. */
 export type UpdatePluginRequest = {
 	apply: boolean,
 	approved_review_hash?: Blake3Hash | null,
+	/**
+	 *  The pin the update preview showed (`to_pin`). Required to apply: refused with
+	 *  `ReviewChanged` when absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
 };
 
 export type UpdateProjectRequest = {

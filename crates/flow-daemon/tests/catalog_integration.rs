@@ -36,6 +36,7 @@ async fn start(data_dir: &Path, bin_dir: &Path) -> TestResult<RunningDaemon> {
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        plugin_clone_dir: std::env::temp_dir(),
     };
     Ok(start_daemon_with_detector(config, detector).await?)
 }
