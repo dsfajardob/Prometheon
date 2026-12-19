@@ -1376,6 +1376,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
             budgets: custom_agent.budgets.clone(),
             ui_meta: None,
             loop_guard: None,
+            origin: None,
         })?),
     )
     .await?;

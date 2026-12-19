@@ -49,6 +49,7 @@ pub mod plugin_manifest;
 pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod prompt_history;
 pub mod prompt_lab;
 pub mod session_engine;
 pub mod spec_rules;

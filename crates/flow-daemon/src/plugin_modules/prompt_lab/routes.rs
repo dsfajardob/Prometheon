@@ -1,7 +1,9 @@
 //! The Prompt Lab's routes, served only behind the module gate (`/api/modules/prompt_lab/…`,
 //! `?project_id=`): experiments with their cases and variants, the preflight, start, cancel,
-//! progress over a WebSocket, the user's marks, judge requests, the rubric and the scores. An experiment starts only here,
-//! from a user's confirmed preflight hash and within its limits (D-088); nothing else starts one.
+//! progress over a WebSocket, the user's marks, judge requests, the rubric and the scores, and
+//! adopting a variant as the target prompt's new version (the only writer of a `lab_experiment`
+//! version). An experiment starts only here, from a user's confirmed preflight hash and within its
+//! limits (D-088); nothing else starts one.
 //! GETs read the lab file read-only and start nothing. Every write holds the plugin while it runs
 //! (a running experiment for its whole life), so no uninstall deletes the lab file under it, and
 //! nothing is read or written through a symlinked folder. Cancel is also served outside the gate,
@@ -24,17 +26,18 @@ use axum::{
         Path as AxumPath, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, Blake3Hash, ComposedPromptBundle, ContractResult, EmergencyStopCounts,
-    FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabCellStatus,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AgentUiMetadata, Blake3Hash,
+    ComposedPromptBundle, ContractResult, EmergencyStopCounts, FieldValidationError, FlowId,
+    LabAdoptResponse, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabCellStatus,
     LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest,
     LabMark, LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
-    LabVariantId, NodeKind, PluginRefusal, ProjectId, PromptTarget, PromptVariant, TokenUsage,
-    VariantScore,
+    LabVariantId, NodeId, NodeKind, PluginRefusal, ProjectId, PromptTarget, PromptVariant,
+    TokenUsage, VariantScore, VersionOrigin, VersionedEntityKind, now_utc_ms,
     traits::{EmergencyStopHook, HostModuleScope},
 };
 use flow_engine::{
@@ -52,12 +55,15 @@ use super::{
 };
 use crate::{
     catalog_routes::read_catalog,
-    definition_history::{agent_history_dir_for, current_revision, flow_history_dir},
+    definition_history::{
+        agent_history_dir_for, check_if_match_response, current_revision, etag_header,
+        flow_history_dir, lock_definition_writes, read_versions_ascending,
+    },
     error::Spec002ApiError,
     plugin_context::PluginHold,
     plugin_host_routes::{PluginScope, effective_for},
     plugin_modules::{not_enabled, open_scope},
-    projects_routes::find_agent_location,
+    projects_routes::{find_agent_location, save_agent},
     routes::AppState,
     secret_scan::ensure_no_secret,
     trial_runs::field_err,
@@ -140,6 +146,7 @@ pub(super) fn router(labs: Arc<Labs>) -> Router<AppState> {
             &format!("{exp}/variants/{{variant_id}}"),
             delete(delete_variant),
         )
+        .route(&format!("{exp}/variants/{{variant_id}}/adopt"), post(adopt))
         .route(&format!("{exp}/preflight"), post(preflight))
         .route(&format!("{exp}/start"), post(start))
         .route(&format!("{exp}/ws"), get(progress))
@@ -405,6 +412,148 @@ async fn scores(
     let (cells, marks) = (store.cells(&id).await?, store.marks(&id).await?);
     let verdicts = store.verdicts(&id).await?;
     Ok(Json(score_experiment(&exp, &cells, &marks, &verdicts)))
+}
+
+/// Use this variant: writes the variant's stored text into the experiment's target prompt, and
+/// nothing else of its definition, as a version from the experiment, through the generic save
+/// (secret scan, file first, history). Needs `If-Match` with the definition's revision: 428
+/// without it, 409 when the definition changed since.
+async fn adopt(
+    State(st): State<AppState>,
+    Extension(scope): Extension<HostModuleScope>,
+    AxumPath((id, variant_id)): AxumPath<(LabExperimentId, LabVariantId)>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    if !headers.contains_key(header::IF_MATCH) {
+        let msg = "Send If-Match with the revision of the definition you looked at";
+        return Err(Spec002ApiError::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            msg,
+            Vec::new(),
+        ));
+    }
+    let store = lab_store(&scope).await?;
+    let _hold = hold(&st, &scope).await?;
+    let experiment = load(&store, &id).await?;
+    let variant = (experiment.variants.into_iter()).find(|v| v.variant_id == variant_id);
+    let missing = || Spec002ApiError::not_found(format!("Variant '{variant_id}' not found"));
+    let text = variant.ok_or_else(missing)?.text;
+    let origin = VersionOrigin::LabExperiment { experiment_id: id };
+    let _write_guard = lock_definition_writes().await;
+    match experiment.target {
+        PromptTarget::AgentSystemPrompt { agent_id } => {
+            adopt_agent_prompt(&st, &headers, &agent_id, true, text, origin).await
+        }
+        PromptTarget::AgentMainPrompt { agent_id } => {
+            adopt_agent_prompt(&st, &headers, &agent_id, false, text, origin).await
+        }
+        PromptTarget::FlowNodeTask { flow_id, node_id } => {
+            adopt_flow_task(&st, &headers, (&flow_id, &node_id), text, origin).await
+        }
+    }
+}
+
+/// The adopt answer with the new `ETag`; `before` is the revision the write replaced.
+fn adopted(
+    definition: Result<serde_json::Value, serde_json::Error>,
+    dir: &Path,
+    after: u32,
+    changed: bool,
+) -> ApiResult<Response> {
+    let definition = definition.map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    let before = if changed {
+        (read_versions_ascending(dir).into_iter())
+            .map(|v| v.revision)
+            .rfind(|&rev| rev < after)
+    } else {
+        (after > 0).then_some(after)
+    };
+    let body = LabAdoptResponse {
+        definition,
+        before,
+        after,
+        changed,
+    };
+    Ok((etag_header(after), Json(body)).into_response())
+}
+
+async fn adopt_agent_prompt(
+    st: &AppState,
+    headers: &HeaderMap,
+    agent_id: &AgentId,
+    system: bool,
+    text: String,
+    origin: VersionOrigin,
+) -> ApiResult<Response> {
+    let (entry, mut agent) = find_agent_location(st, agent_id, true)
+        .await?
+        .into_write_result(format!("Agent '{agent_id}' not found"))?;
+    let dir = agent_history_dir_for(&st.data_dir, entry.as_ref(), &agent.id)
+        .map_err(|e| Spec002ApiError::internal(e.to_string()))?;
+    if let Some(conflict) = check_if_match_response(headers, &dir, VersionedEntityKind::Agent) {
+        return Ok(conflict);
+    }
+    let AgentRuntimeConfig::CliHarness {
+        system_prompt,
+        main_prompt,
+        ..
+    } = &mut agent.runtime
+    else {
+        return Err(refusal(LabRefusal::NotPromptAgent));
+    };
+    let prompt = if system { system_prompt } else { main_prompt };
+    if *prompt == text {
+        return adopted(
+            serde_json::to_value(&agent),
+            &dir,
+            current_revision(&dir),
+            false,
+        );
+    }
+    *prompt = text;
+    agent.updated_at_utc_ms = now_utc_ms().max(agent.created_at_utc_ms.saturating_add(1));
+    // As with any edit, a plugin's agent becomes the user's own copy (PLUGDEF-01).
+    agent.ui_meta = (agent.ui_meta).map(|meta| AgentUiMetadata {
+        source_plugin_id: None,
+        ..meta
+    });
+    let (saved, after) = save_agent(st, entry.as_ref(), agent, true, None, Some(origin)).await?;
+    adopted(serde_json::to_value(&saved), &dir, after, true)
+}
+
+async fn adopt_flow_task(
+    st: &AppState,
+    headers: &HeaderMap,
+    (flow_id, node_id): (&FlowId, &NodeId),
+    text: String,
+    origin: VersionOrigin,
+) -> ApiResult<Response> {
+    let dir = flow_history_dir(&st.data_dir, flow_id)
+        .map_err(|e| Spec002ApiError::bad_request(e.to_string()))?;
+    let missing =
+        || Spec002ApiError::not_found(format!("No agent step '{node_id}' in '{flow_id}'"));
+    let mut graph = st.db.get_flow(flow_id).await?.ok_or_else(missing)?;
+    if let Some(conflict) = check_if_match_response(headers, &dir, VersionedEntityKind::Flow) {
+        return Ok(conflict);
+    }
+    let node = graph.nodes.iter_mut().find(|n| &n.id == node_id);
+    let Some(NodeKind::Agent { overrides, .. }) = node.map(|n| &mut n.kind) else {
+        return Err(missing());
+    };
+    let task = &mut overrides
+        .get_or_insert_with(AgentOverride::default)
+        .main_prompt;
+    if task.as_deref() == Some(text.as_str()) {
+        return adopted(
+            serde_json::to_value(&graph),
+            &dir,
+            current_revision(&dir),
+            false,
+        );
+    }
+    *task = Some(text);
+    let (saved, after) = crate::routes::save_flow_update(st, graph, Some(origin)).await?;
+    adopted(serde_json::to_value(&saved), &dir, after, true)
 }
 
 async fn get_experiment(

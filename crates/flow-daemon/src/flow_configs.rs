@@ -394,7 +394,7 @@ pub async fn persist_flow_file_first(
     graph: &FlowGraph,
     restored_from: Option<u32>,
 ) -> Result<u32, DaemonError> {
-    persist_flow_file_with_settings(db, data_dir, graph, restored_from, None).await
+    persist_flow_file_with_settings(db, data_dir, graph, restored_from, None, None).await
 }
 
 /// [`persist_flow_file_first`] for a flow made from another file (import, duplicate, template,
@@ -406,9 +406,22 @@ pub(crate) async fn persist_flow_file_with_settings(
     graph: &FlowGraph,
     restored_from: Option<u32>,
     source: Option<FlowSettings>,
+    origin: Option<flow_contracts::VersionOrigin>,
 ) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    let history = crate::definition_history::flow_history_dir(data_dir, &graph.id);
+    // A flow changed for the first time (shipped, or from a plugin) keeps how it was as its
+    // original version.
+    let original = if crate::definition_history::history_is_empty(&history) {
+        db.get_flow(&graph.id).await?.map(|old| {
+            flow_config_for_save(&old, stored_flow_settings(previous.as_deref()))
+                .map_err(|err| serde::ser::Error::custom(err.to_string()))
+                .and_then(|config| serde_json::to_value(&config))
+        })
+    } else {
+        None
+    };
     let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
     let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
     let hash = flow_index_hash(&body);
@@ -417,10 +430,15 @@ pub(crate) async fn persist_flow_file_with_settings(
         rollback_file(&path, previous.as_deref()).await;
         return Err(err);
     }
-    let rev = crate::definition_history::record_version_best_effort(
-        crate::definition_history::flow_history_dir(data_dir, &graph.id),
+    if let Some(original) = original {
+        crate::definition_history::record_original(&history, original).await;
+    }
+    let rev = crate::definition_history::record_version_with_origin(
+        history,
         serde_json::to_value(&config),
         restored_from,
+        None,
+        origin,
     )
     .await;
     Ok(rev)
@@ -1423,7 +1441,8 @@ async fn import_flow(
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
     let source = config.settings.unwrap_or_default();
-    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
+    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
+        .await?;
     Ok(import_flow_http_response(
         graph,
         report,
@@ -1735,7 +1754,8 @@ async fn duplicate_flow(
             .ok(),
     };
     let source = stored_flow_settings(source_file.as_deref()).unwrap_or_default();
-    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
+    persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
+        .await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
 }
@@ -1860,6 +1880,7 @@ async fn instantiate_flow_template(
             &planned.config,
             false,
             None,
+            None,
         )
         .await?;
         created_profiles.push(saved);
@@ -1873,6 +1894,7 @@ async fn instantiate_flow_template(
         &plan.flow,
         None,
         Some(template_settings),
+        None,
     )
     .await
     .map_err(Spec002ApiError::from)?;

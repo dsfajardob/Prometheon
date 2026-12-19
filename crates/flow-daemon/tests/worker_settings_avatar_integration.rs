@@ -511,6 +511,7 @@ async fn v2_agent_config_sync_and_env_names_validation() -> TestResult {
             ..AgentUiMetadata::default()
         }),
         loop_guard: None,
+        origin: None,
     };
     let (st, upd_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -553,6 +554,7 @@ async fn profile_put_preserves_avatar_file_and_avatar_get_sets_no_cache() -> Tes
             ..AgentUiMetadata::default()
         }),
         loop_guard: None,
+        origin: None,
     };
 
     // PUT cannot set avatar_file before upload.
@@ -742,6 +744,7 @@ async fn agent_loop_guard_is_saved_on_create_and_kept_on_update_without_it() -> 
             budgets: created.budgets.clone(),
             ui_meta: None,
             loop_guard: sent,
+            origin: None,
         };
         let (st, _): (_, AgentProfile) = send_json(
             &daemon,

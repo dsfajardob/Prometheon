@@ -1547,6 +1547,12 @@ export type EntityVersionSummary = {
 	summary: string,
 	/**  The revision this one was restored from, when it was made by a restore. */
 	restored_from?: number | null,
+	origin?: VersionOrigin | null,
+	/**
+	 *  How the asked prompt changed against the version before it, in a prompt history
+	 *  (`GET .../versions?prompt_target=...`).
+	 */
+	prompt_change?: VersionDiffEntry | null,
 };
 
 /**
@@ -2819,6 +2825,19 @@ export type JudgeVerdict = {
 	summary: string,
 };
 
+/**
+ *  The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
+ *  experiment's target belongs to, as saved, with the revision before the write and after it
+ *  (also its new `ETag`). `changed` is `false` when the prompt already had the variant's text;
+ *  then nothing was written and `before` is `after` (none while no version is kept).
+ */
+export type LabAdoptResponse = {
+	definition: Value,
+	before?: number | null,
+	after: number,
+	changed: boolean,
+};
+
 /**  Which side of a case a run is: the target's current saved version or one draft. */
 export type LabArm = { kind: "baseline" } | { kind: "variant"; variant_id: LabVariantId };
 
@@ -2995,6 +3014,9 @@ export type LabPreflight = {
 	/**  Covers every planned run, the judge runs, the limits and `baseline_revision`. */
 	preflight_hash: Blake3Hash,
 };
+
+/**  A change to a prompt that a user accepted in the Prompt Lab. */
+export type LabProposalId = string;
 
 /**
  *  The criteria a judge scores. Validated purely (positive weights, unique safe ids, no secret)
@@ -5881,11 +5903,24 @@ export type UpdateAgentProfileRequest = {
 	ui_meta?: AgentUiMetadata | null,
 	/**  The agent's loop guard. Kept as it was on update when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**
+	 *  Where this save comes from: only none or `manual_edit` is accepted; any other origin is
+	 *  answered 422 naming `origin` (only their own routes record them).
+	 */
+	origin?: VersionOrigin | null,
 };
 
 export type UpdateFlowBindingRequest = {
 	slot_assignments: { [key in string]: AgentId },
 };
+
+/**
+ *  The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. Only none or
+ *  `manual_edit` is accepted; any other origin is answered 422 naming `origin`.
+ */
+export type UpdateFlowRequest = {
+	origin?: VersionOrigin | null,
+} & FlowGraph;
 
 export type UpdateLibrarySourceRequest = {
 	apply: boolean,
@@ -6088,6 +6123,19 @@ export type VersionDiffResponse = {
 	to: number,
 	entries: VersionDiffEntry[],
 };
+
+/**
+ *  Where a saved version came from. A save that does not say is a manual edit; versions saved
+ *  before origins existed carry none. A save from outside may name only a manual edit: an
+ *  experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
+ *  route, and the original by the first save of a definition that had no history.
+ */
+export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; experiment_id: LabExperimentId } | { kind: "accepted_proposal"; proposal_id: LabProposalId } | { kind: "restore" } | 
+/**
+ *  The definition as it was before its first saved change (a shipped or plugin definition
+ *  that was never saved), kept so its first text stays restorable.
+ */
+{ kind: "original" };
 
 export type VersionedEntityKind = "agent" | "flow";
 

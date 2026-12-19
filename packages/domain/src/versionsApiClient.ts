@@ -48,10 +48,12 @@ export interface VersionsApiClient {
     from: number,
     to: number,
   ): Promise<VersionDiffResponse>;
+  /** With `ifMatch`, refused (409) when the definition was saved since that revision. */
   restoreVersion(
     kind: VersionedEntityKind,
     id: string,
     revision: number,
+    ifMatch?: number,
   ): Promise<EntityVersionDetail>;
   listDeletedItems(): Promise<RecentlyDeletedItem[]>;
   restoreDeletedItem(
@@ -208,10 +210,12 @@ export function createVersionsApiClient(baseUrl: string): VersionsApiClient {
       );
     },
 
-    restoreVersion: (kind, id, revision) =>
+    restoreVersion: (kind, id, revision, ifMatch) =>
       fetchJson(
         `${versionBase(kind, id)}/${encodeURIComponent(String(revision))}/restore`,
-        { method: 'POST' },
+        ifMatch === undefined
+          ? { method: 'POST' }
+          : { method: 'POST', headers: { 'If-Match': `"${String(ifMatch)}"` } },
         (raw) => parseEntityVersionDetail(raw, 'EntityVersionDetail'),
       ),
 

@@ -171,7 +171,8 @@ pub use triggers::{
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
-    RecentlyDeletedItem, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind,
+    RecentlyDeletedItem, UpdateFlowRequest, VersionDiffEntry, VersionDiffResponse, VersionOrigin,
+    VersionedEntityKind,
 };
 pub use workspace::{
     WORKSPACE_DIR_NAME, WORKSPACE_GIT_EXCLUDE_LINE, WorkspacePaths, is_safe_relative_path,

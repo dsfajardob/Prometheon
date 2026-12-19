@@ -29,6 +29,12 @@ use crate::{
 pub struct LabExperimentId(pub String);
 impl_branded_id!(LabExperimentId);
 
+/// A change to a prompt that a user accepted in the Prompt Lab.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct LabProposalId(pub String);
+impl_branded_id!(LabProposalId);
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
 #[serde(transparent)]
 pub struct LabVariantId(pub String);
@@ -476,6 +482,19 @@ pub struct LabStartResponse {
 pub struct LabCancelResponse {
     /// `false` when it was not running.
     pub cancelled: bool,
+}
+
+/// The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
+/// experiment's target belongs to, as saved, with the revision before the write and after it
+/// (also its new `ETag`). `changed` is `false` when the prompt already had the variant's text;
+/// then nothing was written and `before` is `after` (none while no version is kept).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabAdoptResponse {
+    pub definition: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u32>,
+    pub after: u32,
+    pub changed: bool,
 }
 
 #[cfg(test)]
