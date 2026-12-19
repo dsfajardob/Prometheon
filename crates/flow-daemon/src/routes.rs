@@ -610,6 +610,7 @@ pub fn build_router(
         .merge(crate::agent_cards_routes::agent_cards_router())
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
+        .merge(crate::plugins_routes::plugins_router())
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())

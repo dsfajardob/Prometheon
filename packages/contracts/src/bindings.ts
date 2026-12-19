@@ -2401,6 +2401,11 @@ export type InstallLibrarySourceRequest = {
 export type InstallPluginRequest = {
 	source: PluginSourceRequest,
 	approved_review_hash: Blake3Hash,
+	/**
+	 *  The pin the preview showed. Required: install refuses with `ReviewChanged` when it is
+	 *  absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
 };
 
 /**  One installed plugin, kept in `{FLOW_DATA_DIR}/library-sources.json`. */
@@ -2414,6 +2419,16 @@ export type InstalledPluginRecord = {
 	app_enabled: boolean,
 	/**  The pin before the last update, kept for rollback. */
 	previous_pin?: PluginPin | null,
+	/**
+	 *  The manifest the user reviewed, kept to list the plugin when its files are not on this
+	 *  machine (a Git plugin no workspace fetched yet).
+	 */
+	manifest?: PrometheonPluginManifest | null,
+	/**
+	 *  The hash of the package files the user approved (the root `.git` aside). A Git plugin's
+	 *  workspace copy must match both its commit and this hash to stay approved.
+	 */
+	content_hash?: Blake3Hash | null,
 };
 
 export type InstantiateTemplateRequest = {
@@ -3143,7 +3158,12 @@ export type PluginId = string;
 /**  Why a plugin cannot be turned on in this host. */
 export type PluginIncompatibility = { reason: "unsupported_schema_version"; schema_version: number } | { reason: "host_api_out_of_range"; min: number; max: number; host: number } | { reason: "unknown_host_module"; host_module: PluginHostModuleId } | 
 /**  A capability this host does not know, read from the raw manifest. */
-{ reason: "unknown_capability"; capability: string };
+{ reason: "unknown_capability"; capability: string } | 
+/**
+ *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
+ *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
+ */
+{ reason: "package_unreadable"; detail: string };
 
 export type PluginInspectorTraceDef = {
 	label: string,
@@ -3169,6 +3189,11 @@ export type PluginListEntry = {
 	env: PluginEnvVarStatus[],
 	/**  The version an update would bring, when one is known. */
 	update_available?: string | null,
+	/**
+	 *  Why the plugin needs approval or is incompatible, in words (files changed since approved,
+	 *  a package that cannot be read).
+	 */
+	state_reason?: string | null,
 };
 
 export type PluginMcpServerDef = {
@@ -3216,6 +3241,11 @@ export type PluginPreview = {
 	compatibility: PluginCompatibility,
 	trust_review: PluginTrustReview,
 	review_hash: Blake3Hash,
+	/**
+	 *  What an install would pin: the hash of the folder's files or the Git commit. Absent when
+	 *  the plugin cannot be installed.
+	 */
+	pin?: PluginPin | null,
 };
 
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
