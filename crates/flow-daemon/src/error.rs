@@ -38,6 +38,11 @@ pub enum DaemonError {
     Serialization(#[from] serde_json::Error),
     #[error("internal error: {0}")]
     Internal(String),
+    /// `--host` names an address other than this computer's loopback; nothing was bound.
+    #[error(
+        "refusing to listen on `{0}`: the daemon binds only loopback (127.0.0.1, ::1 or localhost)"
+    )]
+    NonLoopbackBind(String),
     /// A write against a version of a record that another write has replaced since.
     #[error("{message}")]
     Conflict {
@@ -161,7 +166,8 @@ pub fn error_to_http_parts(err: &DaemonError) -> (StatusCode, ApiErrorResponse) 
         DaemonError::Database(_)
         | DaemonError::Io(_)
         | DaemonError::Serialization(_)
-        | DaemonError::Internal(_) => (
+        | DaemonError::Internal(_)
+        | DaemonError::NonLoopbackBind(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             api_error("INTERNAL_ERROR", err.to_string()),
         ),
@@ -292,7 +298,8 @@ impl From<DaemonError> for Spec002ApiError {
             | DaemonError::Engine(_)
             | DaemonError::Io(_)
             | DaemonError::Serialization(_)
-            | DaemonError::Internal(_) => Self::internal(err.to_string()),
+            | DaemonError::Internal(_)
+            | DaemonError::NonLoopbackBind(_) => Self::internal(err.to_string()),
         }
     }
 }

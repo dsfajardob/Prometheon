@@ -260,7 +260,8 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         | DaemonError::Engine(_)
         | DaemonError::Serialization(_)
         | DaemonError::Conflict { .. }
-        | DaemonError::Internal(_) => None,
+        | DaemonError::Internal(_)
+        | DaemonError::NonLoopbackBind(_) => None,
     }
 }
 

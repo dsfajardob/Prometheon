@@ -33,7 +33,7 @@ struct Cli {
     )]
     data_dir: PathBuf,
 
-    /// Local bind host address.
+    /// Local bind host address: loopback only (127.0.0.1, ::1 or localhost); any other is refused.
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
 
