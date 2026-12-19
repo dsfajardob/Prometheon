@@ -44,7 +44,7 @@ export interface PromptLabClient {
   /** With `ifMatch`, refused (409) when the definition was saved since that revision. */
   readonly restoreVersion: (target: PromptTarget, revision: number, ifMatch?: number) => Promise<void>;
   /** Writes the variant's stored text into the experiment's target prompt, as a version from the experiment. */
-  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId) => Promise<LabAdoptResponse>;
+  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId, shown: string) => Promise<LabAdoptResponse>;
 }
 
 export interface PromptLabPageProps extends PluginSurfaceProps {
@@ -192,7 +192,14 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     const variant = exp?.variants.find((v) => v.variant_id === variantId);
     if (exp === null || variant === undefined) return;
     const target = exp.target;
-    const { before, after, changed } = await client.adoptVariant(target, exp.experiment_id, variant.variant_id);
+    if (current === undefined) throw new Error('The prompt this experiment tries is gone.');
+    let adopted: LabAdoptResponse;
+    try { adopted = await client.adoptVariant(target, exp.experiment_id, variant.variant_id, current.current); } catch (e: unknown) {
+      if (!changedSince(e)) throw e;
+      reread();
+      throw new Error('This prompt changed since the page loaded: look at it again before using a variant', { cause: e });
+    }
+    const { before, after, changed } = adopted;
     if (!changed) { toast.info('Already the current version'); return; }
     reread();
     // Undo restores the version before only while nothing was saved after this one.

@@ -77,7 +77,7 @@ describe('prompt history (1440x900)', () => {
     await screen.findByRole('option', { name: 'Brevity' });
     fireEvent.change(screen.getByTestId('lab-experiment'), { target: { value: 'exp1' } });
     fireEvent.click(await screen.findByTestId('lab-adopt-v1'));
-    await waitFor(() => { expect(client.adoptVariant).toHaveBeenCalledWith(SYS, 'exp1', 'v1'); });
+    await waitFor(() => { expect(client.adoptVariant).toHaveBeenCalledWith(SYS, 'exp1', 'v1', 'Be thorough.'); });
   };
 
   it('Use this variant asks the daemon to adopt it, and Undo restores the version before only against the revision adopt answered', async () => {

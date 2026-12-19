@@ -50,7 +50,8 @@ export interface LabApiClient {
   /** Restores the definition `target` belongs to as it was at `revision`, as a new version; with `ifMatch`, refused (409) when it was saved since. */
   readonly restoreVersion: (target: PromptTarget, revision: number, ifMatch?: number) => Promise<void>;
   /** Use this variant: the daemon writes the variant's stored text into the experiment's target prompt, as a version from the experiment. */
-  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId) => Promise<LabAdoptResponse>;
+  /** `shown` is the prompt text the page compared against: refused when the prompt changed since. */
+  readonly adoptVariant: (target: PromptTarget, experimentId: LabExperimentId, variantId: LabVariantId, shown: string) => Promise<LabAdoptResponse>;
 }
 
 type P<T> = (v: unknown, f: string) => T;
@@ -269,8 +270,7 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
   const read = <T>(u: string, p: P<T>): Promise<T> => fetchJson(u, { method: 'GET' }, (raw) => p(raw, 'body'));
   const del = (u: string): Promise<LabExperiment> => fetchJson(u, { method: 'DELETE' }, (raw) => parseExperiment(raw, 'body'));
   const started: P<LabStartResponse> = (v, f) => ({ experiment_id: at(expectRecord(v, f), 'experiment_id', str, f) });
-  return {
-    listTargets: async () => {
+  const listTargets = async (): Promise<readonly LabTargetOption[]> => {
       const project = projectId();
       const [all, summaries] = await Promise.all([agents.listAgents(project ?? undefined), flows.listFlows()]);
       const cli = all.flatMap((a) => (a.runtime.runtime_kind === 'cli_harness' ? [{ a, rt: a.runtime }] : []));
@@ -290,7 +290,9 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
         }
       }
       return out;
-    },
+  };
+  return {
+    listTargets,
     listExperiments: async () => read(url(null), list(parseSummary)),
     createExperiment: async (exp) => send('POST', url(null), exp, parseExperiment),
     getExperiment: async (id) => read(url(id), parseView),
@@ -329,10 +331,17 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const { kind, id } = owner(t);
       await versions.restoreVersion(kind, id, revision, ifMatch);
     },
-    adoptVariant: async (t, experimentId, variantId) => {
+    adoptVariant: async (t, experimentId, variantId, shown) => {
+      // The revision first, then the text: a write between the two moves the revision past it, so
+      // the adopt's If-Match refuses it; a text unlike the one shown is refused here.
       const revision = await revisionOf(t);
+      if (revision === null) throw new Error('This prompt has no revision to check against: reload the page.');
+      const now = (await listTargets()).find((o) => JSON.stringify(o.target) === JSON.stringify(t));
+      if (now === undefined || now.current !== shown) {
+        throw Object.assign(new Error('This prompt changed since the page loaded: look at it again before using a variant.'), { status: 409 });
+      }
       const u = url(experimentId, `/variants/${encodeURIComponent(variantId)}/adopt`);
-      const headers = { 'If-Match': revision === null ? '*' : `"${String(revision)}"` };
+      const headers = { 'If-Match': `"${String(revision)}"` };
       return fetchJson(u, { method: 'POST', headers }, (raw) => parseAdopt(raw, 'body'));
     },
   };
