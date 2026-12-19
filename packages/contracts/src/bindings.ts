@@ -3185,6 +3185,11 @@ export type OutputEvidence = {
 	 *  no limit; every changed file must fall under one of them otherwise.
 	 */
 	owned_paths?: string[] | null,
+	/**
+	 *  The owners a card may get, one entry per folder. A Cards output with a card no route
+	 *  of its folder takes is refused. `None`: owners are not checked.
+	 */
+	owner_routes?: AvailableRoutesResponse[] | null,
 };
 
 /**  One thing an output check found. */
@@ -3717,8 +3722,11 @@ export type RoundTeamSummary = {
  *  `card.folder_id`.
  */
 export type RouteTarget = {
-	/**  The owner tag that leads here (`SessionCard::owner_tag`). */
-	tag: string,
+	/**
+	 *  The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+	 *  leads here (a route with no condition, a default route, or a step with no router).
+	 */
+	tag?: string | null,
 	node_id: NodeId,
 	/**  The name a card shows as its owner (`SessionCard::assigned_agent_name`). */
 	agent_name: string,

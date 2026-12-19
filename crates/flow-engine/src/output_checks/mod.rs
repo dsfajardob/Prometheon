@@ -16,6 +16,7 @@ use flow_contracts::{
 };
 use serde_json::{Value, json};
 
+use crate::session_engine::routing::{describe_routes, draft_owner};
 pub use verdict_data::{check_consult_answer, verdict_approval};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -484,6 +485,25 @@ impl OutputCheck for CardsOutputCheck {
             }
             labels.push(lbl);
         }
+        // Each card must reach an owner of its folder (`route_of`), so planning gets its one
+        // repair retry instead of leaving a card no one can take.
+        for (c, lbl) in cards.iter().zip(&labels) {
+            let Some(by_folder) = &ctx.evidence.owner_routes else {
+                break;
+            };
+            let routes = (by_folder.iter())
+                .find(|f| f.folder_id == c.folder_id)
+                .map_or(&[][..], |f| f.routes.as_slice());
+            if draft_owner(&c.tags, c.assigned_agent_name.as_deref(), routes).is_none() {
+                findings.push(err(
+                    format!(
+                        "No owner route of the card's folder takes it; tag it with one of: {}.",
+                        describe_routes(routes)
+                    ),
+                    Some(lbl.clone()),
+                ));
+            }
+        }
 
         let mut deps = vec![Vec::new(); cards.len()];
         for (i, c) in cards.iter().enumerate() {
@@ -850,6 +870,55 @@ mod tests {
                 mk_cards(rows),
             );
             assert_eq!(contract_met(&res), ok);
+        }
+    }
+
+    type OwnerCase<'a> = (
+        Option<Vec<flow_contracts::AvailableRoutesResponse>>,
+        Option<&'a str>,
+        &'a [&'a str],
+        Option<&'a str>,
+        bool,
+    );
+
+    #[test]
+    fn cards_without_an_owner_route_of_their_folder_are_refused() {
+        let route = |tag: &str, name: &str| flow_contracts::RouteTarget {
+            tag: Some(tag.into()),
+            node_id: NodeId::from(name),
+            agent_name: name.into(),
+            step_id: None,
+        };
+        let routes = Some(vec![flow_contracts::AvailableRoutesResponse {
+            session_id: flow_contracts::SessionId::new("ses_1"),
+            folder_id: Some("web".into()),
+            routes: vec![route("ui", "Web Dev")],
+        }]);
+        // (owner routes, folder, tags, named owner, passes)
+        let cases: [OwnerCase<'_>; 6] = [
+            (routes.clone(), Some("web"), &["x", "ui"], None, true),
+            (routes.clone(), Some("web"), &["ui"], Some("Web Dev"), true),
+            (routes.clone(), Some("web"), &["api"], None, false),
+            (routes.clone(), Some("web"), &["ui"], Some("Docs"), false),
+            (routes.clone(), Some("api"), &["ui"], None, false), // GAP-OWNER: other folder
+            (None, Some("api"), &[], None, true),
+        ];
+        for (owner_routes, folder, tags, owner, ok) in cases {
+            let mut ev = mk_cards(&[("C-1", "T", "B", &[])]);
+            if let Some(draft) = ev.card_drafts.first_mut() {
+                draft.folder_id = folder.map(Into::into);
+                draft.tags = tags.iter().map(|t| (*t).into()).collect();
+                draft.assigned_agent_name = owner.map(Into::into);
+            }
+            ev.owner_routes = owner_routes;
+            let cards = OutputContract::Cards {
+                placeholder_note: None,
+            };
+            assert_eq!(
+                contract_met(&run(cards, None, ev)),
+                ok,
+                "{folder:?} {tags:?}"
+            );
         }
     }
 

@@ -287,8 +287,10 @@ pub struct SessionPlanResponse {
 /// `card.folder_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RouteTarget {
-    /// The owner tag that leads here (`SessionCard::owner_tag`).
-    pub tag: String,
+    /// The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+    /// leads here (a route with no condition, a default route, or a step with no router).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub node_id: NodeId,
     /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
     pub agent_name: String,
@@ -749,6 +751,10 @@ pub struct OutputEvidence {
     /// no limit; every changed file must fall under one of them otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// The owners a card may get, one entry per folder. A Cards output with a card no route
+    /// of its folder takes is refused. `None`: owners are not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_routes: Option<Vec<AvailableRoutesResponse>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

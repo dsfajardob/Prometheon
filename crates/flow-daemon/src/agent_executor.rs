@@ -412,6 +412,7 @@ pub fn apply_session_context(
             }),
             consultable_peers: &peers,
             output_contract: &plan.snapshot.output_contract,
+            owner_routes: &[],
         });
         let mut extra: Vec<_> = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
