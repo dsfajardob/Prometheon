@@ -28,6 +28,8 @@ pub enum LabRefusal {
     TargetMismatch,
     /// A case or variant id used twice; `field` is the second one's path.
     DuplicateId { field: String },
+    /// A case names a recorded invocation whose input size was not given; `field` is its path.
+    UnknownCase { field: String },
     /// A model or effort id that starts with `-` or holds whitespace.
     UnsafeModel,
     /// A variant field holds a value the shared secret patterns flag; `field` is its path.
@@ -327,6 +329,7 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
             | LabRefusal::NotPromptAgent
             | LabRefusal::TargetMismatch
             | LabRefusal::DuplicateId { .. }
+            | LabRefusal::UnknownCase { .. }
             | LabRefusal::UnsafeModel) => other,
         })?;
         let model = cli_runtime(&candidate).map_or("", |(_, m)| m).to_owned();
@@ -353,14 +356,15 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
             .map(|(a, b)| a + b);
         usage.output_tokens
     };
-    for case in &exp.cases {
+    for (i, case) in exp.cases.iter().enumerate() {
         let case_tokens = match &case.input {
             LabCaseInput::Written { text } => tokens_of(text),
-            LabCaseInput::RecordedInvocation { invocation_id } => input
-                .recorded_input_tokens
+            LabCaseInput::RecordedInvocation { invocation_id } => (input.recorded_input_tokens)
                 .get(invocation_id)
                 .copied()
-                .unwrap_or(0),
+                .ok_or_else(|| LabRefusal::UnknownCase {
+                    field: format!("cases[{i}].input"),
+                })?,
         };
         let base_in = past.map_or(baseline_tokens + case_tokens, |p| p.input_tokens);
         let mut outputs = Vec::new();
@@ -434,6 +438,7 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
         exp.scoring,
         exp.limits,
         input.baseline_revision,
+        input.node_override,
         baseline_text,
         baseline_model,
         judge,
@@ -842,7 +847,18 @@ mod tests {
         let dup = |f: &str| LabRefusal::DuplicateId {
             field: f.to_owned(),
         };
+        let mut unknown = dup_var.clone();
+        unknown.variants[1].variant_id = "v1".into();
+        unknown.cases[1].input = LabCaseInput::RecordedInvocation {
+            invocation_id: "inv_gone".into(),
+        };
         let rows = [
+            (
+                unknown,
+                LabRefusal::UnknownCase {
+                    field: "cases[1].input".into(),
+                },
+            ),
             (dup_case, dup("cases[1].case_id")),
             (dup_var, dup("variants[1].variant_id")),
             (
@@ -1084,6 +1100,19 @@ mod tests {
                 &flow,
             ),
         ];
+        let mut other_sys = node("Node task A");
+        other_sys.system_prompt = Some("Other sys".to_owned());
+        let sys_only = hash(
+            Fx {
+                node: Some(other_sys),
+                ..fx()
+            },
+            &flow,
+        );
+        assert_ne!(
+            sys_only, node_a,
+            "a node setting other than the task changes the hash"
+        );
         for (i, changed) in rows.iter().enumerate() {
             let against = if i == 7 { &node_a } else { &base };
             assert_ne!(changed, against, "row {i}");
