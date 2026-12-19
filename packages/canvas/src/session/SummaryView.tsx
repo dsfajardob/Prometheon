@@ -1,10 +1,16 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type { SessionViewProps } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
+import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { Spec002ApiError, useSessionStore } from '@prometheon/domain';
 import { Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Button,
   DropdownMenuItem,
   SectionHeading,
@@ -12,21 +18,163 @@ import {
 import {
   buildSessionSummaryMarkdown,
   buildSessionSummaryText,
+  formatCardDeleteRefusal,
   formatDateTimeStamp,
+  formatFirstVersionMilestone,
+  isSessionEnded,
 } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
+
+/** What deleting a card would lose, which the user must agree to first. */
+type DeleteLoss = 'commits' | 'uncommitted';
+
+/** Keep or delete the cards an ended session left unfinished; both go through the daemon. */
+function UnfinishedCards(props: { readonly session: Session; readonly cards: readonly SessionCard[] }): ReactElement {
+  const { session, cards } = props;
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ readonly card: SessionCard; readonly loss: DeleteLoss } | null>(null);
+
+  const keep = async (card: SessionCard): Promise<void> => {
+    setError(null);
+    const store = useSessionStore.getState();
+    const saved = await store.updateCard(session.id, card.id, { keep_unfinished_branch: true });
+    if (saved === null) setError(useSessionStore.getState().errorMessage ?? 'The choice could not be saved.');
+  };
+
+  const remove = async (card: SessionCard, confirmed: boolean): Promise<void> => {
+    setError(null);
+    const store = useSessionStore.getState();
+    if (store.client === null) {
+      await store.removeCard(session.id, card.id);
+      return;
+    }
+    try {
+      const updated = await store.client.deleteSessionCard(session.id, card.id, confirmed);
+      const latest = useSessionStore.getState();
+      latest.setSessions(latest.sessions.map((s) => (s.id === updated.id ? updated : s)));
+    } catch (err: unknown) {
+      const code = err instanceof Spec002ApiError ? err.fields[0]?.code : undefined;
+      if (!confirmed && (code === 'card_has_commits' || code === 'uncommitted_changes_would_be_lost')) {
+        setConfirming({ card, loss: code === 'card_has_commits' ? 'commits' : 'uncommitted' });
+        return;
+      }
+      setError(err instanceof Spec002ApiError ? formatCardDeleteRefusal(code, err.detail) : 'The card could not be deleted.');
+    }
+  };
+
+  return (
+    <section className="space-y-1">
+      <SectionHeading title="What unfinished cards left" count={cards.length} />
+      {error !== null ? (
+        <p data-testid="summary-unfinished-error" role="alert" className="text-xs text-status-error">
+          {error}
+        </p>
+      ) : null}
+      <ul>
+        {cards.map((card) => {
+          const branch = card.branch_name ?? `card/${session.id}/${card.code}`;
+          return (
+            <li
+              key={card.id}
+              data-testid={`summary-unfinished-${card.code}`}
+              className="flex items-center justify-between gap-4 border-t border-border py-2.5 first:border-t-0"
+            >
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="mt-px w-10 shrink-0 font-mono text-xs text-muted-foreground">{card.code}</span>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-foreground">{card.title}</p>
+                  <p className="mt-0.5 truncate text-[11px] tabular-nums text-muted-foreground" title={branch}>
+                    {session.project_name}: branch <span className="font-mono">{branch}</span> with{' '}
+                    {String(card.commits_count)} commits
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {card.keep_unfinished_branch === true ? (
+                  <span data-testid={`summary-kept-${card.code}`} className="px-2 text-xs text-muted-foreground">
+                    Branch kept
+                  </span>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    testId={`summary-keep-card-${card.code}`}
+                    onClick={() => {
+                      void keep(card);
+                    }}
+                  >
+                    Keep
+                  </Button>
+                )}
+                <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`summary-card-menu-${card.code}`}>
+                  <DropdownMenuItem
+                    destructive
+                    testId={`summary-delete-card-${card.code}`}
+                    onSelect={() => {
+                      if (card.commits_count > 0) setConfirming({ card, loss: 'commits' });
+                      else void remove(card, false);
+                    }}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </ActionMenu>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open): void => {
+          if (!open) setConfirming(null);
+        }}
+      >
+        <AlertDialogContent testId="summary-delete-card-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{`Delete card ${confirming?.card.code ?? ''}?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirming?.loss === 'uncommitted'
+                ? 'Its uncommitted changes will be lost, with its branch and folder.'
+                : `Its ${String(confirming?.card.commits_count ?? 0)} commits will be lost, with its branch and folder.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={(): void => {
+                setConfirming(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              testId="summary-delete-card-confirm"
+              onClick={(): void => {
+                const target = confirming;
+                setConfirming(null);
+                if (target !== null) void remove(target.card, true);
+              }}
+            >
+              Delete
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
 
 export function SummaryView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [keptCardIds, setKeptCardIds] = useState<ReadonlySet<string>>(
-    () => new Set<string>(),
-  );
   const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
 
-  const unfinishedCards = session.cards.filter(
-    (card) => card.column !== 'Done' && !keptCardIds.has(card.id),
-  );
+  const ended = isSessionEnded(session.status);
+  const milestone = formatFirstVersionMilestone(session);
+  const unfinishedCards = session.cards.filter((card) => card.column !== 'Done');
   const doneCards = session.cards.filter((card) => card.column === 'Done');
   const doneTurns = session.turns.filter((turn) => turn.status === 'Done');
 
@@ -83,6 +231,11 @@ export function SummaryView(props: SessionViewProps): ReactElement {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 text-xs text-muted-foreground">
+          {milestone !== null ? (
+            <p data-testid="summary-first-version" className="text-[13px] font-medium tabular-nums text-foreground">
+              {milestone}
+            </p>
+          ) : null}
           <p>
             Made by the app from what was stored, the same each time. Nothing in it was written by an agent.
           </p>
@@ -171,70 +324,8 @@ export function SummaryView(props: SessionViewProps): ReactElement {
         </p>
       </section>
 
-      {unfinishedCards.length > 0 ? (
-        <section className="space-y-1">
-          <SectionHeading
-            title="What unfinished cards left"
-            count={unfinishedCards.length}
-          />
-          <ul>
-            {unfinishedCards.map((card) => (
-              <li
-                key={card.id}
-                data-testid={`summary-unfinished-${card.code}`}
-                className="flex items-center justify-between gap-4 border-t border-border py-2.5 first:border-t-0"
-              >
-                <div className="flex min-w-0 items-start gap-3">
-                  <span className="mt-px w-10 shrink-0 font-mono text-xs text-muted-foreground">
-                    {card.code}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-foreground">
-                      {card.title}
-                    </p>
-                    <p
-                      className="mt-0.5 truncate text-[11px] tabular-nums text-muted-foreground"
-                      title={card.branch_name ?? `card/${session.id}/${card.code}`}
-                    >
-                      {session.project_name}: branch{' '}
-                      <span className="font-mono">
-                        {card.branch_name ?? `card/${session.id}/${card.code}`}
-                      </span>{' '}
-                      with {String(card.commits_count)} commits
-                    </p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setKeptCardIds((prev) => new Set([...prev, card.id]));
-                    }}
-                  >
-                    Keep
-                  </Button>
-                  <ActionMenu
-                    ariaLabel={`More actions for ${card.code}`}
-                    testId={`summary-card-menu-${card.code}`}
-                  >
-                    <DropdownMenuItem
-                      destructive
-                      testId={`summary-delete-card-${card.code}`}
-                      onSelect={() => {
-                        void useSessionStore
-                          .getState()
-                          .removeCard(session.id, card.id);
-                      }}
-                    >
-                      Delete
-                    </DropdownMenuItem>
-                  </ActionMenu>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {ended && unfinishedCards.length > 0 ? (
+        <UnfinishedCards session={session} cards={unfinishedCards} />
       ) : null}
 
       <section className="space-y-2">
