@@ -332,6 +332,10 @@ pub struct InstalledPluginRecord {
     /// The pin before the last update, kept for rollback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_pin: Option<PluginPin>,
+    /// The manifest the user reviewed, kept to list the plugin when its files are not on this
+    /// machine (a Git plugin no workspace fetched yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<PrometheonPluginManifest>,
 }
 
 /// Why a plugin cannot be turned on in this host.
@@ -500,6 +504,10 @@ pub struct PluginListEntry {
     /// The version an update would bring, when one is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_available: Option<String>,
+    /// Why the plugin needs approval or is incompatible, in words (files changed since approved,
+    /// a package that cannot be read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -529,6 +537,10 @@ pub struct PluginPreview {
     pub compatibility: PluginCompatibility,
     pub trust_review: PluginTrustReview,
     pub review_hash: Blake3Hash,
+    /// What an install would pin: the hash of the folder's files or the Git commit. Absent when
+    /// the plugin cannot be installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<PluginPin>,
 }
 
 /// Install a plugin. Refused with `ReviewChanged` when the review no longer has this hash.
@@ -536,6 +548,10 @@ pub struct PluginPreview {
 pub struct InstallPluginRequest {
     pub source: PluginSourceRequest,
     pub approved_review_hash: Blake3Hash,
+    /// The pin the preview showed. Required: install refuses with `ReviewChanged` when it is
+    /// absent or the files changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_pin: Option<PluginPin>,
 }
 
 /// Check for an update, or apply it. An update that widens the review needs its hash.

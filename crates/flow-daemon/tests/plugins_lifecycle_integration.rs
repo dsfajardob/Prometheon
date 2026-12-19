@@ -4,11 +4,18 @@
     clippy::expect_used,
     clippy::wildcard_enum_match_arm
 )]
+#![cfg(unix)]
+
+//! The installed-plugin registry: list, preview and install write only the registry file, pin
+//! the reviewed files, refuse what changed since, and keep installed plugins out of the legacy
+//! library injection. Fake CLIs only.
 
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -16,22 +23,37 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_contracts::{CliProviderDetector, HarnessDetection};
-use flow_contracts::{PluginListEntry, PluginPin, PluginPreview, PluginState, PluginsListResponse};
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_contracts::{
+    AgentId, CliProviderDetector, EdgeKind, FlowEdge, FlowGraph, FlowId, FlowNode,
+    HarnessDetection, NodeId, NodeKind, NodePosition, OutputKind, PluginState, PluginsListResponse,
+    PortId, RunDetailsResponse, RunStatus, default_ports_for_kind, ports,
+};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon, run_manager::RunLaunch, start_daemon_with_detector,
+};
+use flow_harnesses::HostCliProviderDetector;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// No CLI is probed: the tests never start a real CLI.
+/// No CLI is probed.
 struct NoClis;
 #[async_trait]
 impl CliProviderDetector for NoClis {
     async fn detect(&self) -> Vec<HarnessDetection> {
         vec![]
     }
+}
+
+async fn boot(data: &Path, detector: Arc<dyn CliProviderDetector>) -> TestResult<RunningDaemon> {
+    let config = DaemonConfig {
+        data_dir: data.to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    Ok(start_daemon_with_detector(config, detector).await?)
 }
 
 async fn call(
@@ -56,6 +78,33 @@ async fn call(
     ))
 }
 
+async fn preview(d: &RunningDaemon, source: &Value) -> TestResult<(StatusCode, Value)> {
+    call(
+        d,
+        Method::POST,
+        "/api/plugins/preview",
+        Some(source.clone()),
+    )
+    .await
+}
+
+/// Installs with the hash and pin from `preview`.
+async fn install(
+    d: &RunningDaemon,
+    source: &Value,
+    preview: &Value,
+) -> TestResult<(StatusCode, Value)> {
+    let req = json!({ "source": source, "approved_review_hash": preview["review_hash"],
+                      "expected_pin": preview["pin"] });
+    call(d, Method::POST, "/api/plugins/install", Some(req)).await
+}
+
+async fn list(d: &RunningDaemon) -> TestResult<PluginsListResponse> {
+    let (status, body) = call(d, Method::GET, "/api/plugins", None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(serde_json::from_value(body)?)
+}
+
 fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -68,32 +117,34 @@ fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
     out
 }
 
-/// Copies the fixture plugin into `dest` with `edit` applied to its manifest.
-fn fixture_copy(dest: &Path, edit: impl Fn(&mut Value)) -> TestResult<PathBuf> {
+/// Copies the fixture plugin into `dest` with `plugin_id` and `edit` applied to its manifest.
+fn fixture_copy(dest: &Path, plugin_id: &str, edit: impl Fn(&mut Value)) -> TestResult<Value> {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/plugins/fixture-notes");
     std::fs::create_dir_all(dest)?;
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(
         src.join("prometheon-plugin.json"),
     )?)?;
+    manifest["plugin_id"] = json!(plugin_id);
     edit(&mut manifest);
     std::fs::write(dest.join("prometheon-plugin.json"), manifest.to_string())?;
     std::fs::copy(src.join("server.mjs"), dest.join("server.mjs"))?;
-    Ok(dest.to_path_buf())
+    Ok(json!({ "kind": "local_folder", "path": dest }))
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let id = [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@t.local",
+        "-c",
+        "commit.gpgsign=false",
+    ];
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args([
-            "-c",
-            "user.name=T",
-            "-c",
-            "user.email=t@t.local",
-            "-c",
-            "commit.gpgsign=false",
-        ])
+        .args(id)
         .args(args)
         .output()?;
     if !out.status.success() {
@@ -108,169 +159,371 @@ fn refusal(body: &Value) -> &str {
         .unwrap_or("")
 }
 
+fn state_of(list: &PluginsListResponse, id: &str) -> Option<(PluginState, Option<String>)> {
+    let e = list.installed.iter().find(|e| e.manifest.plugin_id == id)?;
+    Some((e.state, e.state_reason.clone()))
+}
+
 #[tokio::test]
 async fn plugins_list_preview_and_install_write_only_the_registry() -> TestResult {
     let (data, tmp) = (TempDir::new()?, TempDir::new()?);
-    let config = DaemonConfig {
-        data_dir: data.path().to_path_buf(),
-        port: 0,
-        ..DaemonConfig::default()
-    };
-    let d = start_daemon_with_detector(config, std::sync::Arc::new(NoClis)).await?;
+    let d = boot(data.path(), Arc::new(NoClis)).await?;
     let before = files_under(data.path());
 
-    // AC1/AC2: bundled plugins are available, not installed; env shows set or not, never values.
-    let (status, list) = call(&d, Method::GET, "/api/plugins", None).await?;
-    let list: PluginsListResponse = serde_json::from_value(list)?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(list.installed.is_empty() && !list.available.is_empty());
-    assert!(list.available.iter().all(|e| e.record.is_none()));
+    // AC1/AC2: bundled plugins are available, not installed; a GET writes nothing.
+    let listed = list(&d).await?;
+    assert!(listed.installed.is_empty() && !listed.available.is_empty());
+    assert!(listed.available.iter().all(|e| e.record.is_none()));
     assert_eq!(files_under(data.path()), before, "a GET writes nothing");
 
-    // AC3/AC4 on a local folder: preview, then install against the previewed hash only.
-    let local = fixture_copy(&tmp.path().join("local"), |_| {})?;
-    let source = json!({ "kind": "local_folder", "path": local });
-    let (status, preview) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/preview",
-        Some(source.clone()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    let preview: PluginPreview = serde_json::from_value(preview)?;
+    // AC3/AC4 on a local folder: the install must match the previewed hash and pin.
+    let notes = tmp.path().join("notes");
+    let source = fixture_copy(&notes, "fixture-notes", |_| {})?;
+    let (status, shown) = preview(&d, &source).await?;
+    assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(
-        preview.trust_review.reads_env,
-        ["PATH", "PROMETHEON_FIXTURE_UNSET_VAR"]
+        shown["trust_review"]["reads_env"],
+        json!(["PATH", "PROMETHEON_FIXTURE_UNSET_VAR"])
     );
-    let install = |hash: &str| json!({ "source": source, "approved_review_hash": hash });
-    let (status, body) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/install",
-        Some(install("stale")),
-    )
-    .await?;
+    assert_eq!(shown["pin"]["kind"], "content_hash");
+    let mut stale = shown.clone();
+    stale["review_hash"] = json!("stale");
+    let (status, body) = install(&d, &source, &stale).await?;
     assert_eq!(
         (status, refusal(&body)),
         (StatusCode::CONFLICT, "review_changed")
     );
-    let hash = preview.review_hash.to_string();
-    let (status, body) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/install",
-        Some(install(&hash)),
-    )
-    .await?;
+    std::fs::write(notes.join("server.mjs"), "// changed after the preview\n")?;
+    let (status, body) = install(&d, &source, &shown).await?;
+    assert_eq!(
+        (status, refusal(&body)),
+        (StatusCode::CONFLICT, "review_changed"),
+        "code changed"
+    );
+    let (_, shown) = preview(&d, &source).await?;
+    let (status, body) = install(&d, &source, &shown).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let entry: PluginListEntry = serde_json::from_value(body)?;
-    assert_eq!(entry.state, PluginState::Off);
-    assert!(matches!(
-        entry.record.map(|r| r.pin),
-        Some(PluginPin::ContentHash { .. })
-    ));
-    let (status, body) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/install",
-        Some(install(&hash)),
-    )
-    .await?;
+    assert_eq!(
+        (body["state"].as_str(), &body["record"]["pin"]),
+        (Some("off"), &shown["pin"])
+    );
+    let (status, body) = install(&d, &source, &shown).await?;
     assert_eq!(
         (status, refusal(&body)),
         (StatusCode::UNPROCESSABLE_ENTITY, "duplicate_plugin")
     );
 
-    // Ruling 1: an unknown capability is previewed as incompatible and refused at install.
-    let odd = fixture_copy(&tmp.path().join("odd"), |m| {
-        m["plugin_id"] = json!("fixture-odd");
-        m["capabilities"] = json!(["mcp_tools", "hooks"]);
+    // Ruling 1 and fix 5: unknown capability or schema 3 previews as incompatible, refused at install.
+    let odd = fixture_copy(&tmp.path().join("odd"), "fixture-odd", |m| {
+        m["capabilities"] = json!(["hooks"])
     })?;
-    let odd_source = json!({ "kind": "local_folder", "path": odd });
-    let (_, preview) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/preview",
-        Some(odd_source.clone()),
-    )
-    .await?;
-    assert_eq!(
-        preview.pointer("/compatibility/status"),
-        Some(&json!("incompatible"))
-    );
-    let req = json!({ "source": odd_source, "approved_review_hash": preview["review_hash"] });
-    let (status, body) = call(&d, Method::POST, "/api/plugins/install", Some(req)).await?;
-    assert_eq!(
-        (status, refusal(&body)),
-        (StatusCode::UNPROCESSABLE_ENTITY, "incompatible")
-    );
+    let v3 = fixture_copy(&tmp.path().join("v3"), "fixture-v3", |m| {
+        m["schema_version"] = json!(3)
+    })?;
+    for source in [odd, v3] {
+        let (status, shown) = preview(&d, &source).await?;
+        assert_eq!(
+            (status, &shown["compatibility"]["status"]),
+            (StatusCode::OK, &json!("incompatible"))
+        );
+        let (status, body) = install(&d, &source, &shown).await?;
+        assert_eq!(
+            (status, refusal(&body)),
+            (StatusCode::UNPROCESSABLE_ENTITY, "incompatible")
+        );
+    }
 
     // AC3/AC4 on a Git URL: a local bare repository, pinned at its commit, no clone left behind.
-    let work = fixture_copy(&tmp.path().join("work"), |m| {
-        m["plugin_id"] = json!("fixture-git")
-    })?;
+    let work = tmp.path().join("work");
+    fixture_copy(&work, "fixture-git", |_| {})?;
     git(&work, &["init", "-b", "main"])?;
     git(&work, &["add", "."])?;
     git(&work, &["commit", "-m", "v1"])?;
     let commit = git(&work, &["rev-parse", "HEAD"])?;
-    let bare = tmp.path().join("plugin.git");
     git(tmp.path(), &["clone", "--bare", "work", "plugin.git"])?;
-    let clones = || -> BTreeSet<String> {
+    let clones = || -> usize {
         let names = std::fs::read_dir(std::env::temp_dir())
             .into_iter()
             .flatten()
             .flatten();
         names
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with("prometheon-plugin-"))
-            .collect()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("prometheon-plugin-")
+            })
+            .count()
     };
     let clones_before = clones();
-    let git_source = json!({ "kind": "git", "url": format!("file://{}", bare.display()) });
-    let (status, preview) = call(
-        &d,
-        Method::POST,
-        "/api/plugins/preview",
-        Some(git_source.clone()),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{preview}");
-    let req = json!({ "source": git_source, "approved_review_hash": preview["review_hash"] });
-    let (status, body) = call(&d, Method::POST, "/api/plugins/install", Some(req)).await?;
+    let url = format!("file://{}", tmp.path().join("plugin.git").display());
+    let git_source = json!({ "kind": "git", "url": url });
+    let (status, shown) = preview(&d, &git_source).await?;
+    assert_eq!(
+        (status, &shown["pin"]["commit"]),
+        (StatusCode::OK, &json!(commit)),
+        "{shown}"
+    );
+    let (status, body) = install(&d, &git_source, &shown).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body.pointer("/record/pin/commit"), Some(&json!(commit)));
     assert_eq!(clones(), clones_before, "the temporary clone is removed");
 
-    // AC1/AC2/AC5: both are listed as installed and off; the data dir gained only the registry.
-    let (_, list) = call(&d, Method::GET, "/api/plugins", None).await?;
-    let list: PluginsListResponse = serde_json::from_value(list)?;
-    let installed: Vec<_> = list
-        .installed
-        .iter()
-        .map(|e| (e.manifest.plugin_id.as_str(), e.state))
-        .collect();
-    assert_eq!(
-        installed,
-        [
-            ("fixture-notes", PluginState::Off),
-            ("fixture-git", PluginState::Off)
-        ]
-    );
-    let env: Vec<_> = list.installed[0]
+    // Fixes 1 and 3: changed code, a deleted folder or a manifest gone to schema 3 is never approved.
+    let gone = tmp.path().join("gone");
+    let v3_later = tmp.path().join("v3-later");
+    for (dir, id) in [(&gone, "fixture-gone"), (&v3_later, "fixture-v3-later")] {
+        let source = fixture_copy(dir, id, |_| {})?;
+        let (_, shown) = preview(&d, &source).await?;
+        assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
+    }
+    let listed = list(&d).await?;
+    let env = listed.installed[0]
         .env
         .iter()
         .map(|v| (v.name.as_str(), v.is_set))
-        .collect();
+        .collect::<Vec<_>>();
     assert_eq!(
         env,
         [("PATH", true), ("PROMETHEON_FIXTURE_UNSET_VAR", false)]
     );
+    assert_eq!(
+        state_of(&listed, "fixture-notes"),
+        Some((PluginState::Off, None))
+    );
+    assert_eq!(
+        state_of(&listed, "fixture-git"),
+        Some((PluginState::Off, None))
+    );
+    std::fs::write(notes.join("server.mjs"), "// changed after the install\n")?;
+    std::fs::remove_dir_all(&gone)?;
+    fixture_copy(&v3_later, "fixture-v3-later", |m| {
+        m["schema_version"] = json!(3)
+    })?;
+    let listed = list(&d).await?;
+    let changed = Some((
+        PluginState::NeedsApproval,
+        Some("files changed since approved".to_owned()),
+    ));
+    assert_eq!(state_of(&listed, "fixture-notes"), changed);
+    assert!(matches!(
+        state_of(&listed, "fixture-gone"),
+        Some((PluginState::Incompatible, Some(_)))
+    ));
+    let v3_entry = listed
+        .installed
+        .iter()
+        .find(|e| e.manifest.plugin_id == "fixture-v3-later");
+    let v3_entry = v3_entry.ok_or("schema 3 plugin dropped from the list")?;
+    assert_eq!(v3_entry.state, PluginState::Incompatible);
+    let reason = serde_json::to_value(&v3_entry.compatibility)?;
+    assert_eq!(reason["reason"]["reason"], "unsupported_schema_version");
+
+    // AC5: the data dir gained only the registry.
     let added: Vec<_> = files_under(data.path())
         .difference(&before)
         .cloned()
         .collect();
     assert_eq!(added, [data.path().join("library-sources.json")]);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_secret_anywhere_in_the_package_is_refused() -> TestResult {
+    let (data, tmp) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path(), Arc::new(NoClis)).await?;
+    let key = format!("{}{}", "sk-proj-", "a1".repeat(12));
+    let big = format!("{}\nconst k = '{key}';\n", "// filler\n".repeat(30_000));
+    for (id, rel, body) in [
+        ("big", "assets/big.js", big),
+        ("deps", "node_modules/dep/index.js", key.clone()),
+    ] {
+        let dir = tmp.path().join(id);
+        let source = fixture_copy(&dir, id, |_| {})?;
+        let file = dir.join(rel);
+        std::fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        std::fs::write(&file, &body)?;
+        let (status, body) = preview(&d, &source).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            body["fields"][0]["field"],
+            json!(format!("files.{rel}")),
+            "{body}"
+        );
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A `claude` shim that records its arguments, the MCP config it was given and its stdin, then
+/// runs the fake CLI.
+fn recording_claude(bin: &Path, rec: &Path) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/fake-cli-provider.mjs");
+    let (fake, rec) = (std::fs::canonicalize(fake)?, rec.display());
+    let script = format!(
+        "#!/usr/bin/env sh\nif [ -z \"$FLOW_NODE_ID\" ]; then exec node '{}' --provider claude \"$@\"; fi\n\
+         prev=''; for a in \"$@\"; do echo \"ARG $a\" >> '{rec}'; \
+         if [ \"$prev\" = --mcp-config ]; then cat \"$a\" >> '{rec}'; fi; prev=\"$a\"; done\n\
+         cat > '{rec}.stdin'; cat '{rec}.stdin' >> '{rec}'\n\
+         exec node '{}' --provider claude \"$@\" < '{rec}.stdin'\n",
+        fake.display(),
+        fake.display()
+    );
+    std::fs::write(bin.join("claude"), script)?;
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+fn node(id: &str, kind: NodeKind) -> FlowNode {
+    let (inputs, outputs) = default_ports_for_kind(&kind);
+    let (id, label) = (NodeId::from(id), id.to_owned());
+    FlowNode {
+        id,
+        label,
+        position: NodePosition::default(),
+        kind,
+        inputs,
+        outputs,
+        ui_meta: None,
+    }
+}
+
+fn one_agent_flow(agent_id: AgentId) -> FlowGraph {
+    let agent = NodeKind::Agent {
+        agent_id: Some(agent_id),
+        overrides: None,
+        output_globs: Vec::new(),
+        required_output: Some(OutputKind::Text),
+    };
+    let edge = FlowEdge {
+        id: "e_work".to_owned(),
+        source_node: NodeId::from("start"),
+        source_port: PortId::from(ports::START_OUT),
+        target_node: NodeId::from("work"),
+        target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+        kind: EdgeKind::Forward,
+        interaction: None,
+        when: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: None,
+    };
+    let nodes = vec![
+        node("start", NodeKind::Start {}),
+        node("work", agent),
+        node("end", NodeKind::End {}),
+    ];
+    let (id, name, description) = (
+        FlowId::from("flw_plugin_legacy"),
+        "Legacy".to_owned(),
+        String::new(),
+    );
+    FlowGraph {
+        id,
+        name,
+        description,
+        nodes,
+        edges: vec![edge],
+        ui_meta: None,
+    }
+}
+
+#[tokio::test]
+async fn an_installed_plugin_named_in_enabled_plugins_is_not_injected_by_the_legacy_path()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let (bin, ws, rec) = (
+        tmp.path().join("bin"),
+        tmp.path().join("ws"),
+        tmp.path().join("work.rec"),
+    );
+    for dir in [&bin, &ws] {
+        std::fs::create_dir_all(dir)?;
+    }
+    recording_claude(&bin, &rec)?;
+    let detector = HostCliProviderDetector::with_options(
+        Some(vec![bin.clone()]),
+        Duration::from_millis(1_500),
+    );
+    let d = boot(&tmp.path().join("data"), Arc::new(detector)).await?;
+
+    // An installed plugin with a skill and an MCP server, unapproved since its skill changed.
+    let plugin = tmp.path().join("plugin");
+    let source = fixture_copy(&plugin, "fixture-notes", |m| {
+        m["capabilities"] = json!(["mcp_tools", "skill"]);
+        m["skill_file"] = json!("SKILL.md");
+    })?;
+    std::fs::write(plugin.join("SKILL.md"), "PLUGIN-SKILL-MARKER v1\n")?;
+    let (_, shown) = preview(&d, &source).await?;
+    assert_eq!(install(&d, &source, &shown).await?.0, StatusCode::CREATED);
+    std::fs::write(plugin.join("SKILL.md"), "PLUGIN-SKILL-MARKER v2\n")?;
+    let listed = list(&d).await?;
+    assert_eq!(
+        listed.installed.first().map(|e| e.state),
+        Some(PluginState::NeedsApproval)
+    );
+
+    // The project names it in enabled_plugins through the legacy settings route.
+    let project = json!({ "name": "Legacy", "description": "", "root_path": ws });
+    let (status, project) = call(&d, Method::POST, "/api/projects", Some(project)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let enable = json!({ "enabled": true, "settings": {}, "project_id": project["id"] });
+    let uri = "/api/library/plugins/fixture-notes/settings";
+    let (status, body) = call(&d, Method::PUT, uri, Some(enable)).await?;
+    assert!(status.is_success(), "{status} {body}");
+
+    let agent = json!({ "project_id": null, "name": "Worker", "role": "Worker", "avatar_cas_hash": null,
+        "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6",
+            "effort": null, "system_prompt": "You build things.", "main_prompt": "Do the task.",
+            "tools": { "read": true, "edit": true, "shell": false, "web": false, "library_item_ids": [] } },
+        "output_contract": { "kind": "any" },
+        "budgets": { "timeout_secs": 30, "max_turns": null, "max_consults": null } });
+    let (status, agent) = call(&d, Method::POST, "/api/agents", Some(agent)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id: AgentId = serde_json::from_value(agent["id"].clone())?;
+    let launch = RunLaunch::Graph {
+        flow: one_agent_flow(agent_id),
+        workspace_root: Some(ws),
+        session: None,
+    };
+    let started = d
+        .state()
+        .run_manager
+        .start_run(launch)
+        .await
+        .map_err(|e| format!("start_run: {e:?}"))?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, details) = call(
+            &d,
+            Method::GET,
+            &format!("/api/runs/{}", started.run_id),
+            None,
+        )
+        .await?;
+        let details: RunDetailsResponse = serde_json::from_value(details)?;
+        if matches!(
+            details.summary.status,
+            RunStatus::Queued | RunStatus::Running
+        ) && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+        break;
+    }
+    let recorded = std::fs::read_to_string(&rec)?;
+    assert!(recorded.contains("ARG "), "the CLI ran: {recorded}");
+    assert!(
+        !recorded.contains("PLUGIN-SKILL-MARKER"),
+        "skill injected: {recorded}"
+    );
+    assert!(
+        !recorded.contains("server.mjs"),
+        "MCP server injected: {recorded}"
+    );
     d.shutdown().await;
     Ok(())
 }

@@ -2401,6 +2401,11 @@ export type InstallLibrarySourceRequest = {
 export type InstallPluginRequest = {
 	source: PluginSourceRequest,
 	approved_review_hash: Blake3Hash,
+	/**
+	 *  The pin the preview showed. Required: install refuses with `ReviewChanged` when it is
+	 *  absent or the files changed since.
+	 */
+	expected_pin?: PluginPin | null,
 };
 
 /**  One installed plugin, kept in `{FLOW_DATA_DIR}/library-sources.json`. */
@@ -2414,6 +2419,11 @@ export type InstalledPluginRecord = {
 	app_enabled: boolean,
 	/**  The pin before the last update, kept for rollback. */
 	previous_pin?: PluginPin | null,
+	/**
+	 *  The manifest the user reviewed, kept to list the plugin when its files are not on this
+	 *  machine (a Git plugin no workspace fetched yet).
+	 */
+	manifest?: PrometheonPluginManifest | null,
 };
 
 export type InstantiateTemplateRequest = {
@@ -3169,6 +3179,11 @@ export type PluginListEntry = {
 	env: PluginEnvVarStatus[],
 	/**  The version an update would bring, when one is known. */
 	update_available?: string | null,
+	/**
+	 *  Why the plugin needs approval or is incompatible, in words (files changed since approved,
+	 *  a package that cannot be read).
+	 */
+	state_reason?: string | null,
 };
 
 export type PluginMcpServerDef = {
@@ -3216,6 +3231,11 @@ export type PluginPreview = {
 	compatibility: PluginCompatibility,
 	trust_review: PluginTrustReview,
 	review_hash: Blake3Hash,
+	/**
+	 *  What an install would pin: the hash of the folder's files or the Git commit. Absent when
+	 *  the plugin cannot be installed.
+	 */
+	pin?: PluginPin | null,
 };
 
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */

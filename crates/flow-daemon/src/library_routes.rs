@@ -13,7 +13,7 @@ use crate::{
     definition_history::lock_definition_writes,
     definitions::*,
     error::*,
-    library_db::LibraryConfigStore,
+    library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::*,
     projects_db::*,
     projects_routes::*,
@@ -166,10 +166,11 @@ fn merged_srcs(st: &AppState) -> Res<(Vec<LocalMcpServerConfig>, Vec<LibrarySour
     let store = LibraryConfigStore::new(&st.data_dir);
     let (cfg, b) = (store.load()?, store.discover_builtin_plugin_sources());
     let bids: HashSet<_> = b.iter().map(|(s, _)| &s.id).collect();
+    let installed = InstalledPluginExclusions::of(&cfg);
     let mut out: Vec<_> = cfg
         .sources
         .into_iter()
-        .filter(|s| !bids.contains(&s.id))
+        .filter(|s| !bids.contains(&s.id) && !installed.source_ids.contains(&s.id))
         .collect();
     out.extend(b.into_iter().map(|(s, _)| s));
     Ok((cfg.local_mcp_servers, out))
@@ -562,6 +563,7 @@ async fn collect_items_ro(
         }
     }
     let (cfg_mcps, srcs) = merged_srcs(st)?;
+    let installed = InstalledPluginExclusions::of(&LibraryConfigStore::new(&st.data_dir).load()?);
     let mut items = Vec::new();
     for src in srcs {
         let Some(dir) = dir_ro(&src, &wss) else {
@@ -572,6 +574,9 @@ async fn collect_items_ro(
         };
         let en: HashSet<_> = src.enabled_item_ids.iter().collect();
         for mut it in scan_library_tree(&src.id, &files, &descs, &caps).0 {
+            if installed.excludes(&it.source_id, it.plugin_manifest.as_ref()) {
+                continue;
+            }
             it.enabled = en.contains(&it.id)
                 || it
                     .plugin_manifest
@@ -665,10 +670,7 @@ async fn put_local_mcp(
             return Err(DaemonError::FieldValidation(errs).into());
         }
     }
-    let store = LibraryConfigStore::new(&st.data_dir);
-    let mut cfg = store.load()?;
-    cfg.local_mcp_servers = servers;
-    store.save(&cfg)?;
+    let cfg = LibraryConfigStore::new(&st.data_dir).replace_local_mcps(servers)?;
     Ok(Json(cfg.local_mcp_servers))
 }
 async fn put_plugin_settings(

@@ -64,7 +64,7 @@ use crate::{
     event_store::WorkspaceEventStore,
     flow_configs::read_disabled_nodes_for_flow,
     folder_probe::inspect_folder,
-    library_db::LibraryConfigStore,
+    library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::walk_library_files,
     node_review_gates::NodeReviewHook,
     projects_db::ProjectsDbError,
@@ -2438,6 +2438,9 @@ async fn apply_workspace_library_injection(
                 catalog.extend(load_source_items(src, &d, &ps, &cfg.plugin_settings));
             }
         }
+        // Installed plugins are injected only by the enablement resolver, never by this path.
+        let installed = InstalledPluginExclusions::of(&cfg);
+        catalog.retain(|e| !installed.excludes(&e.item.source_id, e.item.plugin_manifest.as_ref()));
         catalog.extend(
             cfg.local_mcp_servers
                 .iter()

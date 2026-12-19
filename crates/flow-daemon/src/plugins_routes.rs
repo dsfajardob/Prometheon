@@ -10,7 +10,10 @@
 //! plugin by its commit (its files are fetched per workspace later, HC8). The only file written
 //! is `{FLOW_DATA_DIR}/library-sources.json`. No route runs a script of the plugin.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use axum::{
     Json, Router,
@@ -21,21 +24,26 @@ use axum::{
 };
 use flow_contracts::*;
 use flow_engine::{
-    PluginManifestError, build_trust_review, check_plugin_compatibility,
+    PluginManifestError, ScannedFileEntry, build_trust_review, check_plugin_compatibility,
     collect_secret_pattern_hits, trust_review_hash, validate_plugin_manifest,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
-    definition_history::lock_definition_writes,
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     library_db::LibraryConfigStore,
-    library_fetch::{shallow_clone_git, walk_library_files},
+    library_fetch::shallow_clone_git,
     routes::AppState,
 };
 
 const MANIFEST_FILE: &str = "prometheon-plugin.json";
+const MAX_FILES: usize = 5_000;
+const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_DEPTH: usize = 32;
+const MAX_ENTRIES: usize = 20_000;
+const FILES_CHANGED: &str = "files changed since approved";
 
 struct ApiErr(Response);
 impl IntoResponse for ApiErr {
@@ -65,20 +73,6 @@ fn refused(status: StatusCode, detail: &str, refusal: PluginRefusal) -> ApiErr {
     ApiErr(err.into_response())
 }
 
-fn manifest_err(e: PluginManifestError) -> ApiErr {
-    let (field, code) = match e {
-        PluginManifestError::Malformed => (String::new(), "invalid_manifest"),
-        PluginManifestError::InvalidField { field } => (field, "invalid_manifest"),
-        PluginManifestError::SecretValue { field, .. } => (field, "forbidden_secret"),
-    };
-    let field = format!("manifest.{field}").trim_end_matches('.').to_owned();
-    field_err(
-        field.clone(),
-        code,
-        format!("The plugin's {field} is refused ({code})."),
-    )
-}
-
 /// A plugin package read from disk.
 struct Package {
     manifest: PrometheonPluginManifest,
@@ -88,12 +82,77 @@ struct Package {
     content_hash: Blake3Hash,
 }
 
+/// A package that cannot be installed or turned on, shown with what its manifest says where it
+/// could be read.
+struct Unfit {
+    manifest: PrometheonPluginManifest,
+    compatibility: PluginCompatibility,
+    field: String,
+    code: &'static str,
+    reason: String,
+}
+type Inspected = Result<Package, Box<Unfit>>;
+
+/// A manifest built from the raw JSON fields that could be read, for listing only.
+fn stand_in(raw: Option<&Value>, fallback_id: &str) -> PrometheonPluginManifest {
+    let text = |k: &str| raw.and_then(|v| v.get(k)?.as_str().map(str::to_owned));
+    let schema = raw.and_then(|v| v.get("schema_version")?.as_u64());
+    PrometheonPluginManifest {
+        schema_version: schema.map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX)),
+        plugin_id: text("plugin_id").unwrap_or_else(|| fallback_id.to_owned()),
+        name: text("name").unwrap_or_else(|| fallback_id.to_owned()),
+        version: text("version").unwrap_or_default(),
+        description: text("description").unwrap_or_default(),
+        author: None,
+        homepage: None,
+        license: None,
+        capabilities: vec![],
+        env_names: vec![],
+        settings_schema: vec![],
+        mcp_server: None,
+        skill_file: None,
+        inspector_trace: None,
+        host_api: None,
+        permissions: None,
+        contributes: None,
+        host_module: None,
+        ui_module: None,
+    }
+}
+
+fn unfit(
+    raw: Option<&Value>,
+    id: &str,
+    field: &str,
+    code: &'static str,
+    reason: String,
+) -> Box<Unfit> {
+    // No host module is compiled into this daemon yet, so a manifest naming one is incompatible.
+    let compatibility = raw.map_or(PluginCompatibility::Compatible, |v| {
+        check_plugin_compatibility(v, PLUGIN_HOST_API_VERSION, &[])
+    });
+    let manifest = stand_in(raw, id);
+    let field = field.to_owned();
+    Box::new(Unfit {
+        manifest,
+        compatibility,
+        field,
+        code,
+        reason,
+    })
+}
+
 /// Validates the manifest. A capability or surface slot this app does not know makes the plugin
 /// incompatible and is left out of the typed manifest, so the plugin is still listed.
-fn read_manifest(raw: &str) -> Res<(PrometheonPluginManifest, PluginCompatibility)> {
-    let mut value: Value =
-        serde_json::from_str(raw).map_err(|_| manifest_err(PluginManifestError::Malformed))?;
-    // No host module is compiled into this daemon yet, so a manifest naming one is incompatible.
+fn read_manifest(
+    raw: &str,
+    id: &str,
+) -> Result<(PrometheonPluginManifest, PluginCompatibility), Box<Unfit>> {
+    let Ok(mut value) = serde_json::from_str::<Value>(raw) else {
+        let reason = "prometheon-plugin.json is not JSON.".to_owned();
+        return Err(unfit(None, id, "manifest", "invalid_manifest", reason));
+    };
+    let original = value.clone();
     let mut compatibility = check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION, &[]);
     let known = |v: &Value| serde_json::from_value::<PluginCapabilityKind>(v.clone()).is_ok();
     if let Some(caps) = value.get_mut("capabilities").and_then(Value::as_array_mut) {
@@ -103,10 +162,8 @@ fn read_manifest(raw: &str) -> Res<(PrometheonPluginManifest, PluginCompatibilit
         let slot = s.get("slot").cloned().unwrap_or(Value::Null);
         serde_json::from_value::<PluginSlot>(slot).is_ok()
     };
-    if let Some(surfaces) = value
-        .pointer_mut("/contributes/surfaces")
-        .and_then(Value::as_array_mut)
-    {
+    let surfaces = value.pointer_mut("/contributes/surfaces");
+    if let Some(surfaces) = surfaces.and_then(Value::as_array_mut) {
         let unknown = surfaces.iter().find(|s| !slot_known(s)).map(|s| {
             let slot = s.get("slot").map_or_else(String::new, Value::to_string);
             format!("slot:{}", slot.trim_matches('"'))
@@ -119,62 +176,128 @@ fn read_manifest(raw: &str) -> Res<(PrometheonPluginManifest, PluginCompatibilit
             compatibility = PluginCompatibility::Incompatible { reason };
         }
     }
-    let manifest = validate_plugin_manifest(&value.to_string()).map_err(manifest_err)?;
-    Ok((manifest, compatibility))
-}
-
-/// First symlink inside `dir` (`.git` aside): a package holding one is refused.
-fn find_symlink(dir: &Path) -> std::io::Result<Option<PathBuf>> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            return Ok(Some(entry.path()));
-        }
-        if kind.is_dir()
-            && entry.file_name() != ".git"
-            && let Some(found) = find_symlink(&entry.path())?
-        {
-            return Ok(Some(found));
+    match validate_plugin_manifest(&value.to_string()) {
+        Ok(manifest) => Ok((manifest, compatibility)),
+        Err(e) => {
+            let (field, code) = match e {
+                PluginManifestError::Malformed => (String::new(), "invalid_manifest"),
+                PluginManifestError::InvalidField { field } => (field, "invalid_manifest"),
+                PluginManifestError::SecretValue { field, .. } => (field, "forbidden_secret"),
+            };
+            let field = format!("manifest.{field}").trim_end_matches('.').to_owned();
+            let reason = format!("The plugin's {field} is refused ({code}).");
+            Err(unfit(Some(&original), id, &field, code, reason))
         }
     }
-    Ok(None)
 }
 
-/// Reads, scans and reviews the package in `dir`. Reads only; runs nothing.
-fn inspect(dir: &Path) -> Res<Package> {
-    if let Some(link) = find_symlink(dir)? {
-        let msg = format!("The package holds a symlink: {}", link.display());
-        return Err(field_err("source", "symlink_refused", msg));
+/// Every regular file of the package (`.git` aside) by metadata only, so a package with a symlink
+/// or over a cap is refused before a byte is read and without walking it in full.
+fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
+    let io = |e: std::io::Error| ("unreadable", format!("The package cannot be read: {e}"));
+    let too_large = |what: String| {
+        (
+            "package_too_large",
+            format!("The package is too large: {what}."),
+        )
+    };
+    let (mut stack, mut files) = (vec![(root.to_path_buf(), 0)], Vec::new());
+    let (mut entries, mut total) = (0usize, 0u64);
+    while let Some((dir, depth)) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(io)? {
+            let entry = entry.map_err(io)?;
+            let (kind, path) = (entry.file_type().map_err(io)?, entry.path());
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            entries += 1;
+            if entries > MAX_ENTRIES {
+                return Err(too_large(format!("more than {MAX_ENTRIES} entries")));
+            }
+            if kind.is_symlink() {
+                return Err((
+                    "symlink_refused",
+                    format!("The package holds a symlink: {rel}"),
+                ));
+            }
+            if kind.is_dir() && entry.file_name() != ".git" {
+                if depth >= MAX_DEPTH {
+                    return Err(too_large(format!("folders nested over {MAX_DEPTH} deep")));
+                }
+                stack.push((path, depth + 1));
+            } else if kind.is_file() {
+                let len = entry.metadata().map_err(io)?.len();
+                if len > MAX_FILE_BYTES {
+                    return Err(("file_too_large", format!("'{rel}' is over 10 MB.")));
+                }
+                total += len;
+                if files.len() >= MAX_FILES || total > MAX_TOTAL_BYTES {
+                    return Err(too_large(format!("over {MAX_FILES} files or 50 MB")));
+                }
+                files.push((rel, path));
+            }
+        }
     }
-    let (files, truncated) = walk_library_files(dir, None)?;
-    if truncated {
-        let msg = "The package has too many files to review.";
-        return Err(field_err("source", "package_too_large", msg));
-    }
-    let raw = files
-        .iter()
-        .find(|f| f.rel_path == MANIFEST_FILE)
-        .and_then(|f| f.content.as_deref())
-        .ok_or_else(|| field_err("source", "missing_manifest", "No prometheon-plugin.json."))?;
-    let (manifest, compatibility) = read_manifest(raw)?;
-    let mut hasher = blake3::Hasher::new();
-    for f in &files {
-        let hit = f.content.as_deref().map(collect_secret_pattern_hits);
-        if let Some(pattern) = hit.and_then(|h| h.into_iter().next()) {
-            let msg = format!("'{}' holds a secret ({pattern}).", f.rel_path);
-            return Err(field_err(
-                format!("files.{}", f.rel_path),
+    files.sort();
+    Ok(files)
+}
+
+/// Reads, scans and reviews the package in `dir`, each file once. Reads only; runs nothing.
+fn inspect(dir: &Path) -> Inspected {
+    let id = dir
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let files =
+        list_files(dir).map_err(|(code, reason)| unfit(None, &id, "source", code, reason))?;
+    let (mut hasher, mut scanned) = (blake3::Hasher::new(), Vec::with_capacity(files.len()));
+    for (rel, path) in files {
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&path)
+            .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if let Err(e) = read {
+            let reason = format!("'{rel}' cannot be read: {e}");
+            return Err(unfit(None, &id, "source", "unreadable", reason));
+        }
+        if size > MAX_FILE_BYTES {
+            let reason = format!("'{rel}' is over 10 MB.");
+            return Err(unfit(None, &id, "source", "file_too_large", reason));
+        }
+        let hits = collect_secret_pattern_hits(&String::from_utf8_lossy(&bytes));
+        if let Some(pattern) = hits.into_iter().next() {
+            let reason = format!("'{rel}' holds a secret ({pattern}).");
+            return Err(unfit(
+                None,
+                &id,
+                &format!("files.{rel}"),
                 "forbidden_secret",
-                msg,
+                reason,
             ));
         }
-        let bytes = std::fs::read(dir.join(&f.rel_path))?;
-        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        hasher.update(f.rel_path.as_bytes()).update(&[0]);
-        hasher.update(&len.to_le_bytes()).update(&bytes);
+        hasher
+            .update(rel.as_bytes())
+            .update(&[0])
+            .update(&size.to_le_bytes())
+            .update(&bytes);
+        let content = String::from_utf8(bytes).ok();
+        scanned.push(ScannedFileEntry {
+            rel_path: rel,
+            size_bytes: size,
+            content,
+        });
     }
-    let review = build_trust_review(&manifest, &files);
+    let raw = scanned
+        .iter()
+        .find(|f| f.rel_path == MANIFEST_FILE)
+        .and_then(|f| f.content.as_deref());
+    let Some(raw) = raw else {
+        let reason = "No prometheon-plugin.json at the package root.".to_owned();
+        return Err(unfit(None, &id, "source", "missing_manifest", reason));
+    };
+    let (manifest, compatibility) = read_manifest(raw, &id)?;
+    let review = build_trust_review(&manifest, &scanned);
     Ok(Package {
         review_hash: trust_review_hash(&review),
         content_hash: Blake3Hash::new(hasher.finalize().to_hex().to_string()),
@@ -182,6 +305,12 @@ fn inspect(dir: &Path) -> Res<Package> {
         compatibility,
         review,
     })
+}
+
+async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
+    tokio::task::spawn_blocking(move || inspect(&dir))
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()).into())
 }
 
 struct TempDir(PathBuf);
@@ -203,25 +332,25 @@ fn check_git_url(url: &str) -> Res<()> {
     Ok(())
 }
 
+type Fetched = Result<(Package, PluginPin, LibrarySourceRecord), Box<Unfit>>;
+
 /// Reads a package from its source with the pin and source record an install would keep. A Git
 /// package is cloned (hooks off, no submodules) into a temporary folder removed on return.
-async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, LibrarySourceRecord)> {
-    let (package, pin, kind, location, git_ref) = match source {
+async fn fetch(source: &PluginSourceRequest) -> Res<Fetched> {
+    let (inspected, kind, location, git_ref, commit) = match source {
         PluginSourceRequest::LocalFolder { path } => {
             let bad = |m: String| field_err("source.path", "invalid_path", m);
             if !path.is_absolute() {
                 return Err(bad("Give an absolute folder path.".into()));
             }
             let dir = std::fs::canonicalize(path).map_err(|e| bad(e.to_string()))?;
-            let package = inspect(&dir)?;
-            let hash = package.content_hash.clone();
             let location = dir.to_string_lossy().into_owned();
-            let kind = LibrarySourceKind::LocalFolder;
+            let inspected = inspect_blocking(dir).await?;
             (
-                package,
-                PluginPin::ContentHash { hash },
-                kind,
+                inspected,
+                LibrarySourceKind::LocalFolder,
                 location,
+                None,
                 None,
             )
         }
@@ -232,46 +361,58 @@ async fn fetch(source: &PluginSourceRequest) -> Res<(Package, PluginPin, Library
             let temp = TempDir(std::env::temp_dir().join(format!("prometheon-plugin-{id}")));
             let dir = temp.0.join("repo");
             let commit = shallow_clone_git(url, git_ref.as_deref(), &dir).await?;
-            let package = inspect(&dir)?;
+            let inspected = inspect_blocking(dir).await?;
             let (kind, location) = (LibrarySourceKind::GitHub, url.to_owned());
-            (
-                package,
-                PluginPin::Commit { commit },
-                kind,
-                location,
-                git_ref.clone(),
-            )
+            (inspected, kind, location, git_ref.clone(), Some(commit))
         }
     };
-    let pinned_commit = match &pin {
-        PluginPin::Commit { commit } => Some(commit.clone()),
-        PluginPin::ContentHash { .. } => None,
-    };
-    let record = LibrarySourceRecord {
-        id: LibrarySourceId::new(format!("src_plugin_{}", package.manifest.plugin_id)),
-        kind,
-        location,
-        subpath: None,
-        git_ref,
-        pinned_commit,
-        enabled_item_ids: vec![],
-        added_at_utc_ms: now_utc_ms(),
-    };
-    Ok((package, pin, record))
+    Ok(inspected.map(|package| {
+        let pin = match &commit {
+            Some(commit) => PluginPin::Commit {
+                commit: commit.clone(),
+            },
+            None => PluginPin::ContentHash {
+                hash: package.content_hash.clone(),
+            },
+        };
+        let record = LibrarySourceRecord {
+            id: LibrarySourceId::new(format!("src_plugin_{}", package.manifest.plugin_id)),
+            kind,
+            location,
+            subpath: None,
+            git_ref,
+            pinned_commit: commit,
+            enabled_item_ids: vec![],
+            added_at_utc_ms: now_utc_ms(),
+        };
+        (package, pin, record)
+    }))
 }
 
-fn entry(p: Package, record: Option<InstalledPluginRecord>) -> PluginListEntry {
+/// `drifted`: the files are not the pinned ones, so the old approval does not cover them.
+fn entry(p: Package, record: Option<InstalledPluginRecord>, drifted: bool) -> PluginListEntry {
     let approved = |r: &InstalledPluginRecord| match &r.approval {
         PluginApproval::Approved { review_hash, .. } => *review_hash == p.review_hash,
         PluginApproval::Pending => false,
     };
-    let state = match (&p.compatibility, &record) {
-        (PluginCompatibility::Incompatible { .. }, _) => PluginState::Incompatible,
-        (PluginCompatibility::Compatible, Some(r)) if approved(r) && r.app_enabled => {
-            PluginState::On
+    let (state, reason) = match (&p.compatibility, &record) {
+        (PluginCompatibility::Incompatible { .. }, _) => (PluginState::Incompatible, None),
+        (PluginCompatibility::Compatible, Some(_)) if drifted => {
+            (PluginState::NeedsApproval, Some(FILES_CHANGED.to_owned()))
         }
-        (PluginCompatibility::Compatible, Some(r)) if approved(r) => PluginState::Off,
-        (PluginCompatibility::Compatible, Some(_) | None) => PluginState::NeedsApproval,
+        (PluginCompatibility::Compatible, Some(r)) if approved(r) => (
+            if r.app_enabled {
+                PluginState::On
+            } else {
+                PluginState::Off
+            },
+            None,
+        ),
+        (PluginCompatibility::Compatible, Some(_)) => {
+            let reason = "what the plugin may do changed since approved";
+            (PluginState::NeedsApproval, Some(reason.to_owned()))
+        }
+        (PluginCompatibility::Compatible, None) => (PluginState::NeedsApproval, None),
     };
     let env = p.review.reads_env.iter().map(|name| PluginEnvVarStatus {
         name: name.clone(),
@@ -286,12 +427,29 @@ fn entry(p: Package, record: Option<InstalledPluginRecord>) -> PluginListEntry {
         trust_review: p.review,
         review_hash: p.review_hash,
         update_available: None,
+        state_reason: reason,
     }
 }
 
-/// An installed plugin whose files are not on this machine (a Git plugin no workspace fetched
-/// yet), shown from its record and the review the user approved.
-fn recorded_entry(record: InstalledPluginRecord) -> Res<PluginListEntry> {
+/// A package that cannot be read or validated: never shown with its old approval.
+fn unfit_entry(u: Unfit, record: Option<InstalledPluginRecord>) -> PluginListEntry {
+    let review = PluginTrustReview::default();
+    let manifest = record.as_ref().and_then(|r| r.manifest.clone());
+    PluginListEntry {
+        manifest: manifest.unwrap_or(u.manifest),
+        record,
+        state: PluginState::Incompatible,
+        compatibility: u.compatibility,
+        review_hash: trust_review_hash(&review),
+        trust_review: review,
+        env: vec![],
+        update_available: None,
+        state_reason: Some(u.reason),
+    }
+}
+
+/// A Git plugin no workspace fetched yet, shown from its record and the reviewed manifest.
+fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
     let (review, review_hash) = match &record.approval {
         PluginApproval::Approved {
             review,
@@ -300,98 +458,175 @@ fn recorded_entry(record: InstalledPluginRecord) -> Res<PluginListEntry> {
         } => (review.clone(), review_hash.clone()),
         PluginApproval::Pending => (PluginTrustReview::default(), Blake3Hash::new("")),
     };
-    let manifest = serde_json::from_value(json!({
-        "schema_version": 1, "plugin_id": record.plugin_id, "name": record.plugin_id,
-        "version": record.version, "description": "", "capabilities": review.capabilities,
-        "env_names": review.reads_env, "settings_schema": []
-    }))?;
-    let (compatibility, content_hash) = (PluginCompatibility::Compatible, review_hash.clone());
+    let id = record.plugin_id.to_string();
+    let manifest = record
+        .manifest
+        .clone()
+        .unwrap_or_else(|| stand_in(None, &id));
+    let compatibility = PluginCompatibility::Compatible;
+    let content_hash = review_hash.clone();
     let package = Package {
         manifest,
         compatibility,
-        content_hash,
         review,
         review_hash,
+        content_hash,
     };
-    Ok(entry(package, Some(record)))
+    entry(package, Some(record), false)
 }
 
-/// Where an installed plugin's files are readable without fetching: its folder, or a workspace
-/// copy of its Git source.
-fn package_dir(src: &LibrarySourceRecord, roots: &[PathBuf]) -> Option<PathBuf> {
-    match src.kind {
-        LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin => {
-            Some(PathBuf::from(&src.location))
-        }
-        LibrarySourceKind::GitHub => roots.iter().find_map(|root| {
-            let dir = WorkspacePaths::of(root).library_source_dir(&src.id)?;
-            dir.join(MANIFEST_FILE).is_file().then_some(dir)
-        }),
-        LibrarySourceKind::LocalMcp => None,
+/// HEAD of a workspace Git copy, read from its files (a GET starts no `git`).
+fn git_head(dir: &Path) -> Option<String> {
+    let git = dir.join(".git");
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let Some(name) = head.trim().strip_prefix("ref: ") else {
+        return Some(head.trim().to_owned());
+    };
+    if !is_safe_relative_path(name) {
+        return None;
     }
+    if let Ok(sha) = std::fs::read_to_string(git.join(name)) {
+        return Some(sha.trim().to_owned());
+    }
+    let packed = std::fs::read_to_string(git.join("packed-refs")).ok()?;
+    packed
+        .lines()
+        .find_map(|l| Some(l.strip_suffix(name)?.strip_suffix(' ')?.to_owned()))
+}
+
+fn installed_entry(
+    record: InstalledPluginRecord,
+    cfg: &LibrarySourcesConfigFile,
+    roots: &[PathBuf],
+) -> PluginListEntry {
+    let src = cfg.sources.iter().find(|s| s.id == record.source_id);
+    let (dir, head) = match src.map(|s| (s.kind, s)) {
+        Some((LibrarySourceKind::LocalFolder | LibrarySourceKind::BuiltinPlugin, s)) => {
+            (PathBuf::from(&s.location), None)
+        }
+        Some((LibrarySourceKind::GitHub, s)) => {
+            let copy = roots.iter().find_map(|root| {
+                let dir = WorkspacePaths::of(root).library_source_dir(&s.id)?;
+                dir.join(".git").exists().then_some(dir)
+            });
+            let Some(dir) = copy else {
+                return recorded_entry(record);
+            };
+            let head = git_head(&dir).map(|commit| PluginPin::Commit { commit });
+            (dir, Some(head))
+        }
+        Some((LibrarySourceKind::LocalMcp, _)) | None => {
+            let id = record.plugin_id.to_string();
+            let reason = "The plugin's source is missing from library-sources.json.".to_owned();
+            return unfit_entry(
+                *unfit(None, &id, "source", "missing_source", reason),
+                Some(record),
+            );
+        }
+    };
+    match inspect(&dir) {
+        Err(u) => unfit_entry(*u, Some(record)),
+        Ok(p) => {
+            let hash = p.content_hash.clone();
+            let current = head.unwrap_or(Some(PluginPin::ContentHash { hash }));
+            let drifted = current.as_ref() != Some(&record.pin);
+            entry(p, Some(record), drifted)
+        }
+    }
+}
+
+fn build_list(
+    store: &LibraryConfigStore,
+    roots: &[PathBuf],
+) -> Result<PluginsListResponse, DaemonError> {
+    let cfg = store.load()?;
+    let mut out = PluginsListResponse::default();
+    for record in cfg.installed_plugins.clone().unwrap_or_default() {
+        out.installed.push(installed_entry(record, &cfg, roots));
+    }
+    for (_, dir) in store.discover_builtin_plugin_sources() {
+        let e = match inspect(&dir) {
+            Ok(p) => entry(p, None, false),
+            Err(u) => unfit_entry(*u, None),
+        };
+        if !out
+            .installed
+            .iter()
+            .any(|i| i.manifest.plugin_id == e.manifest.plugin_id)
+        {
+            out.available.push(e);
+        }
+    }
+    Ok(out)
 }
 
 /// `GET /api/plugins`: installed and bundled plugins. Reads only: no write, fetch or process.
 async fn list_plugins(State(st): State<AppState>) -> Res<Json<PluginsListResponse>> {
-    let store = LibraryConfigStore::new(&st.data_dir);
-    let cfg = store.load()?;
     let workspaces = st
         .db
         .list_workspaces()
         .await
         .map_err(|e| ApiErr(Spec002ApiError::from(e).into_response()))?;
     let roots: Vec<PathBuf> = workspaces.into_iter().map(|w| w.root_path).collect();
-    let mut out = PluginsListResponse::default();
-    for record in cfg.installed_plugins.unwrap_or_default() {
-        let src = cfg.sources.iter().find(|s| s.id == record.source_id);
-        let dir = src.and_then(|s| package_dir(s, &roots));
-        out.installed
-            .push(match dir.and_then(|d| inspect(&d).ok()) {
-                Some(package) => entry(package, Some(record)),
-                None => recorded_entry(record)?,
-            });
-    }
-    for (_, dir) in store.discover_builtin_plugin_sources() {
-        let Ok(package) = inspect(&dir) else {
-            tracing::warn!(dir = %dir.display(), "bundled plugin left out: it does not validate");
-            continue;
-        };
-        let id = &package.manifest.plugin_id;
-        if !out.installed.iter().any(|e| &e.manifest.plugin_id == id) {
-            out.available.push(entry(package, None));
-        }
-    }
-    Ok(Json(out))
+    let store = LibraryConfigStore::new(&st.data_dir);
+    let list = tokio::task::spawn_blocking(move || build_list(&store, &roots))
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()))??;
+    Ok(Json(list))
 }
 
-/// `POST /api/plugins/preview`: manifest, compatibility and trust review; writes nothing.
+/// `POST /api/plugins/preview`: manifest, compatibility, trust review and the pin an install
+/// would keep; writes nothing. An incompatible package is previewed, not refused.
 async fn preview_plugin(Json(source): Json<PluginSourceRequest>) -> Res<Json<PluginPreview>> {
     ensure_no_secret(&source)?;
-    let (p, _, _) = fetch(&source).await?;
-    Ok(Json(PluginPreview {
-        manifest: p.manifest,
-        compatibility: p.compatibility,
-        trust_review: p.review,
-        review_hash: p.review_hash,
-    }))
+    match fetch(&source).await? {
+        Ok((p, pin, _)) => Ok(Json(PluginPreview {
+            manifest: p.manifest,
+            compatibility: p.compatibility,
+            trust_review: p.review,
+            review_hash: p.review_hash,
+            pin: Some(pin),
+        })),
+        Err(u) if u.compatibility != PluginCompatibility::Compatible => {
+            let review = PluginTrustReview::default();
+            Ok(Json(PluginPreview {
+                manifest: u.manifest,
+                compatibility: u.compatibility,
+                review_hash: trust_review_hash(&review),
+                trust_review: review,
+                pin: None,
+            }))
+        }
+        Err(u) => Err(field_err(u.field, u.code, u.reason)),
+    }
 }
 
-/// `POST /api/plugins/install`: records the approved, pinned plugin, off.
+fn incompatible(reason: PluginIncompatibility) -> ApiErr {
+    let detail = "This plugin does not fit this app.";
+    let refusal = PluginRefusal::Incompatible { reason };
+    refused(StatusCode::UNPROCESSABLE_ENTITY, detail, refusal)
+}
+
+/// `POST /api/plugins/install`: records the approved plugin at the previewed pin, off.
 async fn install_plugin(
     State(st): State<AppState>,
     Json(req): Json<InstallPluginRequest>,
 ) -> Res<(StatusCode, Json<PluginListEntry>)> {
     ensure_no_secret(&req)?;
-    let (p, pin, source) = fetch(&req.source).await?;
+    let (p, pin, source) = match fetch(&req.source).await? {
+        Ok(fetched) => fetched,
+        Err(u) => {
+            return Err(match u.compatibility {
+                PluginCompatibility::Incompatible { reason } => incompatible(reason),
+                PluginCompatibility::Compatible => field_err(u.field, u.code, u.reason),
+            });
+        }
+    };
     if let PluginCompatibility::Incompatible { reason } = &p.compatibility {
-        let refusal = PluginRefusal::Incompatible {
-            reason: reason.clone(),
-        };
-        let detail = "This plugin does not fit this app.";
-        return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, detail, refusal));
+        return Err(incompatible(reason.clone()));
     }
-    if p.review_hash != req.approved_review_hash {
-        let detail = "What the plugin may do changed since the preview. Review it again.";
+    if p.review_hash != req.approved_review_hash || req.expected_pin.as_ref() != Some(&pin) {
+        let detail = "The plugin or its files changed since the preview. Review it again.";
         return Err(refused(
             StatusCode::CONFLICT,
             detail,
@@ -410,15 +645,15 @@ async fn install_plugin(
         },
         app_enabled: false,
         previous_pin: None,
+        manifest: Some(p.manifest.clone()),
     };
-    let _guard = lock_definition_writes().await;
     let store = LibraryConfigStore::new(&st.data_dir);
     if !store.record_plugin_install(source, record.clone())? {
         let detail = "A plugin with this id is already installed.";
         let refusal = PluginRefusal::DuplicatePlugin;
         return Err(refused(StatusCode::UNPROCESSABLE_ENTITY, detail, refusal));
     }
-    Ok((StatusCode::CREATED, Json(entry(p, Some(record)))))
+    Ok((StatusCode::CREATED, Json(entry(p, Some(record), false))))
 }
 
 /// Sub-router for `/api/plugins*`.
