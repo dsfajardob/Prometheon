@@ -108,7 +108,9 @@ pub fn compute_cli_support(
 ) -> LibraryCliSupport {
     let level = match kind {
         McpServer | Plugin if c.mcp => Lsl::Native,
-        McpServer | Plugin => Lsl::None,
+        // A plugin's tools reach a CLI without MCP through the `prometheon-tool plugin` helper.
+        Plugin => Lsl::PromptFallback,
+        McpServer => Lsl::None,
         Skill | Command | Rule if c.system_prompt => Lsl::Native,
         Skill | Command | Rule => Lsl::PromptFallback,
         AgentTemplate | CustomAgent => Lsl::Native,
@@ -768,7 +770,7 @@ mod tests {
             (McpServer, full, Lsl::Native),
             (McpServer, none, Lsl::None),
             (Plugin, full, Lsl::Native),
-            (Plugin, none, Lsl::None),
+            (Plugin, none, Lsl::PromptFallback),
             (Skill, full, Lsl::Native),
             (Skill, none, Lsl::PromptFallback),
             (Command, full, Lsl::Native),

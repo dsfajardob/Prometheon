@@ -780,6 +780,7 @@ impl InvocationRunner {
             invocation_id: plan.invocation_id.clone(),
             run_id: plan.run_id.clone(),
             node_id: plan.node_id.clone(),
+            kind: plan.kind,
             session_id: plan.session_id.clone(),
             turn_id: plan.turn_id.clone(),
             card_id: plan.card_id.clone(),
@@ -787,9 +788,16 @@ impl InvocationRunner {
             grants: run.grants.clone(),
             output_contract: contract.cloned().unwrap_or(OutputContract::Any),
         };
-        // A ticket only when the run has a tool it could call with it.
+        // A ticket only when the run has a tool it could call with it: a granted one, a host
+        // module's offered to this node for this kind of invocation, or a plugin's.
         let ttl = remaining.saturating_add(TICKET_GRACE);
-        let ticket = (!run.grants.tools.is_empty()).then(|| self.tools.issue(ctx, ttl));
+        let kind = crate::plugin_modules::run_kind(plan.kind);
+        let offered = (self.tools.host_modules).has_offers(&plan.run_id, &plan.node_id, kind);
+        // A CLI without MCP reaches the plugins on for it through the helper, with this ticket.
+        let plugins = !b.harness_capabilities().mcp
+            && (self.tools.plugin_offers).has_offers(&plan.run_id, &plan.node_id, kind);
+        let has_tools = !run.grants.tools.is_empty() || offered || plugins;
+        let ticket = has_tools.then(|| self.tools.issue(ctx, ttl));
         let logs = store.paths().run_logs_dir(&plan.run_id);
         let hex = blake3::hash(plan.invocation_id.as_bytes()).to_hex();
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);

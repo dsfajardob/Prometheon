@@ -320,7 +320,17 @@ export type AgentToolCall =
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
  *  flow, never decided by an agent's name or role.
  */
-export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context";
+export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
+/**
+ *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
+ *  where its plugin is on, not through a grant.
+ */
+"host_module_tool" | 
+/**
+ *  A plugin's tool called through the `prometheon-tool plugin` helper, as its calls are
+ *  logged. Never granted: a plugin's tools reach a node only where the plugin is on for it.
+ */
+"plugin_tool";
 
 /**
  *  The answer to one tool call. `Refused` is an answer too: the agent reads the reason and
@@ -876,6 +886,11 @@ export type CommitAuthorMode = "KeepAgentName" | "UseGitConfig";
 export type ComposedPromptBundle = {
 	system_parts: ComposedPromptPart[],
 	main_parts: ComposedPromptPart[],
+	/**
+	 *  What went wrong while the prompts were composed, such as a plugin context provider that
+	 *  failed. Shown with the invocation; never part of a prompt.
+	 */
+	warnings?: string[],
 };
 
 export type ComposedPromptPart = {
@@ -3078,6 +3093,15 @@ export type PluginActionLogEntry = {
 	result: PluginToolResult,
 };
 
+/**
+ *  `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+ *  answer is the call's [`PluginToolResult`].
+ */
+export type PluginActionRequest = {
+	project_id: ProjectId,
+	arguments?: { [key in string]: Value },
+};
+
 /**  Whether the user approved what the plugin may do. */
 export type PluginApproval = 
 /**  Installed or updated, and waiting for the user to approve the trust review. */
@@ -3120,10 +3144,24 @@ export type PluginContributions = {
 	session_templates?: string[],
 };
 
+/**  A project whose copy of a Git plugin's files could not be fetched or moved to its pin. */
+export type PluginCopyFailure = {
+	workspace: string,
+	detail: string,
+};
+
 /**  How much data a plugin keeps in one workspace, shown before it is deleted. */
 export type PluginDataUsage = {
 	workspace: string,
 	bytes: number,
+};
+
+/**
+ *  The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+ *  a turn-on with nothing to report answers `204` with no body).
+ */
+export type PluginEnablementResult = {
+	copy_failures?: PluginCopyFailure[] | null,
 };
 
 export type PluginEnablementScope = { kind: "app" } | { kind: "project"; workspace: string };
@@ -3165,7 +3203,9 @@ export type PluginIncompatibility = { reason: "unsupported_schema_version"; sche
  *  The package cannot be read or is refused (a symlink, a nested `.git`, a special file, a
  *  secret, a file over the caps, a manifest that does not validate); `detail` says which.
  */
-{ reason: "package_unreadable"; detail: string };
+{ reason: "package_unreadable"; detail: string } | 
+/**  Another installed plugin already names this host module: one module, one plugin. */
+{ reason: "host_module_taken"; host_module: PluginHostModuleId; plugin_id: PluginId };
 
 export type PluginInspectorTraceDef = {
 	label: string,
@@ -3196,6 +3236,12 @@ export type PluginListEntry = {
 	 *  a package that cannot be read).
 	 */
 	state_reason?: string | null,
+	/**
+	 *  After an update or a roll back: the projects where the plugin is on whose copy of a Git
+	 *  plugin's files could not be moved to the new pin (the plugin is not effective there until
+	 *  it is).
+	 */
+	copy_failures?: PluginCopyFailure[] | null,
 };
 
 export type PluginMcpServerDef = {
@@ -3250,8 +3296,26 @@ export type PluginPreview = {
 	pin?: PluginPin | null,
 };
 
+/**  The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`). */
+export type PluginProjectQuery = {
+	project_id: ProjectId,
+};
+
 /**  Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`. */
-export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" };
+export type PluginRefusal = { code: "review_changed" } | { code: "incompatible"; reason: PluginIncompatibility } | { code: "duplicate_plugin" } | { code: "in_use"; agents: AgentId[]; flows: FlowId[] } | { code: "plugin_not_enabled" } | { code: "not_approved" } | { code: "unknown_action" } | { code: "invalid_arguments"; field: string } | { code: "data_path_refused" } | 
+/**  A declared data file is over the 2 MiB the host reads. */
+{ code: "data_file_too_large" } | 
+/**  A run, a plugin call or a session hook is using the plugin right now. */
+{ code: "run_in_progress" } | 
+/**  A known project's store cannot be opened, so the change cannot be made there. */
+{ code: "project_unavailable"; workspace: string } | 
+/**  There is no earlier version to roll back to. */
+{ code: "no_earlier_version" } | 
+/**
+ *  A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+ *  deleted through it.
+ */
+{ code: "symlinked_workspace_folder" };
 
 /**
  *  What kind of run a plugin's settings are resolved for: permission settings are forced safe
@@ -3325,6 +3389,28 @@ export type PluginToolResult = {
 	reason: PluginCallReason,
 	duration_ms: number,
 } & PluginToolOutcome;
+
+/**  One trace file, by its path relative to the plugin's data folder. */
+export type PluginTraceFile = {
+	path: string,
+	content: Value,
+};
+
+/**  The trace files, by path; `truncated` when a cap stopped the read or a file was too large. */
+export type PluginTraceList = {
+	traces: PluginTraceFile[],
+	truncated: boolean,
+};
+
+/**
+ *  `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+ *  top-level `run_id` and `node_id` keys).
+ */
+export type PluginTraceQuery = {
+	project_id: ProjectId,
+	run_id?: RunId | null,
+	node_id?: NodeId | null,
+};
 
 export type PluginTraceStep = {
 	label: string,
@@ -3641,7 +3727,12 @@ export type PrometheonPluginManifest = {
 	ui_module?: string | null,
 };
 
-export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
+export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFolders" | "SkillsAndRules" | "LibrarySkills" | "PinnedContext" | 
+/**
+ *  Text a plugin's context provider returned for this invocation; its part's `source` is
+ *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
+ */
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
 
 export type QuestionId = string;
 
@@ -4871,6 +4962,10 @@ export type ToolCallRecord = {
 	is_error: boolean,
 	started_at_utc_ms: number,
 	duration_ms: number,
+	/**  `<module>/<tool>` when `tool` is `host_module_tool`. */
+	module_tool?: string | null,
+	/**  `<plugin>/<tool>` when `tool` is `plugin_tool`. */
+	plugin_tool?: string | null,
 };
 
 /**  The run a ticket stands for, and what that run may call. */

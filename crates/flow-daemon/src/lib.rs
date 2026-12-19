@@ -51,6 +51,9 @@ pub mod node_review_gates;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod plugin_context;
+pub mod plugin_host_routes;
+pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
 pub mod project_settings_file;
@@ -266,7 +269,9 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
-    let tool_service = tool_service::AgentToolService::default();
+    // The host modules compiled into this daemon, built once; dormant until their plugin is on.
+    let mut tool_service = tool_service::AgentToolService::default();
+    tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));

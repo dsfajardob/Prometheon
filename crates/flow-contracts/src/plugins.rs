@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, Blake3Hash, FlowId, LibrarySourceId, PluginCapabilityKind, PluginSettingField,
-    PrometheonPluginManifest, impl_branded_id,
+    AgentId, Blake3Hash, FlowId, LibrarySourceId, NodeId, PluginCapabilityKind, PluginSettingField,
+    ProjectId, PrometheonPluginManifest, RunId, impl_branded_id,
 };
 
 /// The host's plugin API version. Raised only on a breaking change; a plugin declares the range
@@ -366,6 +366,11 @@ pub enum PluginIncompatibility {
     PackageUnreadable {
         detail: String,
     },
+    /// Another installed plugin already names this host module: one module, one plugin.
+    HostModuleTaken {
+        host_module: PluginHostModuleId,
+        plugin_id: PluginId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -437,7 +442,7 @@ pub struct EffectivePlugin {
 
 /// What kind of run a plugin's settings are resolved for: permission settings are forced safe
 /// on consult and trial runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginRunKind {
     Work,
@@ -468,6 +473,20 @@ pub enum PluginToolOutcome {
     TimedOut,
     Cancelled,
     OutputTooLarge,
+}
+
+/// The environment one plugin server starts with, from the host's one builder
+/// (`flow_engine::library_inject::plugin_server_env`): the same for an MCP-wired server, a helper
+/// call, an action and a context provider. Never serialized: values exist only in memory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginServerEnv {
+    /// `PROMETHEON_*` variables the host sets, with their values.
+    pub set: BTreeMap<String, String>,
+    /// `PROMETHEON_*` names this start leaves unset (removed, so a stale value never leaks).
+    pub unset: Vec<String>,
+    /// Host variable NAMES whose values pass through: the OS baseline, the manifest's
+    /// `env_names` and `permissions.reads_env`.
+    pub passed_names: Vec<String>,
 }
 
 /// The recorded result of one bounded host-to-plugin call.
@@ -517,6 +536,26 @@ pub struct PluginListEntry {
     /// a package that cannot be read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_reason: Option<String>,
+    /// After an update or a roll back: the projects where the plugin is on whose copy of a Git
+    /// plugin's files could not be moved to the new pin (the plugin is not effective there until
+    /// it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
+/// The answer of an app-level turn-on that could not make a Git plugin's copy everywhere (`200`;
+/// a turn-on with nothing to report answers `204` with no body).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginEnablementResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_failures: Option<Vec<PluginCopyFailure>>,
+}
+
+/// A project whose copy of a Git plugin's files could not be fetched or moved to its pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginCopyFailure {
+    pub workspace: PathBuf,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -639,6 +678,59 @@ pub enum PluginRefusal {
         field: String,
     },
     DataPathRefused,
+    /// A declared data file is over the 2 MiB the host reads.
+    DataFileTooLarge,
+    /// A run, a plugin call or a session hook is using the plugin right now.
+    RunInProgress,
+    /// A known project's store cannot be opened, so the change cannot be made there.
+    ProjectUnavailable {
+        workspace: PathBuf,
+    },
+    /// There is no earlier version to roll back to.
+    NoEarlierVersion,
+    /// A workspace's `.prometheon` folder, or a folder inside it, is a symlink: nothing is
+    /// deleted through it.
+    SymlinkedWorkspaceFolder,
+}
+
+/// `POST /api/plugins/{id}/actions/{action}`: run a declared action once in a project. The
+/// answer is the call's [`PluginToolResult`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginActionRequest {
+    pub project_id: ProjectId,
+    #[serde(default)]
+    pub arguments: BTreeMap<String, serde_json::Value>,
+}
+
+/// The project a plugin read is for (`GET /api/plugins/{id}/data/{path}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginProjectQuery {
+    pub project_id: ProjectId,
+}
+
+/// `GET /api/plugins/{id}/traces`: a project, optionally one run and one node (the trace's
+/// top-level `run_id` and `node_id` keys).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginTraceQuery {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+}
+
+/// One trace file, by its path relative to the plugin's data folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceFile {
+    pub path: String,
+    pub content: serde_json::Value,
+}
+
+/// The trace files, by path; `truncated` when a cap stopped the read or a file was too large.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PluginTraceList {
+    pub traces: Vec<PluginTraceFile>,
+    pub truncated: bool,
 }
 
 #[cfg(test)]

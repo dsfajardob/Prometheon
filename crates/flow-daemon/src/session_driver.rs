@@ -2082,9 +2082,7 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        let new = NewEvent::session(self.sid.clone(), run, event);
-        self.store.db().event_store().append(new).await?;
-        Ok(())
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
     }
 
     async fn checkpoint(
@@ -2176,6 +2174,41 @@ pub(crate) async fn edit_session(
     change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
     edit_session_as(db, sid, ended, None, false, change).await
+}
+
+/// Commits a session event to the store (before it is broadcast). The session's FIRST
+/// `SessionFinished`, however the session ended, then calls the host modules' session hook,
+/// once: a later end event, a replay or a restart appends nothing that fires it again.
+pub(crate) async fn commit_session_event(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    sid: &SessionId,
+    run: Option<RunId>,
+    event: SessionEvent,
+) -> Result<(), DaemonError> {
+    let stored = (store.db().event_store())
+        .append(NewEvent::session(sid.clone(), run, event))
+        .await?;
+    if let EventPayload::Session(SessionEvent::SessionFinished { .. }) = &stored.payload {
+        let earlier: Result<i64, _> = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND kind = ?2 AND seq < ?3",
+        )
+        .bind(sid.as_str())
+        .bind(crate::event_store::event_kind_label(&stored.payload))
+        .bind(i64::try_from(stored.seq).unwrap_or(i64::MAX))
+        .fetch_one(store.db().pool())
+        .await;
+        match earlier {
+            Ok(0) => {
+                let (modules, data_dir) = runs.host_modules();
+                let root = store.paths().workspace_root.clone();
+                crate::plugin_modules::session_ended(modules, data_dir, root, sid.clone());
+            }
+            Ok(_) => {}
+            Err(err) => tracing::warn!(session = %sid, error = %err, "session end hook skipped"),
+        }
+    }
+    Ok(())
 }
 
 /// [`edit_session`] that also writes the cards YOLO stopped on (`block`, the driver's view;
