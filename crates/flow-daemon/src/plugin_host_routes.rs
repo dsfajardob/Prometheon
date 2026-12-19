@@ -155,6 +155,10 @@ pub(crate) async fn effective_for(
     let (c, i) = (cfg.clone(), id.to_owned());
     let listed = tokio::task::spawn_blocking(move || listed_in(&c, &roots, missing_is_drift, &i));
     let entry = listed.await.ok()??;
+    // The files must still name this plugin (the manifest-id check), whatever the scope.
+    if entry.manifest.plugin_id != id {
+        return None;
+    }
     let plugin = {
         let record = entry.record.as_ref()?;
         let input = InstalledPluginInput {

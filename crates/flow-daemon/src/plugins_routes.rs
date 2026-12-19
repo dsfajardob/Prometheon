@@ -1101,13 +1101,13 @@ pub(crate) async fn set_plugin_enablement(
             fetch_failed = fetch_project_copy(st, &record, &src, &root).await.err();
         }
     }
-    if req.enabled == Some(true) {
-        if let Err(mut err) = ensure_can_turn_on(st, id, &req.scope).await {
-            if let Some(why) = fetch_failed {
-                err.0.detail = format!("The plugin's files cannot be used in this project: {why}");
-            }
-            return Err(err);
+    if req.enabled == Some(true)
+        && let Err(mut err) = ensure_can_turn_on(st, id, &req.scope).await
+    {
+        if let Some(why) = fetch_failed {
+            err.0.detail = format!("The plugin's files cannot be used in this project: {why}");
         }
+        return Err(err);
     }
     match &req.scope {
         PluginEnablementScope::App => {
