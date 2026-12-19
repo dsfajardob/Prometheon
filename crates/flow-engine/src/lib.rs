@@ -43,6 +43,8 @@ pub mod loop_eval;
 pub mod loop_guard;
 pub mod output_checks;
 pub mod overrides;
+pub mod plugin_enablement;
+pub mod plugin_manifest;
 pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
@@ -139,7 +141,7 @@ pub use git_identity::{
     parse_config_listing, parse_ident, resolve_git_identity,
 };
 pub use library_inject::{
-    AssembledLibraryInjection, LibraryInjectionItem, assemble_library_injection,
+    AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, assemble_library_injection,
 };
 pub use library_scan::*;
 pub use local_models::{
@@ -156,6 +158,14 @@ pub use output_checks::{
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::resolve_agent_settings;
+pub use plugin_enablement::{
+    InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,
+    resolve_effective_plugins,
+};
+pub use plugin_manifest::{
+    PluginManifestError, SUPPORTED_PLUGIN_SCHEMA_VERSIONS, build_trust_review,
+    check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
+};
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS,

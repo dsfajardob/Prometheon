@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     num::NonZeroU32,
     path::PathBuf,
@@ -805,6 +805,9 @@ pub struct AgentConfigFile {
     #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
     #[specta(skip)]
     pub extra: crate::storage::UnknownKeys,
+    /// Plugins this agent turns on or off, or whose settings it changes, by plugin id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -849,6 +852,13 @@ pub struct AgentUiMetadata {
     pub sort_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_file: Option<String>,
+    /// The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
+    /// The plugin whose definition file this agent comes from, while that plugin is on; missing
+    /// for shipped and user agents. Read-only: an edit writes the user's own copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plugin_id: Option<crate::PluginId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -888,6 +898,9 @@ pub struct ApiErrorEnvelope {
     /// to copy (the `missing_git_identity` fields say which binding).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_git_identity: Option<Vec<crate::MissingGitIdentity>>,
+    /// Set when a plugin route refused the request: the structured reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_refusal: Option<Box<crate::PluginRefusal>>,
 }
 
 // ─── 4. REST API REQUEST / RESPONSE DTOS & PROMPT COMPOSITION ───────────────
@@ -1130,6 +1143,9 @@ pub enum PromptPartOrigin {
     SkillsAndRules,
     LibrarySkills,
     PinnedContext,
+    /// Text a plugin's context provider returned for this invocation; its part's `source` is
+    /// `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
+    PluginContext,
     MainTemplate,
     HandoffBrief,
     CardContext,
@@ -1155,6 +1171,10 @@ pub struct ComposedSystemPrompt {
 pub struct ComposedPromptBundle {
     pub system_parts: Vec<ComposedPromptPart>,
     pub main_parts: Vec<ComposedPromptPart>,
+    /// What went wrong while the prompts were composed, such as a plugin context provider that
+    /// failed. Shown with the invocation; never part of a prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1589,6 +1609,7 @@ mod tests {
             PromptPartOrigin::ProjectFolders,
             PromptPartOrigin::LibrarySkills,
             PromptPartOrigin::PinnedContext,
+            PromptPartOrigin::PluginContext,
             PromptPartOrigin::MainTemplate,
             PromptPartOrigin::HandoffBrief,
             PromptPartOrigin::CardContext,
@@ -1602,6 +1623,7 @@ mod tests {
         let bundle = ComposedPromptBundle {
             system_parts: origins[..4].iter().copied().map(part).collect(),
             main_parts: origins[4..].iter().copied().map(part).collect(),
+            warnings: vec!["w".to_owned()],
         };
         let back: ComposedPromptBundle = serde_json::from_str(&serde_json::to_string(&bundle)?)?;
         assert_eq!(back, bundle);

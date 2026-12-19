@@ -52,6 +52,7 @@ fn config(tmp: &TempDir, host: &str) -> DaemonConfig {
         static_dir: None,
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
+        plugin_clone_dir: std::env::temp_dir(),
     }
 }
 

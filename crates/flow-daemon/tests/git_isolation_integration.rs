@@ -247,6 +247,7 @@ async fn read_only_folders_reach_claude_as_deny_rules_and_never_codex() -> TestR
         static_dir: None,
         allowed_origins: Vec::new(),
         git_config_global: support::test_git_config(),
+        plugin_clone_dir: std::env::temp_dir(),
     };
     let daemon = start_daemon_with_detector(support::accepted(config), detector).await?;
     let project = json!({ "name": "Ro", "description": "", "root_path": ws });

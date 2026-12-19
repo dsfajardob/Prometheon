@@ -200,6 +200,8 @@ fn build_cloned_agent(
             env_names: config.env_names.clone(),
             sort_index: config.sort_index,
             avatar_file: None,
+            plugins: None,
+            source_plugin_id: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,
@@ -412,6 +414,7 @@ mod tests {
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
             extra: Default::default(),
+            plugins: None,
             schema_version: 1,
             agent_id: AgentId::new(id),
             name: name.to_owned(),

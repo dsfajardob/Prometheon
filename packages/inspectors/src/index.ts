@@ -3,6 +3,7 @@ import type {
   InspectorPanelProps,
   InspectorPlugin,
 } from '@prometheon/contracts';
+import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
@@ -76,3 +77,11 @@ export { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
 export type { UnifiedDiffViewerProps } from './outputs/UnifiedDiffViewer';
 export { ArtifactPreviewDrawer } from './outputs/ArtifactPreviewDrawer';
 export type { ArtifactPreviewDrawerProps } from './outputs/ArtifactPreviewDrawer';
+export { PluginViewBody, PluginViewRenderer } from './pluginViews/PluginViewRenderer';
+export type { PluginViewRendererProps } from './pluginViews/PluginViewRenderer';
+export type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
+
+/** The plugin trace panel, loaded only when a run has a plugin trace to show. */
+export const loadPluginTracePanel = (): Promise<{
+  readonly default: ComponentType<PluginTracePanelProps>;
+}> => import('./pluginViews/PluginTracePanel');

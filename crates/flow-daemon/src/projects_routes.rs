@@ -314,6 +314,8 @@ pub(crate) async fn list_agents_for_scope(
                 .then_with(|| a.id.cmp(&b.id))
         });
     }
+    // Every list of agents leaves out those of a plugin that is not listed On (a read; no reindex).
+    crate::plugin_definitions::hide_inactive_agents(&state.data_dir, &mut agents).await;
     Ok(agents)
 }
 
@@ -499,6 +501,13 @@ async fn create_project(
         }
     };
 
+    drop(store);
+    // A Git plugin on at app level gets its copy in the new project, best effort, in the
+    // background (a failure is logged; turning it on again or updating it retries).
+    let (st, root) = (state.clone(), entry.root_path.clone());
+    tokio::spawn(async move {
+        crate::plugins_routes::sync_copies_for_new_project(&st, &root).await;
+    });
     let mut project = build_project_from_parts(entry, record, true);
     refresh_project_folders_live(&mut project).await;
     Ok((StatusCode::CREATED, Json(project)))
@@ -1950,8 +1959,9 @@ async fn list_agents(
         .filter(|value| !value.is_empty())
         .map(ProjectId::from);
 
-    let agents = list_agents_for_scope(&state, project_id.as_ref()).await?;
-    Ok(Json(agents))
+    Ok(Json(
+        list_agents_for_scope(&state, project_id.as_ref()).await?,
+    ))
 }
 
 pub(crate) fn append_agent_security_errors<T: serde::Serialize>(
@@ -2113,13 +2123,15 @@ async fn get_agent(
     AxumPath(id): AxumPath<String>,
 ) -> Result<(HeaderMap, Json<AgentProfile>), Spec002ApiError> {
     let agent_id = AgentId::new(id);
+    let not_found = || Spec002ApiError::not_found(format!("Agent '{agent_id}' not found"));
     let WorkspaceSearch::Found((entry_opt, agent)) =
         find_agent_location(&state, &agent_id, false).await?
     else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Agent '{agent_id}' not found"
-        )));
+        return Err(not_found());
     };
+    let mut shown = vec![agent];
+    crate::plugin_definitions::hide_inactive_agents(&state.data_dir, &mut shown).await;
+    let agent = shown.pop().ok_or_else(not_found)?;
     let rev = agent_history_dir_for(&state.data_dir, entry_opt.as_ref(), &agent.id)
         .map(|dir| current_revision(&dir))
         .unwrap_or(0);
@@ -2160,6 +2172,11 @@ async fn update_agent(
         }
         None => existing.ui_meta,
     };
+    // An edit of a plugin's agent is the user's own copy (PLUGDEF-01).
+    let ui_meta = ui_meta.map(|meta| AgentUiMetadata {
+        source_plugin_id: None,
+        ..meta
+    });
 
     let updated_profile = AgentProfile {
         id: existing.id,

@@ -34,32 +34,33 @@ use crate::{
     FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
     FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
     FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
-    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTurnDef, FlowValue, FolderAccessMode,
-    FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck,
-    FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision,
-    GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode,
-    HarnessCapabilities, HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput,
-    HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor,
-    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessReportSection,
-    HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest, ImportQuarantineReport,
-    InstantiateTemplateRequest, InstantiateTemplateResponse, InvocationBudgets, InvocationPreview,
-    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
-    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot,
-    NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest,
-    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
-    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
-    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
-    ProjectSpecVersion, PromptPartOrigin, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
-    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
-    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
-    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId,
-    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecCardColumnCounts, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTemplateListEntry, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry,
+    FsShortcut, GateDecision, GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview,
+    GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
+    HarnessReportSection, HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
+    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
+    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
+    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
+    OpenGate, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
+    PortSpec, PredictDisabledEffectsRequest, Project, ProjectAgentOverride,
+    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
+    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
+    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
+    ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
+    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
+    SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCommand, SessionEvent, SessionFolderBinding, SessionId, SessionPreflightReport,
+    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
     SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
     StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
     StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
@@ -81,6 +82,7 @@ use crate::catalog::{
 };
 use crate::invocations::*;
 use crate::library::*;
+use crate::plugins::*;
 use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
@@ -456,6 +458,7 @@ pub fn collect_types() -> Types {
         .register::<ImportQuarantineReport>()
         .register::<ImportFlowResponse>()
         .register::<FlowConfigFileDocument>()
+        .register::<FlowTemplateListEntry>()
         .register::<InstantiateTemplateRequest>()
         .register::<InstantiateTemplateResponse>()
         // SPEC-006: Declarative Session Templates & Structured PM Card Sync
@@ -529,6 +532,64 @@ pub fn collect_types() -> Types {
         .register::<InstallLibrarySourceRequest>()
         .register::<UpdateLibrarySourceRequest>()
         .register::<LibraryUpdateDiff>()
+        // PLUGMAN-01: Plugin platform (manifest v2, trust, compatibility, enablement)
+        .register::<PluginHostApiRange>()
+        .register::<PluginPermissions>()
+        .register::<PluginActionDef>()
+        .register::<PluginContextProviderDef>()
+        .register::<PluginSlot>()
+        .register::<PluginSessionView>()
+        .register::<PluginViewKind>()
+        .register::<PluginSurfaceDef>()
+        .register::<PluginContributions>()
+        .register::<PluginKeyValue>()
+        .register::<PluginViewCard>()
+        .register::<PluginTraceStep>()
+        .register::<PluginGraphNode>()
+        .register::<PluginGraphEdge>()
+        .register::<PluginViewData>()
+        .register::<PluginPin>()
+        .register::<PluginTrustReview>()
+        .register::<PluginTrustDiff>()
+        .register::<PluginApproval>()
+        .register::<InstalledPluginRecord>()
+        .register::<PluginIncompatibility>()
+        .register::<PluginCompatibility>()
+        .register::<PluginState>()
+        .register::<PluginLayer>()
+        .register::<PluginSettingScope>()
+        .register::<PluginOverride>()
+        .register::<EffectivePlugin>()
+        .register::<PluginToolOutcome>()
+        .register::<PluginToolResult>()
+        .register::<PluginId>()
+        .register::<PluginHostModuleId>()
+        .register::<PluginRunKind>()
+        .register::<PluginCallReason>()
+        .register::<PluginActionLogEntry>()
+        .register::<PluginActionRequest>()
+        .register::<PluginProjectQuery>()
+        .register::<PluginTraceQuery>()
+        .register::<PluginTraceFile>()
+        .register::<PluginScopesQuery>()
+        .register::<PluginScopeEntry>()
+        .register::<PluginScopesResponse>()
+        .register::<PluginTraceList>()
+        .register::<PluginEnablementResult>()
+        .register::<PluginEnvVarStatus>()
+        .register::<PluginListEntry>()
+        .register::<PluginsListResponse>()
+        .register::<PluginSourceRequest>()
+        .register::<PluginPreview>()
+        .register::<InstallPluginRequest>()
+        .register::<UpdatePluginRequest>()
+        .register::<PluginUpdatePreview>()
+        .register::<PluginDataUsage>()
+        .register::<PluginEnablementScope>()
+        .register::<SetPluginEnablementRequest>()
+        .register::<SetPluginSettingsRequest>()
+        .register::<PluginRefusal>()
+        .register::<PluginSessionUse>()
         // Custom Program Agents & Invocation Telemetry
         .register::<CustomAgentContractInput>()
         .register::<CustomAgentContractOutput>()

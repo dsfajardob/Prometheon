@@ -23,9 +23,14 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::{
-    agent_configs::*, definitions::ensure_no_secret, flow_configs::*,
-    library_db::LibraryConfigStore, library_fetch::walk_library_files, projects_routes::*,
-    routes::AppState, workspace_stores::*,
+    agent_configs::*,
+    definitions::ensure_no_secret,
+    flow_configs::*,
+    library_db::{InstalledPluginExclusions, LibraryConfigStore},
+    library_fetch::walk_library_files,
+    projects_routes::*,
+    routes::AppState,
+    workspace_stores::*,
 };
 
 pub const DEFAULT_MAX_TOOL_ROUNDS: u32 = 30;
@@ -380,12 +385,13 @@ async fn validate_snap(
 async fn list_library_ro(st: &AppState, ws: &Path) -> Result<Vec<LibraryScannedItem>, String> {
     let store = LibraryConfigStore::new(&st.data_dir);
     let cfg = store.load().map_err(|e| e.to_string())?;
+    let installed = InstalledPluginExclusions::of(&cfg);
     let builtins = store.discover_builtin_plugin_sources();
     let b_ids: HashSet<_> = builtins.iter().map(|(s, _)| s.id.clone()).collect();
     let srcs = cfg
         .sources
         .into_iter()
-        .filter(|s| !b_ids.contains(&s.id))
+        .filter(|s| !b_ids.contains(&s.id) && !installed.source_ids.contains(&s.id))
         .chain(builtins.into_iter().map(|(s, _)| s));
     let descs = st.harness_registry.descriptors();
     let caps: BTreeMap<_, _> = descs
@@ -413,6 +419,9 @@ async fn list_library_ro(st: &AppState, ws: &Path) -> Result<Vec<LibraryScannedI
         };
         let en: HashSet<_> = src.enabled_item_ids.iter().collect();
         for mut it in scan_library_tree(&src.id, &files, &descs, &caps).0 {
+            if installed.excludes(&it.source_id, it.plugin_manifest.as_ref()) {
+                continue;
+            }
             it.enabled = en.contains(&it.id)
                 || it
                     .plugin_manifest
