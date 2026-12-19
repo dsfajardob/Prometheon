@@ -365,6 +365,8 @@ async fn start_agent_trial(
             agent_id,
             workspace_root: req.workspace_root,
             brief: req.brief,
+            agent: None,
+            lab: None,
         })
         .await?;
     Ok((StatusCode::ACCEPTED, Json(resp)))
