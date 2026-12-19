@@ -1575,6 +1575,11 @@ export type FlowConfigFileDocument = {
 	config: FlowConfigFile,
 	raw_json: string,
 	secret_warnings?: ExportSecretWarning[] | null,
+	/**
+	 *  The plugin whose contributed file this template comes from, while that plugin is on;
+	 *  missing for shipped and user templates (a user file with the same id wins).
+	 */
+	source_plugin_id?: PluginId | null,
 };
 
 export type FlowConnectionDef = {
@@ -1823,6 +1828,14 @@ export type FlowTemplate = {
 };
 
 export type FlowTemplateId = string;
+
+/**
+ *  One entry of `GET /api/flow-graph-templates`: the compiled template and, for a template a
+ *  plugin contributes, that plugin (missing for shipped and user templates).
+ */
+export type FlowTemplateListEntry = {
+	source_plugin_id?: PluginId | null,
+} & FlowGraph;
 
 export type FlowTurnDef = {
 	id: StepId,
@@ -3337,6 +3350,48 @@ sessions?: PluginSessionUse[] | null } | { code: "plugin_not_enabled" } | { code
  *  on consult and trial runs.
  */
 export type PluginRunKind = "work" | "consult" | "trial";
+
+/**
+ *  One installed plugin as a project (and an agent) sees it outside a run: each layer's own
+ *  change, absent when that layer sets nothing, and the result of the resolver over them.
+ */
+export type PluginScopeEntry = {
+	plugin_id: PluginId,
+	/**
+	 *  The app layer, the project's settings and its change to every agent and, with an agent,
+	 *  that agent's layers (docs/PLUGINS.md §6.4 "Effective outside a run").
+	 */
+	effective: EffectivePlugin,
+	/**  The app layer: `enabled` only when it is on for the app, and the app's settings. */
+	app?: PluginOverride | null,
+	/**  The project's settings file (`ProjectSettingsFile::plugins`). */
+	project?: PluginOverride | null,
+	/**  The project's change to every agent (`__all__`). */
+	project_all_agents?: PluginOverride | null,
+	/**  The project's change to this agent (a user layer); only with `agent_id`. */
+	agent?: PluginOverride | null,
+	/**
+	 *  The agent profile's own `ui_meta.plugins` (a definition layer: it can turn a plugin off
+	 *  but never on, as in a run); only with `agent_id`.
+	 */
+	agent_file?: PluginOverride | null,
+};
+
+/**
+ *  `GET /api/plugins/scopes`: the project whose plugin layers to read and, optionally, one agent
+ *  whose own layers apply on top.
+ */
+export type PluginScopesQuery = {
+	project_id: ProjectId,
+	agent_id?: AgentId | null,
+};
+
+/**  `GET /api/plugins/scopes`: one entry per installed plugin, by plugin id. */
+export type PluginScopesResponse = {
+	project_id: ProjectId,
+	agent_id?: AgentId | null,
+	plugins: PluginScopeEntry[],
+};
 
 /**  A session that still uses a plugin's contributed agent or flow (titles are not unique). */
 export type PluginSessionUse = {
