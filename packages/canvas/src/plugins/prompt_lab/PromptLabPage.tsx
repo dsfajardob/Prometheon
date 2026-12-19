@@ -38,7 +38,7 @@ export interface PromptLabClient {
   readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
   readonly readOutput: (runId: RunId) => Promise<string>;
-  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void) => () => void;
+  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
 }
 
 export interface PromptLabPageProps extends PluginSurfaceProps {
@@ -114,7 +114,6 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
         setProgress((p) => ({ ...p, paused: `Paused while the CLI is held (${ev.reason.replace('_', ' ')}); it goes on by itself.` }));
       } else if (ev.kind === 'finished') {
         setLive(false);
-        client.getExperiment(id).then(setView, (e: unknown) => { setError(message(e)); });
       } else {
         if (ev.kind === 'verdict_recorded') {
           done.add(ev.verdict.judge_run_id);
@@ -126,6 +125,10 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
         }
         setProgress((p) => ({ ...p, done: done.size, paused: '' }));
       }
+    }, () => {
+      // The daemon closes the feed once the experiment ended: read what it kept.
+      setLive(false);
+      client.getExperiment(id).then(setView, (e: unknown) => { setError(message(e)); });
     });
   }, [client, id, running]);
 

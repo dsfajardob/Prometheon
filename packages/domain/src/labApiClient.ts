@@ -41,8 +41,8 @@ export interface LabApiClient {
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
   /** A cell's output text, read through its trial run (`LabCell.output` stays empty). */
   readonly readOutput: (runId: RunId) => Promise<string>;
-  /** Replays the experiment's events so far, then follows live ones; returns the unsubscribe. */
-  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void) => () => void;
+  /** Replays the experiment's events so far, then follows live ones until the daemon closes; returns the unsubscribe. */
+  readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
 }
 
 type P<T> = (v: unknown, f: string) => T;
@@ -271,7 +271,7 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
       const out = view.run.nodes.find((n) => n.node_id === 'trial_agent')?.outputs['text'];
       return typeof out === 'object' && 'Text' in out ? out.Text : '';
     },
-    follow: (id, onEvent) => {
+    follow: (id, onEvent, onClose) => {
       const ws = new URL(url(id, '/ws'), globalThis.location?.href);
       ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(ws.toString());
@@ -279,7 +279,8 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
         if (typeof m.data !== 'string') return;
         try { onEvent(parseLabRunEvent(JSON.parse(m.data), 'LabRunEvent')); } catch { /* a message this client cannot read is skipped */ }
       };
-      return (): void => { socket.close(); };
+      socket.onclose = (): void => { onClose(); };
+      return (): void => { socket.onclose = null; socket.close(); };
     },
   };
 }

@@ -31,8 +31,9 @@ const preflight = (over: Partial<LabPreflight> = {}): LabPreflight => ({
   estimated_from_past_runs: 4, exceeded_limits: [], preflight_hash: 'h1', ...over,
 });
 
-function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; emit: (ev: LabRunEvent) => void } {
+function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; emit: (ev: LabRunEvent) => void; close: () => void } {
   let on: (ev: LabRunEvent) => void = () => undefined;
+  let closed: () => void = () => undefined;
   const client: PromptLabClient = {
     listTargets: vi.fn(() => Promise.resolve(T)),
     listExperiments: vi.fn(() => Promise.resolve([{ experiment_id: 'exp1', name: 'Brevity', target: EXP.target, case_count: 1, variant_count: 1, created_at_utc_ms: 1, running: false }])),
@@ -47,10 +48,10 @@ function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; e
     cancel: vi.fn(() => Promise.resolve({ cancelled: true })),
     putMark: vi.fn((_id, m) => Promise.resolve(m)),
     readOutput: vi.fn(() => Promise.resolve('hello output')),
-    follow: vi.fn((_id, handler: (ev: LabRunEvent) => void) => { on = handler; return (): void => undefined; }),
+    follow: vi.fn((_id, handler: (ev: LabRunEvent) => void, onClose: () => void) => { on = handler; closed = onClose; return (): void => undefined; }),
     ...over,
   };
-  return { client, emit: (ev) => { act(() => { on(ev); }); } };
+  return { client, emit: (ev) => { act(() => { on(ev); }); }, close: () => { act(() => { closed(); }); } };
 }
 const host: PluginHostApi = { loadData: vi.fn(), runAction: vi.fn(), loadTraces: vi.fn(), openSurface: vi.fn() };
 
@@ -144,9 +145,9 @@ describe('Prompt Lab workbench (1440x900)', () => {
   });
 
   it('follows a running experiment live, disables edits, cancels and reloads when it finishes', async () => {
-    const { client, emit } = fake({ getExperiment: vi.fn(() => Promise.resolve(view({ running: true, cells: [], verdicts: [] }))) });
+    const { client, emit, close } = fake({ getExperiment: vi.fn(() => Promise.resolve(view({ running: true, cells: [], verdicts: [] }))) });
     await openLab(client);
-    expect(client.follow).toHaveBeenCalledWith('exp1', expect.any(Function));
+    expect(client.follow).toHaveBeenCalledWith('exp1', expect.any(Function), expect.any(Function));
     expect(text('lab-progress')).toContain('0 of 2 runs done');
     expect(screen.queryByTestId('lab-run')).toBeNull();
     expect(screen.getByTestId<HTMLTextAreaElement>('lab-draft').disabled).toBe(true);
@@ -157,6 +158,7 @@ describe('Prompt Lab workbench (1440x900)', () => {
     fireEvent.click(screen.getByTestId('lab-cancel'));
     expect(client.cancel).toHaveBeenCalledWith('exp1');
     emit({ kind: 'finished', experiment_id: 'exp1', status: 'Cancelled', stopped: { kind: 'user_stopped' } });
+    close();
     await waitFor(() => { expect(client.getExperiment).toHaveBeenCalledTimes(2); });
   });
 
