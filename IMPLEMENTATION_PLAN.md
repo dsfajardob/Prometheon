@@ -3128,7 +3128,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - PLUGHOST: [x]PLUGHOST-01 [x]PLUGHOST-02 [x]PLUGHOST-03 [x]PLUGHOST-04 [x]PLUGHOST-05
 - PLUGUI: [x]PLUGUI-01 [x]PLUGUI-02 [x]PLUGUI-03 [x]PLUGUI-04 [ ]PLUGUI-05
 - PLUGDEFS: [x]PLUGDEF-01 [ ]PLUGDEF-02
-- PLUGSDK: [ ]PLUGSDK-01
+- PLUGSDK: [x]PLUGSDK-01
 
 **EPC-010**
 - FILES: [ ]FILES-01 [ ]FILES-02 [ ]FILES-03
