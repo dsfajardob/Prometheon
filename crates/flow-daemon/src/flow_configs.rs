@@ -18,9 +18,9 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    AgentConfigFile, AgentId, AgentProfile, FieldValidationError, FlowConfigFile,
-    FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode,
-    FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    AgentConfigFile, AgentId, AgentProfile, FLOW_FILE_SCHEMA_VERSION, FieldValidationError,
+    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId,
+    FlowNode, FlowRoundDef, FlowSettings, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
     ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, NodeId, NodeKind, NodePosition, ProjectSettingsFile, StepId,
     ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind,
@@ -28,7 +28,7 @@ use flow_contracts::{
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
-    overlay_json_value, plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
+    plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
     validate_authored_flow, validate_flow_diagnostics,
 };
 use serde::Deserialize;
@@ -47,6 +47,7 @@ use crate::{
     },
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
+    stored_files::definition_file_body,
     workspace_stores::{WorkspaceLookup, is_blank_or_relative_path},
 };
 
@@ -350,61 +351,19 @@ pub(crate) fn builder_flow_file_for_save(
     Ok((config, body))
 }
 
-/// The flow file `schema_version` this Prometheon reads and writes.
-const FLOW_SCHEMA_VERSION: u32 = 1;
-
 /// The text to write for `config` over the stored flow file (`stored`: its text, when there is
-/// one); every write over a user's flow file goes through here. A stored file from a newer
-/// Prometheon is refused and left as it is. Otherwise the stored keys this writer does not own (a
-/// newer version's keys) are kept, with the new JSON laid over them key by key.
+/// one); every write over a user's flow file goes through here (see
+/// [`definition_file_body`]): a newer file is refused, the keys this writer does not own are kept.
 pub(crate) fn flow_file_body(
     config: &FlowConfigFile,
     stored: Option<&str>,
 ) -> Result<String, DaemonError> {
-    let plain = format!("{}\n", serde_json::to_string_pretty(config)?);
-    let new = serde_json::to_value(config)?;
-    let on_disk = stored.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-    let (Some(serde_json::Value::Object(on_disk)), serde_json::Value::Object(owned)) =
-        (on_disk, &new)
-    else {
-        return Ok(plain);
-    };
-    if let Some(version) = (on_disk.get("schema_version"))
-        .and_then(serde_json::Value::as_u64)
-        .filter(|version| *version > u64::from(FLOW_SCHEMA_VERSION))
-    {
-        return Err(DaemonError::NewerStore(format!(
-            "flow '{}' is stored with schema_version {version}, newer than this Prometheon \
-             supports ({FLOW_SCHEMA_VERSION}). Install a newer Prometheon to change it; this \
-             version leaves the file as it is.",
-            config.flow_id
-        )));
-    }
-    let unknown: serde_json::Map<String, serde_json::Value> = on_disk
-        .into_iter()
-        .filter(|(key, value)| !owned.contains_key(key) && !flow_file_owns_key(owned, key, value))
-        .collect();
-    if unknown.is_empty() {
-        return Ok(plain);
-    }
-    let merged = overlay_json_value(&serde_json::Value::Object(unknown), &new);
-    // Keys kept from the file on disk are written again by the app, so they are scanned like
-    // everything else the app writes (a secret put in by hand is refused, never re-saved).
-    ensure_no_secret(&merged)?;
-    Ok(format!("{}\n", serde_json::to_string_pretty(&merged)?))
-}
-
-/// Whether `key` is a field of the flow file: set beside the writer's own keys it parses into a
-/// field rather than into the unknown keys (a value that fits no field counts as owned too).
-fn flow_file_owns_key(
-    owned: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-    value: &serde_json::Value,
-) -> bool {
-    let mut probe = owned.clone();
-    probe.insert(key.to_owned(), value.clone());
-    serde_json::from_value::<FlowConfigFile>(serde_json::Value::Object(probe))
-        .map_or(true, |parsed| !parsed.extra.contains_key(key))
+    definition_file_body(
+        config,
+        stored,
+        &format!("flow '{}'", config.flow_id),
+        FLOW_FILE_SCHEMA_VERSION,
+    )
 }
 
 /// `stored` is the text of the file being written over (see [`flow_file_body`]).
@@ -689,9 +648,9 @@ fn validate_flow_config_structure(
     config: &FlowConfigFile,
     require_one_based_order: bool,
 ) -> Result<(), DaemonError> {
-    if config.schema_version != FLOW_SCHEMA_VERSION {
+    if config.schema_version != FLOW_FILE_SCHEMA_VERSION {
         return Err(DaemonError::Unprocessable(format!(
-            "Unsupported flow schema_version {}; expected 1",
+            "Unsupported flow schema_version {}; expected {FLOW_FILE_SCHEMA_VERSION}",
             config.schema_version
         )));
     }

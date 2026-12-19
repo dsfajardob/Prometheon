@@ -218,11 +218,17 @@ pub(crate) async fn atomic_write_file(path: &Path, contents: &str) -> std::io::R
 pub(crate) async fn rollback_file(path: &Path, previous: Option<&str>) {
     match previous {
         Some(prev) => {
-            let _ = atomic_write_file(path, prev).await;
+            if let Err(e) = atomic_write_file(path, prev).await {
+                tracing::warn!(path = %path.display(), error = %e, "could not put a file back after a failed write");
+            }
         }
-        None => {
-            let _ = tokio::fs::remove_file(path).await;
-        }
+        None => match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "could not remove a file after a failed write");
+            }
+        },
     }
 }
 

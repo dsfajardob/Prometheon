@@ -119,7 +119,11 @@ pub use sessions_turns::{
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
-pub use storage::{DaemonSettingsFile, StorageVersionHeader, UnknownKeys};
+pub use storage::{
+    AGENT_FILE_SCHEMA_VERSION, DaemonSettingsFile, FLOW_FILE_SCHEMA_VERSION,
+    PROJECT_SETTINGS_SCHEMA_VERSION, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
+    StorageVersionHeader, UnknownKeys,
+};
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
     RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,

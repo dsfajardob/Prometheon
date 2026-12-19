@@ -41,7 +41,6 @@ use serde_json::{Map, Value};
 
 use crate::{
     db::{DaemonDb, WorkspaceDb},
-    definitions::atomic_write_file,
     error::{DaemonError, Spec002ApiError},
     lock::acquire_dir_lock,
     routes::AppState,
@@ -599,24 +598,12 @@ async fn patch_general_settings(
     State(state): State<AppState>,
     Json(general): Json<GeneralSettings>,
 ) -> Result<Json<GeneralSettings>, Spec002ApiError> {
-    // One settings write at a time, so a concurrent change of the caps is not lost.
+    // One settings write at a time, so a concurrent change of the caps is not lost. The one
+    // settings writer keeps every other key, refuses a newer file and scans what it writes.
     let _writing = state.settings_writes.lock().await;
-    let path = settings_file_path(&state.data_dir);
-    let internal = |err: &dyn std::fmt::Display| {
-        Spec002ApiError::internal(format!("Settings not saved: {err}"))
-    };
-    let mut settings = match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => serde_json::from_str::<Map<String, Value>>(&raw).map_err(|e| internal(&e))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(err) => return Err(internal(&err)),
-    };
-    let policy = serde_json::to_value(general.after_restart_policy).map_err(|e| internal(&e))?;
-    settings.insert("after_restart".to_owned(), policy);
-    // The keys kept from the existing file are written again: a secret someone put there by
-    // hand must not be stored a second time by the app (hard constraint 2).
-    let settings = Value::Object(settings);
-    crate::secret_scan::ensure_no_secret(&settings)?;
-    let pretty = serde_json::to_string_pretty(&settings).map_err(|e| internal(&e))?;
-    (atomic_write_file(&path, &format!("{pretty}\n")).await).map_err(|e| internal(&e))?;
+    let policy = serde_json::to_value(general.after_restart_policy)
+        .map_err(|err| Spec002ApiError::internal(format!("Settings not saved: {err}")))?;
+    let patch = Value::Object(Map::from_iter([("after_restart".to_owned(), policy)]));
+    let _saved = crate::settings::patch_settings_locked(&state, patch).await?;
     Ok(Json(general))
 }
