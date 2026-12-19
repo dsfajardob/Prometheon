@@ -155,13 +155,8 @@ pub fn run_plugin_command(
     url: &str,
     ticket: &str,
 ) -> (i32, String) {
-    if !is_plain_id(plugin_id) || !is_plain_id(tool) {
-        return (
-            2,
-            format!(
-                "usage: {HELPER_NAME} plugin <plugin id> <tool> '<json>' (ids are letters, digits, '-', '_', '.')"
-            ),
-        );
+    if let Err(usage) = check_plugin_ids(plugin_id, tool) {
+        return (2, usage);
     }
     let call = |arguments| {
         let arguments = json!({ "plugin_id": plugin_id, "tool": tool, "arguments": arguments });
@@ -189,6 +184,16 @@ pub fn run_plugin_command(
         }
         Err(failure) => failure,
     }
+}
+
+/// The plugin form's ids, checked before anything is read: both must be plain ids.
+pub fn check_plugin_ids(plugin_id: &str, tool: &str) -> Result<(), String> {
+    if is_plain_id(plugin_id) && is_plain_id(tool) {
+        return Ok(());
+    }
+    Err(format!(
+        "usage: {HELPER_NAME} plugin <plugin id> <tool> '<json>' (ids are letters, digits, '-', '_', '.')"
+    ))
 }
 
 /// 1 to 64 ASCII letters, digits, `-`, `_` or `.`, starting with a letter or a digit.

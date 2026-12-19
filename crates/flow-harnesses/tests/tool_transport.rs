@@ -289,5 +289,26 @@ fn the_plugin_form_sends_safe_ids_and_json_data_as_one_plugin_tool_call() {
     ] {
         let (code, out) = helper(&args, "http://127.0.0.1:9/mcp", "");
         assert!(code == 2 && !out.contains("unreachable"), "{args:?}: {out}");
+    } // Bad ids are refused before stdin is read: the helper exits while its stdin stays open.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_prometheon-tool"))
+        .args(["plugin", "-rf", "echo"])
+        .env(TICKET_VAR, "ptk_test")
+        .env(URL_VAR, "http://127.0.0.1:9/mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|err| panic!("{err}"));
+    let _open_stdin = child.stdin.take();
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().ok().flatten();
+        if status.is_some() {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(50));
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(status.and_then(|s| s.code()), Some(2));
 }

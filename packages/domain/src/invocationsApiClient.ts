@@ -19,13 +19,14 @@ const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   'get_artifact', 'state_get', 'state_set', 'open_context', 'host_module_tool', 'plugin_tool',
 ];
 
-export function parseToolCallRecord(value: unknown, field: string): ToolCallRecord {
+/** A tool name this client does not know (a newer daemon) reads as no record, so one row never fails the list. */
+export function parseToolCallRecord(value: unknown, field: string): ToolCallRecord | null {
   const rec = expectRecord(value, field);
   const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
   const num = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
   const tool = AGENT_TOOL_NAMES.find((name) => name === rec['tool']);
   if (tool === undefined) {
-    throw new Error(`${field}.tool must be an agent tool name`);
+    return null;
   }
   const blob = rec['result_blob_hash'];
   const moduleTool = rec['module_tool'];
@@ -44,6 +45,14 @@ export function parseToolCallRecord(value: unknown, field: string): ToolCallReco
     ...(moduleTool != null ? { module_tool: expectString(moduleTool, `${field}.module_tool`) } : {}),
     ...(pluginTool != null ? { plugin_tool: expectString(pluginTool, `${field}.plugin_tool`) } : {}),
   };
+}
+
+/** The logged calls of an invocation, leaving out those whose tool this client does not know. */
+export function parseToolCallRecords(raw: unknown): ToolCallRecord[] {
+  return expectArray(raw, 'tool_calls').flatMap((item, i) => {
+    const record = parseToolCallRecord(item, `tool_calls[${String(i)}]`);
+    return record === null ? [] : [record];
+  });
 }
 
 /** Every class, checked complete by the compiler. */
@@ -132,7 +141,7 @@ export function createInvocationsApiClient(baseUrl: string): InvocationsApiClien
     listToolCalls: (invocationId) => fetchJson(
       `${base}/api/invocations/${encodeURIComponent(invocationId)}/tool-calls`,
       { method: 'GET' },
-      (raw) => expectArray(raw, 'tool_calls').map((item, i) => parseToolCallRecord(item, `tool_calls[${String(i)}]`)),
+      (raw) => parseToolCallRecords(raw),
     ),
     blobUrl: (hash) => `${base}/api/assets/${encodeURIComponent(hash)}`,
   };

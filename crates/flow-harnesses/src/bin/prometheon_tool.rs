@@ -23,7 +23,7 @@ use std::{
 use flow_harnesses::tool_transport::{
     TICKET_VAR, URL_VAR,
     mcp::run_stdio_bridge,
-    path_helper::{run_helper_command, run_plugin_command},
+    path_helper::{check_plugin_ids, run_helper_command, run_plugin_command},
 };
 
 fn main() -> ExitCode {
@@ -46,6 +46,12 @@ fn main() -> ExitCode {
         };
     }
     let plugin = command == "plugin";
+    let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
+    // The ids are checked before stdin is read, so a bad call never waits for input.
+    if let Some(Err(usage)) = plugin.then(|| check_plugin_ids(arg(1), arg(2))) {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
     let json_at = if plugin { 3 } else { 1 };
     let args_json = match args.get(json_at) {
         Some(json) => json.clone(),
@@ -58,7 +64,6 @@ fn main() -> ExitCode {
         }
     };
     let (code, text) = if plugin {
-        let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
         run_plugin_command(arg(1), arg(2), &args_json, &url, &ticket)
     } else {
         run_helper_command(command, &args_json, &url, &ticket)

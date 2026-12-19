@@ -27,7 +27,7 @@ use flow_contracts::{
     AgentId, EffectivePlugin, InstalledPluginRecord, LibrarySourceKind, LibrarySourcesConfigFile,
     NodeId, PLUGIN_CONTEXT_DEFAULT_MAX_TOKENS, PluginCallReason, PluginContextProviderDef,
     PluginRunKind, PluginState, PluginToolOutcome, ProjectSettingsFile, PrometheonPluginManifest,
-    WorkspacePaths,
+    RunId, WorkspacePaths,
 };
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, prompt_composer::cut_plugin_context,
@@ -250,6 +250,8 @@ async fn run_provider(
         manifest: input.manifest,
         plugin,
         workspace,
+        server_root: None,
+        run_id: None,
     };
     let args =
         json!({ "query": query, "token_budget": budget, "workspace": workspace.workspace_root });
@@ -292,7 +294,11 @@ pub(crate) struct PluginCallTarget<'a> {
     pub record: &'a InstalledPluginRecord,
     pub manifest: &'a PrometheonPluginManifest,
     pub plugin: &'a EffectivePlugin,
+    /// The project: its data folder is the plugin's, and the plugin's source copy lives there.
     pub workspace: &'a WorkspacePaths,
+    /// The folder the server works on when it is not the project (a node's Git worktree).
+    pub server_root: Option<&'a Path>,
+    pub run_id: Option<&'a RunId>,
 }
 
 /// The host's one call of a plugin tool (context providers and the agent helper alike): the
@@ -332,9 +338,12 @@ pub(crate) async fn call_plugin_tool(
         plugin_id: target.plugin.plugin_id.clone(),
         server,
         plugin_root,
-        workspace_root: workspace.workspace_root.clone(),
+        workspace_root: (target.server_root)
+            .unwrap_or(&workspace.workspace_root)
+            .to_path_buf(),
+        plugin_data_root: Some(workspace.workspace_root.clone()),
         settings_json,
-        run_id: None,
+        run_id: target.run_id.cloned(),
         env_names: manifest.env_names.clone(),
     };
     Ok(run_plugin_tool(&spec, tool, args, reason, limits)

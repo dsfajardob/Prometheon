@@ -47,6 +47,7 @@ fn spec(
         server,
         plugin_root: root,
         workspace_root: workspace.to_path_buf(),
+        plugin_data_root: None,
         settings_json: "{}".into(),
         run_id: None,
         env_names: manifest.env_names,

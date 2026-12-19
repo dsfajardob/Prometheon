@@ -19,7 +19,7 @@ use axum::{
 use flow_contracts::{
     AgentToolName, CodeLanguage, EdgeKind, EffectivePlugin, FlowEdge, FlowGraph, FlowId, FlowNode,
     LibrarySourceId, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PluginId,
-    PluginRunKind, PortId, RunId, ToolGrantSet, default_ports_for_kind, ports,
+    PluginRunKind, PortId, RunId, ToolGrantSet, WorkspacePaths, default_ports_for_kind, ports,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{DaemonConfig, ToolContext, run_manager::RunLaunch, start_daemon_with_detector};
@@ -80,11 +80,12 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
     }
     let fixtures =
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"))?;
-    // `codex` (no MCP): records its arguments and, with a ticket, calls the echo tool.
+    // `codex` (no MCP): records its arguments and, with a ticket, calls the echo and where tools.
     let shim = format!(
-        "#!/bin/sh\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  for a in \"$@\"; do echo \"ARG $a\"; done > '{o}/args'\n  [ -n \"$PROMETHEON_RUN_TICKET\" ] && node -e '{js}' '{o}/agent.json' >/dev/null\nfi\nexec node '{f}/fake-cli-provider.mjs' --provider codex \"$@\"\n",
+        "#!/bin/sh\nif [ -n \"$FLOW_NODE_ID\" ]; then\n  for a in \"$@\"; do echo \"ARG $a\"; done > '{o}/args'\n  [ -n \"$PROMETHEON_RUN_TICKET\" ] && node -e '{js}' '{o}/agent.json' >/dev/null && node -e '{wh}' '{o}/where.json' >/dev/null\nfi\nexec node '{f}/fake-cli-provider.mjs' --provider codex \"$@\"\n",
         o = out.display(),
         js = caller("echo", r#"{x:1}"#),
+        wh = caller("where", "{}"),
         f = fixtures.display()
     );
     std::fs::write(bin.join("codex"), shim)?;
@@ -126,21 +127,64 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
         .as_str()
         .ok_or("not installed")?
         .to_owned();
-    call(
-        Method::POST,
-        "/api/projects",
-        json!({ "name": "p", "description": "", "root_path": ws }),
-        None,
-    )
-    .await?;
-    let enable = json!({ "scope": { "kind": "project", "workspace": ws }, "enabled": true });
-    call(
-        Method::PUT,
-        "/api/plugins/echo-plugin/enablement",
-        enable,
-        None,
-    )
-    .await?;
+    // Two projects with the plugin on: a plain folder and a Git repository.
+    let git_ws = root.join("git_ws");
+    std::fs::create_dir_all(&git_ws)?;
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    ] {
+        let mut git = std::process::Command::new("git");
+        git.args(args)
+            .current_dir(&git_ws)
+            .stdin(std::process::Stdio::null());
+        assert!(git.status()?.success());
+    }
+    for (name, root_path) in [("p", &ws), ("g", &git_ws)] {
+        let project = json!({ "name": name, "description": "", "root_path": root_path });
+        call(Method::POST, "/api/projects", project, None).await?;
+        let enable =
+            json!({ "scope": { "kind": "project", "workspace": root_path }, "enabled": true });
+        let uri = "/api/plugins/echo-plugin/enablement";
+        call(Method::PUT, uri, enable, None).await?;
+    }
+    let finish = async |flow: FlowGraph, root: &Path| -> TestResult<RunId> {
+        let workspace_root = Some(root.to_path_buf());
+        let launch = RunLaunch::Graph {
+            flow,
+            workspace_root,
+            session: None,
+        };
+        let started = d.state().run_manager.start_run(launch).await;
+        let run = started.map_err(|e| format!("{e:?}"))?.run_id;
+        let mut status = Value::Null;
+        for _ in 0..300 {
+            let uri = format!("/api/runs/{run}");
+            status = call(Method::GET, &uri, Value::Null, None).await?["summary"]["status"].clone();
+            if !matches!(status.as_str(), Some("Queued" | "Running")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(status, json!("Succeeded"));
+        Ok(run)
+    };
+    // The folders the plugin server got for the agent's `where` call.
+    let where_seen = || -> TestResult<Value> {
+        let body: Value = serde_json::from_str(&std::fs::read_to_string(out.join("where.json"))?)?;
+        let text = body["result"]["structuredContent"][0]["text"].as_str();
+        Ok(serde_json::from_str(text.ok_or("no where answer")?)?)
+    };
 
     // A codex agent and a Code node, side by side: each calls the echo tool with its own ticket.
     let agent = json!({ "project_id": null, "name": "w", "role": "worker", "avatar_cas_hash": null,
@@ -174,34 +218,14 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
         description: String::new(),
         nodes: vec![
             node("start", NodeKind::Start {}),
-            node("agent_node", work),
+            node("agent_node", work.clone()),
             node("code_node", code),
             node("end", NodeKind::End {}),
         ],
         edges: vec![edge("agent_node"), edge("code_node")],
         ui_meta: None,
     };
-    let launch = RunLaunch::Graph {
-        flow,
-        workspace_root: Some(ws.clone()),
-        session: None,
-    };
-    let run = d
-        .state()
-        .run_manager
-        .start_run(launch)
-        .await
-        .map_err(|e| format!("{e:?}"))?
-        .run_id;
-    let mut status = Value::Null;
-    for _ in 0..300 {
-        status = call(Method::GET, &format!("/api/runs/{run}"), Value::Null, None).await?["summary"]["status"].clone();
-        if !matches!(status.as_str(), Some("Queued" | "Running")) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(status, json!("Succeeded"));
+    let run = finish(flow, &ws).await?;
     let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap_or_default();
     // The CLI without MCP was told the helper form and called the tool; so did the Code node,
     // with the helper's folder first on its PATH.
@@ -243,6 +267,69 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
         (logged[0]["tool"].clone(), logged[0]["plugin_tool"].clone()),
         (json!("plugin_tool"), json!("echo-plugin/echo")),
         "{logged}"
+    );
+    let data_of = |root: &Path| WorkspacePaths::of(root).plugin_data_dir("echo-plugin");
+    let seen = where_seen()?;
+    assert_eq!(seen["workspace_root"], json!(ws), "{seen}");
+    assert_eq!(seen["data_dir"], json!(data_of(&ws)), "{seen}");
+
+    // In a Git workspace the plugin works on the node's worktree, as its MCP-wired server would,
+    // while its data folder stays the project's.
+    let only_agent = FlowGraph {
+        id: FlowId::from("flw_g"),
+        name: "g".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            node("start", NodeKind::Start {}),
+            node("agent_node", work),
+            node("end", NodeKind::End {}),
+        ],
+        edges: vec![edge("agent_node")],
+        ui_meta: None,
+    };
+    let git_run = finish(only_agent, &git_ws).await?;
+    let tree = WorkspacePaths::of(&git_ws).run_worktree(&git_run, &NodeId::from("agent_node"));
+    let seen = where_seen()?;
+    assert_eq!(
+        seen["workspace_root"],
+        json!(tree.ok_or("no worktree")?),
+        "{seen}"
+    );
+    assert_eq!(seen["data_dir"], json!(data_of(&git_ws)), "{seen}");
+
+    // A row whose tool this daemon does not know (a newer one wrote it) does not fail the list.
+    let store = d.state().workspaces.open(&ws).await?;
+    for (seq, tool) in [
+        (1, "plugin_tool:echo-plugin/echo"),
+        (2, "from_a_newer_daemon"),
+        (3, "host_module_tool:m/t"),
+    ] {
+        sqlx::query("INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview, is_error, started_at_utc_ms, duration_ms) VALUES (?1, 'inv_mix', ?2, ?3, '{}', '', 0, 1, 1)")
+            .bind(format!("tc_mix_{seq}")).bind(seq).bind(tool).execute(store.db().pool()).await?;
+    }
+    let mixed = call(
+        Method::GET,
+        "/api/invocations/inv_mix/tool-calls",
+        Value::Null,
+        None,
+    )
+    .await?;
+    let names: Vec<(Value, Value, Value)> = (mixed.as_array().into_iter().flatten())
+        .map(|r| {
+            (
+                r["tool"].clone(),
+                r["plugin_tool"].clone(),
+                r["module_tool"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (json!("plugin_tool"), json!("echo-plugin/echo"), Value::Null),
+            (json!("host_module_tool"), Value::Null, json!("m/t")),
+        ],
+        "{mixed}"
     );
 
     // Refused in words before any plugin process starts: a consult of a node the plugin is on

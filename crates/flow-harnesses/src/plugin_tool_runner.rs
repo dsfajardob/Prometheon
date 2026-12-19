@@ -58,6 +58,9 @@ pub struct PluginServerSpec {
     /// `${PROMETHEON_PLUGIN_ROOT}` in its command and arguments.
     pub plugin_root: PathBuf,
     pub workspace_root: PathBuf,
+    /// The workspace whose `.prometheon/plugins/<id>/` is the plugin's data folder, when it is not
+    /// `workspace_root` (a node in a Git worktree keeps the project's data folder).
+    pub plugin_data_root: Option<PathBuf>,
     /// The plugin's effective settings as one JSON object.
     pub settings_json: String,
     pub run_id: Option<RunId>,
@@ -243,9 +246,11 @@ fn apply_plugin_env(cmd: &mut Command, spec: &PluginServerSpec) {
     cmd.env("PROMETHEON_PLUGIN_ROOT", &spec.plugin_root)
         .env("PROMETHEON_WORKSPACE_ROOT", &spec.workspace_root)
         .env("PROMETHEON_PLUGIN_SETTINGS_JSON", &spec.settings_json);
-    if let Some(dir) =
-        WorkspacePaths::of(&spec.workspace_root).plugin_data_dir(spec.plugin_id.as_str())
-    {
+    let data_root = spec
+        .plugin_data_root
+        .as_ref()
+        .unwrap_or(&spec.workspace_root);
+    if let Some(dir) = WorkspacePaths::of(data_root).plugin_data_dir(spec.plugin_id.as_str()) {
         cmd.env("PROMETHEON_PLUGIN_DATA_DIR", dir);
     }
     if let Some(run_id) = &spec.run_id {
