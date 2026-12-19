@@ -5,27 +5,30 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! `/api/plugins`: the installed-plugin registry with list, preview and install (EPC-024).
-//! Packages stay where they are: a local folder is pinned by the hash of its files and a Git
-//! plugin by its commit (its files are fetched per workspace later, HC8). The only file written
-//! is `{FLOW_DATA_DIR}/library-sources.json`. No route runs a script of the plugin.
+//! `/api/plugins`: the installed-plugin registry with list, preview, install, enablement and
+//! settings (EPC-024). Packages stay where they are: a local folder is pinned by the hash of its
+//! files and a Git plugin by its commit (its files are fetched per workspace later, HC8). The
+//! files written are `{FLOW_DATA_DIR}/library-sources.json` and a project's
+//! `.prometheon/settings.json`. No route runs a script of the plugin.
 
 use std::{
+    collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
 };
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path as AxumPath, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use flow_contracts::*;
 use flow_engine::{
     PluginManifestError, ScannedFileEntry, build_trust_review, check_plugin_compatibility,
-    collect_secret_pattern_hits, trust_review_hash, validate_plugin_manifest,
+    collect_secret_pattern_hits, invalid_plugin_settings, trust_review_hash,
+    validate_plugin_manifest,
 };
 use serde_json::Value;
 
@@ -34,6 +37,8 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     library_db::LibraryConfigStore,
     library_fetch::shallow_clone_git,
+    project_settings_file::edit_project_settings_file,
+    projects_routes::open_project_store_for_write,
     routes::AppState,
 };
 
@@ -44,6 +49,7 @@ const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES: usize = 20_000;
 const FILES_CHANGED: &str = "files changed since approved";
+const WAS_ON: &str = "was on before plugins needed approval; approve it to turn it back on";
 
 struct ApiErr(Response);
 impl IntoResponse for ApiErr {
@@ -565,10 +571,23 @@ fn git_head(dir: &Path) -> Option<String> {
         .find_map(|l| Some(l.strip_suffix(name)?.strip_suffix(' ')?.to_owned()))
 }
 
+/// A Git plugin whose workspace copy is not a Git copy of the approved commit.
+fn drifted_entry(record: InstalledPluginRecord) -> PluginListEntry {
+    let mut e = recorded_entry(record);
+    e.state = PluginState::NeedsApproval;
+    e.state_reason = Some(FILES_CHANGED.to_owned());
+    e
+}
+
+/// The plugin as its files are now. Off or On only from a real read of the package whose hash is
+/// the approved one (and, for Git, at the approved commit). A Git copy without `.git` counts as
+/// changed files; so does no copy when `missing_is_drift` (a run's own workspace), while the
+/// plugin list shows a Git plugin no workspace fetched yet from its record.
 fn installed_entry(
     record: InstalledPluginRecord,
     cfg: &LibrarySourcesConfigFile,
     roots: &[PathBuf],
+    missing_is_drift: bool,
 ) -> PluginListEntry {
     let src = cfg.sources.iter().find(|s| s.id == record.source_id);
     let (dir, head) = match src.map(|s| (s.kind, s)) {
@@ -576,12 +595,20 @@ fn installed_entry(
             (PathBuf::from(&s.location), None)
         }
         Some((LibrarySourceKind::GitHub, s)) => {
-            let copy = roots.iter().find_map(|root| {
+            let dirs = roots.iter().filter_map(|root| {
                 let dir = WorkspacePaths::of(root).library_source_dir(&s.id)?;
-                dir.join(".git").exists().then_some(dir)
+                dir.exists().then_some(dir)
             });
-            let Some(dir) = copy else {
-                return recorded_entry(record);
+            let dirs: Vec<PathBuf> = dirs.collect();
+            if dirs.iter().any(|d| !d.join(".git").is_dir()) {
+                return drifted_entry(record);
+            }
+            let Some(dir) = dirs.into_iter().next() else {
+                return if missing_is_drift {
+                    drifted_entry(record)
+                } else {
+                    recorded_entry(record)
+                };
             };
             let head = git_head(&dir).map(|commit| PluginPin::Commit { commit });
             (dir, Some(head))
@@ -607,12 +634,36 @@ fn installed_entry(
                 }
                 None => {
                     let hash = p.content_hash.clone();
-                    PluginPin::ContentHash { hash } != record.pin
+                    record.content_hash.as_ref() != Some(&hash)
+                        || PluginPin::ContentHash { hash } != record.pin
                 }
             };
             entry(p, Some(record), drifted)
         }
     }
+}
+
+/// Every installed plugin as `GET /api/plugins` shows it for one workspace: a run takes a plugin
+/// only when this lists it Off or On (approved for these very files, compatible).
+pub(crate) fn installed_entries(
+    cfg: &LibrarySourcesConfigFile,
+    workspace_root: &Path,
+) -> Vec<PluginListEntry> {
+    let roots = [workspace_root.to_path_buf()];
+    let records = cfg.installed_plugins.iter().flatten().cloned();
+    records
+        .map(|r| installed_entry(r, cfg, &roots, true))
+        .collect()
+}
+
+/// Whether a legacy entry (a source's `enabled_item_ids`, a project's `enabled_plugins` naming the
+/// plugin or its library item) had turned this bundled plugin on. Such an entry alone never turns
+/// it on: it is kept until the user approves the plugin.
+fn was_on(src: &LibrarySourceRecord, plugin_id: &str, projects: &[ProjectSettingsFile]) -> bool {
+    let item = format!("{}--Plugin--", src.id);
+    let names = |p: &String| p == plugin_id || p.starts_with(&item);
+    (src.enabled_item_ids.iter()).any(|i| i.as_str().starts_with(&item))
+        || (projects.iter()).any(|ps| ps.enabled_plugins.iter().any(names))
 }
 
 fn build_list(
@@ -622,13 +673,21 @@ fn build_list(
     let cfg = store.load()?;
     let mut out = PluginsListResponse::default();
     for record in cfg.installed_plugins.clone().unwrap_or_default() {
-        out.installed.push(installed_entry(record, &cfg, roots));
+        out.installed
+            .push(installed_entry(record, &cfg, roots, false));
     }
-    for (_, dir) in store.discover_builtin_plugin_sources() {
-        let e = match inspect(&dir) {
+    let read = |r: &PathBuf| std::fs::read_to_string(WorkspacePaths::of(r).settings_file).ok();
+    let projects: Vec<ProjectSettingsFile> = (roots.iter().filter_map(read))
+        .filter_map(|raw| serde_json::from_str(&raw).ok())
+        .collect();
+    for (src, dir) in store.discover_builtin_plugin_sources() {
+        let mut e = match inspect(&dir) {
             Ok(p) => entry(p, None, false),
             Err(u) => unfit_entry(*u, None),
         };
+        if e.state == PluginState::NeedsApproval && was_on(&src, &e.manifest.plugin_id, &projects) {
+            e.state_reason = Some(WAS_ON.to_owned());
+        }
         if !out
             .installed
             .iter()
@@ -707,6 +766,53 @@ fn unfit_refusal(u: Unfit) -> ApiErr {
     ApiErr(err.into_response())
 }
 
+/// The install record of a package the user approved as it is now, off.
+fn approved_record(
+    p: &Package,
+    pin: PluginPin,
+    source: &LibrarySourceRecord,
+) -> InstalledPluginRecord {
+    InstalledPluginRecord {
+        plugin_id: PluginId::new(p.manifest.plugin_id.clone()),
+        source_id: source.id.clone(),
+        version: p.manifest.version.clone(),
+        pin,
+        approval: PluginApproval::Approved {
+            review: p.review.clone(),
+            review_hash: p.review_hash.clone(),
+            approved_at_utc_ms: now_utc_ms(),
+        },
+        app_enabled: false,
+        previous_pin: None,
+        manifest: Some(p.manifest.clone()),
+        content_hash: Some(p.content_hash.clone()),
+    }
+}
+
+/// Installs the local plugin folder `dir` as the user approved it now (tests of the run path).
+#[cfg(test)]
+pub(crate) async fn install_approved(
+    store: &LibraryConfigStore,
+    dir: &Path,
+    app_enabled: bool,
+) -> Result<(), String> {
+    let source = PluginSourceRequest::LocalFolder {
+        path: dir.to_path_buf(),
+    };
+    let (p, pin, src) = match fetch(&source).await {
+        Ok(Ok(fetched)) => fetched,
+        Ok(Err(u)) => return Err(u.reason),
+        Err(_) => return Err("the package cannot be read".to_owned()),
+    };
+    let mut record = approved_record(&p, pin, &src);
+    record.app_enabled = app_enabled;
+    match store.record_plugin_install(src, record) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("already installed".to_owned()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// `POST /api/plugins/install`: records the approved plugin at the previewed pin, off.
 async fn install_plugin(
     State(st): State<AppState>,
@@ -728,21 +834,7 @@ async fn install_plugin(
             PluginRefusal::ReviewChanged,
         ));
     }
-    let record = InstalledPluginRecord {
-        plugin_id: PluginId::new(p.manifest.plugin_id.clone()),
-        source_id: source.id.clone(),
-        version: p.manifest.version.clone(),
-        pin,
-        approval: PluginApproval::Approved {
-            review: p.review.clone(),
-            review_hash: p.review_hash.clone(),
-            approved_at_utc_ms: now_utc_ms(),
-        },
-        app_enabled: false,
-        previous_pin: None,
-        manifest: Some(p.manifest.clone()),
-        content_hash: Some(p.content_hash.clone()),
-    };
+    let record = approved_record(&p, pin, &source);
     let store = LibraryConfigStore::new(&st.data_dir);
     if !store.record_plugin_install(source, record.clone())? {
         let detail = "A plugin with this id is already installed.";
@@ -752,10 +844,236 @@ async fn install_plugin(
     Ok((StatusCode::CREATED, Json(entry(p, Some(record), false))))
 }
 
+/// The canonical root of a known project, else 404.
+async fn known_project(st: &AppState, workspace: &Path) -> Result<PathBuf, Spec002ApiError> {
+    let root = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let known = st.db.list_workspaces().await?;
+    if !known.iter().any(|w| w.root_path == root) {
+        let msg = format!("No project at '{}'", root.display());
+        return Err(DaemonError::NotFound(msg).into());
+    }
+    Ok(root)
+}
+
+/// Changes a known project's `.prometheon/settings.json` through the one settings-file writer,
+/// with the project's store open for writing.
+pub(crate) async fn edit_project_settings(
+    st: &AppState,
+    workspace: &Path,
+    edit: impl FnOnce(&mut ProjectSettingsFile),
+) -> Result<(), Spec002ApiError> {
+    let root = known_project(st, workspace).await?;
+    let ws = open_project_store_for_write(st, &root).await?;
+    Ok(edit_project_settings_file(&ws.paths().settings_file, edit).await?)
+}
+
+fn project_override<'a>(ps: &'a mut ProjectSettingsFile, id: &str) -> &'a mut PluginOverride {
+    let map = ps.plugins.get_or_insert_with(BTreeMap::new);
+    map.entry(PluginId::new(id)).or_default()
+}
+
+/// Whether `id` has an install record.
+pub(crate) fn is_installed(st: &AppState, id: &str) -> Result<bool, Spec002ApiError> {
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    Ok(cfg
+        .installed_plugins
+        .iter()
+        .flatten()
+        .any(|p| p.plugin_id.as_str() == id))
+}
+
+/// A plugin id is one plain path segment.
+fn check_id(id: &str) -> Result<(), Spec002ApiError> {
+    let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    if id.is_empty() || matches!(id, "." | "..") || !id.bytes().all(ok) {
+        let field = FieldValidationError {
+            field: "plugin_id".to_owned(),
+            code: "bad_plugin_id".to_owned(),
+            message: "Bad plugin id.".to_owned(),
+        };
+        return Err(field.into());
+    }
+    Ok(())
+}
+
+/// 404 when `id` is not installed; 409 with the reason unless the plugin, as its files are now
+/// for `scope`, is listed Off or On.
+pub(crate) async fn ensure_can_turn_on(
+    st: &AppState,
+    id: &str,
+    scope: &PluginEnablementScope,
+) -> Result<(), Spec002ApiError> {
+    let cfg = LibraryConfigStore::new(&st.data_dir).load()?;
+    let Some(record) = (cfg.installed_plugins.iter().flatten())
+        .find(|p| p.plugin_id.as_str() == id)
+        .cloned()
+    else {
+        return Err(DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into());
+    };
+    let (roots, missing_is_drift) = match scope {
+        PluginEnablementScope::App => {
+            let known = st.db.list_workspaces().await?;
+            (known.into_iter().map(|w| w.root_path).collect(), false)
+        }
+        PluginEnablementScope::Project { workspace } => {
+            (vec![known_project(st, workspace).await?], true)
+        }
+    };
+    let listed = tokio::task::spawn_blocking(move || {
+        installed_entry(record, &cfg, &roots, missing_is_drift)
+    });
+    let e = listed
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()))?;
+    let refusal = match (e.state, e.compatibility) {
+        (PluginState::Off | PluginState::On, _) => return Ok(()),
+        (PluginState::Incompatible, PluginCompatibility::Incompatible { reason }) => {
+            PluginRefusal::Incompatible { reason }
+        }
+        (
+            PluginState::NeedsApproval | PluginState::Incompatible,
+            PluginCompatibility::Compatible | PluginCompatibility::Incompatible { .. },
+        ) => PluginRefusal::NotApproved,
+    };
+    let detail = e
+        .state_reason
+        .unwrap_or_else(|| "approve the plugin first".to_owned());
+    let mut err = Spec002ApiError::new(StatusCode::CONFLICT, detail, vec![]);
+    err.0.plugin_refusal = Some(refusal);
+    Err(err)
+}
+
+/// Turns an installed plugin on or off for the app (its record) or one project (its settings
+/// file); `None` clears the project's choice. Turning on needs the plugin Off or On in the list.
+pub(crate) async fn set_plugin_enablement(
+    st: &AppState,
+    id: &str,
+    req: &SetPluginEnablementRequest,
+) -> Result<(), Spec002ApiError> {
+    check_id(id)?;
+    if req.enabled == Some(true) {
+        ensure_can_turn_on(st, id, &req.scope).await?;
+    }
+    match &req.scope {
+        PluginEnablementScope::App => {
+            let on = req.enabled == Some(true);
+            let found = LibraryConfigStore::new(&st.data_dir).mutate(|c| {
+                let list = c.installed_plugins.iter_mut().flatten();
+                match list.into_iter().find(|p| p.plugin_id.as_str() == id) {
+                    Some(p) => {
+                        p.app_enabled = on;
+                        (true, true)
+                    }
+                    None => (false, false),
+                }
+            })?;
+            if !found {
+                return Err(
+                    DaemonError::NotFound(format!("Plugin '{id}' is not installed")).into(),
+                );
+            }
+            Ok(())
+        }
+        PluginEnablementScope::Project { workspace } => {
+            edit_project_settings(st, workspace, |ps| {
+                project_override(ps, id).enabled = req.enabled;
+            })
+            .await
+        }
+    }
+}
+
+/// The settings schema of an installed plugin (its reviewed manifest) or a bundled one.
+fn settings_schema(st: &AppState, id: &str) -> Result<Vec<PluginSettingField>, Spec002ApiError> {
+    let store = LibraryConfigStore::new(&st.data_dir);
+    let cfg = store.load()?;
+    let installed = cfg.installed_plugins.iter().flatten();
+    let reviewed = installed
+        .filter(|p| p.plugin_id.as_str() == id)
+        .find_map(|p| p.manifest.clone());
+    let bundled = || {
+        let read = |d: PathBuf| std::fs::read_to_string(d.join(MANIFEST_FILE)).ok();
+        (store.discover_builtin_plugin_sources().into_iter())
+            .filter_map(|(_, dir)| validate_plugin_manifest(&read(dir)?).ok())
+            .find(|m| m.plugin_id == id)
+    };
+    let manifest = reviewed.or_else(bundled);
+    let msg = || DaemonError::NotFound(format!("Plugin '{id}' not found"));
+    Ok(manifest.ok_or_else(msg)?.settings_schema)
+}
+
+/// Replaces a plugin's settings at one scope after checking every value against the schema and
+/// the secret scan. A project's legacy `plugin_settings` entry for the plugin is replaced too.
+pub(crate) async fn set_plugin_settings(
+    st: &AppState,
+    id: &str,
+    req: SetPluginSettingsRequest,
+) -> Result<(), Spec002ApiError> {
+    check_id(id)?;
+    ensure_no_secret(&req)?;
+    let scope = match &req.scope {
+        PluginEnablementScope::App => PluginSettingScope::App,
+        PluginEnablementScope::Project { .. } => PluginSettingScope::Project,
+    };
+    let bad = invalid_plugin_settings(&settings_schema(st, id)?, scope, &req.settings);
+    if !bad.is_empty() {
+        let fields = bad.into_iter().map(|key| FieldValidationError {
+            message: format!(
+                "'{key}' is not a setting of this plugin at this scope, or not a valid value."
+            ),
+            field: format!("settings.{key}"),
+            code: "invalid_setting".to_owned(),
+        });
+        return Err(DaemonError::FieldValidation(fields.collect()).into());
+    }
+    match req.scope {
+        PluginEnablementScope::App => {
+            let value = Value::Object(req.settings.into_iter().collect());
+            LibraryConfigStore::new(&st.data_dir).set_plugin_settings(id, value)?;
+            Ok(())
+        }
+        PluginEnablementScope::Project { workspace } => {
+            edit_project_settings(st, &workspace, |ps| {
+                ps.plugin_settings.remove(id);
+                project_override(ps, id).settings = Some(req.settings);
+            })
+            .await
+        }
+    }
+}
+
+fn spec_err(e: Spec002ApiError) -> ApiErr {
+    ApiErr(e.into_response())
+}
+
+/// `PUT /api/plugins/{id}/enablement`.
+async fn put_enablement(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetPluginEnablementRequest>,
+) -> Res<StatusCode> {
+    set_plugin_enablement(&st, &id, &req)
+        .await
+        .map_err(spec_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /api/plugins/{id}/settings`.
+async fn put_settings(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SetPluginSettingsRequest>,
+) -> Res<StatusCode> {
+    set_plugin_settings(&st, &id, req).await.map_err(spec_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Sub-router for `/api/plugins*`.
 pub fn plugins_router() -> Router<AppState> {
     Router::new()
         .route("/plugins", get(list_plugins))
         .route("/plugins/preview", post(preview_plugin))
         .route("/plugins/install", post(install_plugin))
+        .route("/plugins/{id}/enablement", put(put_enablement))
+        .route("/plugins/{id}/settings", put(put_settings))
 }

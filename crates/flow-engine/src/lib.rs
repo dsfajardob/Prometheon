@@ -139,7 +139,8 @@ pub use output_checks::{
 };
 pub use overrides::resolve_agent_settings;
 pub use plugin_enablement::{
-    InstalledPluginInput, PluginLayerInputs, PluginOverrides, resolve_effective_plugins,
+    InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,
+    resolve_effective_plugins,
 };
 pub use plugin_manifest::{
     PluginManifestError, SUPPORTED_PLUGIN_SCHEMA_VERSIONS, build_trust_review,

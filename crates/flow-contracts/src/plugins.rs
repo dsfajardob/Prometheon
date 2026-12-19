@@ -604,6 +604,14 @@ pub struct SetPluginEnablementRequest {
     pub enabled: Option<bool>,
 }
 
+/// Replace a plugin's settings at one scope; each value is checked against the manifest's
+/// settings schema and the secret scan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SetPluginSettingsRequest {
+    pub scope: PluginEnablementScope,
+    pub settings: BTreeMap<String, serde_json::Value>,
+}
+
 /// Why a plugin route refused a request, carried in `ApiErrorEnvelope::plugin_refusal`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "code", rename_all = "snake_case")]

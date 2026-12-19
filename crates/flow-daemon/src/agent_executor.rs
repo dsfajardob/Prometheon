@@ -57,6 +57,9 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
 pub struct PlannedNode {
     pub snapshot: AgentConfigFile,
     pub prompt: ComposedPromptBundle,
+    /// The system prompt parts a consult of this node gets when its plugins resolve differently
+    /// for a consult; `None`: the work ones (`prompt.system_parts`).
+    pub consult_system_parts: Option<Vec<ComposedPromptPart>>,
     /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
     pub grants: ToolGrantSet,
 }
@@ -124,6 +127,7 @@ pub fn plan_nodes(
             PlannedNode {
                 snapshot,
                 prompt,
+                consult_system_parts: None,
                 grants,
             },
         );

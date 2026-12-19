@@ -202,7 +202,7 @@ impl LibraryConfigStore {
             })
     }
 
-    fn mutate<R>(
+    pub(crate) fn mutate<R>(
         &self,
         f: impl FnOnce(&mut LibrarySourcesConfigFile) -> (bool, R),
     ) -> Result<R, DaemonError> {

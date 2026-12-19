@@ -53,6 +53,7 @@ pub mod overrides_db;
 pub mod overrides_routes;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod project_settings_file;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod recovery;

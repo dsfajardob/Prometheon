@@ -78,7 +78,7 @@ pub use plugins::{
     PluginSettingScope, PluginSlot, PluginSourceRequest, PluginState, PluginSurfaceDef,
     PluginToolOutcome, PluginToolResult, PluginTraceStep, PluginTrustDiff, PluginTrustReview,
     PluginUpdatePreview, PluginViewCard, PluginViewData, PluginViewKind, PluginsListResponse,
-    SetPluginEnablementRequest, UpdatePluginRequest,
+    SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
 };
 pub use preferences::{
     AppearancePreferences, ConfirmableAction, ConfirmationPreferences, DateStyle, DefaultCli,

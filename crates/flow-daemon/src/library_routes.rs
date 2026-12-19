@@ -15,6 +15,7 @@ use crate::{
     error::*,
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::*,
+    plugins_routes,
     projects_db::*,
     projects_routes::*,
     routes::AppState,
@@ -688,6 +689,9 @@ async fn put_local_mcp(
     let cfg = LibraryConfigStore::new(&st.data_dir).replace_local_mcps(servers)?;
     Ok(Json(cfg.local_mcp_servers))
 }
+/// The older settings route: settings and, for an installed plugin, enablement go through the
+/// same code as `/api/plugins/{id}/settings` and `/enablement`. For a plugin with no install
+/// record `enabled` is kept as a legacy entry, which never turns the plugin on by itself.
 async fn put_plugin_settings(
     State(st): State<AppState>,
     AxumPath(pid_s): AxumPath<String>,
@@ -695,44 +699,56 @@ async fn put_plugin_settings(
 ) -> Res<StatusCode> {
     seg(&pid_s, "plugin_id", "bad_plugin_id")?;
     ensure_no_secret(&req.settings)?;
-    if !req.settings.is_object() {
+    let Value::Object(map) = req.settings else {
         return Err(fv("settings", "bad", "Must be object"));
+    };
+    let scope = match &req.project_id {
+        Some(pid) => PluginEnablementScope::Project {
+            workspace: wss_for(&st, Some(pid)).await?[0].root_path.clone(),
+        },
+        None => PluginEnablementScope::App,
+    };
+    // A request that will be refused writes nothing: the turn-on check runs before the
+    // settings are saved.
+    if req.enabled == Some(true) && plugins_routes::is_installed(&st, &pid_s)? {
+        plugins_routes::ensure_can_turn_on(&st, &pid_s, &scope).await?;
     }
-    if let Some(pid) = req.project_id {
-        let entry = wss_for(&st, Some(&pid)).await?;
-        let ws = open_project_store_for_write(&st, &entry[0].root_path).await?;
-        let path = &ws.paths().settings_file;
-        let mut ps: ProjectSettingsFile = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|r| serde_json::from_str(&r).ok())
-            .unwrap_or_default();
-        ps.plugin_settings.insert(pid_s.clone(), req.settings);
-        if let Some(en) = req.enabled {
+    let settings = map.into_iter().collect();
+    let set = SetPluginSettingsRequest {
+        scope: scope.clone(),
+        settings,
+    };
+    plugins_routes::set_plugin_settings(&st, &pid_s, set).await?;
+    let Some(en) = req.enabled else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    if plugins_routes::is_installed(&st, &pid_s)? {
+        let enabled = Some(en);
+        let req = SetPluginEnablementRequest { scope, enabled };
+        plugins_routes::set_plugin_enablement(&st, &pid_s, &req).await?;
+    } else if let PluginEnablementScope::Project { workspace } = scope {
+        plugins_routes::edit_project_settings(&st, &workspace, |ps| {
             ps.enabled_plugins.retain(|p| p != &pid_s);
             if en {
                 ps.enabled_plugins.push(pid_s);
             }
-        }
-        ensure_no_secret(&ps)?;
-        atomic_write_file(path, &format!("{}\n", serde_json::to_string_pretty(&ps)?)).await?;
+        })
+        .await?;
     } else {
         let store = LibraryConfigStore::new(&st.data_dir);
-        store.set_plugin_settings(&pid_s, req.settings)?;
-        if let Some(en) = req.enabled {
-            for it in collect_items_ro(&st, None, None).await? {
-                let hit = it
-                    .plugin_manifest
-                    .as_ref()
-                    .is_some_and(|m| m.plugin_id == pid_s);
-                let mut srcs = store.discover_builtin_plugin_sources().into_iter();
-                if hit && let Some((mut s, _)) = srcs.find(|(s, _)| s.id == it.source_id) {
-                    s.enabled_item_ids.retain(|x| x != &it.id);
-                    if en {
-                        s.enabled_item_ids.push(it.id);
-                    }
-                    store.upsert_source(s)?;
-                    break;
+        for it in collect_items_ro(&st, None, None).await? {
+            let hit = it
+                .plugin_manifest
+                .as_ref()
+                .is_some_and(|m| m.plugin_id == pid_s);
+            let mut srcs = store.discover_builtin_plugin_sources().into_iter();
+            if hit && let Some((mut s, _)) = srcs.find(|(s, _)| s.id == it.source_id) {
+                s.enabled_item_ids.retain(|x| x != &it.id);
+                if en {
+                    s.enabled_item_ids.push(it.id);
                 }
+                store.upsert_source(s)?;
+                break;
             }
         }
     }
