@@ -1020,10 +1020,11 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
     Ok(())
 }
 
-/// Both cards wait in Blocked for an identity; the user sets one and moves them back. K-1
-/// merges and goes Done; K-2 now conflicts with it, which is its agent's to fix: it is sent
-/// back to work (its unit runs again, told why), never held in Blocked for good, and ends
-/// failed once its repair conflicts too, so the session waits on nothing.
+/// Both cards wait in Blocked for an identity; the user sets one and moves them back. Whichever
+/// merges first goes Done; the other now conflicts with it, which is its agent's to fix: it is
+/// sent back to work (its unit runs again, told why), never held in Blocked for good, and ends
+/// failed once its repair conflicts too, so the session waits on nothing. Which card wins is up
+/// to the scheduler, so the test names them only once one has failed.
 async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     d: &RunningDaemon,
     s: &Session,
@@ -1041,45 +1042,41 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
         let (status, body) = send(d, Method::PATCH, &card_uri, Some(patch)).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    let k2 = (session.cards.iter())
-        .find(|c| c.code == "K-2")
-        .ok_or("no K-2")?;
     let mut ended = None;
     for _ in 0..1200 {
         let cps = store.db().list_checkpoints(&s.id).await?;
-        let latest = (cps.iter())
-            .filter(|c| c.card_id.as_ref() == Some(&k2.id))
-            .max_by_key(|c| c.attempt);
-        if let Some(cp) =
-            latest.filter(|c| c.attempt.get() >= 2 && c.state == CardExecutionState::Failed)
-        {
+        let failed = (cps.iter()).find(|c| {
+            c.card_id.is_some() && c.attempt.get() >= 2 && c.state == CardExecutionState::Failed
+        });
+        if let Some(cp) = failed {
             ended = Some(cp.clone());
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let ended = ended.ok_or("K-2 was never sent back and failed")?;
+    let ended = ended.ok_or("no card was sent back and failed")?;
     assert!(ended.run_id.is_some(), "{ended:?}");
+    let loser_id = ended.card_id.clone().ok_or("no card id")?;
     let (_, body) = send(d, Method::GET, &uri, None).await?;
     let session: Session = serde_json::from_value(body)?;
-    let column = |code: &str| {
-        (session.cards.iter())
-            .find(|c| c.code == code)
-            .map(|c| c.column)
-    };
-    assert_eq!(column("K-1"), Some(BoardColumn::Done));
-    assert_ne!(column("K-2"), Some(BoardColumn::Done));
-    assert_ne!(column("K-2"), Some(BoardColumn::Blocked));
+    let loser = (session.cards.iter())
+        .find(|c| c.id == loser_id)
+        .ok_or("no losing card")?;
+    let winner = (session.cards.iter())
+        .find(|c| c.id != loser_id)
+        .ok_or("no winning card")?;
+    assert_eq!(winner.column, BoardColumn::Done, "{}", winner.code);
+    assert_ne!(loser.column, BoardColumn::Done, "{}", loser.code);
+    assert_ne!(loser.column, BoardColumn::Blocked, "{}", loser.code);
     let activity: Vec<&str> = (session.turns.iter())
         .flat_map(|t| t.activity.iter())
         .map(|a| a.text.as_str())
         .collect();
-    let sent = activity
-        .iter()
-        .any(|a| a.starts_with("K-2 was not merged into ") && a.contains("Its agent is asked"));
+    let lead = format!("{} was not merged into ", loser.code);
+    let sent = (activity.iter()).any(|a| a.starts_with(&lead) && a.contains("Its agent is asked"));
     assert!(sent, "{activity:?}");
     let session_branch = session_branch_name(&s.id);
-    for (code, merged) in [("K-1", true), ("K-2", false)] {
+    for (code, merged) in [(winner.code.as_str(), true), (loser.code.as_str(), false)] {
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
         let is = git(ws, &["merge-base", "--is-ancestor", &name, &session_branch]);
         assert_eq!(is.is_ok(), merged, "{code}");
