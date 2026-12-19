@@ -337,11 +337,25 @@ impl DeliveryDriver for GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         refuse_symbolic(repo, &full).await?;
+        let base_head = require_head(repo, &base_ref).await?;
         if let Some(head_commit) = ref_head(repo, &full).await? {
-            if known.map(str::trim) != Some(name.as_str()) {
-                return Err(ContractError::InvalidInput(format!(
-                    "branch '{name}' already exists and is not this session's"
-                )));
+            match known.map(str::trim) {
+                Some(bound) if bound == name => {}
+                Some(_) => {
+                    return Err(ContractError::InvalidInput(format!(
+                        "branch '{name}' already exists and is not this session's"
+                    )));
+                }
+                // Made by an earlier start that stopped before its binding was written: taken
+                // only while it holds no commit of its own (its head is in the base branch).
+                None => {
+                    let ancestor = ["merge-base", "--is-ancestor", &head_commit, &base_head];
+                    if git_raw(repo, ancestor).await?.code != Some(0) {
+                        return Err(ContractError::InvalidInput(format!(
+                            "branch {name} was left by an earlier start; delete it to start again"
+                        )));
+                    }
+                }
             }
             return Ok(SessionBranch {
                 name,
@@ -349,7 +363,7 @@ impl DeliveryDriver for GitDeliveryDriver {
                 base_branch,
             });
         }
-        let head_commit = require_head(repo, &base_ref).await?;
+        let head_commit = base_head;
         // An empty old value makes Git refuse when the branch appeared meanwhile.
         let create = [
             "update-ref",

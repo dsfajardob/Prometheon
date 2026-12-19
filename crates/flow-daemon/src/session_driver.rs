@@ -257,6 +257,11 @@ struct Driver {
     /// A card of the commands being carried out could not go Done because its merge waits for
     /// the user: the round, and the session, stay open.
     merge_held: bool,
+    /// A card was sent back to work: the rest of the commands were decided before, so they
+    /// are decided again.
+    replan: bool,
+    /// Why a card's unit runs again: its work could not be merged (said to its agent once).
+    merge_repairs: BTreeMap<UnitSlot, String>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -330,12 +335,15 @@ impl Driver {
             // Cards first: one whose merge waits for the user keeps the round and the session
             // open (a new round would run it again, and the session would end without it).
             commands.sort_by_key(|c| !matches!(c, EngineCommand::MoveCard { .. }));
-            self.merge_held = false;
+            (self.merge_held, self.replan) = (false, false);
             for command in commands {
                 if self.merge_held && closes_round(&command) {
                     continue;
                 }
                 progressed |= self.exec(command).await?;
+                if self.replan {
+                    break;
+                }
             }
             if progressed {
                 continue;
@@ -1147,6 +1155,8 @@ impl Driver {
             held: Arc::clone(held),
             branches: BTreeMap::new(),
             merge_held: false,
+            replan: false,
+            merge_repairs: BTreeMap::new(),
         };
         for (key, run_id, records) in reawait {
             driver.records.insert(key.clone(), records);
@@ -1252,7 +1262,9 @@ impl Driver {
                     self.clear_qa(&key).await?;
                 }
                 self.event(event, None).await?;
-                self.start_run(key, None).await?;
+                let slot = (key.turn_id.clone(), key.card_id.clone());
+                let repair = self.merge_repairs.remove(&slot);
+                self.start_run(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -1294,10 +1306,15 @@ impl Driver {
                 };
                 // A card goes Done only with its work in the session branch. A merge only the
                 // user can unblock leaves it in Blocked ("Needs you"), not Done, not rejected
-                // and with no run started; the merge is tried again on the next pass.
+                // and with no run started; the merge is tried again on the next pass. One its
+                // agent must fix (a conflict, a forbidden file) sends the card back to work.
                 if to == BoardColumn::Done
-                    && let Some(why) = self.merge_before_done(&card_id).await?
+                    && let Some((why, agents)) = self.merge_before_done(&card_id).await?
                 {
+                    if agents && self.send_card_back(&card_id, from, &why).await? {
+                        self.replan = true;
+                        return Ok(true);
+                    }
                     self.merge_held = true;
                     if from != BoardColumn::Blocked {
                         self.block_card(&card_id, from, why).await?;
@@ -2027,9 +2044,12 @@ impl Driver {
     }
 
     /// Merges an approved card into its session branches right before it goes Done (nothing to
-    /// merge when it is in already). `Some(why)` when it cannot be, said in the card's note:
-    /// it then waits for the user.
-    async fn merge_before_done(&self, card_id: &CardId) -> Result<Option<String>, DaemonError> {
+    /// merge when it is in already). `Some((why, agents))` when it cannot be: `agents` when
+    /// every refusal is its agent's to fix (forbidden files, conflicts), else the user's.
+    async fn merge_before_done(
+        &self,
+        card_id: &CardId,
+    ) -> Result<Option<(String, bool)>, DaemonError> {
         let ids = std::slice::from_ref(card_id);
         let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
             return Ok(None);
@@ -2046,6 +2066,7 @@ impl Driver {
                 )
             })
             .collect::<Vec<_>>();
+        let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
         if let Some(turn_id) = self.card_turn(card_id, &session) {
             for text in notes {
                 self.edit_turn(&turn_id, |t, now| {
@@ -2054,7 +2075,72 @@ impl Driver {
                 .await?;
             }
         }
-        Ok((!why.is_empty()).then(|| why.join("; ")))
+        Ok((!why.is_empty()).then(|| (why.join("; "), agents)))
+    }
+
+    /// Sends an approved card whose work its agent must fix back to work, as a rejected
+    /// verdict does: each of its per-card units of this round runs again as its next attempt
+    /// (their turns open again), the first told `why`. A card in Blocked goes back to In
+    /// progress. `false` when it has no such unit.
+    async fn send_card_back(
+        &mut self,
+        card_id: &CardId,
+        from: BoardColumn,
+        why: &str,
+    ) -> Result<bool, DaemonError> {
+        let round = self.state.round;
+        let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
+            .filter(|((_, c), u)| {
+                c.as_ref() == Some(card_id) && u.round == round && u.phase == UnitPhase::Succeeded
+            })
+            .filter_map(|((t, c), _)| {
+                let turn = self.state.turn(t).filter(|p| p.per_card())?;
+                Some((turn.step.order_index, (t.clone(), c.clone())))
+            })
+            .collect();
+        slots.sort();
+        let Some((_, first)) = slots.first().cloned() else {
+            return Ok(false);
+        };
+        let text = format!("{why}. Its agent is asked to fix that: the card runs again");
+        self.merge_repairs.insert(first.clone(), text.clone());
+        let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
+        for turn_id in &reopened {
+            self.state.completed.remove(turn_id);
+            let first_turn = turn_id == &first.0;
+            self.edit_turn(turn_id, |t, now| {
+                if t.status == TurnStatus::Done {
+                    apply_turn_status_transition(t, TurnStatus::Pending, now);
+                }
+                if first_turn {
+                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                }
+            })
+            .await?;
+        }
+        for (_, slot) in slots {
+            self.next_attempt(slot).await?;
+        }
+        if from == BoardColumn::Blocked {
+            let to = BoardColumn::InProgress;
+            self.apply(EngineEvent::CardMoved {
+                card_id: card_id.clone(),
+                to,
+            })?;
+            self.edit(|s| {
+                let card = s.cards.iter_mut().filter(|c| &c.id == card_id);
+                card.for_each(|c| c.column = to);
+            })
+            .await?;
+            let event = SessionEvent::CardMoved {
+                card_id: card_id.clone(),
+                from,
+                to,
+                by: Actor::System,
+            };
+            self.event(event, None).await?;
+        }
+        Ok(true)
     }
 
     /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with a
@@ -2074,7 +2160,7 @@ impl Driver {
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
         let text = format!(
             "{why}. The card waits in Blocked; once that is fixed, the merge is tried again \
-             when the session goes on"
+             when the session goes on: then move the card back to In progress"
         );
         self.edit(|s| {
             let now = now_utc_ms();
@@ -3373,12 +3459,48 @@ pub(crate) async fn remove_session_card_worktrees(
         let Some(dir) = dir.parent().map(Path::to_path_buf) else {
             continue;
         };
-        session_dir = dir.parent().map(Path::to_path_buf);
+        let Some(this_session) = dir.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            continue;
+        }
+        session_dir = Some(this_session.clone());
+        // No level of the walk may be a link: it could lead to a checkout of the user's.
+        let levels = [
+            paths.worktrees.clone(),
+            paths.worktrees.join("sessions"),
+            this_session,
+            dir.clone(),
+        ];
+        let mut linked = false;
+        for level in &levels {
+            linked |= is_link(level).await;
+        }
+        if linked {
+            tracing::warn!(session = %session.id, "left the card worktrees of a deleted session: a link on their path");
+            continue;
+        }
+        let Ok(real_dir) = tokio::fs::canonicalize(&dir).await else {
+            continue;
+        };
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             continue;
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let wt = entry.path();
+            let inside = match tokio::fs::canonicalize(&wt).await {
+                Ok(real) => real.parent() == Some(real_dir.as_path()),
+                Err(_) => false,
+            };
+            if is_link(&wt).await || !inside {
+                tracing::warn!(
+                    session = %session.id,
+                    entry = %wt.display(),
+                    "left a link in the card worktrees of a deleted session"
+                );
+                continue;
+            }
             let head = git_out(&wt, &["symbolic-ref", "--short", "HEAD"], Some(&wt)).await;
             let kept = match head {
                 Ok((true, branch, _)) if branch.starts_with(&prefix) => {
@@ -3401,6 +3523,13 @@ pub(crate) async fn remove_session_card_worktrees(
     if let Some(dir) = session_dir {
         let _ = tokio::fs::remove_dir(&dir).await;
     }
+}
+
+/// Whether `path` is a symbolic link itself (or cannot be read, so it is treated as one).
+async fn is_link(path: &Path) -> bool {
+    tokio::fs::symlink_metadata(path)
+        .await
+        .map_or(true, |m| m.file_type().is_symlink())
 }
 
 /// Refuses unless `wt` (canonical) is a checkout of `repo`, at its own top level, with

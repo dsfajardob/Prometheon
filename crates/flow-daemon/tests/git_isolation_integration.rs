@@ -888,6 +888,13 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
         ),
         ("no identity", distinct, 2, "missing Git identity", false),
         (
+            "identity later",
+            r#"*"Card K-1:"*) echo one > shared.txt ;; *"Card K-2:"*) echo two > shared.txt ;;"#,
+            2,
+            "missing Git identity",
+            false,
+        ),
+        (
             "second folder busy",
             distinct,
             2,
@@ -898,7 +905,7 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
     for (case, arms, refused, why, agents) in cases {
         let tmp = TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
-        let ws = user_repo(&root, case != "no identity")?;
+        let ws = user_repo(&root, !case.contains("identity"))?;
         let other = root.join("other");
         std::fs::create_dir_all(&other)?;
         for args in [
@@ -1003,7 +1010,78 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
             )
             .await?;
         }
+        if case == "identity later" {
+            a_conflict_found_once_the_identity_is_set_sends_the_card_back(&d, &s, &store, &ws)
+                .await?;
+        }
         d.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Both cards wait in Blocked for an identity; the user sets one and moves them back. K-1
+/// merges and goes Done; K-2 now conflicts with it, which is its agent's to fix: it is sent
+/// back to work (its unit runs again, told why), never held in Blocked for good, and ends
+/// failed once its repair conflicts too, so the session waits on nothing.
+async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
+    d: &RunningDaemon,
+    s: &Session,
+    store: &WorkspaceStore,
+    ws: &Path,
+) -> TestResult {
+    git(ws, &["config", "user.name", "T"])?;
+    git(ws, &["config", "user.email", "t@example.invalid"])?;
+    let uri = format!("/api/sessions/{}", s.id);
+    let (_, body) = send(d, Method::GET, &uri, None).await?;
+    let session: Session = serde_json::from_value(body)?;
+    for card in &session.cards {
+        let patch = json!({ "column": "InProgress" });
+        let card_uri = format!("{uri}/cards/{}", card.id);
+        let (status, body) = send(d, Method::PATCH, &card_uri, Some(patch)).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let k2 = (session.cards.iter())
+        .find(|c| c.code == "K-2")
+        .ok_or("no K-2")?;
+    let mut ended = None;
+    for _ in 0..300 {
+        let cps = store.db().list_checkpoints(&s.id).await?;
+        let latest = (cps.iter())
+            .filter(|c| c.card_id.as_ref() == Some(&k2.id))
+            .max_by_key(|c| c.attempt);
+        if let Some(cp) =
+            latest.filter(|c| c.attempt.get() >= 2 && c.state == CardExecutionState::Failed)
+        {
+            ended = Some(cp.clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ended = ended.ok_or("K-2 was never sent back and failed")?;
+    assert!(ended.run_id.is_some(), "{ended:?}");
+    let (_, body) = send(d, Method::GET, &uri, None).await?;
+    let session: Session = serde_json::from_value(body)?;
+    let column = |code: &str| {
+        (session.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.column)
+    };
+    assert_eq!(column("K-1"), Some(BoardColumn::Done));
+    assert_ne!(column("K-2"), Some(BoardColumn::Done));
+    assert_ne!(column("K-2"), Some(BoardColumn::Blocked));
+    let activity: Vec<&str> = (session.turns.iter())
+        .flat_map(|t| t.activity.iter())
+        .map(|a| a.text.as_str())
+        .collect();
+    let sent = activity
+        .iter()
+        .any(|a| a.starts_with("K-2 was not merged into ") && a.contains("Its agent is asked"));
+    assert!(sent, "{activity:?}");
+    let session_branch = session_branch_name(&s.id);
+    for (code, merged) in [("K-1", true), ("K-2", false)] {
+        let name = card_branch_name(&s.id, code).ok_or("no name")?;
+        let is = git(ws, &["merge-base", "--is-ancestor", &name, &session_branch]);
+        assert_eq!(is.is_ok(), merged, "{code}");
     }
     Ok(())
 }
@@ -1030,6 +1108,16 @@ async fn deleting_the_session_removes_its_clean_card_worktrees(
     let (k1, k2) = (wt("K-1")?, wt("K-2")?);
     assert!(k1.exists() && k2.exists());
     std::fs::write(k1.join("mine.txt"), "edit\n")?;
+    // A link among them to a clean checkout of a card branch outside: never followed.
+    let outside = ws.parent().ok_or("no parent")?.join("outside");
+    let extra = format!("{}X9", card_branch_name(&s.id, "K-").ok_or("no name")?);
+    let outside_path = outside.to_str().ok_or("path")?;
+    git(
+        ws,
+        &["worktree", "add", "-q", "-b", &extra, outside_path, "main"],
+    )?;
+    let link = k2.parent().ok_or("no parent")?.join("crd_link");
+    std::os::unix::fs::symlink(&outside, &link)?;
     let uri = format!("/api/sessions/{}", s.id);
     let (status, body) = send(d, Method::DELETE, &uri, None).await?;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -1042,6 +1130,8 @@ async fn deleting_the_session_removes_its_clean_card_worktrees(
         .to_string_lossy()
         .into_owned();
     assert!(!listed.contains(&k2_name), "{listed}");
+    assert!(listed.contains(outside_path), "{listed}");
+    assert!(outside.join("shared.txt").exists());
     for code in ["K-1", "K-2"] {
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
         git(ws, &["rev-parse", "--verify", &name])?;

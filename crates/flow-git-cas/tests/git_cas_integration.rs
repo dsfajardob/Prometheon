@@ -1208,10 +1208,16 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
         (session.name.as_str(), session.head_commit.as_str()),
         (name.as_str(), main_head.as_str())
     );
-    // An existing branch is adopted only when the session's binding names it.
-    assert!(
+    // A start that stopped before binding it picks it up while it holds nothing of its own.
+    assert_eq!(
         driver
             .ensure_session_branch(&repo, &sid, "main", None)
+            .await?,
+        session
+    );
+    assert!(
+        driver
+            .ensure_session_branch(&repo, &sid, "main", Some("prometheon/other"))
             .await
             .is_err()
     );
@@ -1495,6 +1501,40 @@ async fn a_symbolic_session_branch_is_refused_and_moves_or_creates_nothing() -> 
         let created = run_git_test(&repo, &["rev-parse", "--verify", "-q", "userfeature"]).await;
         assert!(created.is_err(), "{case}: userfeature was created");
     }
+    Ok(())
+}
+
+/// A session branch an earlier start made but never bound is picked up when it holds no
+/// commit of its own; once it holds one, it is refused, naming what to do, and stays as it is.
+#[tokio::test]
+async fn an_unbound_session_branch_with_commits_of_its_own_is_refused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path().join("repo");
+    let main_head = init_temp_git_repo(&repo).await?.commit_sha;
+    let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+    let sid = SessionId::new("ses_left_start");
+    let name = session_branch_name(&sid);
+    run_git_test(&repo, &["branch", &name, "main"]).await?;
+    let adopted = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await?;
+    assert_eq!(adopted.head_commit, main_head);
+    let tree = format!("{main_head}^{{tree}}");
+    let foreign = run_git_test(
+        &repo,
+        &["commit-tree", &tree, "-p", &main_head, "-m", "foreign"],
+    )
+    .await?;
+    let full = format!("refs/heads/{name}");
+    run_git_test(&repo, &["update-ref", &full, &foreign, &main_head]).await?;
+    let refused = driver
+        .ensure_session_branch(&repo, &sid, "main", None)
+        .await;
+    assert!(
+        matches!(&refused, Err(ContractError::InvalidInput(m)) if m.contains("was left by an earlier start")),
+        "{refused:?}"
+    );
+    assert_eq!(run_git_test(&repo, &["rev-parse", &name]).await?, foreign);
     Ok(())
 }
 

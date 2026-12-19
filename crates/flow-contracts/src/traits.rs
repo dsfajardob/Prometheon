@@ -452,9 +452,10 @@ pub trait DeliveryDriver: Send + Sync {
 
     /// Creates the session's branch ([`crate::session_branch_name`]) from the head of
     /// `base_branch`. `known` is the session branch this session's folder binding already
-    /// names; an existing branch is adopted only when it is that one. An existing branch of
-    /// that name that `known` does not name (another session with the same short hash) is an
-    /// error and is never adopted.
+    /// names; an existing branch is adopted when it is that one. With no `known` (a start that
+    /// stopped before its binding was written), an existing branch is adopted only while its
+    /// head is in `base_branch` (no commit of its own); else it is an error, as is an existing
+    /// branch that `known` names otherwise. A symbolic ref is never adopted.
     async fn ensure_session_branch(
         &self,
         repo: &Path,
