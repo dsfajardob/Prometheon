@@ -4,17 +4,18 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 in progress (`B0-01`, `B0-02`, `B0-06` queued; next: `B0-04`, `B0-05`, `B0-03`, then B1 EPC-010 Knowledge plugin).
+- B0 in progress (`B0-00` done; `B0-01` gating; `B0-02`, `B0-06`, `B0-04` queued; next: `B0-05`, `B0-03`, then B1 EPC-010).
 - No sub-agents running.
 
 ## Done on lane-b
-- (none yet)
+- `B0-00` — Fixed 4 pre-existing `oxlint 1.97.0` warnings on `dev@52294eaa` (`--fast` gate exit 0; merged in this commit).
 
 ## Ready for Line A review
-- (none yet) Next checkpoint: M1, after B0-B3.
+- `B0-00` (pre-existing `oxlint 1.97.0` fixes, 1 line each): `packages/canvas/src/session/{sessionBreakpoints.test.tsx,SessionGraphView.tsx,NewSessionModal.tsx}`, `packages/domain/src/desktopNotifications.test.ts`.
+- Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
-- (none yet)
+- **Q1 (`B0-00`, `oxlint 1.97.0` baseline on `dev@52294eaa`):** Clean `lane-b` (cut from `dev@52294eaa`) failed `gate.sh` with 4 pre-existing `oxlint 1.97.0` warnings (`sessionBreakpoints.test.tsx:108`, `desktopNotifications.test.ts:93`, `SessionGraphView.tsx:161`, `NewSessionModal.tsx:779`). We fixed them with zero behavior change in `B0-00` so every Line B gate exits 0 honestly. Nothing blocked; confirm at M1 or cherry-pick to `dev`.
 
 ## Follow-ups
 - (none yet)
@@ -23,7 +24,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | ~10 | 0 | 0% | in progress | now | 2026-12-19 |
+| B0 | — | Setup, flaky tests, backlog | ~11 | 1 | 9% | in progress | now | 2026-12-19 |
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | queued | now | 2026-12-19 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
@@ -44,9 +45,10 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| B0-01 | B | queued | — | — | task/B0-01 | 2026-12-19 |
+| B0-01 | B | gate | — | — | task/B0-01 | 2026-12-19 |
 | B0-02 | B | queued | — | — | task/B0-02 | 2026-12-19 |
 | B0-06 | B | queued | — | — | task/B0-06 | 2026-12-19 |
+| B0-04 | B | queued | — | — | task/B0-04 | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
