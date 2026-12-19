@@ -5,8 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
-    FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
-    ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind, OutputValidationRecord,
+    PauseReason, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -278,15 +279,6 @@ pub struct SessionTurn {
     pub spec_unchecked: Option<bool>,
 }
 
-/// One thing a step checker found in the output it checked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
-pub struct SpecCheckFinding {
-    pub message: String,
-    /// The workspace-relative document the finding is about, when it is about one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
 /// One check of a step's output by the agent node its step names in `check_by`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SpecCheckAttempt {
@@ -294,7 +286,7 @@ pub struct SpecCheckAttempt {
     pub attempt: NonZeroU32,
     pub checker_node_id: NodeId,
     pub passed: bool,
-    pub findings: Vec<SpecCheckFinding>,
+    pub findings: Vec<OutputFinding>,
     #[specta(type = specta_typescript::Number)]
     pub checked_at_utc_ms: i64,
 }
@@ -302,7 +294,8 @@ pub struct SpecCheckAttempt {
 /// A document a passed check made read-only for later steps, as it was when it was locked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProtectedDocumentSnapshot {
-    /// Relative to the workspace.
+    /// Relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files` and `SessionDocumentItem::relative_path`.
     pub path: String,
     pub content_hash: Blake3Hash,
     /// The step that declared it in `protected_documents`.
@@ -1457,7 +1450,8 @@ mod tests {
             attempt: NonZeroU32::MIN,
             checker_node_id: NodeId::from("checker"),
             passed: false,
-            findings: vec![SpecCheckFinding {
+            findings: vec![OutputFinding {
+                severity: crate::FindingSeverity::Error,
                 message: "No acceptance criteria".to_owned(),
                 path: Some("docs/spec.md".to_owned()),
             }],
@@ -1479,9 +1473,11 @@ mod tests {
         let event = crate::SessionEvent::SpecChecked {
             turn_id: TurnId::new("trn_1"),
             attempt,
+            locked: session.protected_documents.clone(),
         };
         let wire = serde_json::to_value(&event)?;
         assert_eq!(wire["type"], "spec_checked");
+        assert_eq!(wire["locked"][0]["path"], "docs/spec.md");
         assert_eq!(serde_json::from_value::<crate::SessionEvent>(wire)?, event);
         Ok(())
     }

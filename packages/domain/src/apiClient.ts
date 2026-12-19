@@ -1057,6 +1057,11 @@ export function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
   };
 }
 
+function parseProtectedDocuments(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new Error(`${field} must be a list of paths`);
+  return expectStringArray(value, field).map((path) => path.trim());
+}
+
 export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
   const rec = expectRecord(value, field);
   const rawConversationTurns = expectNullableNumber(rec.conversation_turns, `${field}.conversation_turns`);
@@ -1090,7 +1095,7 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     ...(rec.check_by !== undefined ? { check_by: expectNullableString(rec.check_by, `${field}.check_by`) } : {}),
     ...(rec.max_check_retries !== undefined ? { max_check_retries: expectNullableNumber(rec.max_check_retries, `${field}.max_check_retries`) } : {}),
     ...(rec.protected_documents !== undefined
-      ? { protected_documents: rec.protected_documents === null ? null : expectStringArray(rec.protected_documents, `${field}.protected_documents`) }
+      ? { protected_documents: rec.protected_documents === null ? null : parseProtectedDocuments(rec.protected_documents, `${field}.protected_documents`) }
       : {}),
     ...(rec.forbid_protected_doc_edits !== undefined
       ? { forbid_protected_doc_edits: expectNullableBoolean(rec.forbid_protected_doc_edits, `${field}.forbid_protected_doc_edits`) }

@@ -4,6 +4,7 @@ import {
   loadBuiltInFlowConfigDefinitions,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
+  validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
 import { BUNDLED_FLOW_DEFINITION_FILES } from './generatedDefinitions';
@@ -118,25 +119,36 @@ describe('definitionRegistry step check fields', () => {
       if (typeof first !== 'object' || first === null) throw new Error('shipped flow has no first step');
       return JSON.stringify({ ...flow, turns: [{ ...first, ...fields }, ...rest] });
     };
-    const valid = { check_by: 'agent-qa', max_check_retries: 5, protected_documents: ['docs/spec.md'], forbid_protected_doc_edits: true };
+    const valid = {
+      check_by: 'agent-qa', max_check_retries: 5, protected_documents: ['docs/architecture.md'], forbid_protected_doc_edits: true,
+    };
+    const qa = { check_by: 'agent-qa' };
     const cases: readonly (readonly [object, string | null])[] = [
       [{}, null],
       [valid, null],
+      [{ ...valid, protected_documents: [' docs/architecture.md '] }, null],
       [{ check_by: 'agent-ghost' }, 'check_by names unknown agent node "agent-ghost"'],
       [{ check_by: 'agent-pm' }, 'which outputs no Verdict'],
-      [{ check_by: 'agent-qa', max_check_retries: 6 }, 'max_check_retries must be an integer from 1 to 5'],
+      [{ ...qa, max_check_retries: 6 }, 'max_check_retries must be an integer from 1 to 5'],
       [{ max_check_retries: 2 }, 'max_check_retries needs check_by'],
-      [{ protected_documents: ['../outside.md'] }, 'protected_documents path "../outside.md"'],
-      [{ protected_documents: ['/etc/passwd'] }, 'protected_documents path "/etc/passwd"'],
+      [{ protected_documents: ['docs/architecture.md'] }, 'protected_documents needs check_by'],
+      [{ forbid_protected_doc_edits: true }, 'forbid_protected_doc_edits needs check_by'],
+      [{ ...qa, protected_documents: ['../outside.md'] }, 'protected_documents path "../outside.md"'],
+      [{ ...qa, protected_documents: ['/etc/passwd'] }, 'protected_documents path "/etc/passwd"'],
+      [{ ...qa, protected_documents: ['docs/*.md'] }, 'not a pattern'],
+      [{ ...qa, protected_documents: ['docs/spec.md'] }, '"docs/spec.md" is not a document of record this step declares'],
+      [{ ...qa, protected_documents: 'docs/architecture.md' }, 'protected_documents must be a list of paths'],
     ];
     for (const [fields, expected] of cases) {
       const result = parseAndValidateFlowConfigJson(withFirstStep(fields));
       if (expected === null) {
         expect(result.ok, JSON.stringify(fields)).toBe(true);
-        if (result.ok) expect(result.config.turns[0]).toMatchObject(fields);
+        if (result.ok) expect(result.config.turns[0]).toMatchObject({ ...fields, ...('protected_documents' in fields ? valid : {}) });
       } else {
         expect(result.ok ? '' : result.errors.join(' '), expected).toContain(expected);
       }
     }
+    const rawStep = { turns: [{ id: 'a', check_by: 'x', protected_documents: 'docs/a.md' }] };
+    expect(validateStepCheckFields(rawStep, () => []).join(' ')).toContain('protected_documents must be a list of paths');
   });
 });

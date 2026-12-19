@@ -124,6 +124,12 @@ export function cloneTurnDef(turn: FlowTurnDef): FlowTurnDef {
     ...(turn.optional !== undefined ? { optional: turn.optional } : {}),
     ...(turn.parallel_fan_out !== undefined ? { parallel_fan_out: turn.parallel_fan_out } : {}),
     ...(turn.conversations_allowed !== undefined ? { conversations_allowed: turn.conversations_allowed } : {}),
+    ...(turn.check_by !== undefined ? { check_by: turn.check_by } : {}),
+    ...(turn.max_check_retries !== undefined ? { max_check_retries: turn.max_check_retries } : {}),
+    ...(turn.protected_documents !== undefined
+      ? { protected_documents: turn.protected_documents !== null ? [...turn.protected_documents] : null }
+      : {}),
+    ...(turn.forbid_protected_doc_edits !== undefined ? { forbid_protected_doc_edits: turn.forbid_protected_doc_edits } : {}),
   };
 }
 

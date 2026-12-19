@@ -541,7 +541,7 @@ export function parseAndValidateFlowConfigJson(
   }
 
   errors.push(...validateStepTransitionFields(parsed));
-  errors.push(...validateStepCheckFields(parsed));
+  errors.push(...validateStepCheckFields(parsed, () => options?.knownAgents ?? loadBuiltInStarterAgents()));
 
   for (const conn of config.connections) {
     if (
@@ -694,20 +694,48 @@ export function validateStepTransitionFields(raw: unknown): string[] {
 const MAX_CHECK_RETRIES = 5;
 
 /**
+ * Whether `path` is one document of record: a concrete file (no `* ? [ {` pattern) inside the
+ * documents folder; the rule of Rust `documents_of_record_paths`.
+ */
+function isDocumentOfRecordPath(path: string): boolean {
+  return !/[*?[{]/.test(path) && isSafeRelativePath(path);
+}
+
+/** The documents of record a step's own agents declare in their Text output contracts. */
+function stepDocumentsOfRecord(
+  stepId: unknown,
+  bindings: readonly Record<string, unknown>[],
+  agents: readonly AgentProfile[],
+): Set<string> {
+  const declared = new Set<string>();
+  for (const binding of bindings.filter((b) => b['turn_id'] === stepId)) {
+    const contract = agents.find((a) => a.id === binding['agent_id'])?.output_contract;
+    if (contract?.kind !== 'text') continue;
+    for (const file of contract.expected_files.map((f) => f.trim())) {
+      if (isDocumentOfRecordPath(file)) declared.add(file);
+    }
+  }
+  return declared;
+}
+
+/**
  * Checks the optional step fields `check_by`, `max_check_retries`, `protected_documents` and
  * `forbid_protected_doc_edits` on a raw flow definition: the checker must be an agent node of the
- * flow that outputs a Verdict, and a protected document must stay inside the workspace.
+ * flow that outputs a Verdict, the other fields need it, and a protected document must be one
+ * file (relative to the session's documents folder) that the step's own agents declare.
+ * `agents` gives the known agents, read only when a step protects documents.
  */
-export function validateStepCheckFields(raw: unknown): string[] {
+export function validateStepCheckFields(raw: unknown, agents: () => readonly AgentProfile[]): string[] {
   const errors: string[] = [];
   const flow = isRecord(raw) ? raw : {};
   const turns = (Array.isArray(flow['turns']) ? flow['turns'] : []).filter(isRecord);
-  const agents = (Array.isArray(flow['agents']) ? flow['agents'] : []).filter(isRecord);
+  const bindings = (Array.isArray(flow['agents']) ? flow['agents'] : []).filter(isRecord);
+  const isSet = (value: unknown): boolean => value !== undefined && value !== null;
   for (const turn of turns) {
     const id = String(turn['id']);
     const checkBy = turn['check_by'];
-    if (checkBy !== undefined && checkBy !== null) {
-      const agent = agents.find((a) => a['node_id'] === checkBy);
+    if (isSet(checkBy)) {
+      const agent = bindings.find((a) => a['node_id'] === checkBy);
       const step = turns.find((t) => agent !== undefined && t['id'] === agent['turn_id']);
       const kind = agent?.['output_kind'] ?? step?.['output_kind'];
       if (agent === undefined) {
@@ -716,25 +744,29 @@ export function validateStepCheckFields(raw: unknown): string[] {
         errors.push(`Turn "${id}" check_by names ${JSON.stringify(checkBy)}, which outputs no Verdict.`);
       }
     }
+    for (const field of ['max_check_retries', 'protected_documents', 'forbid_protected_doc_edits']) {
+      if (isSet(turn[field]) && !isSet(checkBy)) errors.push(`Turn "${id}" ${field} needs check_by.`);
+    }
     const cap = turn['max_check_retries'];
-    if (cap !== undefined && cap !== null) {
-      if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES) {
-        errors.push(`Turn "${id}" max_check_retries must be an integer from 1 to ${String(MAX_CHECK_RETRIES)}.`);
-      } else if (checkBy === undefined || checkBy === null) {
-        errors.push(`Turn "${id}" max_check_retries needs check_by.`);
-      }
+    if (isSet(cap) && (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES)) {
+      errors.push(`Turn "${id}" max_check_retries must be an integer from 1 to ${String(MAX_CHECK_RETRIES)}.`);
     }
     const docs = turn['protected_documents'];
-    if (docs !== undefined && docs !== null) {
-      const paths: readonly unknown[] = Array.isArray(docs) ? docs : [docs];
-      for (const path of paths) {
-        if (typeof path !== 'string' || !isSafeRelativePath(path)) {
-          errors.push(`Turn "${id}" protected_documents path "${String(path)}" must stay inside the workspace.`);
+    if (isSet(docs) && !Array.isArray(docs)) {
+      errors.push(`Turn "${id}" protected_documents must be a list of paths.`);
+    } else if (Array.isArray(docs)) {
+      const declared = stepDocumentsOfRecord(turn['id'], bindings, agents());
+      for (const doc of docs) {
+        const path = typeof doc === 'string' ? doc.trim() : null;
+        if (path === null || !isDocumentOfRecordPath(path)) {
+          errors.push(`Turn "${id}" protected_documents path ${JSON.stringify(doc)} must name one file inside the documents folder, not a pattern.`);
+        } else if (!declared.has(path)) {
+          errors.push(`Turn "${id}" protected_documents path "${path}" is not a document of record this step declares.`);
         }
       }
     }
     const forbid = turn['forbid_protected_doc_edits'];
-    if (forbid !== undefined && forbid !== null && typeof forbid !== 'boolean') {
+    if (isSet(forbid) && typeof forbid !== 'boolean') {
       errors.push(`Turn "${id}" forbid_protected_doc_edits must be true or false.`);
     }
   }

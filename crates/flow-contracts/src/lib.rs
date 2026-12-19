@@ -120,11 +120,10 @@ pub use sessions_turns::{
     SessionCheckpoint, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionNodeOverride,
     SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
     SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, SpecCheckFinding, StructuredCardDraft,
-    SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem, TurnAgentExecution,
-    TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec,
-    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, YoloConfig,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{
@@ -636,6 +635,19 @@ where
     }))
 }
 
+fn deserialize_opt_trimmed_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let list = Option::<Vec<String>>::deserialize(deserializer)?;
+    Ok(list.map(|items| {
+        items
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .collect()
+    }))
+}
+
 fn deserialize_opt_talk_lines<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<FlowTalkLineDef>>, D::Error>
@@ -740,12 +752,19 @@ pub struct FlowTurnDef {
     /// asked; at most [`MAX_CHECK_RETRIES`]. `None` means [`DEFAULT_CHECK_RETRIES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_check_retries: Option<NonZeroU32>,
-    /// Workspace-relative files this step writes that later steps must not change once its
-    /// check has passed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Documents of record of this step that later steps must not change once its check has
+    /// passed. Each is a path relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files`, kept trimmed: one file (no pattern) that this
+    /// step's own agents declare. Needs `check_by`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_trimmed_list"
+    )]
+    #[specta(type = Option<Vec<String>>)]
     pub protected_documents: Option<Vec<String>>,
     /// Whether this step's agents are refused any change to an earlier step's protected
-    /// documents. `None` means no.
+    /// documents. `None` means no. Needs `check_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forbid_protected_doc_edits: Option<bool>,
 }

@@ -1935,13 +1935,15 @@ export type FlowTurnDef = {
 	 */
 	max_check_retries?: number | null,
 	/**
-	 *  Workspace-relative files this step writes that later steps must not change once its
-	 *  check has passed.
+	 *  Documents of record of this step that later steps must not change once its check has
+	 *  passed. Each is a path relative to the session's documents folder, as in
+	 *  `OutputContract::Text::expected_files`, kept trimmed: one file (no pattern) that this
+	 *  step's own agents declare. Needs `check_by`.
 	 */
 	protected_documents?: string[] | null,
 	/**
 	 *  Whether this step's agents are refused any change to an earlier step's protected
-	 *  documents. `None` means no.
+	 *  documents. `None` means no. Needs `check_by`.
 	 */
 	forbid_protected_doc_edits?: boolean | null,
 };
@@ -3476,7 +3478,10 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
 
 /**  A document a passed check made read-only for later steps, as it was when it was locked. */
 export type ProtectedDocumentSnapshot = {
-	/**  Relative to the workspace. */
+	/**
+	 *  Relative to the session's documents folder, as in
+	 *  `OutputContract::Text::expected_files` and `SessionDocumentItem::relative_path`.
+	 */
 	path: string,
 	content_hash: Blake3Hash,
 	/**  The step that declared it in `protected_documents`. */
@@ -4088,7 +4093,9 @@ settings: FlowSettings } |
  *  The step's `check_by` checker judged the turn's output. A failed check sends the
  *  output back for revision or, past the step's retry cap, to a person.
  */
-{ type: "spec_checked"; turn_id: TurnId; attempt: SpecCheckAttempt } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
+{ type: "spec_checked"; turn_id: TurnId; attempt: SpecCheckAttempt; 
+/**  The documents this passing check made read-only for later steps, as they were. */
+locked?: ProtectedDocumentSnapshot[] | null } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
 prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor; turn_id?: TurnId | null; 
 /**  The gate version the decision was made against. */
@@ -4481,15 +4488,8 @@ export type SpecCheckAttempt = {
 	attempt: number,
 	checker_node_id: NodeId,
 	passed: boolean,
-	findings: SpecCheckFinding[],
+	findings: OutputFinding[],
 	checked_at_utc_ms: number,
-};
-
-/**  One thing a step checker found in the output it checked. */
-export type SpecCheckFinding = {
-	message: string,
-	/**  The workspace-relative document the finding is about, when it is about one. */
-	path?: string | null,
 };
 
 export type SpecDiffLine = {
