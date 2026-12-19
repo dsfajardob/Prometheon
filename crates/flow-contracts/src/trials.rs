@@ -61,7 +61,8 @@ mod tests {
     fn trial_summary_keeps_old_json_and_carries_a_lab_reference() -> Result<(), serde_json::Error> {
         let old = r#"{"run_id":"run_1","agent_id":"agt_1","status":"Succeeded","started_at_ms":1,"passed":true}"#;
         let lab = json!({"run_id": "run_2", "agent_id": "agt_1", "status": "Running", "started_at_ms": 2,
-            "lab": {"experiment_id": "lab_1", "case_id": "case_1", "variant_id": "var_1"}});
+            "lab": {"experiment_id": "lab_1", "case_id": "case_1",
+                    "arm": {"kind": "variant", "variant_id": "var_1"}}});
         let parsed: TrialRunSummary = serde_json::from_str(old)?;
         assert_eq!(parsed.lab, None);
         assert_eq!(serde_json::to_string(&parsed)?, old);
