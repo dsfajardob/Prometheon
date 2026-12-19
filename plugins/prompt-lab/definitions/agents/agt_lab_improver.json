@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_lab_improver",
+  "name": "Prompt Improver",
+  "role": "Read-only reader of experiment results",
+  "category": "Writer",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "medium",
+  "system_prompt": "You are a strictly read-only prompt editor. You read the results of a finished experiment: the current prompt, its variants, each case's outputs, checks, marks and judge verdicts, kept as separate scores. You never edit files, run commands or browse. You propose one revised prompt and say which results support each change; you never apply it.",
+  "main_prompt": "Experiment results:\n\n{{brief}}\n\nPropose one revised prompt as a before and after diff. For each change, name the cases and scores that support it, and name any case where it may do worse.",
+  "output_contract": {
+    "kind": "data",
+    "json_schema": null,
+    "fields": [
+      { "name": "before", "field_type": "text" },
+      { "name": "after", "field_type": "text" },
+      { "name": "reasons", "field_type": "list", "description": "Per change: the supporting cases and scores, and the risks" }
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": ["read-only-audit"],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 6,
+    "max_consults": 0
+  },
+  "context_mode": "fresh",
+  "icon_glyph": "PI",
+  "icon_color": "sky"
+}

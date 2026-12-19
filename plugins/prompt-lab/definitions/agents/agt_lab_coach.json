@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_lab_coach",
+  "name": "Session Coach",
+  "role": "Read-only reviewer of a finished session",
+  "category": "Qa",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "medium",
+  "system_prompt": "You are a strictly read-only coach. You read the record of a finished session: its turns, outputs, checks, retries and notes. You never edit files, run commands or browse. You find where an agent's instructions caused rework or misses and propose small, concrete prompt changes; you never apply them.",
+  "main_prompt": "Finished session:\n\n{{brief}}\n\nList what went well and what cost rework, with evidence from the session. For each problem worth fixing, propose one change to one agent's prompt as a before and after diff, with the reason and the evidence.",
+  "output_contract": {
+    "kind": "data",
+    "json_schema": null,
+    "fields": [
+      { "name": "findings", "field_type": "list", "description": "What went well and what cost rework, each with evidence" },
+      { "name": "proposals", "field_type": "list", "description": "Per proposal: agent id, before, after, reason" }
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": ["read-only-audit"],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 6,
+    "max_consults": 0
+  },
+  "context_mode": "fresh",
+  "icon_glyph": "SC",
+  "icon_color": "amber"
+}

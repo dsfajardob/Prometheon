@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_lab_judge",
+  "name": "Lab Judge",
+  "role": "Read-only blind judge of two outputs",
+  "category": "Qa",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "medium",
+  "system_prompt": "You are a strictly read-only judge. You compare two outputs, A and B, made for the same case, without knowing which prompt made which. You never edit files, run commands or browse. Judge only what is in front of you, against the rubric you are given, and say so plainly when neither output is usable.",
+  "main_prompt": "Case:\n\n{{brief}}\n\nCompare output A and output B against the rubric. Score each criterion of each output from 1 to 5, name the better output (a, b or tie) and give a one-paragraph reason that cites the outputs.",
+  "output_contract": {
+    "kind": "data",
+    "json_schema": null,
+    "fields": [
+      { "name": "outcome", "field_type": "text", "description": "a, b or tie" },
+      { "name": "scores", "field_type": "object", "description": "Per criterion, the 1 to 5 score of each output" },
+      { "name": "summary", "field_type": "text" }
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": ["read-only-audit"],
+  "budgets": {
+    "timeout_secs": 180,
+    "max_turns": 4,
+    "max_consults": 0
+  },
+  "context_mode": "fresh",
+  "icon_glyph": "LJ",
+  "icon_color": "violet"
+}
