@@ -19,7 +19,7 @@ use flow_contracts::{
     session_branch_name,
 };
 use flow_git_cas::GitDeliveryDriver;
-use tokio::task::JoinHandle;
+use tokio::{task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -206,7 +206,8 @@ const BOOT_PASS_LIMIT: Duration = Duration::from_secs(30);
 /// [`BOOT_WORKSPACE_LIMIT`] per workspace and [`BOOT_PASS_LIMIT`] in all; only a workspace
 /// with a change is opened for writing, and one whose folder lock another process holds is
 /// skipped. What it leaves is stored by each session driver when it next settles. `stop` ends
-/// it (and the git it runs).
+/// it (and the git it runs). The stop and the time limits cut only the reading and act between
+/// sessions when storing: a session's write and its `CardGitUpdated` always finish together.
 pub(crate) fn spawn_boot_refresh(
     daemon_db: DaemonDb,
     workspaces: Arc<WorkspaceStores>,
@@ -214,39 +215,54 @@ pub(crate) fn spawn_boot_refresh(
     stop: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let pass = refresh_all(&daemon_db, &workspaces, &delivery);
-        tokio::select! {
-            done = tokio::time::timeout(BOOT_PASS_LIMIT, pass) => {
-                if done.is_err() {
-                    tracing::warn!("card branches not all read at start: time is up");
-                }
-            }
-            () = stop.cancelled() => {}
-        }
+        let deadline = Instant::now() + BOOT_PASS_LIMIT;
+        refresh_all(&daemon_db, &workspaces, &delivery, &stop, deadline).await;
     })
+}
+
+/// `true` once the pass must end: stopped, or out of time (logged).
+fn pass_over(stop: &CancellationToken, deadline: Instant) -> bool {
+    if stop.is_cancelled() {
+        return true;
+    }
+    let over = Instant::now() >= deadline;
+    if over {
+        tracing::warn!("card branches not all read at start: time is up");
+    }
+    over
 }
 
 async fn refresh_all(
     daemon_db: &DaemonDb,
     workspaces: &WorkspaceStores,
     delivery: &GitDeliveryDriver,
+    stop: &CancellationToken,
+    deadline: Instant,
 ) {
-    let Ok(known) = daemon_db.list_workspaces().await else {
+    let known = tokio::select! {
+        known = daemon_db.list_workspaces() => known,
+        () = stop.cancelled() => return,
+    };
+    let Ok(known) = known else {
         return;
     };
     let mut cache = CardCommitsCache::new();
     for entry in known {
+        if pass_over(stop, deadline) {
+            return;
+        }
         let root = &entry.root_path;
         // What was read before the time ran out is still stored.
         let mut changes = Vec::new();
+        let limit = BOOT_WORKSPACE_LIMIT.min(deadline.saturating_duration_since(Instant::now()));
         let reading = read_workspace(workspaces, delivery, root, &mut cache, &mut changes);
-        if tokio::time::timeout(BOOT_WORKSPACE_LIMIT, reading)
-            .await
-            .is_err()
-        {
-            tracing::warn!(workspace = %root.display(), "card branches not all read at start: time is up");
+        tokio::select! {
+            read = tokio::time::timeout(limit, reading) => if read.is_err() {
+                tracing::warn!(workspace = %root.display(), "card branches not all read at start: time is up");
+            },
+            () = stop.cancelled() => return,
         }
-        if changes.is_empty() {
+        if changes.is_empty() || stop.is_cancelled() {
             continue;
         }
         // Fails at once when another process holds the folder lock: skipped.
@@ -258,6 +274,10 @@ async fn refresh_all(
             }
         };
         for (sid, read_at, read) in &changes {
+            if pass_over(stop, deadline) {
+                return;
+            }
+            // Never cut: the session's write and its announcement land together.
             if let Err(err) = announce_card_git(store.db(), sid, read, Some(*read_at)).await {
                 tracing::warn!(session = %sid, error = %err, "card branches not stored");
             }
