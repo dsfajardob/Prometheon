@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { SESSION_VIEW_TABS } from '@prometheon/contracts';
 import type {
   PluginListEntry, PluginScopeEntry, PluginSurfaceScope, PluginTraceList, PrometheonPluginManifest, Project, ProjectId, SessionId,
 } from '@prometheon/contracts';
 import { PluginsApiError, createPluginsApiClient, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
+import { AppSidebar } from '../AppSidebar';
 import { ProjectPluginsBlock } from '../workspace/ProjectSettingsTab';
 import { PluginInspectorExtras } from '../LazyInspectorHost';
-import { AgentPluginsSection, ScopedPluginSlot, choiceUpdate, decidingLayerWord, settingsUpdate } from './AgentPluginsSection';
+import { AgentPluginsSection, ScopedPluginSlot, choiceUpdate, decidingLayerWord, settingsUpdate, usePluginScopes } from './AgentPluginsSection';
 
 const REVIEW = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const PID: ProjectId = 'proj';
@@ -148,6 +149,69 @@ describe('plugin scopes (1440x900)', () => {
     await api.setAgentPlugin(PID, 'writer', 'p', settingsUpdate({ b: 2 }));
     expect(sentP(3)).toMatchObject({ updates: [{ override_patch: { plugins: { p: { enabled: false, later: 1, settings: { a: 1, b: 2 } } } } }] });
     expect(choiceUpdate('inherit', [])({ enabled: true, context_providers: [] })).toEqual({});
+  });
+
+  it('keeps every v2 manifest field from the daemon, so its page, project section and context choice appear', async () => {
+    // Raw daemon JSON, as `GET /api/plugins` serializes it (empty lists and missing options left out).
+    const manifest = {
+      schema_version: 2, plugin_id: 'p', name: 'Notes', version: '1.0.0', description: 'd', capabilities: ['mcp_tools'], env_names: [], settings_schema: [],
+      mcp_server: { command: 'node', args: ['server.mjs'], transport: 'stdio' }, host_api: { min: 1, max: 1 },
+      permissions: { runs: ['node'], spends_quota: true },
+      contributes: {
+        surfaces: [
+          { id: 'page', title: 'Notes page', slot: 'app_page', view: 'text', data_file: 'page.json' },
+          { id: 'proj', title: 'Notes here', slot: 'project_section', view: 'text', data_file: 'proj.json', actions: ['go'] },
+        ],
+        actions: [{ id: 'go', label: 'Go', tool: 'run', timeout_seconds: 30, arguments: [{ key: 'q', label: 'Q', field_type: 'string', default_value: 'x' }] }],
+        context_providers: [{ id: 'ctx', label: 'Notes context', tool: 'ctx', max_tokens: 500 }],
+        data_globs: ['*.json'],
+      },
+    };
+    const review = { runs: ['node server.mjs'], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: true, script_files: [] };
+    const raw = { manifest, state: 'on', compatibility: { status: 'compatible' }, trust_review: review, review_hash: 'h', env: [] };
+    const scopes = { project_id: PID, plugins: [{ plugin_id: 'p', app: { enabled: true }, effective: { plugin_id: 'p', enabled: true, deciding_layer: 'app', settings: {}, defaulted_keys: [], forced_safe_keys: [] } }] };
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(
+      url.endsWith('/api/plugins') ? { installed: [raw], available: [] } : url.includes('/api/plugins/scopes') ? scopes : { kind: 'text', text: 'from plugin' },
+    )))));
+    const api = createPluginsApiClient('http://daemon.test');
+    await usePluginsStore.getState().refresh(api);
+    expect(usePluginsStore.getState().error).toBeNull();
+    expect(usePluginsStore.getState().installed[0]?.manifest).toEqual(manifest);
+
+    useProjectStore.setState({ projects: [project], activeProjectId: null });
+    render(<AppSidebar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} onCreateNewFlowForProject={vi.fn()} onApplyProjectRepo={vi.fn()} />);
+    expect(screen.getByTestId('nav-item-plugin-p-page')).toBeTruthy();
+    cleanup();
+    render(<ProjectPluginsBlock project={project} client={api} />);
+    expect(await screen.findByText('from plugin')).toBeTruthy();
+    expect(screen.getByText('Notes here')).toBeTruthy();
+    cleanup();
+    render(<AgentPluginsSection projectId={PID} agentId="writer" client={api} />);
+    const select = await screen.findByTestId<HTMLSelectElement>('agent-plugin-p-choice');
+    expect([...select.options].map((o) => o.textContent)).toEqual(['As the project says', 'Off', 'Tools', 'Pinned context']);
+  });
+
+  it('refuses a manifest with a surface slot it does not know', async () => {
+    const bad = { schema_version: 2, plugin_id: 'p', name: 'N', version: '1', description: '', capabilities: [], env_names: [], settings_schema: [], contributes: { surfaces: [{ id: 's', title: 'S', slot: 'sidebar', view: 'text', data_file: 's.json' }] } };
+    const raw = { manifest: bad, state: 'on', compatibility: { status: 'compatible' }, trust_review: REVIEW, review_hash: 'h', env: [] };
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ installed: [raw], available: [] })))));
+    await expect(createPluginsApiClient('http://daemon.test').list()).rejects.toThrow('Invalid enum value for installed[0].manifest.contributes.surfaces[0].slot');
+  });
+
+  it('keeps only the latest answer when two reads of the layers come back out of order', async () => {
+    usePluginsStore.setState({ installed: [entry()] });
+    const answers: ((plugins: PluginScopeEntry[]) => void)[] = [];
+    const scopes = vi.fn(() => new Promise<{ project_id: string; plugins: PluginScopeEntry[] }>((res) => { answers.push((plugins) => { res({ project_id: PID, plugins }); }); }));
+    const c = client([], { scopes });
+    const { result } = renderHook(() => usePluginScopes(c, PID));
+    act(() => { answers[0]?.([]); });
+    await waitFor(() => { expect(result.current.entries).toEqual([]); });
+    act(() => { result.current.reload(); result.current.reload(); });
+    expect(scopes).toHaveBeenCalledTimes(3);
+    const older = [scopeEntry({ app: { enabled: false } })], newer = [scopeEntry({ app: { enabled: true } })];
+    await act(async () => { answers[2]?.(newer); await Promise.resolve(); });
+    await act(async () => { answers[1]?.(older); await Promise.resolve(); });
+    expect(result.current.entries).toEqual(newer);
   });
 
   it('hosts a session section only inside the view its surface names, while the views stay nine', async () => {

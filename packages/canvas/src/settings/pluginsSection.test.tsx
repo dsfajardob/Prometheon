@@ -120,7 +120,7 @@ describe('Settings → Plugins (1440x900)', () => {
     await waitFor(() => { expect(client.uninstall).toHaveBeenCalledWith('a', tick); });
   });
 
-  it('opens settings from the saved values, keeps unchanged ones on save and shows a refused value beside its field', async () => {
+  it('opens settings from the saved values, saves them plus only the edited key and shows a refused value beside its field', async () => {
     const schema: PluginSettingField[] = [
       { key: 'depth', label: 'Depth', field_type: 'integer', default_value: 3, min: 1, max: 9, description: 'Hops.' },
       { key: 'mode', label: 'Mode', field_type: 'enum', options: ['fast', 'deep'] },
@@ -147,7 +147,7 @@ describe('Settings → Plugins (1440x900)', () => {
     expect(screen.queryByTestId('plugin-setting-url-error')).toBeNull();
     fireEvent.click(screen.getByTestId('plugin-settings-save'));
     await waitFor(() => { expect(setSettings).toHaveBeenCalledTimes(3); });
-    expect(setSettings).toHaveBeenLastCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 7, mode: 'deep', ratio: 0.5, write: false, url: 'http://notes.test' } });
+    expect(setSettings).toHaveBeenLastCalledWith('a', { scope: { kind: 'app' }, settings: { depth: 7, url: 'http://notes.test', mode: 'deep' } });
   });
 
   it('reopens settings from the value just saved, so a second save does not put the old one back', async () => {

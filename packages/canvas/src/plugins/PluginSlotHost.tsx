@@ -143,7 +143,7 @@ export function PluginSurfaceView(props: PluginSurfaceViewProps): ReactElement |
     <PluginViewRenderer
       surface={surface}
       actions={actions}
-      confirmActions={entry.manifest.permissions?.spends_quota === true}
+      confirmActions={entry.trust_review.spends_quota}
       host={host}
       unavailable={unavailable}
     />

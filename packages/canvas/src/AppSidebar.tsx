@@ -21,7 +21,7 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
+import type { AppPage, PluginsApiClient, RecoveryClient, Spec002ApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, FolderPickerModal, ThemeToggle, Tooltip, TooltipContent, TooltipTrigger } from '@prometheon/ui';
 import {
   BookOpen,
@@ -50,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveApiBaseUrl } from './origin';
+import { defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
 import { PluginSurfaceView, createPluginHostApi } from './plugins/PluginSlotHost';
 import { FolderUnavailableNote } from './workspace/FolderUnavailableNote';
 import { getPrimaryFolder, sortProjectsByRecency } from './workspace/shared';
@@ -65,6 +66,8 @@ export interface AppSidebarProps {
   readonly spec002Client?: Spec002ApiClient | undefined;
   /** Where Stop everything goes; by default the session store's client, else the daemon here. */
   readonly recoveryClient?: RecoveryClient | undefined;
+  /** Reads which plugins are on in the open project, for the plugin pages listed. */
+  readonly pluginsClient?: PluginsApiClient | undefined;
   readonly onBrowseDirectory?:
     | ((
         path?: string,
@@ -175,6 +178,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
     onOpenAgentLibrary,
     spec002Client,
     recoveryClient,
+    pluginsClient,
     onBrowseDirectory,
     onCreateDirectory,
   } = props;
@@ -186,18 +190,28 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
   const projects = useProjectStore((state) => state.projects);
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const allAgents = useAgentRosterStore((state) => state.agents);
-  // One entry per page a plugin that is on declares; none with nothing installed.
+  // One entry per page a plugin that is on declares; none with nothing installed. A page reads
+  // the open project's data, so with a project open it is listed by that project's choice.
   const installedPlugins = usePluginsStore((state) => state.installed);
+  const resolvedPluginsClient = useMemo<PluginsApiClient>(() => pluginsClient ?? defaultPluginsClient(), [pluginsClient]);
+  const anyPluginPage = installedPlugins.some((e) => (e.manifest.contributes?.surfaces ?? []).some((s) => s.slot === 'app_page'));
+  const pageProjectId = anyPluginPage ? activeProjectId : null;
+  const { entries: projectPluginScopes } = usePluginScopes(resolvedPluginsClient, pageProjectId);
   const pluginPages = useMemo(
-    () => selectPluginSurfaces(installedPlugins.map((entry) => ({ entry })), 'app_page', APP_SCOPE),
-    [installedPlugins],
+    () => selectPluginSurfaces(
+      pageProjectId === null ? installedPlugins.map((entry) => ({ entry }))
+        : pluginRows(installedPlugins, projectPluginScopes).map(({ entry, scope }) => ({ entry, effective: scope.effective })),
+      'app_page', APP_SCOPE,
+    ),
+    [installedPlugins, pageProjectId, projectPluginScopes],
   );
+  const pluginPagesLoading = pageProjectId !== null && projectPluginScopes === null;
   const [openPluginPage, setOpenPluginPage] = useState<{ readonly pluginId: string; readonly surfaceId: string } | null>(null);
   const shownPluginPage = pluginPages.find(
     (p) => p.entry.manifest.plugin_id === openPluginPage?.pluginId && p.surface.id === openPluginPage.surfaceId,
   );
   // A page whose plugin went off is closed, so turning the plugin on again does not reopen it.
-  if (openPluginPage !== null && shownPluginPage === undefined) setOpenPluginPage(null);
+  if (openPluginPage !== null && shownPluginPage === undefined && !pluginPagesLoading) setOpenPluginPage(null);
   const shownPluginId = shownPluginPage?.entry.manifest.plugin_id ?? null;
   const pluginPageHost = useMemo(
     () => (shownPluginId === null ? null : createPluginHostApi(resolveApiBaseUrl(), shownPluginId, activeProjectId, (surfaceId) => {

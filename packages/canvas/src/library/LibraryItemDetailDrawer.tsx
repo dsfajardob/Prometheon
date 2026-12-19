@@ -1,44 +1,21 @@
-import { useState } from 'react';
 import type { ReactElement } from 'react';
-import type {
-  LibraryScannedItem, LibrarySourceRecord, LibrarySupportLevel,
-  ProjectId, Value,
-} from '@prometheon/contracts';
-import type { UpdatePluginSettingsPayload } from '@prometheon/domain';
-import { Badge, Button, DrawerShell, PluginSettingsForm, pluginSettingDefaults } from '@prometheon/ui';
+import type { LibraryScannedItem, LibrarySourceRecord, LibrarySupportLevel } from '@prometheon/contracts';
+import { useNavigationStore } from '@prometheon/domain';
+import { Badge, Button, DrawerShell } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
 
 export interface LibraryItemDetailDrawerProps {
   readonly item: LibraryScannedItem | null;
   readonly sources: readonly LibrarySourceRecord[];
-  readonly activeProjectId?: ProjectId | undefined;
-  readonly saving: boolean;
   readonly onClose: () => void;
-  readonly onSavePluginSettings: (pluginId: string, payload: UpdatePluginSettingsPayload) => Promise<boolean>;
 }
 
 const SUPPORT_TONE: Record<LibrarySupportLevel, BadgeTone> = { Native: 'success', PromptFallback: 'warning', None: 'neutral' };
 
 function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'> & { readonly item: LibraryScannedItem }): ReactElement {
-  const { item, sources, activeProjectId, saving, onClose, onSavePluginSettings } = props;
+  const { item, sources, onClose } = props;
   const manifest = item.plugin_manifest ?? null;
-  const [pluginEnabled, setPluginEnabled] = useState<boolean>(item.enabled);
-  const [settings, setSettings] = useState<Record<string, Value>>(
-    () => (manifest !== null ? pluginSettingDefaults(manifest.settings_schema) : {}),
-  );
-  const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const pinnedCommit = sources.find((s) => s.id === item.source_id)?.pinned_commit ?? null;
-
-  async function handleSavePlugin(): Promise<void> {
-    if (manifest === null) return;
-    setSavedNotice(false);
-    const payload: UpdatePluginSettingsPayload = {
-      enabled: pluginEnabled,
-      settings,
-      ...(activeProjectId !== undefined ? { project_id: activeProjectId } : {}),
-    };
-    if (await onSavePluginSettings(manifest.plugin_id, payload)) setSavedNotice(true);
-  }
 
   return (
     <DrawerShell title={item.name} subtitle={item.rel_path} testId="library-item-detail-drawer" onClose={onClose}>
@@ -65,38 +42,12 @@ function LibraryItemDetailBody(props: Omit<LibraryItemDetailDrawerProps, 'item'>
           </section>
         ) : null}
         {manifest !== null ? (
-          <section data-testid="plugin-settings-section" className="space-y-3 rounded-lg border border-border bg-card p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="truncate text-xs font-semibold text-card-foreground">{manifest.name}</h3>
-                <p className="font-mono text-[11px] text-muted-foreground tabular-nums">{`v${manifest.version}`}</p>
-              </div>
-              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground select-none">
-                <input
-                  type="checkbox" data-testid="plugin-enabled-toggle" checked={pluginEnabled}
-                  onChange={(e): void => { setPluginEnabled(e.currentTarget.checked); setSavedNotice(false); }}
-                  className="size-3.5 rounded-xs border-input bg-card accent-primary"
-                />
-                <span>Enabled</span>
-              </label>
-            </div>
-            {manifest.capabilities.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">{manifest.capabilities.map((c) => <Badge key={c} tone="info">{c}</Badge>)}</div>
-            ) : null}
-            {manifest.settings_schema.length > 0 ? (
-              <div className="space-y-2.5">
-                <PluginSettingsForm
-                  schema={manifest.settings_schema} values={settings}
-                  onChange={(key, value): void => { setSettings((p) => ({ ...p, [key]: value })); setSavedNotice(false); }}
-                />
-              </div>
-            ) : null}
-            <div className="flex items-center justify-between gap-2 pt-1">
-              {savedNotice ? <span className="text-xs text-status-success">Saved</span> : <span />}
-              <Button variant="primary" size="sm" testId="plugin-settings-save" disabled={saving} onClick={(): void => { void handleSavePlugin(); }}>
-                Save plugin settings
-              </Button>
-            </div>
+          // Plugin settings and enablement have one home, so this drawer only points there.
+          <section data-testid="plugin-settings-link" className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3">
+            <p className="text-xs text-muted-foreground">Plugin settings are in Settings → Plugins and in each project's settings.</p>
+            <Button variant="secondary" size="xs" testId="plugin-settings-open" onClick={(): void => { useNavigationStore.getState().openSettings('plugins'); }}>
+              Open Settings
+            </Button>
           </section>
         ) : null}
         {item.content_preview ? (
