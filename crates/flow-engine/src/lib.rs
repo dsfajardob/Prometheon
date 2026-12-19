@@ -48,6 +48,7 @@ pub mod plugin_manifest;
 pub mod preferences;
 pub mod project_rules;
 pub mod prompt_composer;
+pub mod prompt_lab;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
@@ -179,6 +180,11 @@ pub use project_rules::{
 };
 pub use prompt_composer::{
     CardHolder, InvocationPromptInput, compose_invocation_prompt, extract_edge_handoff,
+};
+pub use prompt_lab::{
+    BlindJudgePrompt, LabPlanStep, LabPreflightInput, LabRefusal, build_lab_execution_plan,
+    compute_lab_preflight, prepare_blind_judge_prompt, resolve_variant_agent,
+    unblind_judge_verdict,
 };
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
