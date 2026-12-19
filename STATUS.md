@@ -56,3 +56,5 @@ Roadmap (progress per epic, what is missing, parallel waves): `docs/plan/ROADMAP
 
 ## Quota ledger
 Antigravity is no longer used (ended 2026-12-16 at 5% weekly). Claude usage cannot be read from the shell: Opus sub-agents run at most 3 in parallel, one task each, short replies.
+
+- 2026-12-18: FTR-IDENTITY full gate exit 0 (721 vitest); FTR-IDENTITY-FIX merged into feature/EPC-009-IDENTITY (e0d253d; known-missing vs unknown, one identity_commands builder with POSIX/PowerShell quoting, structured 422 data, sandboxed Tauri test). The feature gate is rerun when it merges into the epic, after FTR-GIT. feature/EPC-009-UNDO cut from feature/EPC-009-DOCUMENTS (it has DELIVERY-04, DOCUMENTS-03, IDENTITY-01); UNDO-01 running with additive-only edits to the delivery.rs files so the later sync with GIT/IDENTITY stays small.
