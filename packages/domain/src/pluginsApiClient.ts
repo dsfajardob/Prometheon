@@ -1,5 +1,5 @@
 import type {
-  FieldValidationError, InstallPluginRequest, InstalledPluginRecord, PluginApproval, PluginCompatibility,
+  FieldValidationError, InstallPluginRequest, InstalledPluginRecord, PluginApproval, PluginCapabilityKind, PluginCompatibility,
   PluginCopyFailure, PluginDataUsage, PluginEnablementResult, PluginIncompatibility, PluginListEntry,
   PluginPin, PluginPreview, PluginRefusal, PluginSourceRequest, PluginState, PluginTrustReview,
   PluginUpdatePreview, PluginsListResponse, SetPluginEnablementRequest, SetPluginSettingsRequest, UpdatePluginRequest,
@@ -37,6 +37,7 @@ export interface PluginsApiClient {
 }
 
 const STATES: readonly PluginState[] = ['needs_approval', 'incompatible', 'off', 'on'];
+const CAPABILITIES: readonly PluginCapabilityKind[] = ['mcp_tools', 'skill', 'commands', 'inspector_trace'];
 const str = (r: Record<string, unknown>, k: string, f: string): string => expectString(r[k], `${f}.${k}`);
 const strs = (r: Record<string, unknown>, k: string, f: string): string[] => (r[k] == null ? [] : expectStringArray(r[k], `${f}.${k}`));
 const num = (r: Record<string, unknown>, k: string, f: string): number => expectNumber(r[k], `${f}.${k}`);
@@ -56,6 +57,17 @@ function parseReview(v: unknown, f: string): PluginTrustReview {
     network_hosts: strs(r, 'network_hosts', f), uses_grants: strs(r, 'uses_grants', f),
     spends_quota: r['spends_quota'] === true, script_files: strs(r, 'script_files', f),
     permission_settings: kv.map((e) => { const p = expectRecord(e, f); return { label: str(p, 'label', f), value: str(p, 'value', f) }; }),
+    ...(r['host_module'] != null ? { host_module: str(r, 'host_module', f) } : {}),
+    ...(r['ui_module'] != null ? { ui_module: str(r, 'ui_module', f) } : {}),
+    ...(r['tools'] != null ? { tools: strs(r, 'tools', f) } : {}),
+    ...(r['definition_files'] != null ? { definition_files: strs(r, 'definition_files', f) } : {}),
+    ...(r['data_globs'] != null ? { data_globs: strs(r, 'data_globs', f) } : {}),
+    ...(r['skill_file'] != null ? { skill_file: str(r, 'skill_file', f) } : {}),
+    ...(r['capabilities'] != null ? { capabilities: strs(r, 'capabilities', f).map((c) => {
+      const kind = CAPABILITIES.find((k) => k === c);
+      if (kind === undefined) throw new Error(`Invalid PluginCapabilityKind for ${f}`);
+      return kind;
+    }) } : {}),
   };
 }
 
