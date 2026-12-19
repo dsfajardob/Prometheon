@@ -366,6 +366,8 @@ pub enum PauseReason {
     Failure {
         message: String,
     },
+    /// A step would start before the current execution disclaimer is accepted.
+    DisclaimerRequired,
 }
 
 /// Why a running agent invocation was ended before it finished.

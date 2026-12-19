@@ -2218,7 +2218,8 @@ async fn control_session_as(
         PauseReason::Restart
         | PauseReason::Quota { .. }
         | PauseReason::Limit { .. }
-        | PauseReason::Failure { .. } => Actor::System,
+        | PauseReason::Failure { .. }
+        | PauseReason::DisclaimerRequired => Actor::System,
     };
     let release_holds = |live_too: bool| {
         let (held, sid) = (&state.session_drivers.held, &sid);

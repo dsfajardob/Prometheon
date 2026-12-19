@@ -5,7 +5,7 @@ import type {
   ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, SessionId, SessionViewTab, SpecDocument,
   SpecId, SpecProgressReport, SpecVersionDiff, UpdateProjectSpecRequest,
 } from '@prometheon/contracts';
-import { useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { Spec002ApiClient } from '@prometheon/domain';
 import {
   Badge, Button, ErrorBanner, FieldErrorText, NativeSelect, PageContainer, Panel, PromptTextarea, SectionHeading, Tabs, TabsList, TabsTrigger,
@@ -513,8 +513,10 @@ export function SpecsTab(props: SpecsTabProps): ReactElement {
         ...(project.settings?.commit_author_mode != null ? { commit_author_mode: project.settings.commit_author_mode } : {}),
       });
       handleOpenLinkedSession(created.id);
-    } catch (err: unknown) { setLocalErrorMessage(extractSubmissionError(err).errorMessage); }
-    finally { setStartingSession(false); }
+    } catch (err: unknown) {
+      if (useDisclaimerStore.getState().promptIfRequired(err)) return;
+      setLocalErrorMessage(extractSubmissionError(err).errorMessage);
+    } finally { setStartingSession(false); }
   }
 
   async function handleMarkDone(): Promise<void> {

@@ -29,6 +29,7 @@ import {
   useAgentRosterStore,
   useAppSettingsStore,
   useCatalogStore,
+  useDisclaimerStore,
   useLibraryStore,
   useNavigationStore,
   versionedAgentAvatarUrl,
@@ -590,6 +591,12 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       setTestingAgent(null);
       setActiveTrial({ runId: started.run_id, agent, initialStatus: started.status, view: null, logs: [], errorMessage: null });
     } catch (err: unknown) {
+      if (useDisclaimerStore.getState().promptIfRequired(err)) {
+        // Close the trial form so one Escape in the dialog never closes two layers; the person
+        // opens the trial again after accepting.
+        setTestingAgent(null);
+        return;
+      }
       const extracted = extractSubmissionError(err);
       setTestingError(extracted.errorMessage); setTestingFieldErrors(extracted.fieldErrors);
     } finally { setTestingSubmitting(false); }
@@ -1723,11 +1730,18 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                 syncLoadedAgent(updated, true);
                 return updated;
               },
-              onPrepareCustomAgent: (agentId) =>
-                resolvedCustomAgentsClient.prepareCustomAgent(
-                  agentId,
-                  isProjectContext ? projectId : undefined,
-                ),
+              onPrepareCustomAgent: async (agentId) => {
+                try {
+                  return await resolvedCustomAgentsClient.prepareCustomAgent(
+                    agentId,
+                    isProjectContext ? projectId : undefined,
+                  );
+                } catch (err: unknown) {
+                  // The panel shows a calm line; the disclaimer dialog says the rest.
+                  if (useDisclaimerStore.getState().promptIfRequired(err)) throw new Error('Accept the disclaimer to continue.', { cause: err });
+                  throw err;
+                }
+              },
               helperDownloadUrl: resolvedCustomAgentsClient.getFactoryAgentHelperUrl(),
               onCustomAgentUpdated: (updated): void => {
                 syncLoadedAgent(updated, true);

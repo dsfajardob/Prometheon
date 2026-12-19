@@ -7,7 +7,7 @@
 //!
 //! The one choke point is `RunManager::start_run_from`, which every flow run, project run,
 //! trial and session step goes through; the session driver pauses a session with
-//! [`DISCLAIMER_PAUSE`] before it starts a step. [`LAUNCH_ROUTES`] covers only what starts a
+//! `PauseReason::DisclaimerRequired` before it starts a step. [`LAUNCH_ROUTES`] covers only what starts a
 //! process without a run.
 
 use std::path::Path;
@@ -37,9 +37,6 @@ const EMBEDDED_DISCLAIMER_JSON: &str = include_str!("../../../definitions/discla
 
 /// The code of the refusal a launch gets until the current version is accepted.
 pub const DISCLAIMER_REQUIRED: &str = "DISCLAIMER_REQUIRED";
-
-/// The notice a session pauses with when a step would start without the current acceptance.
-pub const DISCLAIMER_PAUSE: &str = "Accept the disclaimer to continue.";
 
 /// The `POST` routes (under `/api`) that start a process without going through `RunManager`:
 /// a Builder turn, a code node's test run, a custom agent's `uv` prepare and its trial.

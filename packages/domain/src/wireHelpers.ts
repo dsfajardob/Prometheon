@@ -204,7 +204,7 @@ function parseDaemonValidationErrors(
   return fields;
 }
 
-function tryParseApiErrorEnvelope(
+export function tryParseApiErrorEnvelope(
   value: unknown,
   fallbackStatus: number,
 ): ApiErrorEnvelope | null {

@@ -3060,7 +3060,9 @@ export type PauseReason = { reason: "user" } |
 /**  The app restarted; sessions wait until the user continues them. */
 { reason: "restart" } | 
 /**  The person stopped everything at once; sessions wait until they continue them. */
-{ reason: "emergency_stop" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string };
+{ reason: "emergency_stop" } | { reason: "quota"; status: QuotaStatus } | { reason: "limit"; kind: LimitKind } | { reason: "failure"; message: string } | 
+/**  A step would start before the current execution disclaimer is accepted. */
+{ reason: "disclaimer_required" };
 
 /**  Why an invocation runs without taking a place. */
 export type PermitBypassReason = 
