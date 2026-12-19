@@ -210,17 +210,52 @@ async fn failed_migration_restores_the_backup_and_five_newest_backups_are_kept()
         .fetch_one(&pool)
         .await?;
     assert_eq!((half, kept, user_version(&pool).await?), (None, 1, 0));
-    // A failed migration prunes nothing.
-    let before = backups(tmp.path())?;
-    assert_eq!(before.len(), 7, "{before:?}");
+    // A failed migration prunes the older backups too, never the one it just took: a store whose
+    // upgrade keeps failing cannot fill the disk.
+    let after_failure = backups(tmp.path())?;
+    let planted: Vec<String> = (1..=6)
+        .map(|n| format!("store.db.pre-migration.{}.v0.bak", future_ms + n))
+        .collect();
+    let fresh: Vec<_> = (after_failure.iter())
+        .filter(|n| !planted.contains(n))
+        .collect();
+    assert_eq!(
+        (after_failure.len(), fresh.len()),
+        (5, 1),
+        "{after_failure:?}"
+    );
+    // And it is not retried (with another full copy) until the daemon starts again.
+    let again = migrate_with_backup(&pool, &path, Some(0), 3, async |_: &SqlitePool| Ok(())).await;
+    assert!(
+        matches!(&again, Err(DaemonError::Internal(m)) if m.contains("failed earlier")),
+        "{again:?}"
+    );
+    assert_eq!(backups(tmp.path())?, after_failure);
+    assert_eq!(user_version(&pool).await?, 0);
 
-    migrate_with_backup(&pool, &path, Some(0), 3, async |pool: &SqlitePool| {
-        sqlx::query("PRAGMA user_version = 3").execute(pool).await?;
-        Ok(())
-    })
+    // A successful migration of another store keeps the newest five, the one it took among them.
+    let other = tmp.path().join("other");
+    std::fs::create_dir(&other)?;
+    let other_path = other.join("store.db");
+    let other_pool = sqlite_file(&other_path, "CREATE TABLE kept (x);").await?;
+    for n in 1..=6 {
+        let name = format!("store.db.pre-migration.{}.v0.bak", future_ms + n);
+        std::fs::write(other.join(name), "old")?;
+    }
+    let before = backups(&other)?;
+    migrate_with_backup(
+        &other_pool,
+        &other_path,
+        Some(0),
+        3,
+        async |pool: &SqlitePool| {
+            sqlx::query("PRAGMA user_version = 3").execute(pool).await?;
+            Ok(())
+        },
+    )
     .await?;
-    assert_eq!(user_version(&pool).await?, 3);
-    let after = backups(tmp.path())?;
+    assert_eq!(user_version(&other_pool).await?, 3);
+    let after = backups(&other)?;
     let taken: Vec<_> = after.iter().filter(|n| !before.contains(n)).collect();
     assert_eq!((after.len(), taken.len()), (5, 1), "{after:?}");
     Ok(())

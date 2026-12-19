@@ -175,7 +175,16 @@ where
     M: AsyncFnOnce(&SqlitePool) -> Result<(), DaemonError>,
 {
     let backup = match stored {
-        Some(from) if from < app_schema_version => Some(back_up(pool, path, from).await?),
+        Some(from) if from < app_schema_version => {
+            if migration_failed_before(path) {
+                return Err(DaemonError::Internal(format!(
+                    "upgrading {} failed earlier since this daemon started; it is left as it \
+                     was. Restart Prometheon to try again",
+                    path.display()
+                )));
+            }
+            Some(back_up(pool, path, from).await?)
+        }
         Some(_) | None => None,
     };
     match (migrate(pool).await, backup) {
@@ -189,6 +198,7 @@ where
         (Err(err), None) => Err(err),
         (Err(err), Some(backup)) => {
             pool.close().await;
+            remember_failed_migration(path);
             let note = match restore(&backup, path).await {
                 Ok(()) => format!("the store was restored from {}", backup.display()),
                 Err(io) => format!(
@@ -197,6 +207,11 @@ where
                 ),
             };
             tracing::warn!(store = %path.display(), error = %err, "{note}");
+            // Older backups are pruned on this path too (never the one just taken), so a
+            // migration that keeps failing cannot fill the disk with copies.
+            if let Err(err) = prune_backups(&backup).await {
+                tracing::warn!(backup = %backup.display(), error = %err, "failed to prune old pre-migration backups");
+            }
             Err(DaemonError::MigrationFailed {
                 source: Box::new(err),
                 note,
@@ -205,9 +220,26 @@ where
     }
 }
 
-/// Puts `backup` over the store at `path` atomically: a copy synced to disk in the same folder is
-/// renamed over the store, and only then are the old `-wal`/`-shm` files removed.
+/// Puts `backup` over the store at `path` atomically. The half-migrated store's `-wal`/`-shm`
+/// are removed first, while the store is still the one being thrown away, so no open can
+/// replay their frames onto the restored file; if one cannot be removed, nothing is renamed and
+/// the error says so. Then a copy synced to disk in the same folder is renamed over the store.
 async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
+    for suffix in ["-wal", "-shm"] {
+        let stale = sidecar(path, suffix);
+        match tokio::fs::remove_file(&stale).await {
+            Err(err) if err.kind() != ErrorKind::NotFound => {
+                return Err(std::io::Error::new(
+                    err.kind(),
+                    format!(
+                        "{} could not be removed ({err}), so the store was not replaced",
+                        stale.display()
+                    ),
+                ));
+            }
+            Ok(()) | Err(_) => {}
+        }
+    }
     let tmp = sidecar(path, ".restore.tmp");
     let copied = async {
         tokio::fs::copy(backup, &tmp).await?;
@@ -221,16 +253,25 @@ async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(err);
     }
-    for suffix in ["-wal", "-shm"] {
-        let stale = sidecar(path, suffix);
-        match tokio::fs::remove_file(&stale).await {
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                tracing::warn!(file = %stale.display(), error = %err, "failed to remove a stale SQLite file after restoring a backup");
-            }
-            Ok(()) | Err(_) => {}
-        }
-    }
     Ok(())
+}
+
+/// Stores whose migration failed since this daemon started: they are not backed up and migrated
+/// again on every open (each try would copy the whole store) until the next start.
+static FAILED_MIGRATIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn migration_failed_before(path: &Path) -> bool {
+    FAILED_MIGRATIONS
+        .lock()
+        .map_or(true, |failed| failed.contains(path))
+}
+
+fn remember_failed_migration(path: &Path) {
+    if let Ok(mut failed) = FAILED_MIGRATIONS.lock() {
+        failed.insert(path.to_path_buf());
+    }
 }
 
 async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, DaemonError> {

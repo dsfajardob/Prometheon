@@ -388,6 +388,9 @@ pub(crate) fn flow_file_body(
         return Ok(plain);
     }
     let merged = overlay_json_value(&serde_json::Value::Object(unknown), &new);
+    // Keys kept from the file on disk are written again by the app, so they are scanned like
+    // everything else the app writes (a secret put in by hand is refused, never re-saved).
+    ensure_no_secret(&merged)?;
     Ok(format!("{}\n", serde_json::to_string_pretty(&merged)?))
 }
 
@@ -1947,6 +1950,16 @@ mod tests {
             assert_eq!(saved.get(cleared), None);
             assert_eq!(saved["description"], serde_json::json!(config.description));
         }
+        // A secret put into a kept key by hand is refused, never written back by the app.
+        let mut with_secret = stored.clone();
+        with_secret["future_key"] =
+            serde_json::json!({ "token": format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6") });
+        let leaked =
+            builder_flow_file_for_save(&mut graph.clone(), None, Some(&with_secret.to_string()));
+        assert!(
+            leaked.is_err(),
+            "a kept secret was written back: {leaked:?}"
+        );
         stored["schema_version"] = serde_json::json!(2);
         let refused = builder_flow_file_for_save(&mut graph, None, Some(&stored.to_string()));
         assert!(matches!(refused, Err(DaemonError::NewerStore(_))));
