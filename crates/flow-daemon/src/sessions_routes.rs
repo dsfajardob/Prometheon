@@ -2336,10 +2336,8 @@ async fn control_session_as(
             status: next.status,
         },
     };
-    db.event_store()
-        .append(NewEvent::session(sid.clone(), None, event))
-        .await
-        .map_err(DaemonError::from)?;
+    let runs = &state.run_manager;
+    crate::session_driver::commit_session_event(&store, runs, &sid, None, event).await?;
     // The tokens fire under the lock, so a resume right after cannot meet a late cancel; a
     // finish lets the runs going run to the end of their step.
     let cancels = matches!(control, SessionControl::StopNow | SessionControl::Cancel);

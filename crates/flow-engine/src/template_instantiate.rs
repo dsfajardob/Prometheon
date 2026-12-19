@@ -200,6 +200,7 @@ fn build_cloned_agent(
             env_names: config.env_names.clone(),
             sort_index: config.sort_index,
             avatar_file: None,
+            plugins: None,
         }),
         created_at_utc_ms: ts_ms,
         updated_at_utc_ms: ts_ms,

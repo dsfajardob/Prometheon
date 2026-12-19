@@ -559,6 +559,8 @@ pub struct AppState {
     pub settings_writes: Arc<tokio::sync::Mutex<()>>,
     /// What the trigger ticks keep between them: schedules looked at, files settling, queues.
     pub triggers: Arc<crate::triggers_service::TriggerService>,
+    /// `DaemonConfig::plugin_clone_dir`.
+    pub plugin_clone_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -610,6 +612,9 @@ pub fn build_router(
         .merge(crate::agent_cards_routes::agent_cards_router())
         .merge(crate::overrides_routes::overrides_router())
         .merge(crate::library_routes::library_router())
+        .merge(crate::plugins_routes::plugins_router())
+        .merge(crate::plugin_host_routes::plugin_host_router())
+        .merge(crate::plugin_modules::modules_router(&state))
         .merge(builder_mcp_router())
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())

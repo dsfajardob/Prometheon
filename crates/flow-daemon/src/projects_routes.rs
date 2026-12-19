@@ -24,10 +24,10 @@ use flow_contracts::{
     CreateProjectSpecRequest, DEFAULT_CORE_INSTRUCTION, EventStore, FieldValidationError,
     FlowConfigFile, FlowSettings, FlowTemplate, FlowTemplateId, FolderAccessMode,
     FolderPreflightReport, ImportProjectSpecRequest, LinkedFolder, LinkedFolderInput, NewEvent,
-    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion,
-    RunProjectFlowRequest, SessionEvent, SpecDocument, SpecId, SpecProgressReport, SpecVersionDiff,
-    StartRunResponse, UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
+    Project, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSpecDetail,
+    ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, RunProjectFlowRequest, SessionEvent,
+    SpecDocument, SpecId, SpecProgressReport, SpecVersionDiff, StartRunResponse,
+    UpdateAgentProfileRequest, UpdateFlowBindingRequest, UpdateProjectRequest,
     UpdateProjectSpecRequest, generate_linked_folder_id, generate_spec_version_id, now_utc_ms,
 };
 use flow_engine::{
@@ -47,7 +47,7 @@ use crate::{
         agent_history_dir_for, check_if_match_response, current_revision, etag_header,
         lock_definition_writes, record_version_best_effort,
     },
-    definitions::{agent_runtime_cli_id_errors, atomic_write_file, ensure_no_secret},
+    definitions::{agent_runtime_cli_id_errors, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
     flow_configs::list_valid_flow_configs,
     folder_probe::{
@@ -189,19 +189,14 @@ async fn sync_settings_file_project_settings(
     settings_path: &Path,
     settings: &ProjectSettings,
 ) -> Result<(), DaemonError> {
-    let mut file = match tokio::fs::read_to_string(settings_path).await {
-        Ok(raw) => serde_json::from_str::<ProjectSettingsFile>(&raw)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProjectSettingsFile::default(),
-        Err(err) => return Err(DaemonError::Io(err)),
-    };
-    file.schema_version = file.schema_version.or(Some(1));
-    file.delivery_policy = settings.delivery_policy;
-    file.commit_author_mode = settings.commit_author_mode;
-    file.documents_folder.clone_from(&settings.documents_folder);
-    file.env_names.clone_from(&settings.env_names);
-    let pretty = format!("{}\n", serde_json::to_string_pretty(&file)?);
-    atomic_write_file(settings_path, &pretty).await?;
-    Ok(())
+    crate::project_settings_file::edit_project_settings_file(settings_path, |file| {
+        file.schema_version = file.schema_version.or(Some(1));
+        file.delivery_policy = settings.delivery_policy;
+        file.commit_author_mode = settings.commit_author_mode;
+        file.documents_folder.clone_from(&settings.documents_folder);
+        file.env_names.clone_from(&settings.env_names);
+    })
+    .await
 }
 
 pub(crate) async fn open_project_store_for_write(
@@ -517,6 +512,13 @@ async fn create_project(
         }
     };
 
+    drop(store);
+    // A Git plugin on at app level gets its copy in the new project, best effort, in the
+    // background (a failure is logged; turning it on again or updating it retries).
+    let (st, root) = (state.clone(), entry.root_path.clone());
+    tokio::spawn(async move {
+        crate::plugins_routes::sync_copies_for_new_project(&st, &root).await;
+    });
     let mut project = build_project_from_parts(entry, record, true);
     refresh_project_folders_live(&mut project).await;
     Ok((StatusCode::CREATED, Json(project)))

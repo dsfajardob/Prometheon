@@ -842,6 +842,9 @@ pub struct AgentUiMetadata {
     pub sort_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_file: Option<String>,
+    /// The agent file's plugin changes (`AgentConfigFile::plugins`), kept through reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<crate::PluginId, crate::PluginOverride>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1122,6 +1125,9 @@ pub enum PromptPartOrigin {
     SkillsAndRules,
     LibrarySkills,
     PinnedContext,
+    /// Text a plugin's context provider returned for this invocation; its part's `source` is
+    /// `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
+    PluginContext,
     MainTemplate,
     HandoffBrief,
     CardContext,
@@ -1147,6 +1153,10 @@ pub struct ComposedSystemPrompt {
 pub struct ComposedPromptBundle {
     pub system_parts: Vec<ComposedPromptPart>,
     pub main_parts: Vec<ComposedPromptPart>,
+    /// What went wrong while the prompts were composed, such as a plugin context provider that
+    /// failed. Shown with the invocation; never part of a prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1580,6 +1590,7 @@ mod tests {
             PromptPartOrigin::ProjectFolders,
             PromptPartOrigin::LibrarySkills,
             PromptPartOrigin::PinnedContext,
+            PromptPartOrigin::PluginContext,
             PromptPartOrigin::MainTemplate,
             PromptPartOrigin::HandoffBrief,
             PromptPartOrigin::CardContext,
@@ -1593,6 +1604,7 @@ mod tests {
         let bundle = ComposedPromptBundle {
             system_parts: origins[..4].iter().copied().map(part).collect(),
             main_parts: origins[4..].iter().copied().map(part).collect(),
+            warnings: vec!["w".to_owned()],
         };
         let back: ComposedPromptBundle = serde_json::from_str(&serde_json::to_string(&bundle)?)?;
         assert_eq!(back, bundle);

@@ -51,7 +51,12 @@ pub mod node_review_gates;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
+pub mod plugin_context;
+pub mod plugin_host_routes;
+pub mod plugin_modules;
+pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod project_settings_file;
 pub mod projects_db;
 pub mod projects_routes;
 pub mod recovery;
@@ -114,6 +119,9 @@ pub struct DaemonConfig {
     pub static_dir: Option<PathBuf>,
     /// Additional allowed browser origins (e.g., Tauri app origins or a configured local dev server).
     pub allowed_origins: Vec<String>,
+    /// Where a plugin's Git repository is cloned for a preview, install, update or roll back;
+    /// each clone is removed when the call returns.
+    pub plugin_clone_dir: PathBuf,
 }
 
 impl Default for DaemonConfig {
@@ -124,6 +132,7 @@ impl Default for DaemonConfig {
             port: 3000,
             static_dir: None,
             allowed_origins: Vec::new(),
+            plugin_clone_dir: std::env::temp_dir(),
         }
     }
 }
@@ -260,7 +269,9 @@ async fn start_daemon_inner(
     let detection_cache =
         HarnessDetectionCache::spawn_warmup(Arc::clone(&provider_detector), shutdown_token.clone());
 
-    let tool_service = tool_service::AgentToolService::default();
+    // The host modules compiled into this daemon, built once; dormant until their plugin is on.
+    let mut tool_service = tool_service::AgentToolService::default();
+    tool_service.host_modules = Arc::new(plugin_modules::HostModuleRegistry::compiled());
     let helper_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(PathBuf::from));
@@ -338,6 +349,7 @@ async fn start_daemon_inner(
         concurrency,
         settings_writes: Arc::default(),
         triggers: Arc::default(),
+        plugin_clone_dir: config.plugin_clone_dir.clone(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state.db).await;

@@ -35,11 +35,25 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
+    plugin_context::{PinnedContext, plugin_still_allowed},
 };
+
+/// A plugin MCP server wired into a node's command line at run start: the plugin, the source the
+/// run took it from, and every MCP server the command was built with (to write its config again
+/// without the plugin's server).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiredPluginServer {
+    pub plugin_id: PluginId,
+    pub source_id: LibrarySourceId,
+    pub servers: Vec<McpServerSpec>,
+}
 
 /// The template value that carries a session's context into a node's prompt. Filled in the
 /// engine's one rendering pass, so text written by the user is never expanded again.
 const SESSION_CONTEXT_VAR: &str = "session.context";
+
+/// The template value that opens a session node's prompt with its pinned plugin context.
+const PLUGIN_CONTEXT_VAR: &str = "plugin.context";
 
 /// The template value that lists a node's consultable peers in a run without a session.
 const TALK_ROSTER_VAR: &str = "talk.peers";
@@ -57,6 +71,9 @@ const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
 pub struct PlannedNode {
     pub snapshot: AgentConfigFile,
     pub prompt: ComposedPromptBundle,
+    /// The system prompt parts a consult of this node gets when its plugins resolve differently
+    /// for a consult; `None`: the work ones (`prompt.system_parts`).
+    pub consult_system_parts: Option<Vec<ComposedPromptPart>>,
     /// The agent tools its runs may call; empty: no ticket, no tool server, no helper.
     pub grants: ToolGrantSet,
 }
@@ -117,6 +134,7 @@ pub fn plan_nodes(
         let prompt = ComposedPromptBundle {
             system_parts,
             main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
+            warnings: Vec::new(),
         };
         let grants = ToolGrantSet::default();
         planned.insert(
@@ -124,6 +142,7 @@ pub fn plan_nodes(
             PlannedNode {
                 snapshot,
                 prompt,
+                consult_system_parts: None,
                 grants,
             },
         );
@@ -325,13 +344,15 @@ pub struct BridgeSession {
 /// Puts the session's brief, card, consultable peers, send-back feedback and repair message into the prompt of
 /// every planned agent node of `flow`, through the invocation prompt composer: each node's
 /// bundle gets them as parts, and its template slots and session context value carry them to
-/// the CLI. Returns what the bridge needs for the session's invocations.
+/// the CLI. A node's pinned plugin context opens those parts and its warnings go on its bundle.
+/// Returns what the bridge needs for the session's invocations.
 pub fn apply_session_context(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
     ctx: &SessionRunContext,
     project: &Project,
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
 ) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned);
@@ -361,12 +382,17 @@ pub fn apply_session_context(
         };
         let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
         let peers = consultable_peers(node_lines, &names);
+        let pin = pinned.get(&node.id);
+        let plugin_context: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.parts))
+            .map(|(source, text)| (source.as_str(), text.as_str()))
+            .collect();
         let bundle = compose_invocation_prompt(&InvocationPromptInput {
             agent_system_prompt: "",
             agent_name: None,
             project,
             attached_rules: &[],
             library_skills: &[],
+            plugin_context: &plugin_context,
             is_trial_run: false,
             main_prompt: prompt_template,
             vars: &HashMap::new(),
@@ -378,9 +404,10 @@ pub fn apply_session_context(
             consultable_peers: &peers,
             output_contract: &plan.snapshot.output_contract,
         });
-        let mut extra: Vec<_> = (bundle.main_parts.into_iter())
+        // Plugin context opens the prompt through its own value, never through session.context.
+        let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
-            .collect();
+            .partition(|p| p.origin == PromptPartOrigin::PluginContext);
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
@@ -405,7 +432,14 @@ pub fn apply_session_context(
             *prompt_template = with_slot(prompt_template, "brief", prompt_in);
         }
         *prompt_template = with_slot(prompt_template, SESSION_CONTEXT_VAR, prompt_in);
+        if !plugin_parts.is_empty() {
+            let text: Vec<_> = plugin_parts.iter().map(|p| p.content.as_str()).collect();
+            vars.insert(PLUGIN_CONTEXT_VAR.to_owned(), text.join("\n\n"));
+            *prompt_template = format!("{{{{{PLUGIN_CONTEXT_VAR}}}}}\n\n{prompt_template}");
+        }
         plan.prompt.main_parts.extend(extra);
+        plan.prompt.main_parts.splice(0..0, plugin_parts);
+        (plan.prompt.warnings).extend(pin.iter().flat_map(|p| p.warnings.iter().cloned()));
     }
     BridgeSession {
         session_id: ctx.session_id.clone(),
@@ -423,6 +457,8 @@ pub struct InvocationBridge {
     session: Option<BridgeSession>,
     /// The talk lines of each granted node, with or without a session.
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    /// The plugin MCP server each node's command line carries, checked again at every launch.
+    plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
 }
 
 impl InvocationBridge {
@@ -438,7 +474,37 @@ impl InvocationBridge {
             nodes,
             session: None,
             talk: BTreeMap::new(),
+            plugin_servers: BTreeMap::new(),
         }
+    }
+
+    /// Checks each node's plugin MCP server again before every launch of its command.
+    #[must_use]
+    pub fn with_plugin_servers(mut self, servers: BTreeMap<NodeId, WiredPluginServer>) -> Self {
+        self.plugin_servers = servers;
+        self
+    }
+
+    /// Why the node's plugin server may not start with this launch, by the one "still allowed"
+    /// check; `None` when it may.
+    async fn plugin_server_refusal(
+        &self,
+        req: &HarnessRequest,
+        wired: &WiredPluginServer,
+    ) -> Option<String> {
+        let Some(data_dir) = self.runner.data_dir.as_deref() else {
+            return Some("the installed plugins cannot be read".to_owned());
+        };
+        let key = (&req.run_id, &req.node_id, PluginRunKind::Work);
+        let offers = &self.runner.tools.plugin_offers;
+        let Some((_, layers)) = offers.get(key, wired.plugin_id.as_str()) else {
+            return Some("it is not on for this step".to_owned());
+        };
+        let root = &self.store.paths().workspace_root;
+        let (id, source, kind) = (&wired.plugin_id, &wired.source_id, PluginRunKind::Work);
+        plugin_still_allowed(data_dir, root, id, source, &layers, kind)
+            .await
+            .err()
     }
 
     /// Runs every invocation as session work, with its session ids.
@@ -468,6 +534,40 @@ impl HarnessAdapter for InvocationBridge {
             let msg = format!("node '{}' has no agent to invoke", req.node_id);
             return Err(ContractError::InvalidInput(msg));
         };
+        // A plugin server starts only while the plugin is still allowed here: otherwise this
+        // launch goes without it (its config written again without it) and the run says why.
+        let mut req = req;
+        let wired = self.plugin_servers.get(&req.node_id);
+        let refusal = match wired {
+            Some(wired) => self
+                .plugin_server_refusal(&req, wired)
+                .await
+                .zip(Some(wired)),
+            None => None,
+        };
+        if let Some((why, wired)) = refusal {
+            let (cmd, id) = (&mut req.command_line, wired.plugin_id.as_str());
+            if !flow_harnesses::drop_mcp_server(cmd, &wired.servers, id) {
+                let msg = format!(
+                    "Plugin {id} is not allowed here any more ({why}), and its server cannot be taken out of this CLI's command."
+                );
+                return Err(ContractError::Harness(msg));
+            }
+            let env = &mut cmd.env;
+            for key in flow_engine::library_inject::PLUGIN_ENV_KEYS {
+                if env.set.remove(key).is_some() {
+                    env.remove.push(key.to_owned());
+                }
+            }
+            let note = format!("Plugin {id}'s server was not started for this step: {why}.\n");
+            let chunk = RawLogChunk {
+                node_id: req.node_id.clone(),
+                stream: LogStream::System,
+                bytes: note.into_bytes(),
+                timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or_default(),
+            };
+            let _ = log_tx.send(chunk).await;
+        }
         let snapshot = &node.snapshot;
         let mut invocation = AgentInvocation {
             read_only_dirs: None,
@@ -534,9 +634,12 @@ impl HarnessAdapter for InvocationBridge {
             expected_output: None,
             start_ref: None,
         };
+        // Wired for tools: granted ones, or a host module's offered to this node's work.
+        let modules = &self.runner.tools.host_modules;
+        let offered = modules.has_offers(&req.run_id, &req.node_id, PluginRunKind::Work);
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
-            wired: !node.grants.tools.is_empty(),
+            wired: !node.grants.tools.is_empty() || offered,
             request: req,
             live_log: log_tx,
             outcome: Mutex::new(None),
