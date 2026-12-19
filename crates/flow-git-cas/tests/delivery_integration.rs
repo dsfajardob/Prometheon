@@ -780,6 +780,7 @@ async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
         message: "Merge C1: card".to_owned(),
         author_mode: CommitAuthorMode::KeepAgentName,
         agent_name: None,
+        expected_session_head: None,
     };
     let MergeOutcome::Merged { commit } = fx.driver.merge_card(&req).await? else {
         return Err("not merged".into());

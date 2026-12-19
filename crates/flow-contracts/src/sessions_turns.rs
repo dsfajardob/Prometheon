@@ -599,6 +599,10 @@ pub struct SessionPreflightResponse {
     pub report: SessionPreflightReport,
     pub defaults: CreateSessionRequest,
     pub inputs: Vec<FlowInputBindingDef>,
+    /// The writable Git folders without a Git identity: a launch of this code flow answers 422
+    /// `missing_git_identity` with the same commands to copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_git_identity: Option<Vec<crate::MissingGitIdentity>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

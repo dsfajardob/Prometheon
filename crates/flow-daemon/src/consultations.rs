@@ -10,10 +10,12 @@
 //! conversation's budget atomically when it is accepted and gives it back when it gets no answer
 //! because of a failure or a cancel. At most [`MAX_CONCURRENT_CONSULTS`] consults run at once per
 //! session; consults never hold a lock while they run, so two agents may consult each other.
+//! A consult runs in its asker's folder, with edit and shell off and the read-only folders set.
 
 use std::{
     collections::{BTreeMap, HashMap},
     num::NonZeroU32,
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
@@ -23,7 +25,7 @@ use std::{
 use flow_contracts::{
     AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
     ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
-    NodeId, RunId, ToolGrantSet,
+    NodeId, RunId, ToolGrantSet, ToolPermissions,
     harness::AdapterErrorClass as Class,
     now_utc_ms,
     session_runtime::{InvocationKind, InvocationPlan, SessionEvent},
@@ -57,6 +59,10 @@ pub struct ConsultScope {
     pub max_consults: Option<u32>,
     /// The agent and system prompt of each node it may consult.
     pub peers: BTreeMap<NodeId, PlannedNode>,
+    /// The asker's working folder: its peers answer from what is there.
+    pub working_dir: PathBuf,
+    /// The run's read-only folders.
+    pub read_only_dirs: Option<Vec<PathBuf>>,
     pub runner: InvocationRunner,
     /// The asker's cancel: it cancels its consults too.
     pub cancel: CancellationToken,
@@ -267,7 +273,8 @@ async fn consult(
         .map_err(fail)?;
 
     let snapshot = &peer.snapshot;
-    let caps = (scope.runner.harnesses.get(&snapshot.provider))
+    let backend = scope.runner.harnesses.get(&snapshot.provider);
+    let caps = (backend.as_ref())
         .map(|backend| backend.harness_capabilities())
         .unwrap_or_default();
     let fork_from = match &resume {
@@ -322,14 +329,18 @@ async fn consult(
             main_parts: Vec::new(),
         },
         invocation: AgentInvocation {
-            read_only_dirs: None,
+            read_only_dirs: scope.read_only_dirs.clone(),
             model: Some(snapshot.model.clone()).filter(|m| !m.is_empty()),
             effort: snapshot.effort.clone(),
             system_prompt: snapshot.system_prompt.clone(),
             prompt,
             conversation: mode,
-            permissions: snapshot.tools.clone(),
-            working_dir: ctx.workspace_root.clone(),
+            permissions: ToolPermissions {
+                edit: false,
+                shell: false,
+                ..snapshot.tools.clone()
+            },
+            working_dir: scope.working_dir.clone(),
             extra_dirs: Vec::new(),
             mcp_servers: Vec::new(),
             scratch_dir,
@@ -344,6 +355,11 @@ async fn consult(
         expected_output: None,
         start_ref: None,
     };
+    if let Some(backend) = backend
+        && let Err(err) = backend.validate_invocation(&plan.invocation)
+    {
+        return Err((true, format!("{target} could not answer: {err}")));
+    }
     let request = InvocationRequest {
         plan,
         owned_paths: None,

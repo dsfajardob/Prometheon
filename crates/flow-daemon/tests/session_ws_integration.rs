@@ -8,6 +8,8 @@
 //! The session socket over fake CLIs: a session's turn events arrive live, a reconnect with
 //! `since_seq` replays only later events, and an unknown session answers 404 before the upgrade.
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -80,6 +82,7 @@ async fn boot_and_launch(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, S
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes)).await?;

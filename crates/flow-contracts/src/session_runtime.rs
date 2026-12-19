@@ -901,9 +901,10 @@ pub enum SessionEvent {
     FirstVersionDelivered {
         delivery_id: DeliveryId,
     },
-    /// Git commits as someone else in this folder than when the session started (noticed in
-    /// memory, never stored); the merge went ahead with the identity from `source`. Carries no
-    /// name or address: the commit records those.
+    /// Git commits as someone else in this folder than when the session started (compared in
+    /// memory); the merge went ahead with the identity from `source`. Stored in the session's
+    /// event log like any event, with only `folder_id` and `source`: never a name or address
+    /// (the commit records those).
     GitIdentityChanged {
         folder_id: String,
         source: GitIdentitySource,

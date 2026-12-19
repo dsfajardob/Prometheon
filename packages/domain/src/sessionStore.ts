@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   AttentionItem,
+  GitIdentitySource,
   BreakpointActionRequest,
   BreakpointTarget,
   CardId,
@@ -71,6 +72,8 @@ interface SessionStoreData {
   readonly yoloErrors: Readonly<Record<SessionId, string>>;
   /** Nodes of each watched session waiting for a place to run, from its live events. */
   readonly queuedNodes: Readonly<Record<SessionId, readonly QueuedNode[]>>;
+  /** Per watched session, the folders where Git now commits as someone else, and the source it uses. */
+  readonly identityChanges: Readonly<Record<SessionId, Readonly<Record<string, GitIdentitySource>>>>;
   /** Nodes of each session paused at a breakpoint now. */
   readonly heldBreakpoints: Readonly<Record<SessionId, readonly HeldBreakpoint[]>>;
   /** One calm line about a decision that came too late: the hold no longer waits. */
@@ -328,6 +331,7 @@ function createInitialData(): SessionStoreData {
     yoloFlips: {},
     yoloErrors: {},
     queuedNodes: {},
+    identityChanges: {},
     heldBreakpoints: {},
     breakpointNotice: null,
     focusedBreakpointId: null,
@@ -1481,6 +1485,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               queuedNodes: {
                 ...state.queuedNodes,
                 [sessionId]: change === undefined ? [] : applyQueueChange(state.queuedNodes[sessionId] ?? [], change),
+              },
+            }));
+          }
+          const identity = frame.identityChanged;
+          if (identity !== undefined) {
+            set((state) => ({
+              identityChanges: {
+                ...state.identityChanges,
+                [sessionId]: { ...state.identityChanges[sessionId], [identity.folderId]: identity.source },
               },
             }));
           }

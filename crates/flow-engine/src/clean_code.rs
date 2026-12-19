@@ -6,10 +6,72 @@
 //! without `/` matches any single part of a path (`notes*.md`, `node_modules`); one with `/`
 //! matches the path from the root or a folder at its start (`docs/agent/`, `**/prompt.md`).
 //! A trailing `/` matches folders only.
+//!
+//! A project that sets no patterns gets the shipped defaults (`definitions/clean-code-patterns.json`,
+//! read at compile time); an explicit empty list turns the check off.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use flow_contracts::{CleanCodeCheck, CleanCodeViolation};
+use serde::Deserialize;
+
+const SHIPPED_CLEAN_CODE_PATTERNS_JSON: &str =
+    include_str!("../../../definitions/clean-code-patterns.json");
+
+#[derive(Deserialize)]
+struct CleanCodeDefaults {
+    schema_version: u32,
+    patterns: Vec<CleanCodeDefault>,
+}
+
+#[derive(Deserialize)]
+struct CleanCodeDefault {
+    pattern: String,
+}
+
+/// Parses a `clean-code-patterns.json` document into its list of patterns.
+///
+/// # Errors
+/// When the JSON is invalid, its `schema_version` is not 1 or a pattern is blank.
+pub fn parse_clean_code_defaults(json: &str) -> Result<Vec<String>, String> {
+    let parsed: CleanCodeDefaults = serde_json::from_str(json)
+        .map_err(|err| format!("invalid clean-code-patterns.json: {err}"))?;
+    if parsed.schema_version != 1 {
+        return Err(format!(
+            "unsupported clean-code-patterns schema_version {}",
+            parsed.schema_version
+        ));
+    }
+    let patterns: Vec<String> = parsed.patterns.into_iter().map(|p| p.pattern).collect();
+    if patterns.iter().any(|p| p.trim().is_empty()) {
+        return Err("clean-code-patterns.json has a blank pattern".to_owned());
+    }
+    Ok(patterns)
+}
+
+static SHIPPED_DEFAULTS: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
+
+fn shipped_defaults() -> &'static Result<Vec<String>, String> {
+    SHIPPED_DEFAULTS.get_or_init(|| parse_clean_code_defaults(SHIPPED_CLEAN_CODE_PATTERNS_JSON))
+}
+
+/// The patterns a project's change is checked against: the project's own list when it sets one
+/// (an empty list turns the check off), the shipped defaults when it sets none. A shipped file
+/// that does not parse leaves no defaults and logs a warning.
+#[must_use]
+pub fn effective_clean_code_patterns(project: Option<Vec<String>>) -> Vec<String> {
+    if let Some(patterns) = project {
+        return patterns;
+    }
+    match shipped_defaults() {
+        Ok(defaults) => defaults.clone(),
+        Err(err) => {
+            tracing::warn!("no default clean-code patterns: {err}");
+            Vec::new()
+        }
+    }
+}
 
 /// One change to one path, as the commits of a change report it (`git log --name-status`, oldest
 /// first; a rename is a `Removed` of the old path and an `Added` of the new one).
@@ -261,6 +323,56 @@ mod tests {
             message.contains("(NOTES.md)") && message.contains("(x.tmp)"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn shipped_defaults_parse_and_apply_only_when_the_project_sets_none() {
+        let shipped = parse_clean_code_defaults(SHIPPED_CLEAN_CODE_PATTERNS_JSON);
+        let shipped = shipped.unwrap_or_else(|err| panic!("{err}"));
+        assert!(shipped.contains(&".prometheon/".to_owned()), "{shipped:?}");
+        assert_eq!(effective_clean_code_patterns(None), shipped);
+        assert_eq!(
+            effective_clean_code_patterns(Some(Vec::new())),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            effective_clean_code_patterns(Some(s(&["*.tmp"]))),
+            s(&["*.tmp"])
+        );
+
+        let leftovers = added(&["foo.orig", ".prometheon/x", "src/a/.DS_Store", ".env.local"]);
+        let defaults = evaluate_added_paths(&leftovers, &effective_clean_code_patterns(None));
+        let paths: Vec<&str> = defaults
+            .violations
+            .iter()
+            .map(|v| v.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [".env.local", ".prometheon/x", "foo.orig", "src/a/.DS_Store"]
+        );
+        let off = effective_clean_code_patterns(Some(Vec::new()));
+        assert!(evaluate_added_paths(&leftovers, &off).passed());
+
+        let legit = added(&[
+            ".env.example",
+            ".env.sample",
+            "src/main.rs",
+            "docs/prometheon.md",
+        ]);
+        assert!(evaluate_added_paths(&legit, &shipped).passed());
+    }
+
+    #[test]
+    fn invalid_defaults_files_fail_clearly() {
+        let cases = [
+            "not json",
+            r#"{"schema_version": 2, "patterns": []}"#,
+            r#"{"schema_version": 1, "patterns": [{"pattern": " "}]}"#,
+        ];
+        for json in cases {
+            assert!(parse_clean_code_defaults(json).is_err(), "{json}");
+        }
     }
 
     #[test]

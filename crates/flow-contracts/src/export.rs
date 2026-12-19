@@ -380,6 +380,8 @@ pub fn collect_types() -> Types {
         .register::<crate::GitIdentitySource>()
         .register::<crate::GitIdentityReading>()
         .register::<crate::MissingGitIdentity>()
+        .register::<crate::FolderIdentity>()
+        .register::<crate::IdentityOverview>()
         .register::<crate::CleanCodeViolation>()
         .register::<crate::CleanCodeCheck>()
         .register::<crate::TakeBackRequest>()

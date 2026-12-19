@@ -163,6 +163,10 @@ export interface Spec002ApiClient {
   deleteFolder?: ((folderId: string) => Promise<void>) | undefined;
   listFolderBranches?: ((folderId: string) => Promise<string[]>) | undefined;
   getFolderPreflight?: ((folderId: string) => Promise<FolderPreflightReport>) | undefined;
+  /** `POST /api/folders/git-init/preview`: what Git init would commit; writes nothing. */
+  previewFolderGitInit?: ((folderId: string) => Promise<GitInitPreview>) | undefined;
+  /** `POST /api/folders/git-init` with `confirm: true` and the accepted `.gitignore` lines. */
+  initFolderGit?: ((folderId: string, gitignore: readonly string[]) => Promise<LinkedFolder>) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -267,7 +271,7 @@ function parseFolderLinkStatus(v: unknown, f: string): FolderLinkStatus {
 }
 function parseGitInitPreview(v: unknown, f: string): GitInitPreview {
   const r = expectRecord(v, f);
-  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`) };
+  return { path: expectString(r['path'], `${f}.path`), file_count: expectNumber(r['file_count'], `${f}.file_count`), sample_files: expectStringArray(r['sample_files'], `${f}.sample_files`), ignored_count: expectNumber(r['ignored_count'], `${f}.ignored_count`), proposed_branch: expectString(r['proposed_branch'], `${f}.proposed_branch`), ...(r['proposed_gitignore'] != null ? { proposed_gitignore: expectStringArray(r['proposed_gitignore'], `${f}.proposed_gitignore`) } : {}) };
 }
 function tryParsePreviewRecord(r: Record<string, unknown>): GitInitPreview | null {
   if (r['git_init_preview'] != null) return parseGitInitPreview(r['git_init_preview'], 'git_init_preview');
@@ -1291,6 +1295,16 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     getFolderPreflight(folderId) {
       return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preflight`, { method: 'GET' }, (raw) =>
         parseFolderPreflightReport(raw, 'FolderPreflightReport'),
+      );
+    },
+    previewFolderGitInit(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/git-init/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId }) }, (raw) =>
+        parseGitInitPreview(raw, 'GitInitPreview'),
+      );
+    },
+    initFolderGit(folderId, gitignore) {
+      return fetchJson(`${normalizedBase}/api/folders/git-init`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId, confirm: true, gitignore: [...gitignore] }) }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
       );
     },
   };

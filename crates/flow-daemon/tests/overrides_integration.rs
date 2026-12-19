@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::Path,
     sync::{
@@ -63,6 +65,7 @@ async fn boot_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, Arc<AtomicUs
         port: 0,
         static_dir: None,
         allowed_origins: Vec::new(),
+        git_config_global: support::test_git_config(),
     };
     let daemon = start_daemon_with_detector(
         config,

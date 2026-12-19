@@ -59,6 +59,7 @@ import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner'
 import type { ConfirmedSessionControl } from './SessionPauseBanner';
 import { SessionTurnLine } from './SessionTurnLine';
 import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -131,7 +132,7 @@ const ALL_DELIVERY_POLICIES: readonly DeliveryPolicy[] = [
 
 const COMMIT_AUTHOR_LABELS: Readonly<Record<CommitAuthorMode, string>> = {
   KeepAgentName: "Keep the agent's name",
-  UseGitConfig: 'Use git config',
+  UseGitConfig: 'Squash under my name',
 };
 
 const ALL_COMMIT_AUTHOR_MODES: readonly CommitAuthorMode[] = [
@@ -833,6 +834,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         </p>
       ) : null}
       <SessionControlConfirm action={confirmControl} onConfirm={runControl} onClose={() => { setConfirmControl(null); }} />
+
+      <IdentityChangedNotice sessionId={session.id} folders={writableFolders} />
 
       {isSpecStale && linkedSpec !== undefined ? (
         <div role="status" data-testid="session-spec-stale-notice" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning">

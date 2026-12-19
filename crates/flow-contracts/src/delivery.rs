@@ -135,8 +135,45 @@ pub struct MissingGitIdentity {
     /// The linked folder (`LinkedFolder::id`).
     pub folder_id: String,
     pub path: PathBuf,
-    /// `git config user.name "<your name>"` and `git config user.email "<your email>"`, with
-    /// placeholders, never values, to run in that folder.
+    /// `git -C <folder> config user.name '<your name>'` and the same for `user.email`, quoted
+    /// for the daemon's platform (`flow_engine::identity_commands`); placeholders, never values.
+    pub commands: Vec<String>,
+}
+
+/// One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+/// came from. Read when asked for, never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderIdentity {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub path: PathBuf,
+    /// `None`: Git has no identity there (`read`), or it was never read (not `read`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<GitIdentityReading>,
+    pub differs_from_global: bool,
+    /// Not read in the last minute, or never: `POST /api/git/identity/read` reads it again.
+    pub stale: bool,
+    /// Read at least once, however long ago: a `None` reading then means Git has no identity
+    /// there, not that nobody looked.
+    #[serde(default)]
+    pub read: bool,
+}
+
+/// `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+/// project, each of its linked Git folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IdentityOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<GitIdentityReading>,
+    /// As [`FolderIdentity::stale`], for the global reading.
+    pub stale: bool,
+    /// As [`FolderIdentity::read`], for the global reading.
+    #[serde(default)]
+    pub read: bool,
+    pub folders: Vec<FolderIdentity>,
+    /// The commands to copy that set the global identity, quoted for the daemon's platform
+    /// (placeholders, never values; the app never runs them).
+    #[serde(default)]
     pub commands: Vec<String>,
 }
 
@@ -217,6 +254,10 @@ pub struct MergeCardRequest {
     /// The agent's display name, used when `author_mode` keeps it on the commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// The session head the caller checked this merge against: the merge is refused, and
+    /// nothing moves, when the session branch is anywhere else now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_session_head: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
