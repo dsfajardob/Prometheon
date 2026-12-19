@@ -778,24 +778,25 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(snapshot()?, before);
 
-    // (what is in the way, the refusal code, how the test puts it away again)
-    let in_way: [(&dyn Fn() -> TestResult, &str, &[&str]); 2] = [
+    // (what is in the way of one.txt, committed or not, the refusal code, how it goes away)
+    for (text, commit, code, undo) in [
         (
-            &|| Ok(std::fs::write(ws.join("one.txt"), "mine\n")?),
+            "mine\n",
+            false,
             "changes_in_the_way",
-            &["checkout", "--", "one.txt"],
+            &["checkout", "--", "one.txt"][..],
         ),
         (
-            &|| {
-                std::fs::write(ws.join("one.txt"), "later\n")?;
-                git(&ws, &["commit", "-qam", "later"]).map(drop)
-            },
+            "later\n",
+            true,
             "later_commits_conflict",
             &["reset", "-q", "--hard", "HEAD~1"],
         ),
-    ];
-    for (setup, code, undo) in in_way {
-        setup()?;
+    ] {
+        std::fs::write(ws.join("one.txt"), text)?;
+        if commit {
+            git(&ws, &["commit", "-qam", "later"])?;
+        }
         let before = snapshot()?;
         let (status, body) = send(&d, Method::POST, &taken(&d1), Value::Null).await?;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
