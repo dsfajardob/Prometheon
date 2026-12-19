@@ -2130,14 +2130,17 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     expect(container.querySelectorAll('input[type="password"]').length).toBe(0);
   });
 
-  it('keeps the delivery timing and tidy-up set in the Folders tab when another setting is saved', async () => {
+  it('keeps the delivery timing and tidy-up set in the Folders tab exactly as they were when another setting is saved', async () => {
     const onUpdateProject = vi.fn<(req: UpdateProjectRequest) => Promise<Project | null>>().mockResolvedValue(null);
-    const project = makeProject({ id: 'prj_keep', settings: { delivery_policy: 'Manual', tidy_up: true } });
+    // tidy_up was never set: saving must not turn the app default into a project value.
+    const project = makeProject({ id: 'prj_keep', settings: { delivery_policy: 'Manual' } });
     render(<ProjectSettingsTab project={project} errorMessage={null} fieldErrors={{}} onUpdateProject={onUpdateProject} onClearErrors={(): void => {}} />);
     fireEvent.change(screen.getByTestId('project-settings-name'), { target: { value: 'Renamed' } });
     fireEvent.click(screen.getByTestId('project-settings-save'));
     await waitFor(() => { expect(onUpdateProject).toHaveBeenCalledTimes(1); });
-    expect(onUpdateProject.mock.calls[0]?.[0].settings).toMatchObject({ delivery_policy: 'Manual', tidy_up: true });
+    const saved = onUpdateProject.mock.calls[0]?.[0].settings;
+    expect(saved?.delivery_policy).toBe('Manual');
+    expect(saved).not.toHaveProperty('tidy_up');
   });
 
   it('saves an empty clean-code field as null so the built-in list applies, and keeps an explicit off', async () => {
