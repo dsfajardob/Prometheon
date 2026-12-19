@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginTraceList, PluginTraceStep, Value } from '@prometheon/contracts';
 import { PluginViewBody } from './PluginViewRenderer';
 
 export interface PluginTracePanelProps {
-  /** Plugins that are on and declare a trace, each with its manifest's trace label. */
-  readonly sources: readonly { readonly pluginId: string; readonly label: string }[];
-  /** Reads one plugin's trace files for the run and node shown; injected by the canvas (HC6). */
-  readonly loadTraces: (pluginId: string) => Promise<PluginTraceList>;
+  /**
+   * The trace of each plugin that is on and has one for the run and node shown, under its
+   * manifest's trace label; read by the canvas, which mounts this panel only when one is there.
+   */
+  readonly traces: readonly { readonly pluginId: string; readonly label: string; readonly list: PluginTraceList }[];
 }
 
 const text = (v: Value | undefined): string | null => (typeof v === 'string' ? v : null);
@@ -29,23 +29,12 @@ function toSteps(content: Value): PluginTraceStep[] | null {
 
 /** Each plugin's trace for one run and node, as plain text; nothing at all while there is none. */
 export function PluginTracePanel(props: PluginTracePanelProps): ReactElement | null {
-  const { sources, loadTraces } = props;
-  const [loaded, setLoaded] = useState<readonly { readonly label: string; readonly list: PluginTraceList }[]>([]);
-  useEffect(() => {
-    let live = true;
-    // A plugin that refuses (off in this project, no trace) simply shows nothing.
-    void Promise.all(sources.map(async (s) => {
-      try { return { label: s.label, list: await loadTraces(s.pluginId) }; } catch { return null; }
-    })).then((all) => {
-      if (live) setLoaded(all.flatMap((t) => (t !== null && t.list.traces.length > 0 ? [t] : [])));
-    });
-    return (): void => { live = false; };
-  }, [sources, loadTraces]);
+  const loaded = props.traces.filter((t) => t.list.traces.length > 0);
   if (loaded.length === 0) return null;
   return (
     <div data-testid="plugin-trace-panel" className="max-h-72 space-y-4 overflow-y-auto border-t border-border bg-background px-3 py-3">
-      {loaded.map(({ label, list }) => (
-        <section key={label} className="space-y-2">
+      {loaded.map(({ pluginId, label, list }) => (
+        <section key={pluginId} className="space-y-2">
           <h3 className="text-xs font-medium text-foreground">{label}</h3>
           {list.traces.map((t) => {
             const steps = toSteps(t.content);

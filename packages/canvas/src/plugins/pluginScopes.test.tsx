@@ -4,11 +4,11 @@ import { SESSION_VIEW_TABS } from '@prometheon/contracts';
 import type {
   PluginListEntry, PluginScopeEntry, PluginSurfaceScope, PluginTraceList, PrometheonPluginManifest, Project, ProjectId, SessionId,
 } from '@prometheon/contracts';
-import { createPluginsApiClient, usePluginsStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, usePluginsStore, useProjectStore, useRunTelemetryStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
-import { loadPluginTracePanel } from '@prometheon/inspectors';
 import { ProjectPluginsBlock } from '../workspace/ProjectSettingsTab';
-import { AgentPluginsSection, ScopedPluginSlot, decidingLayerWord } from './AgentPluginsSection';
+import { PluginInspectorExtras } from '../LazyInspectorHost';
+import { AgentPluginsSection, ScopedPluginSlot, choiceUpdate, decidingLayerWord, settingsUpdate } from './AgentPluginsSection';
 
 const REVIEW = { runs: [], reads_env: [], writes: [], network_hosts: [], uses_grants: [], spends_quota: false, script_files: [] };
 const PID: ProjectId = 'proj';
@@ -36,22 +36,28 @@ describe('plugin scopes (1440x900)', () => {
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  it('shows each plugin trace of the run under its label, as plain text, and nothing when no plugin has one', async () => {
-    const lists: Record<string, PluginTraceList> = {
-      a: { traces: [{ path: 'paths/r.json', content: { steps: [{ label: '<b>read</b>', path: 'n.md' }] } }], truncated: false },
-      b: { traces: [], truncated: false },
-    };
-    const { default: PluginTracePanel } = await loadPluginTracePanel();
-    const load = vi.fn((id: string) => { const l = lists[id]; return l !== undefined ? Promise.resolve(l) : Promise.reject(new Error('off')); });
-    const { container } = render(<PluginTracePanel sources={[{ pluginId: 'a', label: 'Knowledge path' }, { pluginId: 'b', label: 'B' }, { pluginId: 'c', label: 'C' }]} loadTraces={load} />);
+  it('reads the trace from the project the run worked in, shows it as plain text under its label, and nothing without one', async () => {
+    usePluginsStore.setState({ installed: [entry({ inspector_trace: { label: 'Knowledge path', relative_glob: 'paths/*.json' } })] });
+    useProjectStore.setState({ projects: [project, { ...project, id: 'b', root_path: '/b' }], activeProjectId: PID });
+    useRunTelemetryStore.setState({ activeRunId: 'r1' });
+    const list: PluginTraceList = { traces: [{ path: 'paths/r1.json', content: { steps: [{ label: '<b>read</b>', path: 'n.md' }] } }], truncated: false };
+    const traces = vi.fn(() => Promise.resolve(list));
+    const c = client([scopeEntry()], { traces });
+    const { container } = render(<PluginInspectorExtras nodeId="n1" runWorkspace="/b/" client={c} />);
     expect(await screen.findByText('Knowledge path')).toBeTruthy();
     expect(container.textContent).toContain('<b>read</b>');
     expect(container.querySelector('b')).toBeNull();
-    expect(screen.queryByText('B')).toBeNull();
+    expect(c.scopes).toHaveBeenCalledWith('b', undefined);
+    expect(traces).toHaveBeenCalledWith('p', { project_id: 'b', run_id: 'r1', node_id: 'n1' });
     cleanup();
-    const empty = render(<PluginTracePanel sources={[{ pluginId: 'b', label: 'B' }]} loadTraces={load} />);
-    await waitFor(() => { expect(load).toHaveBeenCalledTimes(4); });
-    expect(empty.container.innerHTML).toBe('');
+    const cases: readonly [string, PluginTraceList][] = [['/b', { traces: [], truncated: false }], ['/elsewhere', list]];
+    for (const [where, l] of cases) {
+      const quiet = client([scopeEntry()], { traces: vi.fn(() => Promise.resolve(l)) });
+      const r = render(<PluginInspectorExtras nodeId="n1" runWorkspace={where} client={quiet} />);
+      await waitFor(() => { expect(quiet.scopes).toHaveBeenCalledTimes(where === '/b' ? 1 : 0); });
+      expect(r.container.innerHTML).toBe('');
+      r.unmount();
+    }
   });
 
   it('shows the project block only with a plugin installed; the choice and settings name their layer, writes once while pending and shows the refusal', async () => {
@@ -97,17 +103,36 @@ describe('plugin scopes (1440x900)', () => {
     expect(screen.getByTestId('agent-plugin-p-budget').textContent).toBe('Notes context: up to 500 tokens');
     fireEvent.change(select, { target: { value: 'tools' } });
     expect(c.scopes).toHaveBeenCalledWith(PID, 'writer');
-    expect(c.setAgentPlugin).toHaveBeenCalledWith(PID, 'writer', 'p', { enabled: true, context_providers: [] });
+    expect(c.setAgentPlugin).toHaveBeenCalledWith(PID, 'writer', 'p', expect.any(Function));
   });
 
-  it('replaces only this plugin in the project change for one agent, keeping the rest as read', async () => {
-    const row = { agent_id: 'writer', revision: 3, override_patch: { model: 'm', fallbacks: { k: 1 }, plugins: { p: { enabled: false }, x: { enabled: true } } } };
+  it('says a change made elsewhere meanwhile in words and reads the latest, without retrying', async () => {
+    usePluginsStore.setState({ installed: [entry()] });
+    const setAgentPlugin = vi.fn(() => Promise.reject(new PluginsApiError(409, 'Override revision conflict for writer', [], null)));
+    const c = client([scopeEntry()], { setAgentPlugin });
+    render(<AgentPluginsSection projectId={PID} agentId="writer" client={c} />);
+    fireEvent.change(await screen.findByTestId('agent-plugin-p-choice'), { target: { value: 'off' } });
+    expect(await screen.findByText('This agent was changed elsewhere; the latest is shown, choose again.')).toBeTruthy();
+    await waitFor(() => { expect(c.scopes).toHaveBeenCalledTimes(2); });
+    expect(setAgentPlugin).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes the fresh raw entry of this plugin only, keeping keys it does not know and the rest of the row', async () => {
+    const row = { agent_id: 'writer', revision: 3, override_patch: { model: 'm', fallbacks: { k: 1 }, plugins: { p: { enabled: false, later: 1, settings: { a: 1 } }, x: { enabled: true } } } };
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => Promise.resolve(new Response(init?.method === 'PUT' ? '{}' : JSON.stringify({ agent_overrides: [row] }))));
     vi.stubGlobal('fetch', fetchMock);
-    await createPluginsApiClient('http://daemon.test').setAgentPlugin(PID, 'writer', 'p', null);
-    const sent = fetchMock.mock.calls[1]?.[1]?.body;
-    const body: unknown = JSON.parse(typeof sent === 'string' ? sent : '');
-    expect(body).toEqual({ updates: [{ agent_id: 'writer', override_patch: { model: 'm', fallbacks: { k: 1 }, plugins: { x: { enabled: true } } }, expected_revision: 3, replace: true }] });
+    const api = createPluginsApiClient('http://daemon.test');
+    const sentP = (call: number): unknown => {
+      const sent = fetchMock.mock.calls[call]?.[1]?.body;
+      const body: unknown = JSON.parse(typeof sent === 'string' ? sent : '');
+      expect(body).toMatchObject({ updates: [{ agent_id: 'writer', expected_revision: 3, replace: true, override_patch: { model: 'm', fallbacks: { k: 1 }, plugins: { x: { enabled: true } } } }] });
+      return body;
+    };
+    await api.setAgentPlugin(PID, 'writer', 'p', choiceUpdate('pinned', ['ctx']));
+    expect(sentP(1)).toMatchObject({ updates: [{ override_patch: { plugins: { p: { enabled: true, context_providers: ['ctx'], later: 1, settings: { a: 1 } } } } }] });
+    await api.setAgentPlugin(PID, 'writer', 'p', settingsUpdate({ b: 2 }));
+    expect(sentP(3)).toMatchObject({ updates: [{ override_patch: { plugins: { p: { enabled: false, later: 1, settings: { a: 1, b: 2 } } } } }] });
+    expect(choiceUpdate('inherit', [])({ enabled: true, context_providers: [] })).toEqual({});
   });
 
   it('hosts a session section only inside the view its surface names, while the views stay nine', async () => {

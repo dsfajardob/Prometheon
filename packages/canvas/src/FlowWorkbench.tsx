@@ -958,6 +958,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     void saveCurrentFlow();
   }, [saveCurrentFlow]);
 
+  // The folder the run started here works in, so the inspector's plugin traces follow its project.
+  const [runWorkspace, setRunWorkspace] = useState<string | null>(null);
   const handleRun = useCallback(
     async (workspaceRoot?: string): Promise<void> => {
       const graphState = useFlowGraphStore.getState();
@@ -985,12 +987,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         }
 
         disconnectRunStream();
+        setRunWorkspace(null);
         const started =
           workspaceRoot !== undefined
             ? await resolvedApiClient.startRun(targetFlowId, {
                 workspace_root: workspaceRoot,
               })
             : await resolvedApiClient.startRun(targetFlowId);
+        setRunWorkspace(workspaceRoot ?? null);
         attachRunStream(started);
       } catch (err: unknown) {
         setApiErrors(
@@ -1194,6 +1198,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   versionsClient={resolvedVersionsClient}
                   flowClient={resolvedApiClient}
                   invocationsClient={invocationsClient ?? null}
+                  runWorkspace={runWorkspace}
                   rosterAgents={rosterAgents}
                   savedFlows={savedFlows}
                   edgeMode={edgeMode}

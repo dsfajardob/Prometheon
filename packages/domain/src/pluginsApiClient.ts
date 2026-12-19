@@ -40,10 +40,14 @@ export interface PluginsApiClient {
   /** The trace files of a plugin that is on in the project, for one run and node. */
   readonly traces: (id: string, query: PluginTraceQuery) => Promise<PluginTraceList>;
   /**
-   * Replaces the project's change to one agent for one plugin (`null` clears it), through the
-   * project's agent overrides; the rest of that agent's override is sent back as it was read.
+   * Changes the project's change to one agent for one plugin, through the project's agent
+   * overrides: `update` gets this plugin's raw entry as just read (`{}` when there is none) and
+   * returns the new one (empty clears it); everything else is sent back as read, under the
+   * revision read. A change made elsewhere meanwhile answers 409, which is thrown.
    */
-  readonly setAgentPlugin: (projectId: string, agentId: string, pluginId: string, next: PluginOverride | null) => Promise<void>;
+  readonly setAgentPlugin: (
+    projectId: string, agentId: string, pluginId: string, update: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>,
+  ) => Promise<void>;
 }
 
 const STATES: readonly PluginState[] = ['needs_approval', 'incompatible', 'off', 'on'];
@@ -255,13 +259,15 @@ export function createPluginsApiClient(baseUrl: string): PluginsApiClient {
         truncated: r['truncated'] === true,
       };
     },
-    setAgentPlugin: async (projectId, agentId, pluginId, next) => {
+    setAgentPlugin: async (projectId, agentId, pluginId, update) => {
       const url = `${normalizeBaseUrl(baseUrl)}/api/projects/${encodeURIComponent(projectId)}/agent-overrides`;
       const read = expectRecord(await send(url, 'GET'), 'ProjectAgentOverridesResponse');
       const row = expectArray(read['agent_overrides'], 'agent_overrides').filter(isRecord).find((o) => o['agent_id'] === agentId);
       const patch: Record<string, unknown> = isRecord(row?.['override_patch']) ? { ...row['override_patch'] } : {};
       const plugins: Record<string, unknown> = isRecord(patch['plugins']) ? { ...patch['plugins'] } : {};
-      if (next === null) delete plugins[pluginId]; else plugins[pluginId] = next;
+      const raw = plugins[pluginId];
+      const next = update(isRecord(raw) ? raw : {});
+      if (Object.keys(next).length === 0) delete plugins[pluginId]; else plugins[pluginId] = next;
       if (Object.keys(plugins).length > 0) patch['plugins'] = plugins; else delete patch['plugins'];
       const revision = typeof row?.['revision'] === 'number' ? row['revision'] : 0;
       await send(url, 'PUT', { updates: [{ agent_id: agentId, override_patch: patch, expected_revision: revision, replace: true }] });

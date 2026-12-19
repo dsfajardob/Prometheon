@@ -5,7 +5,7 @@ import type {
   PluginHostApi, PluginListEntry, PluginOverride, PluginScopeEntry, PluginSettingField, PluginSettingScope, PluginSlot,
   PluginSurfaceScope, PluginSurfaceSource, ProjectId, Value,
 } from '@prometheon/contracts';
-import { createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore } from '@prometheon/domain';
+import { PluginsApiError, createPluginsApiClient, pluginErrorSentence, usePluginsStore, useProjectStore } from '@prometheon/domain';
 import type { PluginsApiClient } from '@prometheon/domain';
 import { Button, NativeSelect, Panel, PluginSettingsForm } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
@@ -165,6 +165,32 @@ const PROVIDER_CHOICES = [
   { value: 'inherit', label: 'As the project says' }, { value: 'off', label: 'Off' }, { value: 'tools', label: 'Tools' }, { value: 'pinned', label: 'Pinned context' },
 ];
 
+type RawEntry = Readonly<Record<string, unknown>>;
+
+/** A per-agent choice on the raw entry: sets or clears only `enabled` and `context_providers`. */
+export function choiceUpdate(choice: string, providerIds: readonly string[]): (raw: RawEntry) => Record<string, unknown> {
+  return (raw) => {
+    const out: Record<string, unknown> = { ...raw };
+    delete out['enabled'];
+    delete out['context_providers'];
+    if (choice === 'inherit') return out;
+    out['enabled'] = choice !== 'off';
+    if (choice === 'tools') out['context_providers'] = [];
+    if (choice === 'pinned') out['context_providers'] = [...providerIds];
+    return out;
+  };
+}
+
+/** A settings save merged into the raw entry's own settings. */
+export function settingsUpdate(settings: Readonly<Record<string, Value>>): (raw: RawEntry) => Record<string, unknown> {
+  return (raw) => {
+    const own = raw['settings'];
+    return { ...raw, settings: { ...(typeof own === 'object' && own !== null && !Array.isArray(own) ? own : {}), ...settings } };
+  };
+}
+
+const CONFLICT = 'This agent was changed elsewhere; the latest is shown, choose again.';
+
 export interface AgentPluginsSectionProps {
   readonly projectId: ProjectId;
   readonly agentId: string;
@@ -194,17 +220,22 @@ export function AgentPluginsSection(props: AgentPluginsSectionProps): ReactEleme
           const own = scope.agent ?? null;
           const choice = own?.enabled == null ? 'inherit' : !own.enabled ? 'off'
             : providers.length === 0 ? 'on' : (own.context_providers?.length ?? 0) > 0 ? 'pinned' : 'tools';
-          const keep = own?.settings != null ? { settings: own.settings } : null;
-          const next = (v: string): PluginOverride | null => (v === 'off' ? { ...keep, enabled: false }
-            : v === 'on' ? { ...keep, enabled: true }
-              : v === 'tools' ? { ...keep, enabled: true, context_providers: [] }
-                : v === 'pinned' ? { ...keep, enabled: true, context_providers: providers.map((p) => p.id) } : keep);
+          // A change made elsewhere meanwhile (409): say so and show the latest; never retried.
+          const write = async (update: (raw: RawEntry) => Record<string, unknown>): Promise<void> => {
+            try {
+              await client.setAgentPlugin(projectId, agentId, id, update);
+            } catch (err: unknown) {
+              if (!(err instanceof PluginsApiError && err.status === 409)) throw err;
+              reload();
+              throw new Error(CONFLICT, { cause: err });
+            }
+          };
           return (
             <PluginScopeRow
               key={id} entry={entry} scope={scope} options={providers.length === 0 ? AGENT_CHOICES : PROVIDER_CHOICES} choice={choice}
-              onChoose={(v) => client.setAgentPlugin(projectId, agentId, id, next(v))}
-              fields={pluginFields(entry, 'agent')} ownSettings={own?.settings ?? {}}
-              onSaveSettings={(settings) => client.setAgentPlugin(projectId, agentId, id, { ...own, settings })}
+              onChoose={(v) => write(choiceUpdate(v, providers.map((p) => p.id)))}
+              fields={pluginFields(entry, 'agent')} ownSettings={{}}
+              onSaveSettings={(settings) => write(settingsUpdate(settings))}
               onDone={reload} testId={`agent-plugin-${id}`}
               note={providers.length === 0 ? null : (
                 <p className="text-xs text-muted-foreground tabular-nums" data-testid={`agent-plugin-${id}-budget`}>
