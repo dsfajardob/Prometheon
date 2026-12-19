@@ -14,7 +14,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -55,7 +55,7 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
     let settings_file = data_dir.join("settings.json");
     // A key this version does not know stays in the user's file through every write.
     tokio::fs::write(&settings_file, r#"{"future_key":{"x":1}}"#).await?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
         git_config_global: support::test_git_config(),
@@ -168,7 +168,7 @@ async fn export_import_round_trip_preview_and_refusals() -> TestResult {
 async fn import_names_every_refused_key_and_writes_the_rest() -> TestResult {
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: data_dir.clone(),
         port: 0,
         git_config_global: support::test_git_config(),

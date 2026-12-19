@@ -32,7 +32,7 @@ use flow_contracts::{
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::agent_config_path, flow_configs::flow_config_path,
-    start_daemon, start_daemon_with_detector,
+    start_daemon_with_detector,
 };
 use flow_harnesses::DefaultHarnessRegistry;
 use serde::de::DeserializeOwned;
@@ -582,7 +582,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
     let repo_dir = tmp.path().join("repo");
     tokio::fs::create_dir_all(&repo_dir).await?;
 
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir,
         host: "127.0.0.1".to_owned(),
         port: 0,
@@ -855,7 +855,7 @@ async fn test_2_rejects_invalid_flow_agent_and_session_template_definitions_with
 #[tokio::test]
 async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation() -> TestResult {
     let tmp = TempDir::new()?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().to_path_buf(),
         host: "127.0.0.1".to_owned(),
         port: 0,

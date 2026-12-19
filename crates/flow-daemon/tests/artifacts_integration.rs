@@ -14,7 +14,7 @@ use axum::{
 use flow_contracts::{
     ArtifactRecord, ArtifactType, AssetStore, Blake3Hash, CardId, Project, SessionId, TurnId,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon};
+use flow_daemon::{DaemonConfig, RunningDaemon};
 use serde_json::json;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -67,7 +67,7 @@ async fn artifacts_are_filtered_sandboxed_and_offloaded_above_64_kb() -> TestRes
     let tmp = TempDir::new()?;
     let project_dir = tmp.path().join("proj");
     tokio::fs::create_dir_all(&project_dir).await?;
-    let daemon = start_daemon(support::accepted(DaemonConfig {
+    let daemon = support::start_daemon_without_clis(support::accepted(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
         git_config_global: support::test_git_config(),

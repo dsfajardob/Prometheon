@@ -1337,11 +1337,7 @@ async fn run_harness_command_handler(
     Json(req): Json<RunHarnessCommandRequest>,
 ) -> Result<Json<HarnessCommandReport>, Spec002ApiError> {
     let harness_id = HarnessId::new(raw_harness_id);
-    let detected = state.detection_cache.get().await;
-    let resolved_path = detected
-        .into_iter()
-        .find(|item| item.harness_id == harness_id && item.installed)
-        .and_then(|item| item.resolved_path);
+    let resolved_path = state.detection_cache.binary(&harness_id).await;
 
     let report = run_harness_command(
         state.harness_registry.as_ref(),

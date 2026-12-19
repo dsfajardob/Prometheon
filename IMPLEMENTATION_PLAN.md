@@ -3040,9 +3040,9 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - UNDO: [x]UNDO-01 [x]UNDO-02 [x]UNDO-03
 
 **EPC-007**
-- CHECKED: [x]CHECKED-01 [x]CHECKED-02 [ ]CHECKED-03 [ ]CHECKED-04
-- PLAN: [x]PLAN-01 [x]PLAN-02 [ ]PLAN-03 [ ]PLAN-04
-- OWNER: [ ]OWNER-01 [ ]OWNER-02 [ ]OWNER-03 [ ]OWNER-04
+- CHECKED: [x]CHECKED-01 [x]CHECKED-02 [x]CHECKED-03 [x]CHECKED-04
+- PLAN: [x]PLAN-01 [x]PLAN-02 [x]PLAN-03 [x]PLAN-04
+- OWNER: [x]OWNER-01 [x]OWNER-02 [x]OWNER-03 [x]OWNER-04
 - ESTIMATE: [ ]ESTIMATE-01 [ ]ESTIMATE-02 [ ]ESTIMATE-03 [ ]ESTIMATE-04 [ ]ESTIMATE-05
 - SIZE: [ ]SIZE-01 [ ]SIZE-02 [ ]SIZE-03
 - TEAM: [ ]TEAM-01 [ ]TEAM-02 [ ]TEAM-03 [ ]TEAM-04 [ ]TEAM-05 [ ]TEAM-06 [ ]TEAM-07 [ ]TEAM-08
@@ -3139,8 +3139,8 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - KNOWUI: [ ]KNOW-09 [ ]KNOW-10 [ ]KNOW-11
 
 **EPC-014**
-- LAB: [ ]LAB-01 [ ]LAB-02 [ ]LAB-03 [ ]LAB-04 [ ]LAB-05 [ ]LAB-06
-- PROMPTVER: [ ]PVER-01 [ ]PVER-02
+- LAB: [x]LAB-01 [x]LAB-02 [ ]LAB-03 [ ]LAB-04 [ ]LAB-05 [ ]LAB-06
+- PROMPTVER: [x]PVER-01 [ ]PVER-02
 - LABSCORE: [ ]RUBRIC-01 [ ]RUBRIC-02
 - COACH: [ ]COACH-01 [ ]COACH-02 [ ]COACH-03 [ ]COACH-04 [ ]COACH-05
 
