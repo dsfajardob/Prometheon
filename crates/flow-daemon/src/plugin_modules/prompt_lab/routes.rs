@@ -1,11 +1,11 @@
 //! The Prompt Lab's routes, served only behind the module gate (`/api/modules/prompt_lab/…`,
 //! `?project_id=`): experiments with their cases and variants, the preflight, start, cancel,
-//! progress over a WebSocket, the user's marks and judge requests. An experiment starts only here,
+//! progress over a WebSocket, the user's marks, judge requests, the rubric and the scores. An experiment starts only here,
 //! from a user's confirmed preflight hash and within its limits (D-088); nothing else starts one.
 //! GETs read the lab file read-only and start nothing.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -29,16 +29,22 @@ use flow_contracts::{
     AgentId, AgentProfile, Blake3Hash, ComposedPromptBundle, ContractResult, EmergencyStopCounts,
     FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabExperiment,
     LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark,
-    LabPreflight, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse, LabVariantId,
-    NodeKind, PromptTarget, PromptVariant, TokenUsage,
+    LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
+    LabVariantId, NodeKind, PromptTarget, PromptVariant, TokenUsage, VariantScore,
     traits::{EmergencyStopHook, HostModuleScope},
 };
-use flow_engine::{HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog};
+use flow_engine::{
+    HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog, score_experiment,
+    validate_rubric,
+};
 use sqlx::Row;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use super::{runner, store::LabStore};
+use super::{
+    runner,
+    store::{LabStore, Stale},
+};
 use crate::{
     catalog_routes::read_catalog,
     definition_history::{agent_history_dir_for, current_revision, flow_history_dir},
@@ -132,6 +138,8 @@ pub(super) fn router() -> Router<AppState> {
         .route(&format!("{exp}/ws"), get(progress))
         .route(&format!("{exp}/marks"), put(put_mark))
         .route(&format!("{exp}/judge"), post(judge))
+        .route(&format!("{exp}/rubric"), put(put_rubric))
+        .route(&format!("{exp}/scores"), get(scores))
         .layer(Extension(Arc::new(Labs::default())))
 }
 
@@ -181,6 +189,9 @@ async fn create(
     for (i, v) in exp.variants.iter().enumerate() {
         safe_id(&format!("variants[{i}].variant_id"), v.variant_id.as_str())?;
     }
+    if let Some(rubric) = &exp.rubric {
+        validate_rubric(rubric).map_err(invalid)?;
+    }
     ensure_no_secret(&exp)?;
     let store = lab_store(&scope)?;
     let _edit = labs.edits.lock().await;
@@ -213,19 +224,24 @@ async fn list(
     Ok(Json(out))
 }
 
-/// Changes a stored experiment under the edit lock; 409 while it runs.
+fn invalid(f: FieldValidationError) -> Spec002ApiError {
+    field_err(&f.field, &f.code, f.message)
+}
+
+/// Changes a stored experiment under the edit lock and drops what the change made stale (no
+/// score or judge-only run may use it after), in one transaction; 409 while it runs.
 async fn edit(
     scope: &HostModuleScope,
     labs: &Labs,
     id: &LabExperimentId,
-    change: impl FnOnce(&mut LabExperiment),
+    change: impl FnOnce(&mut LabExperiment) -> Stale,
 ) -> ApiResult<Json<LabExperiment>> {
     let store = lab_store(scope)?;
     let _edit = labs.edits.lock().await;
     labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
-    change(&mut exp);
-    store.save_experiment(&exp).await?;
+    let stale = change(&mut exp);
+    store.save_edit(&exp, &stale).await?;
     Ok(Json(exp))
 }
 
@@ -239,8 +255,12 @@ async fn put_case(
     ensure_no_secret(&case)?;
     edit(&scope, &labs, &id, |exp| {
         match exp.cases.iter_mut().find(|c| c.case_id == case.case_id) {
-            Some(old) => *old = case,
-            None => exp.cases.push(case),
+            Some(old) if *old == case => Stale::Nothing,
+            Some(old) => Stale::Case(std::mem::replace(old, case).case_id),
+            None => {
+                exp.cases.push(case);
+                Stale::Nothing
+            }
         }
     })
     .await
@@ -253,6 +273,7 @@ async fn delete_case(
 ) -> ApiResult<Json<LabExperiment>> {
     edit(&scope, &labs, &id, |exp| {
         exp.cases.retain(|c| c.case_id != case_id);
+        Stale::Case(case_id)
     })
     .await
 }
@@ -268,8 +289,12 @@ async fn put_variant(
     edit(&scope, &labs, &id, |exp| {
         let old = (exp.variants.iter_mut()).find(|v| v.variant_id == variant.variant_id);
         match old {
-            Some(old) => *old = variant,
-            None => exp.variants.push(variant),
+            Some(old) if *old == variant => Stale::Nothing,
+            Some(old) => Stale::Variant(std::mem::replace(old, variant).variant_id),
+            None => {
+                exp.variants.push(variant);
+                Stale::Nothing
+            }
         }
     })
     .await
@@ -282,8 +307,51 @@ async fn delete_variant(
 ) -> ApiResult<Json<LabExperiment>> {
     edit(&scope, &labs, &id, |exp| {
         exp.variants.retain(|v| v.variant_id != variant_id);
+        Stale::Variant(variant_id)
     })
     .await
+}
+
+/// Sets the rubric a judge scores (`null` removes it); checked purely first. When its set of
+/// criterion ids changes, the verdicts scored under the old ones are dropped with it.
+async fn put_rubric(
+    Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
+    AxumPath(id): AxumPath<LabExperimentId>,
+    Json(rubric): Json<Option<LabRubric>>,
+) -> ApiResult<Json<LabExperiment>> {
+    if let Some(r) = &rubric {
+        validate_rubric(r).map_err(invalid)?;
+    }
+    // What the judge is asked: each criterion's id and label (weights and must-pass are never
+    // sent to it), so a change to either makes the stored verdicts answer another question.
+    let ids = |r: &Option<LabRubric>| -> BTreeSet<(String, String)> {
+        (r.iter().flat_map(|r| &r.criteria))
+            .map(|c| (c.criterion_id.clone(), c.label.clone()))
+            .collect()
+    };
+    edit(&scope, &labs, &id, |exp| {
+        let changed = ids(&exp.rubric) != ids(&rubric);
+        exp.rubric = rubric;
+        if changed {
+            Stale::Verdicts
+        } else {
+            Stale::Nothing
+        }
+    })
+    .await
+}
+
+/// Each arm's evidence in its own columns, from the stored cells, marks and verdicts; no run.
+async fn scores(
+    Extension(scope): Extension<HostModuleScope>,
+    AxumPath(id): AxumPath<LabExperimentId>,
+) -> ApiResult<Json<Vec<VariantScore>>> {
+    let store = lab_store(&scope)?;
+    let exp = load(&store, &id).await?;
+    let (cells, marks) = (store.cells(&id).await?, store.marks(&id).await?);
+    let verdicts = store.verdicts(&id).await?;
+    Ok(Json(score_experiment(&exp, &cells, &marks, &verdicts)))
 }
 
 async fn get_experiment(
@@ -612,8 +680,11 @@ async fn cancel(
     }))
 }
 
+/// Keeps the user's mark on a stored cell, under the edit lock so no edit drops the cell
+/// meanwhile; 422 `no_such_cell` when the cell is not stored.
 async fn put_mark(
     Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(mark): Json<LabMark>,
 ) -> ApiResult<Json<LabMark>> {
@@ -623,7 +694,12 @@ async fn put_mark(
     }
     ensure_no_secret(&mark)?;
     let store = lab_store(&scope)?;
+    let _edit = labs.edits.lock().await;
     load(&store, &id).await?;
+    if !store.cells(&id).await?.iter().any(|c| c.cell == mark.cell) {
+        let msg = "No stored output to mark: run this case on this side first";
+        return Err(field_err("cell", "no_such_cell", msg));
+    }
     store.save_mark(&mark).await?;
     Ok(Json(mark))
 }

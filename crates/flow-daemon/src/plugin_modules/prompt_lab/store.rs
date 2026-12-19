@@ -6,11 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    JudgeVerdict, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef, PluginId,
-    WorkspacePaths,
+    JudgeVerdict, LabCaseId, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef,
+    LabVariantId, PluginId, WorkspacePaths,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use sqlx::{AssertSqlSafe, ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
+use sqlx::{
+    AssertSqlSafe, ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions,
+};
 
 use crate::error::DaemonError;
 
@@ -162,5 +164,93 @@ impl LabStore {
 
     pub async fn verdicts(&self, id: &LabExperimentId) -> Result<Vec<JudgeVerdict>, DaemonError> {
         self.list("verdicts", id).await
+    }
+
+    /// Saves a changed experiment and drops what the change made stale, in one transaction:
+    /// either both land or neither does.
+    pub async fn save_edit(&self, exp: &LabExperiment, stale: &Stale) -> Result<(), DaemonError> {
+        const CASE: &str = "$.cell.case_id";
+        const ARM: &str = "$.cell.arm.variant_id";
+        let id = &exp.experiment_id;
+        let (deletes, value): (&[(&str, &str)], &str) = match stale {
+            Stale::Nothing => (&[], ""),
+            Stale::Case(case) => (
+                &[("cells", CASE), ("marks", CASE), ("verdicts", "$.case_id")],
+                case.as_str(),
+            ),
+            Stale::Variant(variant) => (
+                &[
+                    ("cells", ARM),
+                    ("marks", ARM),
+                    ("verdicts", "$.compared[0].variant_id"),
+                    ("verdicts", "$.compared[1].variant_id"),
+                ],
+                variant.as_str(),
+            ),
+            Stale::Verdicts => (&[("verdicts", "$.experiment_id")], id.as_str()),
+        };
+        let json = serde_json::to_string(exp)?;
+        let mut conn = self.write().await?;
+        let mut tx = conn.begin().await?;
+        for (table, path) in deletes {
+            let sql = format!(
+                "DELETE FROM {table} WHERE experiment_id = ?1 AND json_extract(json, '{path}') = ?2"
+            );
+            sqlx::query(AssertSqlSafe(sql))
+                .bind(id.as_str())
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT OR REPLACE INTO experiments (experiment_id, k, json) VALUES (?1, '', ?2)",
+        )
+        .bind(id.as_str())
+        .bind(json)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// What an edit made stale, dropped with it: the cells, marks and verdicts of a changed or
+/// deleted case or variant, or every verdict when the rubric's criteria changed.
+pub enum Stale {
+    Nothing,
+    Case(LabCaseId),
+    Variant(LabVariantId),
+    Verdicts,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_failed_save_keeps_what_it_would_have_dropped() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = LabStore::of(tmp.path(), &PluginId::new("prompt-lab")).unwrap();
+        let exp: LabExperiment = serde_json::from_value(json!({"experiment_id": "lab_1",
+            "name": "N", "target": {"kind": "agent_main_prompt", "agent_id": "a"},
+            "variants": [], "cases": [], "scoring": {"kind": "checks_only"},
+            "limits": {"max_runs": 1}, "created_at_utc_ms": 1}))
+        .unwrap();
+        let cell: LabCell = serde_json::from_value(json!({"cell": {"experiment_id": "lab_1",
+            "case_id": "c0", "arm": {"kind": "baseline"}}, "status": {"kind": "succeeded"}}))
+        .unwrap();
+        store.save_experiment(&exp).await.unwrap();
+        store.save_cell(&cell).await.unwrap();
+        let mut conn = store.write().await.unwrap();
+        sqlx::query("CREATE TRIGGER refuse BEFORE INSERT ON experiments BEGIN SELECT RAISE(ABORT, 'no'); END")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let case = Stale::Case(LabCaseId::new("c0"));
+        assert!(store.save_edit(&exp, &case).await.is_err());
+        assert_eq!(store.cells(&exp.experiment_id).await.unwrap(), [cell]);
     }
 }

@@ -95,8 +95,7 @@ pub enum LabCaseInput {
 
 /// The extra automated scorer of an experiment. Output checks and the user's own marks always
 /// apply; this only picks what scores cells besides them. Scores stay separate columns, never one
-/// number (D-089). A rubric choice comes later (RUBRIC-01); rubrics pass the shared secret scan
-/// wherever they are written.
+/// number (D-089). A judge scores the experiment's [`LabRubric`] when it has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LabScoring {
@@ -135,6 +134,30 @@ pub struct LabExperiment {
     pub limits: LabLimits,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    /// What a judge scores; without one it scores general quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rubric: Option<LabRubric>,
+}
+
+/// One declared criterion, scored by a judge as a whole number from 1 to 5.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabRubricCriterion {
+    /// 1 to 64 ASCII letters, digits, `-` or `_`; unique in its rubric.
+    pub criterion_id: String,
+    pub label: String,
+    /// Positive; weighs the criterion in the rubric's own mean, never across columns.
+    #[specta(type = specta_typescript::Number)]
+    pub weight: f64,
+    /// A score under 3 on this criterion fails the output.
+    #[serde(default)]
+    pub must_pass: bool,
+}
+
+/// The criteria a judge scores. Validated purely (positive weights, unique safe ids, no secret)
+/// wherever it is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabRubric {
+    pub criteria: Vec<LabRubricCriterion>,
 }
 
 /// Which side of a case a run is: the target's current saved version or one draft.
@@ -313,6 +336,63 @@ pub struct JudgeVerdict {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scores: Vec<LabArmScores>,
     pub summary: String,
+}
+
+/// One rubric criterion's scores for one arm, over every verdict that scored it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabCriterionMean {
+    pub criterion_id: String,
+    /// `None` when no judge scored it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub mean: Option<f64>,
+    pub scored: u32,
+    /// Scores under the pass mark of a must-pass criterion; 0 for any other criterion.
+    pub failed_must_pass: u32,
+}
+
+/// A reason not to trust a score yet; the UI must show it beside the score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabScoreCaution {
+    /// The arm finished fewer cases than `needed`.
+    FewCases { cases: u32, needed: u32 },
+    /// The judge and the user's marks disagree on most cases both judged.
+    JudgeDisagreesWithUser { disagreed: u32, compared: u32 },
+}
+
+/// One arm's evidence, each kind its own column, never blended into one number (D-089).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct VariantScore {
+    pub arm: LabArm,
+    /// Cases whose cell finished, succeeded or failed.
+    pub cases: u32,
+    /// Finished cells with an output check, and those whose check passed.
+    pub checks_run: u32,
+    pub checks_passed: u32,
+    /// The weighted mean of `rubric_criteria`' means; `None` without a rubric score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub rubric_mean: Option<f64>,
+    pub rubric_criteria: Vec<LabCriterionMean>,
+    pub judge_wins: u32,
+    pub judge_losses: u32,
+    pub judge_ties: u32,
+    pub marks_good: u32,
+    pub marks_bad: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub mean_duration_ms: Option<f64>,
+    pub tokens: TokenUsage,
+    /// An estimate; `None` when nothing ran or a run has no catalog price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub estimated_cost_usd: Option<f64>,
+    /// The estimate over succeeded cells whose output check, if any, passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cost_per_passing_output_usd: Option<f64>,
+    pub cautions: Vec<LabScoreCaution>,
 }
 
 /// Pushed while an experiment runs.
@@ -521,6 +601,11 @@ mod tests {
             "LabJudgeRequest",
             "LabStartResponse",
             "LabCancelResponse",
+            "LabRubricCriterion",
+            "LabRubric",
+            "LabCriterionMean",
+            "LabScoreCaution",
+            "VariantScore",
         ] {
             assert!(ts.contains(&format!("export type {name} =")), "{name}");
         }
