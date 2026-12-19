@@ -535,6 +535,8 @@ async fn a_plain_flow_run_grants_talk_lines_and_a_trial_run_does_not() -> TestRe
             agent_id: claude,
             workspace_root: fx.workspace.clone(),
             brief: "Try it.".to_owned(),
+            agent: None,
+            lab: None,
         })
         .await
         .map_err(|err| format!("trial: {err:?}"))?;

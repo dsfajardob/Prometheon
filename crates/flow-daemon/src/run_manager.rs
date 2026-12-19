@@ -14,7 +14,7 @@ use flow_contracts::{
     AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
     ContractResult, ConversationMode, EventPayload, EventStore, FieldValidationError,
     FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter,
-    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LibraryItemKind,
+    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef, LibraryItemKind,
     LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile, LocalServerProbe, LogStream,
     McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
     OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState, Project,
@@ -765,6 +765,11 @@ pub enum RunLaunch {
         agent_id: AgentId,
         workspace_root: PathBuf,
         brief: String,
+        /// Runs this profile under `agent_id` instead of the saved agent (a Prompt Lab variant
+        /// or judge); the saved agent is never written.
+        agent: Option<Box<AgentProfile>>,
+        /// The Prompt Lab cell it runs for: it takes a place from the pool like any run.
+        lab: Option<LabRunRef>,
     },
 }
 
@@ -1335,6 +1340,10 @@ impl RunManager {
         };
 
         let is_trial = matches!(&launch, RunLaunch::Trial { .. });
+        let lab = match &launch {
+            RunLaunch::Trial { lab, .. } => lab.clone(),
+            RunLaunch::Graph { .. } | RunLaunch::Config { .. } => None,
+        };
         let git_workspace = if is_trial {
             None
         } else {
@@ -1345,7 +1354,7 @@ impl RunManager {
         let (agents_list, project_ctx) = self
             .resolve_workspace_project(&workspace.workspace_root)
             .await?;
-        let agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
+        let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
             .map(|p| (p.id.clone(), p.clone()))
             .collect();
@@ -1503,7 +1512,12 @@ impl RunManager {
                 agent_id,
                 workspace_root: _,
                 brief,
+                agent,
+                lab: _,
             } => {
+                if let Some(agent) = agent {
+                    agents_btree.insert(agent_id.clone(), *agent);
+                }
                 let authored = trial_flow(&agent_id, &brief);
                 validate_authored_flow(&authored).map_err(DaemonError::Validation)?;
                 let bound = bind_flow_graph(
@@ -1842,7 +1856,7 @@ impl RunManager {
             inner: bridge,
             pool: Arc::clone(&self.permits) as Arc<dyn ExecutionPermitPool>,
             session_id,
-            bypass: is_trial.then_some(PermitBypassReason::Trial),
+            bypass: (is_trial && lab.is_none()).then_some(PermitBypassReason::Trial),
             nodes: permit_facts,
             waits: Arc::clone(&queue_waits),
         });
@@ -1962,6 +1976,9 @@ impl RunManager {
         let (exec_workspace, trial_exec) = match trial_meta {
             Some(meta) => {
                 let (ws, ctx) = start_trial_repo(&workspace, &db, &run_id, meta).await?;
+                if let Some(lab) = &lab {
+                    db.set_trial_lab(&run_id, lab).await?;
+                }
                 (ws, Some(ctx))
             }
             None => (workspace, None),

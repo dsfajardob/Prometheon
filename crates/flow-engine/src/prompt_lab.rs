@@ -106,7 +106,10 @@ fn is_unsafe_id(id: &str) -> bool {
 
 /// The agent the baseline runs: `saved` for an agent target (which must name it), or `saved`
 /// with the flow node's overrides folded in by [`resolve_agent`] for a flow node task.
-fn baseline_agent(
+///
+/// # Errors
+/// [`LabRefusal::TargetMismatch`] or [`LabRefusal::NotPromptAgent`].
+pub fn baseline_agent(
     saved: &AgentProfile,
     target: &PromptTarget,
     node_override: Option<&AgentOverride>,
