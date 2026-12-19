@@ -4449,6 +4449,12 @@ export type SessionCard = {
 	size: CardSize,
 	branch_name?: string | null,
 	commits_count: number,
+	/**
+	 *  The branch `branch_name` records was gone when the card's Git state was last stored
+	 *  (GETGIT-01). `branch_name` stays as the card's record of its branch (deliveries read
+	 *  it); a session GET answers `branch_name: null` and no commits for such a card.
+	 */
+	branch_gone?: boolean | null,
 	passed_qa_first_try: boolean,
 	sent_back_count: number,
 	/**  The card's gate was approved by YOLO, not by the user. */
@@ -4668,6 +4674,11 @@ cards?: CardId[] | null } |
 { type: "conflict_fix_card_added"; card_id: CardId; folder_id: string; files: string[] } | 
 /**  App branches proven merged into the folder's target were deleted. */
 { type: "branches_tidied"; folder_id: string; deleted: string[] } | 
+/**
+ *  The stored Git state of these cards changed (their branch went or came back, or their
+ *  commits not yet in the session's branches changed): read the session again.
+ */
+{ type: "card_git_updated"; card_ids: CardId[] } | 
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
 /**

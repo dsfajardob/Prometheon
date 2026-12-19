@@ -801,7 +801,7 @@ async fn set_breakpoints(
     let removed = (BreakpointRelease::Removed, Actor::User, false);
     let ends = |_: &RunId, node: &NodeId, card: Option<&CardId>| ends(node, card);
     release_where(&state.session_drivers.held, store.db(), &sid, removed, ends).await;
-    Ok(Json(saved))
+    Ok(Json(crate::card_git::present_card_git(saved)))
 }
 
 async fn list_held(
