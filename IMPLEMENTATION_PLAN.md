@@ -3040,7 +3040,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - UNDO: [x]UNDO-01 [x]UNDO-02 [x]UNDO-03
 
 **EPC-007**
-- CHECKED: [x]CHECKED-01 [ ]CHECKED-02 [ ]CHECKED-03 [ ]CHECKED-04
+- CHECKED: [x]CHECKED-01 [x]CHECKED-02 [ ]CHECKED-03 [ ]CHECKED-04
 - PLAN: [ ]PLAN-01 [ ]PLAN-02 [ ]PLAN-03 [ ]PLAN-04
 - OWNER: [ ]OWNER-01 [ ]OWNER-02 [ ]OWNER-03 [ ]OWNER-04
 - ESTIMATE: [ ]ESTIMATE-01 [ ]ESTIMATE-02 [ ]ESTIMATE-03 [ ]ESTIMATE-04 [ ]ESTIMATE-05
