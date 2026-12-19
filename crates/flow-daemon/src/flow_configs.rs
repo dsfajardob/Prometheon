@@ -410,6 +410,18 @@ pub(crate) async fn persist_flow_file_with_settings(
 ) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    let history = crate::definition_history::flow_history_dir(data_dir, &graph.id);
+    // A flow changed for the first time (shipped, or from a plugin) keeps how it was as its
+    // original version.
+    let original = if crate::definition_history::history_is_empty(&history) {
+        db.get_flow(&graph.id).await?.map(|old| {
+            flow_config_for_save(&old, stored_flow_settings(previous.as_deref()))
+                .map_err(|err| serde::ser::Error::custom(err.to_string()))
+                .and_then(|config| serde_json::to_value(&config))
+        })
+    } else {
+        None
+    };
     let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
     let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
     let hash = flow_index_hash(&body);
@@ -418,8 +430,11 @@ pub(crate) async fn persist_flow_file_with_settings(
         rollback_file(&path, previous.as_deref()).await;
         return Err(err);
     }
+    if let Some(original) = original {
+        crate::definition_history::record_original(&history, original).await;
+    }
     let rev = crate::definition_history::record_version_with_origin(
-        crate::definition_history::flow_history_dir(data_dir, &graph.id),
+        history,
         serde_json::to_value(&config),
         restored_from,
         None,

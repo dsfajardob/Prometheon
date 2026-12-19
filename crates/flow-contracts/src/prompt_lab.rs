@@ -404,6 +404,19 @@ pub struct LabCancelResponse {
     pub cancelled: bool,
 }
 
+/// The answer to `POST .../experiments/{id}/variants/{variant_id}/adopt`: the definition the
+/// experiment's target belongs to, as saved, with the revision before the write and after it
+/// (also its new `ETag`). `changed` is `false` when the prompt already had the variant's text;
+/// then nothing was written and `before` is `after` (none while no version is kept).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabAdoptResponse {
+    pub definition: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u32>,
+    pub after: u32,
+    pub changed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

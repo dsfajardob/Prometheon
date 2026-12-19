@@ -5,8 +5,10 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! Prompt history (PVER-01): versions labelled with their origin, the version list reduced to
-//! one prompt's changes, and restore recorded as such.
+//! Prompt history (PVER-01, FTR-PROMPTVER-FIX): versions labelled with their origin, the version
+//! list reduced to one prompt's changes, restore recorded as such, origins a generic save may not
+//! forge, and the Prompt Lab's adopt route recording the experiment over the original of a
+//! never-saved agent, with an Undo that needs the revision adopt answered.
 
 mod support;
 
@@ -54,19 +56,39 @@ async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> TestResult<(StatusCode, Value)> {
-    let req = Request::builder()
+    let (status, body, _) = send_if(d, method, uri, body, None).await?;
+    Ok((status, body))
+}
+
+/// [`send`] with `If-Match: "<if_match>"` when given; also answers the `ETag`.
+async fn send_if(
+    d: &RunningDaemon,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+    if_match: Option<u64>,
+) -> TestResult<(StatusCode, Value, String)> {
+    let mut req = Request::builder()
         .method(method)
         .uri(uri)
         .header(header::HOST, d.addr().to_string())
         .header(header::ORIGIN, d.origin())
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))?;
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(rev) = if_match {
+        req = req.header(header::IF_MATCH, format!("\"{rev}\""));
+    }
+    let req = req.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))?;
     let resp = d.router().oneshot(req).await?;
     let status = resp.status();
+    let etag = (resp.headers().get(header::ETAG))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
     let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await?;
     Ok((
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        etag,
     ))
 }
 
@@ -178,6 +200,7 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
     let lab = json!({"kind": "lab_experiment", "experiment_id": "exp_1"});
     let proposal = json!({"kind": "accepted_proposal", "proposal_id": "prop_1"});
     let restore = json!({"kind": "restore"});
+    let original = json!({"kind": "original"});
 
     // Agent: v1 creates, v2 (an experiment) changes only the model, v3 the system prompt.
     let (st, created) = send(
@@ -199,62 +222,53 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
     let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&v1)?)?;
     file.as_object_mut().map(|o| o.remove("origin"));
     std::fs::write(&v1, file.to_string())?;
-    let writes = [
-        (
-            url.clone(),
-            with(agent("s1", "claude-opus-4-6")?, lab.clone()),
-            StatusCode::OK,
-        ),
-        (
-            url.clone(),
-            with(agent("s9", "claude-opus-4-6")?, restore.clone()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
+    // A generic save may name only a manual edit: every other origin is refused naming `origin`.
+    let forged = |body: &dyn Fn() -> TestResult<Value>| -> TestResult<Vec<Value>> {
+        [
+            lab.clone(),
+            proposal.clone(),
+            restore.clone(),
+            original.clone(),
+        ]
+        .into_iter()
+        .map(|o| body().map(|b| with(b, o)))
+        .collect()
+    };
+    let mut writes = Vec::new();
+    for body in forged(&|| agent("s9", "claude-opus-4-6"))? {
+        writes.push((url.clone(), body, StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    writes.extend([
         (
             url.clone(),
             with(
-                agent("s9", "claude-opus-4-6")?,
-                json!({"kind": "lab_experiment", "experiment_id": "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"}),
+                agent("s1", "claude-opus-4-6")?,
+                json!({"kind": "manual_edit"}),
             ),
-            StatusCode::UNPROCESSABLE_ENTITY,
+            StatusCode::OK,
         ),
         (url.clone(), agent("s2", "claude-opus-4-6")?, StatusCode::OK),
-        // Flow: v1, v2 renames the flow, v3 (an accepted proposal) changes the node's task.
+        // Flow: v1, v2 renames the flow, v3 changes the node's task.
         (FLOW_URL.to_owned(), flow("t1", "F")?, StatusCode::OK),
         (FLOW_URL.to_owned(), flow("t1", "F2")?, StatusCode::OK),
-        (
-            FLOW_URL.to_owned(),
-            with(flow("t9", "F2")?, restore),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            FLOW_URL.to_owned(),
-            with(
-                flow("t9", "F2")?,
-                json!({"kind": "accepted_proposal", "proposal_id": "../escape"}),
-            ),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
-        (
-            FLOW_URL.to_owned(),
-            with(flow("t2", "F2")?, proposal),
-            StatusCode::OK,
-        ),
-    ];
+    ]);
+    for body in forged(&|| flow("t9", "F2"))? {
+        writes.push((FLOW_URL.to_owned(), body, StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    writes.push((FLOW_URL.to_owned(), flow("t2", "F2")?, StatusCode::OK));
     for (uri, body, status) in writes {
         let (st, answer) = send(&d, Method::PUT, &uri, Some(body)).await?;
         assert_eq!(st, status, "{uri}: {answer}");
         if st == StatusCode::UNPROCESSABLE_ENTITY {
-            assert!(answer.to_string().contains("\"origin"), "{answer}");
+            assert_eq!(answer["fields"][0]["field"], "origin", "{answer}");
         }
     }
     let (_, all) = send(&d, Method::GET, &format!("{url}/versions"), None).await?;
     let manual = json!("manual_edit");
     assert_eq!(
         rows(&all).iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
-        [manual.clone(), json!("lab_experiment"), Value::Null]
+        [manual.clone(), manual.clone(), Value::Null]
     );
-    assert_eq!(all[1]["origin"], lab);
     let old_keys: Vec<_> = all[2]
         .as_object()
         .map(|o| o.keys().cloned().collect())
@@ -291,7 +305,7 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
             format!("{FLOW_URL}/versions?prompt_target=flow_node_task&node_id=node_worker"),
             StatusCode::OK,
             vec![
-                (3, json!("accepted_proposal"), s("t1"), s("t2")),
+                (3, manual.clone(), s("t1"), s("t2")),
                 (1, manual.clone(), Value::Null, s("t1")),
             ],
         ),
@@ -310,6 +324,151 @@ async fn origins_prompt_histories_and_restore() -> TestResult {
         let (st, list) = send(&d, Method::GET, &uri, None).await?;
         assert_eq!((st, rows(&list)), (status, want), "{uri}: {list}");
     }
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn adopt_records_the_experiment_over_the_original_and_undo_needs_its_revision() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let d = start_daemon_with_detector(
+        support::accepted(DaemonConfig {
+            data_dir: tmp.path().join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        }),
+        Arc::new(StaticDetector),
+    )
+    .await?;
+    // The prompt-lab plugin installed (off) and a project.
+    let pkg = tmp.path().join("pkg");
+    std::fs::create_dir_all(&pkg)?;
+    let manifest = json!({"schema_version": 2, "plugin_id": "prompt-lab", "name": "Lab", "version": "1.0.0",
+        "description": "Lab", "capabilities": [], "env_names": [], "settings_schema": [], "host_module": "prompt_lab"});
+    std::fs::write(pkg.join("prometheon-plugin.json"), manifest.to_string())?;
+    let source = json!({"kind": "local_folder", "path": pkg});
+    let (_, shown) = send(
+        &d,
+        Method::POST,
+        "/api/plugins/preview",
+        Some(source.clone()),
+    )
+    .await?;
+    let install = json!({"source": source, "approved_review_hash": shown["review_hash"], "expected_pin": shown["pin"]});
+    let (st, b) = send(&d, Method::POST, "/api/plugins/install", Some(install)).await?;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws)?;
+    let ws = std::fs::canonicalize(ws)?;
+    let project = json!({"name": "p", "description": "", "root_path": ws});
+    let (_, p) = send(&d, Method::POST, "/api/projects", Some(project)).await?;
+    let pid = p["id"].as_str().unwrap_or_default().to_owned();
+    let lab = |path: &str| format!("/api/modules/prompt_lab/experiments{path}?project_id={pid}");
+
+    // A shipped agent never saved: no history, and the flow from the first test.
+    let agent_url = "/api/agents/agt_starter_writer";
+    let (_, shipped, etag) = send_if(&d, Method::GET, agent_url, None, None).await?;
+    assert_eq!(etag, "\"0\"");
+    let first = shipped["runtime"]["system_prompt"].clone();
+    let (st, b) = send(&d, Method::PUT, FLOW_URL, Some(flow("t1", "F")?)).await?;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let exp = |id: &str, target: Value, text: &str| {
+        json!({"experiment_id": id, "name": "N", "target": target,
+            "variants": [{"variant_id": "v1", "label": "Brief", "text": text}], "cases": [],
+            "scoring": {"kind": "checks_only"}, "limits": {"max_runs": 4}, "created_at_utc_ms": 1})
+    };
+    let agent_exp = exp(
+        "exp_a",
+        json!({"kind": "agent_system_prompt", "agent_id": "agt_starter_writer"}),
+        "Be brief.",
+    );
+    let flow_exp = exp(
+        "exp_f",
+        json!({"kind": "flow_node_task", "flow_id": "flw_prompts", "node_id": "node_worker"}),
+        "t5",
+    );
+
+    // Closed gate while the plugin is off here.
+    let adopt_a = lab("/exp_a/variants/v1/adopt");
+    let (st, b, _) = send_if(&d, Method::POST, &adopt_a, None, Some(0)).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{b}");
+    assert_eq!(b["plugin_refusal"]["code"], "plugin_not_enabled", "{b}");
+    let on = json!({"scope": {"kind": "project", "workspace": ws}, "enabled": true});
+    let (st, b) = send(
+        &d,
+        Method::PUT,
+        "/api/plugins/prompt-lab/enablement",
+        Some(on),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    for body in [agent_exp, flow_exp] {
+        let (st, b) = send(&d, Method::POST, &lab(""), Some(body)).await?;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+    }
+
+    // If-Match is required, and must be the current revision.
+    let (st, _, _) = send_if(&d, Method::POST, &adopt_a, None, None).await?;
+    assert_eq!(st, StatusCode::PRECONDITION_REQUIRED);
+    let (st, _, _) = send_if(&d, Method::POST, &adopt_a, None, Some(3)).await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let missing = lab("/exp_a/variants/v9/adopt");
+    let (st, _, _) = send_if(&d, Method::POST, &missing, None, Some(0)).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // The original is kept as version 1, the experiment's text is version 2.
+    let (st, b, etag) = send_if(&d, Method::POST, &adopt_a, None, Some(0)).await?;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(
+        (&b["before"], &b["after"], &b["changed"], etag.as_str()),
+        (&json!(1), &json!(2), &json!(true), "\"2\"")
+    );
+    assert_eq!(b["definition"]["runtime"]["system_prompt"], "Be brief.");
+    let history = format!("{agent_url}/versions?prompt_target=agent_system_prompt");
+    let (_, list) = send(&d, Method::GET, &history, None).await?;
+    assert_eq!(
+        rows(&list),
+        [
+            (
+                2,
+                json!("lab_experiment"),
+                first.clone(),
+                json!("Be brief.")
+            ),
+            (1, json!("original"), Value::Null, first.clone()),
+        ]
+    );
+    assert_eq!(list[0]["origin"]["experiment_id"], "exp_a");
+    let (st, b, _) = send_if(&d, Method::POST, &adopt_a, None, Some(2)).await?;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(
+        (&b["before"], &b["after"], &b["changed"]),
+        (&json!(2), &json!(2), &json!(false))
+    );
+
+    // Undo: refused against another revision, then gives the original text back.
+    let undo = format!("{agent_url}/versions/1/restore");
+    let (st, _, _) = send_if(&d, Method::POST, &undo, None, Some(1)).await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, b, _) = send_if(&d, Method::POST, &undo, None, Some(2)).await?;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let (_, now) = send(&d, Method::GET, agent_url, None).await?;
+    assert_eq!(now["runtime"]["system_prompt"], first);
+
+    // A flow step's task.
+    let (_, _, etag) = send_if(&d, Method::GET, FLOW_URL, None, None).await?;
+    let rev = etag.trim_matches('"').parse::<u64>()?;
+    let adopt_f = lab("/exp_f/variants/v1/adopt");
+    let (st, b, _) = send_if(&d, Method::POST, &adopt_f, None, Some(rev)).await?;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let history = format!("{FLOW_URL}/versions?prompt_target=flow_node_task&node_id=node_worker");
+    let (_, list) = send(&d, Method::GET, &history, None).await?;
+    assert_eq!(
+        rows(&list)[0],
+        (rev + 1, json!("lab_experiment"), json!("t1"), json!("t5"))
+    );
     d.shutdown().await;
     Ok(())
 }
