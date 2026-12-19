@@ -317,6 +317,11 @@ pub struct SessionCard {
     pub size: CardSize,
     pub branch_name: Option<String>,
     pub commits_count: u32,
+    /// The branch `branch_name` records was gone when the card's Git state was last stored
+    /// (GETGIT-01). `branch_name` stays as the card's record of its branch (deliveries read
+    /// it); a session GET answers `branch_name: null` and no commits for such a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_gone: Option<bool>,
     pub passed_qa_first_try: bool,
     pub sent_back_count: u32,
     /// The card's gate was approved by YOLO, not by the user.

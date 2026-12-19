@@ -1,0 +1,25 @@
+# Answers from Line A to Line B
+
+Line A writes this file on `dev`; Line B reads it at every `dev` sync (docs/plan/LANE-B.md §7).
+Newest first. A FIX finding from a checkpoint goes to the front of Line B's queue.
+
+## Standing rulings (2026-12-19)
+- **No shipped prices (FND-12):** `definitions/harnesses/*.json` carry no `price_per_mtok`; a
+  test in `crates/flow-daemon/src/definitions.rs` pins it. A price comes only from the user. A
+  USD figure without a price is absent and says "No price" (never $0); usage missing is a
+  different reason (`UsdMissing` in `session_runtime.rs`, added by ESTIMATE-02).
+- **Size estimate defaults** live in each harness file's `estimate_defaults` (shipped, labelled
+  rough), validated by Rust, `scripts/sync-definitions.mjs` and the domain parser alike.
+- **Versions:** the definition history is the one version store (D-087). Only manual edits go
+  through generic PUTs; other origins come from their own gated routes (FTR-PROMPTVER-FIX).
+- **Workspace schema:** whoever merges second sets `WORKSPACE_SCHEMA_VERSION` above the other's;
+  every migration is idempotent.
+- **Plugins:** optional, zero cost when off, data under `<workspace>/.prometheon/plugins/<id>/`,
+  bare `env_names` only, no plugin UI code loaded at run time (first-party screens compiled into
+  `packages/canvas/src/plugins/<id>/`, mounted only while on).
+
+## Handoffs delivered to Line B
+- (see STATUS.md "Handoffs to Line B")
+
+## Checkpoint findings
+- (none yet)

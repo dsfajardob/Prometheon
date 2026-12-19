@@ -15,7 +15,11 @@ use axum::{
 };
 use flow_contracts::{EffortId, FallbackEntry, HarnessId, session_runtime::LimitHoldSummary};
 
-use crate::{definitions::validate_cli_flag_safe_id, error::DaemonError, routes::AppState};
+use crate::{
+    definitions::validate_cli_flag_safe_id,
+    error::{DaemonError, Spec002ApiError},
+    routes::AppState,
+};
 
 pub fn limits_router() -> Router<AppState> {
     Router::new()
@@ -36,9 +40,13 @@ fn known_harness(state: &AppState, id: &HarnessId) -> Result<(), DaemonError> {
 async fn try_now(
     State(state): State<AppState>,
     AxumPath(harness_id): AxumPath<String>,
-) -> Result<Json<Vec<LimitHoldSummary>>, DaemonError> {
+) -> Result<Json<Vec<LimitHoldSummary>>, Spec002ApiError> {
     let id = HarnessId::new(harness_id);
     known_harness(&state, &id)?;
+    if state.emergency_stop.loose_clis().is_stopping() {
+        let msg = "An emergency stop is under way; try again when it has finished.";
+        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    }
     state.limit_holds.try_now(&id).await;
     Ok(Json(state.limit_holds.list().await))
 }

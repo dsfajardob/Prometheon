@@ -391,8 +391,20 @@ async fn send_message(
         step_id_before: sb.clone(),
         token_usage: None,
     };
+    // Registered before the message is stored: a stop under way refuses it, and a later stop
+    // ends its CLI.
+    let Some(stoppable) = st.emergency_stop.loose_clis().start() else {
+        let msg = "An emergency stop is under way; send the message again when it has finished.";
+        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    };
     let u_msg = s.db().append_message(um_p).await?;
-    let turn = run_builder_turn(&st, &s, &chat, &draft.id, &cli, &req.content, ed).await?;
+    let message = TurnMessage {
+        content: &req.content,
+        edited: ed,
+        stoppable: &stoppable,
+    };
+    let turn = run_builder_turn(&st, &s, &chat, &draft.id, &cli, message).await?;
+    drop(stoppable);
     let same_cli = chat.cli_conversation_harness_id.as_ref() == Some(&cli.harness_id);
     let conv = turn
         .conv_id

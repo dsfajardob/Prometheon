@@ -44,8 +44,14 @@ Read this and `STATUS.md` at the start of every session, then the current epic's
 - Watch `cache=` on resumed fix rounds; prefer fresh `--fix-round --include-diff` rounds.
 - Keep sub-agent returns to 15 lines at most; checkpoint `STATUS.md` after every feature merge.
 
-## Who implements (user directive 2026-12-16 08:45)
-Antigravity is not used any more. Every task is implemented by an **Opus sub-agent** (the `Agent` tool with `model: opus`) working in its task worktree from the brief `brief.py` prints; Fable orchestrates, writes contracts, applies fixes under 25 lines and merges. Worktrees come from `scripts/orchestration/wt-new.sh <task> task/<task> <feature branch>`; `dispatch.sh` and `agy-run.sh` are not called. Reviews stay as below (a different Opus agent reviews a feature than the ones that built it). The routing table that follows is kept for the record.
+## Who implements (user directive 2026-12-19: two lines of work)
+Two lines run in parallel, as `docs/plan/PARALLEL-PLAN.md` sets out (the split, the file ownership, the handoffs H1-H9 and the checkpoints M1-M6).
+- **Line A, Claude Code:** Fable orchestrates and validates; Opus sub-agents implement and review, as described below. Line A keeps the core spine, reviews every Line B delivery before it reaches `dev`, and owns final quality.
+- **Line B, a second harness (Antigravity intended):** its strongest model orchestrates and validates; Neon-class models (or Opus where offered) implement through `dispatch.sh` with `LANE_BASE=lane-b`. Its manual is `docs/plan/LANE-B.md`, its status `docs/plan/LANE-B-STATUS.md`. Line A's answers go in `docs/plan/LANE-ANSWERS.md`.
+- Each line runs at most 3 sub-agents at once and one full gate at a time; Line B's gates run under `nice -n 10`.
+
+## Who implements in Line A (user directive 2026-12-16 08:45, still in force for Line A)
+Line A does not use Antigravity: every Line A task is implemented by an **Opus sub-agent** (the `Agent` tool with `model: opus`) working in its task worktree from the brief `brief.py` prints; Fable orchestrates, writes contracts, applies fixes under 25 lines and merges. Worktrees come from `scripts/orchestration/wt-new.sh <task> task/<task> <feature branch>`; `dispatch.sh` and `agy-run.sh` are not called. Reviews stay as below (a different Opus agent reviews a feature than the ones that built it). The routing table that follows is kept for the record.
 
 ## Routing (take the tier from `brief.py --field model`; never upgrade it by hand)
 | Tier | Use for |

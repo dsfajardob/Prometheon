@@ -1,5 +1,10 @@
 # Roadmap — progress, what is missing, what can run in parallel
 
+> **Superseded on 2026-12-19 for strategy and progress:** the work is split in two lines run by two
+> harnesses, by feature, in [`PARALLEL-PLAN.md`](PARALLEL-PLAN.md). Progress on that day: 315 of
+> 619 rows (51%); done epics E00, 001, 002, 003, 004, 005, 009, 023, 024. The dependency analysis
+> below is kept for reference.
+
 Updated 2026-12-18 (settings and plugins replan). High level only: epics, not tasks. Task rows live in `IMPLEMENTATION_PLAN.md` §6
 (read through `scripts/orchestration/brief.py`); the live state is `STATUS.md`. Branches: all work is on
 `dev`; `main` mirrors origin/main until a PR from `dev`.

@@ -14,6 +14,7 @@ use flow_git_cas::{
     worktree::ensure_workspace_git_exclude,
 };
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
@@ -169,9 +170,20 @@ pub struct WorkspaceStore {
     /// settings file path for the whole daemon, so two stores briefly open on the same workspace
     /// (one evicted, still held by a request) share it too.
     settings_file: Arc<Mutex<()>>,
+    /// Cancelled once this store is no longer the one the daemon hands out: another store
+    /// replaced it in the cache (a read-only one upgraded for a write), or it was closed. A
+    /// holder that keeps reading still can; one that follows live events (a session socket)
+    /// ends, so its client reconnects to the store now open.
+    superseded: CancellationToken,
 }
 
 impl WorkspaceStore {
+    /// Cancelled once this store is replaced or closed (see `superseded`).
+    #[must_use]
+    pub fn superseded(&self) -> CancellationToken {
+        self.superseded.clone()
+    }
+
     /// Takes the lock of this workspace's project settings file (see `settings_file`).
     pub async fn lock_settings_file(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.settings_file).lock_owned().await
@@ -210,6 +222,7 @@ impl WorkspaceStore {
     }
 
     async fn close(&self) {
+        self.superseded.cancel();
         self.db.pool().close().await;
         if let Some(lock) = &self.dir_lock {
             lock.release();
@@ -516,6 +529,29 @@ impl WorkspaceStores {
         }
     }
 
+    /// Removes `closed` from the cache when it is still the store cached under `key`, and frees
+    /// its folder lock. Its pool is closed already, so nothing that works is taken away, also
+    /// from a run that still holds it.
+    async fn remove_closed(&self, key: &Path, closed: &Arc<WorkspaceStore>) {
+        let removed = {
+            let mut cache = self.stores.write().await;
+            match cache.get(key) {
+                Some(cached) if Arc::ptr_eq(cached, closed) => {
+                    // Freed before the cache is unlocked: a writer that then finds the cache
+                    // empty never meets this daemon's own lock (the pool is closed already).
+                    if let Some(lock) = &closed.dir_lock {
+                        lock.release();
+                    }
+                    cache.remove(key)
+                }
+                Some(_) | None => None,
+            }
+        };
+        if let Some(store) = removed {
+            store.close().await;
+        }
+    }
+
     async fn validate_or_evict(&self, raw_root: &Path) -> Result<WorkspacePaths, DaemonError> {
         match validate_workspace_dir(raw_root, self.data_dir.as_deref()).await {
             Ok(workspace) => Ok(workspace),
@@ -686,7 +722,21 @@ impl WorkspaceStores {
             worktree_driver,
             dir_lock,
             settings_file,
+            superseded: CancellationToken::new(),
         })
+    }
+
+    /// Caches `store` for its workspace; a store it replaces is told it was superseded (its
+    /// pool stays open for whoever still reads through it).
+    async fn cache_store(&self, store: &Arc<WorkspaceStore>) {
+        let replaced = self
+            .stores
+            .write()
+            .await
+            .insert(store.paths.workspace_root.clone(), Arc::clone(store));
+        if let Some(old) = replaced.filter(|old| !Arc::ptr_eq(old, store)) {
+            old.superseded.cancel();
+        }
     }
 
     async fn try_reuse_cached(
@@ -704,6 +754,15 @@ impl WorkspaceStores {
         else {
             return Ok(None);
         };
+        // A store whose pool was closed is never handed out again: it leaves the cache (freeing
+        // its folder lock) and the caller opens a fresh one.
+        if existing.db.pool().is_closed() {
+            if under_gate {
+                self.remove_closed(&workspace.workspace_root, &existing)
+                    .await;
+            }
+            return Ok(None);
+        }
         if !store_db_is_regular_file(workspace).await {
             if self.has_active_runs(&workspace.workspace_root) {
                 return Err(DaemonError::Unprocessable(format!(
@@ -719,9 +778,10 @@ impl WorkspaceStores {
         if existing.is_writable() || !for_write {
             return Ok(Some(existing));
         }
-        if under_gate {
-            self.evict_key(&workspace.workspace_root).await;
-        }
+        // An upgrade to writing leaves the read-only store cached (and its pool open) until the
+        // writable one replaces it in one insert: a request still reading through it finishes,
+        // and its pool closes once the last holder drops it. It holds no folder lock. The insert
+        // marks it superseded, so a live session socket on it ends and its client reconnects.
         Ok(None)
     }
 
@@ -752,11 +812,8 @@ impl WorkspaceStores {
                 return Err(err);
             }
         };
-        let store = self.build_store(workspace.clone(), db, None);
-        self.stores
-            .write()
-            .await
-            .insert(workspace.workspace_root, Arc::clone(&store));
+        let store = self.build_store(workspace, db, None);
+        self.cache_store(&store).await;
         Ok(Some(store))
     }
 
@@ -811,10 +868,7 @@ impl WorkspaceStores {
             store.close().await;
             return Err(err);
         }
-        self.stores
-            .write()
-            .await
-            .insert(workspace.workspace_root, Arc::clone(&store));
+        self.cache_store(&store).await;
         Ok(store)
     }
 
@@ -853,7 +907,10 @@ impl WorkspaceStores {
         };
         let mut live = Vec::with_capacity(candidates.len());
         for store in candidates {
-            if store_db_is_regular_file(&store.paths).await {
+            if store.db.pool().is_closed() {
+                let root = store.paths.workspace_root.clone();
+                self.remove_closed(&root, &store).await;
+            } else if store_db_is_regular_file(&store.paths).await {
                 live.push(store);
             } else if !self.has_active_runs(&store.paths.workspace_root) {
                 self.evict_key(&store.paths.workspace_root).await;
@@ -1042,6 +1099,63 @@ mod tests {
             };
             assert!(items[0].reason.contains("schema 99"), "{:?}", items[0]);
         }
+        Ok(())
+    }
+
+    /// POOL-01: a request still reading through the read-only store when another one upgrades
+    /// the workspace to writing keeps a working pool, and a cached store whose pool was closed
+    /// is never handed out again: the next open reopens it, and a write through it succeeds.
+    #[tokio::test]
+    async fn an_upgrade_or_a_closed_pool_never_hands_out_a_closed_store()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?;
+        let stores = WorkspaceStores::new();
+        drop(stores.open(&ws_dir).await?);
+        stores.evict(&ws_dir).await;
+        let WorkspaceLookup::Open(read) = stores.lookup(&ws_dir).await? else {
+            return Err("the store did not open for reading".into());
+        };
+        assert!(!read.is_writable());
+
+        let write = stores.open(&ws_dir).await?;
+        assert!(write.is_writable());
+        read.db().list_sessions(None).await?;
+        let WorkspaceLookup::Open(cached) = stores.lookup(&ws_dir).await? else {
+            return Err("the store is not cached".into());
+        };
+        assert!(
+            Arc::ptr_eq(&cached, &write),
+            "the upgrade swapped the cache"
+        );
+        drop((read, cached));
+
+        // A closed writable store: the next write open reopens it (its folder lock freed first).
+        write.db().pool().close().await;
+        let reopened = stores.open(&ws_dir).await?;
+        assert!(!Arc::ptr_eq(&reopened, &write));
+        sqlx::query("CREATE TABLE pool01_probe (x INTEGER)")
+            .execute(reopened.db().pool())
+            .await?;
+        drop((write, reopened));
+
+        // A closed read-only store: the next read reopens it.
+        stores.evict(&ws_dir).await;
+        let WorkspaceLookup::Open(read) = stores.lookup(&ws_dir).await? else {
+            return Err("the store did not open for reading".into());
+        };
+        read.db().pool().close().await;
+        let WorkspaceLookup::Open(again) = stores.lookup(&ws_dir).await? else {
+            return Err("the store did not reopen for reading".into());
+        };
+        sqlx::query("SELECT x FROM pool01_probe")
+            .fetch_all(again.db().pool())
+            .await?;
+        drop((read, again));
+        let written = stores.open(&ws_dir).await?;
+        sqlx::query("INSERT INTO pool01_probe (x) VALUES (1)")
+            .execute(written.db().pool())
+            .await?;
         Ok(())
     }
 

@@ -6,7 +6,7 @@
 # Starts, on scratch ports, a daemon built from <checkout dir> (fake CLIs only, its own data
 # folder, a scratch Git repository as its working directory), a Vite dev server for that
 # checkout's UI and a headless Brave with the DevTools protocol; runs the driver (a Node script
-# that talks to http://127.0.0.1:9317 and saves PNGs into <out dir>); then stops what it
+# that talks to http://127.0.0.1:$CDP_PORT (default 9317) and saves PNGs into <out dir>); then stops what it
 # started. Never touches ports 3000 / 5173 or /tmp/prometheon-data (the user's own instance),
 # and never runs a real CLI of an AI vendor.
 set -u
@@ -16,7 +16,8 @@ SRC="$(cd "${1:?checkout dir}" && pwd)"
 mkdir -p "${2:?out dir}"
 OUT="$(cd "$2" && pwd)" # absolute: the daemon and Vite start from other folders
 DRIVER="$(cd "$(dirname "${3:?driver script}")" && pwd)/$(basename "$3")"
-DAEMON_PORT=3917; VITE_PORT=5917; CDP_PORT=9317
+# Line B of PARALLEL-PLAN.md sets CAPTURE_PORTS="3927 5927 9327" so both lines can capture at once.
+set -- ${CAPTURE_PORTS:-3917 5917 9317}; DAEMON_PORT=$1; VITE_PORT=$2; CDP_PORT=$3
 W="$OUT/work"
 NODE="$(command -v node)"
 mkdir -p "$W/bin" "$W/ws"
@@ -68,7 +69,7 @@ for _ in $(seq 1 80); do curl -s -o /dev/null "http://127.0.0.1:$VITE_PORT/" && 
 sleep 3
 echo "capture: app up (vite $(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$VITE_PORT/"))"
 
-"$NODE" "$DRIVER" > "$W/drive.log" 2>&1 &
+CDP_PORT=$CDP_PORT VITE_PORT=$VITE_PORT DAEMON_PORT=$DAEMON_PORT "$NODE" "$DRIVER" > "$W/drive.log" 2>&1 &
 DP=$!; n=0
 while kill -0 $DP 2>/dev/null && [ $n -lt 150 ]; do sleep 2; n=$((n+1)); done
 kill $DP 2>/dev/null

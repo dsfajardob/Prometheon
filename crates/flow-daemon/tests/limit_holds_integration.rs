@@ -542,6 +542,7 @@ async fn the_probe_runs_read_only_and_typed_fallbacks_are_checked_on_save() -> T
         harnesses: Arc::clone(&state.harness_registry),
         adapter: adapter.clone(),
         detection: state.detection_cache.clone(),
+        loose_clis: state.emergency_stop.loose_clis(),
     };
     let held = probe
         .probe(&HarnessId::new("Codex"), &WorkspacePaths::of(&root))
