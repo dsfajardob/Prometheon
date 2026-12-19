@@ -1,0 +1,456 @@
+//! Prompt Lab experiments (FTR-LAB, the optional `prompt-lab` plugin).
+//!
+//! An experiment runs variants of one prompt target against a set of cases, one run after the
+//! other, each in a scratch repository like a trial run (a lab cell is a trial run whose
+//! [`crate::TrialRunSummary::lab`] says where it came from). Nothing starts before the user
+//! confirms a [`LabPreflight`] with its stated run count, and no agent, plugin or timer starts one
+//! (D-088). Hard constraint 8: drafts, cases, cells, marks and verdicts live in the chosen
+//! workspace's `.prometheon/plugins/prompt-lab/`; only an accepted change is written to a
+//! definition file, as a version (FTR-VERSIONS, D-087).
+//!
+//! Variants, cases and rubrics pass the shared secret scan (`definitions/secret-patterns.json`)
+//! wherever they are written: create, update, import or copy. A secret-shaped value is refused.
+//!
+//! These are wire types only: no logic, no I/O and no SQL.
+
+use std::{collections::BTreeMap, fmt, num::NonZeroU32};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::{
+    AgentId, AssetHandle, Blake3Hash, EffortId, FlowId, HarnessId, NodeId, OutputCheckResult,
+    PluginId, PluginOverride, RunId, RunStatus, TokenUsage, impl_branded_id,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct LabExperimentId(pub String);
+impl_branded_id!(LabExperimentId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct LabVariantId(pub String);
+impl_branded_id!(LabVariantId);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct LabCaseId(pub String);
+impl_branded_id!(LabCaseId);
+
+/// The prompt an experiment varies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PromptTarget {
+    AgentSystemPrompt {
+        agent_id: AgentId,
+    },
+    AgentMainPrompt {
+        agent_id: AgentId,
+    },
+    /// The task of one agent node of a flow.
+    FlowNodeTask {
+        flow_id: FlowId,
+        node_id: NodeId,
+    },
+}
+
+/// One draft of the target prompt; the target's current saved version is the baseline, never a
+/// variant. Passes the shared secret scan wherever it is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PromptVariant {
+    pub variant_id: LabVariantId,
+    pub label: String,
+    pub text: String,
+    /// A model to try instead of the target's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    /// Add-ons this variant turns on or off, or whose settings it changes, by plugin id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<BTreeMap<PluginId, PluginOverride>>,
+}
+
+/// One input every variant is run against. Passes the shared secret scan wherever it is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabCase {
+    pub case_id: LabCaseId,
+    pub label: String,
+    pub input: LabCaseInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabCaseInput {
+    Written {
+        text: String,
+    },
+    /// The recorded input of a past invocation (`GET /api/invocations/{id}`).
+    RecordedInvocation {
+        invocation_id: String,
+    },
+}
+
+/// The extra automated scorer of an experiment. Output checks and the user's own marks always
+/// apply; this only picks what scores cells besides them. Scores stay separate columns, never one
+/// number (D-089). A rubric choice comes later (RUBRIC-01); rubrics pass the shared secret scan
+/// wherever they are written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabScoring {
+    /// No automated scorer besides the output checks.
+    ChecksOnly,
+    /// A judge agent compares two outputs of a case without knowing which arm made which.
+    BlindJudge { judge_agent_id: AgentId },
+}
+
+/// Bounds an experiment never passes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabLimits {
+    /// Cell runs (cases × (1 + variants)) plus judge runs.
+    pub max_runs: NonZeroU32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_estimated_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub max_estimated_cost_usd: Option<f64>,
+    /// Wall-clock cap of one run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_timeout_secs: Option<NonZeroU32>,
+}
+
+/// Every case runs once on the baseline and once per variant: cases × (1 + variants) cell runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabExperiment {
+    pub experiment_id: LabExperimentId,
+    pub name: String,
+    pub target: PromptTarget,
+    /// The drafts only; the baseline is the target's current saved version.
+    pub variants: Vec<PromptVariant>,
+    pub cases: Vec<LabCase>,
+    pub scoring: LabScoring,
+    pub limits: LabLimits,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_utc_ms: i64,
+}
+
+/// Which side of a case a run is: the target's current saved version or one draft.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabArm {
+    Baseline,
+    Variant { variant_id: LabVariantId },
+}
+
+/// Where a lab run came from: one cell of one experiment.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub struct LabRunRef {
+    pub experiment_id: LabExperimentId,
+    pub case_id: LabCaseId,
+    pub arm: LabArm,
+}
+
+/// One run the preflight plans for a cell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabPlannedRun {
+    pub cell: LabRunRef,
+    pub harness_id: HarnessId,
+    /// `None` runs the harness's default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// How many runs land on one CLI and subscription plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabRunsPerPlan {
+    pub harness_id: HarnessId,
+    /// The plan as the CLI reports it; `None` when it reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_label: Option<String>,
+    pub runs: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LabLimitKind {
+    Runs,
+    EstimatedTokens,
+    EstimatedCost,
+}
+
+/// What an experiment would cost, shown before anything runs. Tokens and cost are estimates
+/// from catalog prices, never measurements; the user confirms by sending `preflight_hash` back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabPreflight {
+    pub experiment_id: LabExperimentId,
+    /// The saved definition revision the baseline arm runs. Part of `preflight_hash`, so a save
+    /// after the preflight makes the confirmation stale.
+    pub baseline_revision: u32,
+    pub runs: Vec<LabPlannedRun>,
+    pub judge_runs: u32,
+    pub runs_per_plan: Vec<LabRunsPerPlan>,
+    /// An estimate.
+    pub estimated_tokens: TokenUsage,
+    /// An estimate; `None` when a model has no catalog price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub estimated_cost_usd: Option<f64>,
+    /// The limits this experiment would pass; it does not start while any is listed.
+    pub exceeded_limits: Vec<LabLimitKind>,
+    /// Covers every planned run, the judge runs, the limits and `baseline_revision`.
+    pub preflight_hash: Blake3Hash,
+}
+
+/// Why runs were left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabStopReason {
+    Limit { limit: LabLimitKind },
+    UserStopped,
+}
+
+/// Where a cell is. A running cell the user stops becomes `Skipped` with `UserStopped`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabCellStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped { reason: LabStopReason },
+}
+
+/// One arm run against one case.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct LabCell {
+    pub cell: LabRunRef,
+    pub status: LabCellStatus,
+    /// The trial run behind the cell, once it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<AssetHandle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_check: Option<OutputCheckResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TokenUsage>,
+    /// An estimate from catalog prices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub estimated_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LabMarkKind {
+    Good,
+    Bad,
+}
+
+/// The user's own mark on a cell (its arm is in `cell`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabMark {
+    pub cell: LabRunRef,
+    pub mark: LabMarkKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub marked_at_utc_ms: i64,
+}
+
+/// One criterion's score, kept as its own column.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabCriterionScore {
+    pub criterion: String,
+    pub score: u32,
+    pub out_of: u32,
+    pub reason: String,
+}
+
+/// One arm's criterion scores. There is no combined or overall score (D-089).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LabArmScores {
+    pub arm: LabArm,
+    pub criteria: Vec<LabCriterionScore>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JudgeOutcome {
+    Winner {
+        arm: LabArm,
+    },
+    Tie,
+    /// The judge gave no usable answer.
+    NoVerdict {
+        reason: String,
+    },
+}
+
+/// What a blind judge said comparing two arms on one case. The judge saw the outputs without
+/// their arms; `compared` and `outcome` are stored already unblinded. Scores stay per arm and per
+/// criterion: no field holds a combined or overall score (D-089).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct JudgeVerdict {
+    pub experiment_id: LabExperimentId,
+    pub case_id: LabCaseId,
+    pub compared: [LabArm; 2],
+    pub outcome: JudgeOutcome,
+    pub judge_agent_id: AgentId,
+    pub judge_run_id: RunId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<LabArmScores>,
+    pub summary: String,
+}
+
+/// Pushed while an experiment runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LabRunEvent {
+    CellChanged {
+        cell: LabCell,
+    },
+    VerdictRecorded {
+        verdict: JudgeVerdict,
+    },
+    /// `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
+    /// when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
+    /// No other pair is sent. A pause (a limit hold or a quota wait) is not an end and sends no
+    /// `Finished`.
+    Finished {
+        experiment_id: LabExperimentId,
+        status: RunStatus,
+        /// Why it ended before its last run; `None` when every run ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped: Option<LabStopReason>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn round_trip<T: Serialize + for<'de> Deserialize<'de>>(input: &Value) -> Option<Value> {
+        let parsed: T = serde_json::from_value(input.clone()).ok()?;
+        serde_json::to_value(parsed).ok()
+    }
+
+    #[test]
+    fn lab_wire_shapes_round_trip_in_snake_case() {
+        type RoundTrip = fn(&Value) -> Option<Value>;
+        let base = json!({"experiment_id": "lab_1", "case_id": "c_1", "arm": {"kind": "baseline"}});
+        let draft = json!({"kind": "variant", "variant_id": "var_1"});
+        let cases: [(&str, Value, RoundTrip); 10] = [
+            (
+                "target",
+                json!({"kind": "flow_node_task", "flow_id": "flw_1", "node_id": "n_1"}),
+                round_trip::<PromptTarget>,
+            ),
+            (
+                "case",
+                json!({"case_id": "c_1", "label": "Old bug",
+                       "input": {"kind": "recorded_invocation", "invocation_id": "inv_1"}}),
+                round_trip::<LabCase>,
+            ),
+            (
+                "draft variant",
+                json!({"variant_id": "var_1", "label": "B", "text": "Be brief.", "effort": "high",
+                       "plugins": {"plg_1": {"enabled": false}}}),
+                round_trip::<PromptVariant>,
+            ),
+            (
+                "scoring",
+                json!({"kind": "checks_only"}),
+                round_trip::<LabScoring>,
+            ),
+            (
+                "limits",
+                json!({"max_runs": 6, "max_estimated_cost_usd": 0.5}),
+                round_trip::<LabLimits>,
+            ),
+            (
+                "planned run on the harness default",
+                json!({"cell": base, "harness_id": "claude"}),
+                round_trip::<LabPlannedRun>,
+            ),
+            (
+                "skipped cell",
+                json!({"cell": base, "status": {"kind": "skipped",
+                       "reason": {"kind": "limit", "limit": "estimated_cost"}}}),
+                round_trip::<LabCell>,
+            ),
+            (
+                "tie without scores",
+                json!({"experiment_id": "lab_1", "case_id": "c_1",
+                       "compared": [{"kind": "baseline"}, draft], "outcome": {"kind": "tie"},
+                       "judge_agent_id": "agt_1", "judge_run_id": "run_9", "summary": "Same."}),
+                round_trip::<JudgeVerdict>,
+            ),
+            (
+                "winner with per-arm scores",
+                json!({"experiment_id": "lab_1", "case_id": "c_1",
+                       "compared": [draft, {"kind": "baseline"}],
+                       "outcome": {"kind": "winner", "arm": draft},
+                       "judge_agent_id": "agt_1", "judge_run_id": "run_9",
+                       "scores": [{"arm": draft, "criteria": [
+                           {"criterion": "clarity", "score": 4, "out_of": 5, "reason": "Short."}]}],
+                       "summary": "B is clearer."}),
+                round_trip::<JudgeVerdict>,
+            ),
+            (
+                "user stop",
+                json!({"kind": "finished", "experiment_id": "lab_1", "status": "Cancelled",
+                       "stopped": {"kind": "user_stopped"}}),
+                round_trip::<LabRunEvent>,
+            ),
+        ];
+        for (name, wire, rt) in cases {
+            assert_eq!(rt(&wire), Some(wire.clone()), "{name}");
+        }
+        let finished = json!({"kind": "finished", "experiment_id": "lab_1", "status": "Succeeded"});
+        assert_eq!(round_trip::<LabRunEvent>(&finished), Some(finished.clone()));
+        assert_eq!(round_trip::<LabLimits>(&json!({"max_runs": 0})), None);
+    }
+
+    #[test]
+    fn every_lab_type_is_exported_to_typescript() -> Result<(), String> {
+        let ts = crate::export::render_typescript()?;
+        for name in [
+            "LabExperimentId",
+            "LabVariantId",
+            "LabCaseId",
+            "PromptTarget",
+            "PromptVariant",
+            "LabCase",
+            "LabCaseInput",
+            "LabScoring",
+            "LabLimits",
+            "LabExperiment",
+            "LabArm",
+            "LabRunRef",
+            "LabPlannedRun",
+            "LabRunsPerPlan",
+            "LabLimitKind",
+            "LabPreflight",
+            "LabStopReason",
+            "LabCellStatus",
+            "LabCell",
+            "LabMarkKind",
+            "LabMark",
+            "LabCriterionScore",
+            "LabArmScores",
+            "JudgeOutcome",
+            "JudgeVerdict",
+            "LabRunEvent",
+        ] {
+            assert!(ts.contains(&format!("export type {name} =")), "{name}");
+        }
+        Ok(())
+    }
+}

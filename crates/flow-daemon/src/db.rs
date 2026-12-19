@@ -949,6 +949,7 @@ impl WorkspaceDb {
                     started_at_ms: i64_to_u64(started),
                     finished_at_ms: finished.map(i64_to_u64),
                     passed: chk.as_ref().map(flow_engine::contract_met),
+                    lab: None,
                 })
             })
             .collect()
