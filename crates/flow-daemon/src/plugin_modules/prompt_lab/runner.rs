@@ -613,10 +613,12 @@ impl Lab {
         };
         let exp = &self.job.experiment;
         let task = self.job.case_input(&case_id);
+        // No scoring names rubric criteria yet (RUBRIC-01), so the judge scores general quality.
         let blind = prepare_blind_judge_prompt(
             &exp.experiment_id,
             &case_id,
             &task,
+            &[],
             (&compared[0], &a),
             (&compared[1], &b),
         );
@@ -636,16 +638,16 @@ impl Lab {
                 return;
             }
         };
-        let reply = text_of(&view);
+        let reading = unblind_judge_verdict(&blind.order, &text_of(&view));
         let verdict = JudgeVerdict {
             experiment_id: exp.experiment_id.clone(),
             case_id,
-            outcome: unblind_judge_verdict(&blind.order, &reply),
+            outcome: reading.outcome,
             compared,
             judge_agent_id: judge.id.clone(),
             judge_run_id: run,
-            scores: Vec::new(),
-            summary: reply.trim().to_owned(),
+            scores: reading.scores,
+            summary: reading.summary,
         };
         if let Some(store) = &self.store
             && let Err(err) = store.save_verdict(&verdict).await
