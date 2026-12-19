@@ -23,21 +23,21 @@ use flow_contracts::session_runtime::{
 };
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore,
-    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardWorktree,
+    AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState, CardId,
     CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
-    CreateSessionRequest, CreateSessionTurnInput, DeliveryDriver as _, EventStore,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta,
-    FlowSettings, FolderAccessMode, FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor,
-    HarnessId, LinkedFolder, LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract,
-    OutputKind, ProjectId, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION,
-    Session, SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
+    CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
+    FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
+    LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
+    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
+    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
+    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
     SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
     TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, card_branch_name, generate_prefixed_ulid,
-    is_safe_relative_path, now_utc_ms,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -45,7 +45,6 @@ use flow_engine::{
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
-        first_version::guard_card_delete,
         gates::EngineGate,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
@@ -56,7 +55,6 @@ use flow_engine::{
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
     validate_linked_card_groups, validate_local_server_url, validate_spec_documents,
 };
-use flow_git_cas::GitDeliveryDriver;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
@@ -80,7 +78,9 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::{RUN_GONE, remove_session_card_worktrees},
+    session_driver::{
+        Answer, RUN_GONE, card_repos, own_card_branch, remove_session_card_worktrees,
+    },
     session_storage::SessionStorage,
     sessions_db::{
         apply_turn_status_transition, attach_open_gates, build_session_turn,
@@ -1716,89 +1716,94 @@ async fn with_stopped_by(
     Ok(session)
 }
 
-/// A Git folder of the session where its cards have branches: the repository and the branches
-/// a card's commits count against (the session branch, then the target it was launched with).
-struct CardRepo {
-    folder_id: String,
-    repo: PathBuf,
-    bases: Vec<String>,
-}
+/// Card commit counts already read, by repository, card head and base heads (the count only
+/// depends on them): an unchanged board costs one `for-each-ref` per repository.
+type CommitsKey = (PathBuf, String, Vec<String>);
+static CARD_COMMITS: std::sync::LazyLock<std::sync::Mutex<HashMap<CommitsKey, u32>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Past this many counts the cache starts over.
+const CARD_COMMITS_CACHED: usize = 4096;
 
-/// The session's writable Git folders that have a binding.
-async fn card_repos(
-    store: &WorkspaceStore,
-    session: &Session,
-) -> Result<Vec<CardRepo>, DaemonError> {
-    let folders = crate::session_driver::session_folders(store, session).await?;
-    let git = folders
-        .into_iter()
-        .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
-    Ok(git
-        .filter_map(|f| {
-            let binding =
-                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == f.id)?;
-            let bases = [&binding.session_branch, &binding.target_branch];
-            let bases = bases.into_iter().flatten().cloned().collect();
-            Some(CardRepo {
-                folder_id: f.id,
-                repo: f.path,
-                bases,
-            })
-        })
-        .collect())
-}
-
-/// The card's own branch: the one it recorded, when it is the name the app gives it.
-fn own_card_branch(sid: &SessionId, card: &SessionCard) -> Option<String> {
-    let name = card_branch_name(sid, &card.code)?;
-    (card.branch_name.as_deref() == Some(name.as_str())).then_some(name)
-}
-
-/// Whether the card's branch exists in any of `repos`, and its commits that are in none of
-/// their bases, summed over them. Reads only.
-async fn card_git(
-    delivery: &GitDeliveryDriver,
-    repos: &[CardRepo],
-    sid: &SessionId,
-    card: &SessionCard,
-) -> flow_contracts::ContractResult<(bool, u32)> {
-    let Some(branch) = own_card_branch(sid, card) else {
-        return Ok((false, 0));
-    };
-    let (mut found, mut commits) = (false, 0_u32);
-    for r in repos {
-        let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
-        if let Some(n) = delivery.card_commits(&r.repo, &branch, &bases).await? {
-            found = true;
-            commits = commits.saturating_add(n);
-        }
-    }
-    Ok((found, commits))
+fn card_commits_cache() -> std::sync::MutexGuard<'static, HashMap<CommitsKey, u32>> {
+    CARD_COMMITS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The session with each card's Git state read from Git: no branch when it is gone, and its
-/// commits not yet in the session's branches. A card Git cannot read keeps what is stored.
+/// commits not yet in the session's branches, summed over its Git folders. Reads only: one
+/// `for-each-ref` per folder for the card and base heads, and a count only for a head not
+/// counted before. When Git cannot be read the stored values stay.
 async fn with_card_git(state: &AppState, store: &WorkspaceStore, mut session: Session) -> Session {
-    if session.cards.iter().all(|c| c.branch_name.is_none()) {
+    let sid = session.id.clone();
+    let prefix =
+        flow_contracts::delivery::card_branch_prefix_of_session_branch(&session_branch_name(&sid));
+    let (Some(prefix), false) = (
+        prefix,
+        session.cards.iter().all(|c| c.branch_name.is_none()),
+    ) else {
         return session;
-    }
+    };
     let repos = match card_repos(store, &session).await {
         Ok(repos) => repos,
         Err(err) => {
-            tracing::debug!(session = %session.id, "card branches not read: {err}");
+            tracing::debug!(session = %sid, "card branches not read: {err}");
             return session;
         }
     };
-    let (delivery, sid) = (state.run_manager.delivery_driver(), session.id.clone());
-    for card in &mut session.cards {
-        match card_git(&delivery, &repos, &sid, card).await {
-            Ok((found, commits)) => {
-                if !found {
-                    card.branch_name = None;
-                }
-                card.commits_count = commits;
+    let delivery = state.run_manager.delivery_driver();
+    let mut found: HashMap<CardId, u32> = HashMap::new();
+    for r in &repos {
+        let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+        let heads = match delivery.branch_heads(&r.repo, &prefix, &bases).await {
+            Ok(heads) => heads,
+            Err(err) => {
+                tracing::debug!(session = %sid, "card branches not read: {err}");
+                return session;
             }
-            Err(err) => tracing::debug!(card = %card.code, "card branch not read: {err}"),
+        };
+        let base_heads: Vec<String> = (bases.iter())
+            .filter_map(|b| heads.get(*b).cloned())
+            .collect();
+        for card in &session.cards {
+            let Some((branch, head)) =
+                (own_card_branch(&sid, card)).and_then(|b| heads.get(&b).cloned().map(|h| (b, h)))
+            else {
+                continue;
+            };
+            let key = (r.repo.clone(), head.clone(), base_heads.clone());
+            let cached = card_commits_cache().get(&key).copied();
+            let commits = match cached {
+                Some(commits) => commits,
+                None => {
+                    let counted = delivery.commits_not_in(&r.repo, (&branch, &head), &base_heads);
+                    match counted.await {
+                        Ok(commits) => {
+                            let mut cache = card_commits_cache();
+                            if cache.len() >= CARD_COMMITS_CACHED {
+                                cache.clear();
+                            }
+                            cache.insert(key, commits);
+                            commits
+                        }
+                        Err(err) => {
+                            tracing::debug!(card = %card.code, "card branch not read: {err}");
+                            return session;
+                        }
+                    }
+                }
+            };
+            let sum = found.entry(card.id.clone()).or_default();
+            *sum = sum.saturating_add(commits);
+        }
+    }
+    for card in session.cards.iter_mut().filter(|c| c.branch_name.is_some()) {
+        match found.get(&card.id) {
+            Some(commits) => card.commits_count = *commits,
+            None => {
+                card.branch_name = None;
+                card.commits_count = 0;
+            }
         }
     }
     session
@@ -2907,9 +2912,10 @@ struct DeleteCardQuery {
     confirm_delete_commits: bool,
 }
 
-/// Deletes the card with its own worktree and its own branch in every Git folder of the
-/// session. Refused (409) while a step runs it, and while its branch holds commits not yet in
-/// the session unless the user confirmed losing them.
+/// Deletes the card through the session's driver, with its own worktree and its own branch in
+/// every Git folder of the session ([`SessionCommand::DeleteCard`]). The driver's refusals
+/// answer 409 with their code: `card_running`, `card_has_commits`,
+/// `uncommitted_changes_would_be_lost`, `card_branch_moved`, `worktree_missing_but_registered`.
 async fn delete_session_card(
     State(state): State<AppState>,
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
@@ -2927,50 +2933,35 @@ async fn delete_session_card(
         )));
     };
 
-    let checkpoints = store.db().list_checkpoints(&session_id).await?;
-    if (checkpoints.iter())
-        .any(|cp| cp.card_id.as_ref() == Some(&card_id) && cp.state == CardExecutionState::Running)
-    {
-        let why = format!("Card '{card_id}' is running in a step; stop it before deleting it");
-        let field = field_err("card_id", "card_running", why.clone());
-        return Err(Spec002ApiError::conflict(why, vec![field]));
-    }
-    let card = session.cards.remove(card_idx);
-    let repos = card_repos(&store, &session).await?;
-    let delivery = state.run_manager.delivery_driver();
-    let git_err = |e: flow_contracts::ContractError| Spec002ApiError::from(DaemonError::from(e));
-    let (_, commits) = (card_git(&delivery, &repos, &session_id, &card).await).map_err(git_err)?;
-    if let Err(refusal) = guard_card_delete(commits, query.confirm_delete_commits) {
-        let why = refusal.to_string();
-        let field = field_err(
-            "confirm_delete_commits",
-            "commits_would_be_lost",
-            why.clone(),
-        );
-        return Err(Spec002ApiError::conflict(why, vec![field]));
-    }
-    if let Some(branch) = own_card_branch(&session_id, &card) {
-        for r in &repos {
-            let path = store
-                .paths()
-                .card_worktree(&session_id, &r.folder_id, &card.id);
-            if let Some(path) = path
-                && tokio::fs::try_exists(path.join(".git"))
-                    .await
-                    .unwrap_or(false)
-            {
-                let worktree = CardWorktree {
-                    path,
-                    branch: branch.clone(),
-                };
-                let removed = delivery.remove_card_worktree(&r.repo, &worktree).await;
-                removed.map_err(git_err)?;
+    // A session without a flow has no driver and its cards no branches: only the board changes.
+    if session.launch_snapshot.is_some() {
+        let command = SessionCommand::DeleteCard {
+            card_id: card_id.clone(),
+            confirm_delete_commits: query.confirm_delete_commits,
+        };
+        let runs = Arc::clone(&state.run_manager);
+        let drivers = &state.session_drivers;
+        let answers =
+            (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
+        return match answers.into_iter().next() {
+            Some(Answer::CardDeleted(Ok(()))) => {
+                let saved = store.db().get_session(&session_id, None).await?;
+                let saved = saved.ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+                })?;
+                Ok(Json(with_stopped_by(&store, saved).await?))
             }
-            let deleted = delivery.delete_card_branch(&r.repo, &branch).await;
-            deleted.map_err(git_err)?;
-        }
+            Some(Answer::CardDeleted(Err((code, why)))) => {
+                let field = field_err("card_id", code, why.clone());
+                Err(Spec002ApiError::conflict(why, vec![field]))
+            }
+            Some(
+                Answer::Delivered(_) | Answer::BroughtIn(_) | Answer::Tidied(_) | Answer::Committed,
+            )
+            | None => Err(crate::delivery_routes::unexpected()),
+        };
     }
-
+    session.cards.remove(card_idx);
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 

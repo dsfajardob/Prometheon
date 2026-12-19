@@ -153,10 +153,66 @@ impl GitDeliveryDriver {
         }))
     }
 
-    /// How many commits the app branch `card_branch` holds that none of the branches `bases`
-    /// (those that exist) holds, or `None` when the card branch does not exist. A card
-    /// squashed into the first base counts only the commits after the head that squash
-    /// recorded. Reads only.
+    /// The head of each app branch whose name starts with `card_prefix` (a session's
+    /// `prometheon/card-<8hex>-`) and of each of `branches` that exists, by short name, from
+    /// one `git for-each-ref`. Reads only.
+    ///
+    /// # Errors
+    /// When `card_prefix` is not an app branch prefix, a name is not a branch, or Git cannot
+    /// read.
+    pub async fn branch_heads(
+        &self,
+        repo: &Path,
+        card_prefix: &str,
+        branches: &[&str],
+    ) -> ContractResult<BTreeMap<String, String>> {
+        let full = app_branch_ref(&format!("{card_prefix}x"))?;
+        let mut patterns = vec![format!("{}*", full.trim_end_matches('x'))];
+        for branch in branches {
+            patterns.push(validate_branch_ref(branch)?);
+        }
+        let args = ["for-each-ref", "--format=%(refname) %(objectname)"].map(str::to_owned);
+        let listing = git(repo, args.into_iter().chain(patterns)).await?;
+        Ok((listing.lines())
+            .filter_map(|line| line.split_once(' '))
+            .map(|(name, head)| (short_name(name).to_owned(), head.to_owned()))
+            .collect())
+    }
+
+    /// The commit the branch `branch` points at, or `None` when it does not exist. Reads only.
+    ///
+    /// # Errors
+    /// When `branch` is not a valid branch name or Git cannot read.
+    pub async fn branch_head(&self, repo: &Path, branch: &str) -> ContractResult<Option<String>> {
+        ref_head(repo, &validate_branch_ref(branch)?).await
+    }
+
+    /// How many commits reachable from `card_head` (the head of the app branch `card_branch`)
+    /// none of `base_heads` reaches. A card squashed into the first base counts only the
+    /// commits after the head that squash recorded. Reads only.
+    ///
+    /// # Errors
+    /// When Git cannot read.
+    pub async fn commits_not_in(
+        &self,
+        repo: &Path,
+        (card_branch, card_head): (&str, &str),
+        base_heads: &[String],
+    ) -> ContractResult<u32> {
+        let mut not = base_heads.to_vec();
+        if let Some(first) = base_heads.first()
+            && let Some(squashed) = squashed_card_head(repo, first, card_branch.trim()).await?
+        {
+            not.push(squashed);
+        }
+        let args = ["rev-list", "--count", card_head, "--not"].into_iter();
+        let count = git(repo, args.chain(not.iter().map(String::as_str))).await?;
+        (count.trim().parse::<u32>()).map_err(|e| ContractError::Git(e.to_string()))
+    }
+
+    /// The head of the app branch `card_branch` and how many of its commits none of the
+    /// branches `bases` (those that exist) holds ([`Self::commits_not_in`]), or `None` when
+    /// the card branch does not exist. Reads only.
     ///
     /// # Errors
     /// When a name is not a branch (the card's: not an app branch) or Git cannot read.
@@ -165,41 +221,40 @@ impl GitDeliveryDriver {
         repo: &Path,
         card_branch: &str,
         bases: &[&str],
-    ) -> ContractResult<Option<u32>> {
+    ) -> ContractResult<Option<(String, u32)>> {
         let Some(card_head) = ref_head(repo, &app_branch_ref(card_branch)?).await? else {
             return Ok(None);
         };
-        let mut not = Vec::new();
+        let mut heads = Vec::new();
         for base in bases {
-            if let Some(head) = ref_head(repo, &validate_branch_ref(base)?).await? {
-                not.push(head);
-            }
+            heads.extend(self.branch_head(repo, base).await?);
         }
-        if let Some(first) = not.first()
-            && let Some(squashed) = squashed_card_head(repo, first, card_branch.trim()).await?
-        {
-            not.push(squashed);
-        }
-        let args = ["rev-list", "--count", card_head.as_str(), "--not"].into_iter();
-        let count = git(repo, args.chain(not.iter().map(String::as_str))).await?;
-        let count = count.trim().parse::<u32>();
-        Ok(Some(count.map_err(|e| ContractError::Git(e.to_string()))?))
+        let count = (self.commits_not_in(repo, (card_branch, &card_head), &heads)).await?;
+        Ok(Some((card_head, count)))
     }
 
-    /// Deletes the app branch `branch` with a compare-and-swap on the head it has now (never
-    /// through a symbolic ref, never while a checkout has it open). A branch that is gone is
-    /// left as it is.
+    /// Deletes the app branch `branch` when it still points at `expected_head`, with a
+    /// compare-and-swap on that head (never through a symbolic ref, never while a checkout has
+    /// it open).
     ///
     /// # Errors
-    /// When `branch` is not an app branch, is symbolic or open, or moved meanwhile.
-    pub async fn delete_card_branch(&self, repo: &Path, branch: &str) -> ContractResult<()> {
+    /// When `branch` is not an app branch, is symbolic or open, or Git fails.
+    pub async fn delete_card_branch(
+        &self,
+        repo: &Path,
+        branch: &str,
+        expected_head: &str,
+    ) -> ContractResult<CardBranchDeletion> {
         let full = app_branch_ref(branch)?;
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
         refuse_symbolic(repo, &full).await?;
         let Some(head) = ref_head(repo, &full).await? else {
-            return Ok(());
+            return Ok(CardBranchDeletion::Gone);
         };
+        if head != expected_head.trim() {
+            return Ok(CardBranchDeletion::Moved);
+        }
         let open = worktree_branches(repo).await?;
         if let Some(why) = busy(repo, &full, &open).await? {
             return Err(ContractError::InvalidInput(why));
@@ -211,9 +266,66 @@ impl GitDeliveryDriver {
             full.as_str(),
             head.as_str(),
         ];
-        git(repo, delete).await?;
-        Ok(())
+        let out = git_raw(repo, delete).await?;
+        match out.code {
+            Some(0) => Ok(CardBranchDeletion::Deleted),
+            _ if ref_head(repo, &full).await?.as_deref() != Some(head.as_str()) => {
+                Ok(CardBranchDeletion::Moved)
+            }
+            _ => Err(ContractError::Git(out.stderr)),
+        }
     }
+
+    /// Forgets the worktree Git still lists at `dest`, a folder that is gone, when it had the
+    /// app branch `branch` open: `git worktree remove` of that one entry, never a prune of the
+    /// others. `false` when Git lists no such worktree.
+    ///
+    /// # Errors
+    /// When `branch` is not an app branch or Git fails.
+    pub async fn forget_missing_worktree(
+        &self,
+        repo: &Path,
+        dest: &Path,
+        branch: &str,
+    ) -> ContractResult<bool> {
+        let full = app_branch_ref(branch)?;
+        let parent = dest.parent().map(tokio::fs::canonicalize);
+        let dest = match (parent, dest.file_name()) {
+            (Some(parent), Some(name)) => match parent.await {
+                Ok(parent) => parent.join(name),
+                Err(_) => dest.to_path_buf(),
+            },
+            (Some(_) | None, Some(_) | None) => dest.to_path_buf(),
+        };
+        if tokio::fs::try_exists(&dest).await? {
+            return Ok(false);
+        }
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        let Some(listed) = checked_out_at(repo, &full).await? else {
+            return Ok(false);
+        };
+        if Path::new(&listed) != dest {
+            return Ok(false);
+        }
+        let remove = [
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--"),
+        ];
+        git(repo, remove.into_iter().chain([dest.as_os_str()])).await?;
+        Ok(true)
+    }
+}
+
+/// What [`GitDeliveryDriver::delete_card_branch`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardBranchDeletion {
+    Deleted,
+    /// The branch was already gone.
+    Gone,
+    /// The branch no longer points at the expected head: it was left as it is.
+    Moved,
 }
 
 /// `refs/heads/<branch>` of a branch the app owns, or an error for any other name.

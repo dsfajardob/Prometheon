@@ -40,7 +40,7 @@ use flow_engine::{
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
             fix_cards_to_select, restore_reopen, select_fix_card,
         },
-        first_version::{FirstVersionFacts, record_first_version},
+        first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
@@ -52,7 +52,9 @@ use flow_engine::{
     },
 };
 use flow_git_cas::{
-    GitDeliveryDriver, delivery::squashed_card_head, ensure_card_checkout, git_raw_below,
+    GitDeliveryDriver,
+    delivery::{CardBranchDeletion, squashed_card_head},
+    ensure_card_checkout, git_raw_below,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -100,6 +102,8 @@ pub(crate) enum Answer {
     Tidied(Vec<String>),
     /// The documents were committed, or the failure was said on the turn.
     Committed,
+    /// The card was deleted, or why it was not: a refusal code and its reason.
+    CardDeleted(Result<(), (&'static str, String)>),
 }
 
 /// One delivery command a route handed to a session's driver, with where its answer goes.
@@ -1806,11 +1810,128 @@ impl Driver {
         } else if let SessionCommand::CommitDocuments { turn_id, title } = command {
             self.commit_documents_out(&turn_id, &title).await;
             Ok(Answer::Committed)
+        } else if let SessionCommand::DeleteCard {
+            card_id,
+            confirm_delete_commits,
+        } = command
+        {
+            let deleted = self.delete_card(&card_id, confirm_delete_commits).await?;
+            Ok(Answer::CardDeleted(deleted))
         } else {
             Err(DaemonError::BadRequest(format!(
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    /// Whether the card runs now or is about to: a run of it is going, or its unit of this
+    /// round has not ended.
+    fn card_busy(&self, card_id: &CardId) -> bool {
+        let live = (self.run_ids.iter())
+            .any(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(run));
+        live || (self.state.units.iter()).any(|((_, card), unit)| {
+            card.as_ref() == Some(card_id)
+                && unit.round == self.state.round
+                && !matches!(unit.phase, UnitPhase::Succeeded | UnitPhase::Failed)
+        })
+    }
+
+    /// Deletes the card from the board with its own worktree and its own branch in every Git
+    /// folder of the session, once everything is checked: refused (with its code) while the
+    /// card runs or is about to, while its branch holds commits not in the session or its
+    /// checkout holds uncommitted changes unless `confirm` says the user accepts losing them,
+    /// when its branch moved since it was counted, or when Git lists its checkout at a folder
+    /// that is gone and cannot forget it.
+    async fn delete_card(
+        &mut self,
+        card_id: &CardId,
+        confirm: bool,
+    ) -> Result<Result<(), (&'static str, String)>, DaemonError> {
+        let session = self.session().await?;
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id).cloned() else {
+            return Err(DaemonError::NotFound(format!(
+                "Card '{card_id}' not found in session '{}'",
+                self.sid
+            )));
+        };
+        let code = card.code.as_str();
+        if self.card_busy(card_id) {
+            let why = format!("Card {code} is running in a step; stop it before deleting it");
+            return Ok(Err(("card_running", why)));
+        }
+        let delivery = self.runs.delivery_driver();
+        // (repo, the card's checkout there, whether it exists, the branch head counted)
+        let mut found = Vec::new();
+        let (mut commits, mut dirty) = (0_u32, false);
+        if let Some(branch) = own_card_branch(&self.sid, &card) {
+            let card_ref = format!("refs/heads/{branch}");
+            for r in card_repos(&self.store, &session).await? {
+                let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+                let counted = delivery.card_commits(&r.repo, &branch, &bases).await?;
+                commits = commits.saturating_add(counted.as_ref().map_or(0, |c| c.1));
+                let dest = (self.store.paths()).card_worktree(&self.sid, &r.folder_id, card_id);
+                let wt = match &dest {
+                    Some(dest) => tokio::fs::canonicalize(dest).await.ok(),
+                    None => None,
+                };
+                if let Some(wt) = &wt {
+                    let clean = clean_card_checkout(&r.repo, wt, &card_ref).await;
+                    dirty |= !clean.map_err(DaemonError::Unprocessable)?;
+                }
+                found.push((r.repo, dest, wt, counted.map(|c| c.0)));
+            }
+            if let Err(refusal) = guard_card_delete(commits, confirm) {
+                return Ok(Err(("card_has_commits", format!("Card {code}: {refusal}"))));
+            }
+            if dirty && !confirm {
+                let why = format!(
+                    "Card {code}'s checkout has uncommitted changes; confirm to delete them"
+                );
+                return Ok(Err(("uncommitted_changes_would_be_lost", why)));
+            }
+            for (repo, dest, wt, head) in found {
+                if let Some(wt) = wt {
+                    let clean = clean_card_checkout(&repo, &wt, &card_ref).await;
+                    if clean.map_err(DaemonError::Unprocessable)? {
+                        let removed = remove_clean_card_worktree(&delivery, &repo, &wt, &branch);
+                        removed.await.map_err(DaemonError::Unprocessable)?;
+                    } else {
+                        // Confirmed: forced only once it is proven this card's own checkout.
+                        let checkout = CardWorktree {
+                            path: wt,
+                            branch: branch.clone(),
+                        };
+                        delivery.remove_card_worktree(&repo, &checkout).await?;
+                    }
+                } else if let Some(dest) = dest
+                    && let Err(err) = delivery
+                        .forget_missing_worktree(&repo, &dest, &branch)
+                        .await
+                {
+                    let why = format!(
+                        "Git still lists Card {code}'s checkout at {}, a folder that is gone, \
+                         and could not forget it: {err}",
+                        dest.display()
+                    );
+                    return Ok(Err(("worktree_missing_but_registered", why)));
+                }
+                let Some(head) = head else {
+                    continue;
+                };
+                let deleted = delivery.delete_card_branch(&repo, &branch, &head).await?;
+                if deleted == CardBranchDeletion::Moved {
+                    let why = format!(
+                        "Card {code}'s branch {branch} moved since it was counted; look again \
+                         before deleting it"
+                    );
+                    return Ok(Err(("card_branch_moved", why)));
+                }
+            }
+        }
+        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        self.state.cards.retain(|c| &c.id != card_id);
+        (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
+        Ok(Ok(()))
     }
 
     /// Delivers the folder's session branch into the target branch it was launched with. A
@@ -1996,11 +2117,12 @@ impl Driver {
             session_id: Some(self.sid.clone()),
             run_id: None,
         };
-        let (mut started, mut lost) = (BTreeMap::new(), Vec::new());
+        let (mut started, mut lost, mut first_logged) = (BTreeMap::new(), Vec::new(), false);
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             let EventPayload::Session(event) = stored.payload else {
                 continue;
             };
+            first_logged |= matches!(event, SessionEvent::FirstVersionDelivered { .. });
             if let SessionEvent::DeliveryStarted {
                 delivery_id,
                 folder_id,
@@ -2023,6 +2145,22 @@ impl Driver {
                 let heads = (previous_head, delivered_head);
                 let at = stored.ts_utc_ms;
                 lost.push((delivery_id, folder_id.clone(), target.clone(), heads, at));
+            }
+        }
+        // A first version recorded without its event (or not at all, though a kept delivery
+        // brought cards) is completed from the earliest such delivery.
+        if !first_logged {
+            let records = db.list_session_deliveries(&self.sid).await?;
+            let earliest = (records.iter())
+                .filter(|r| r.cards.as_ref().is_some_and(|c| !c.is_empty()))
+                .min_by_key(|r| r.delivered_at_utc_ms);
+            if let Some(record) = earliest {
+                let session = self.session().await?;
+                let at = (session.first_version_at_utc_ms).unwrap_or(record.delivered_at_utc_ms);
+                db.set_first_version(&self.sid, at).await?;
+                let delivery_id = record.delivery_id.clone();
+                self.event(SessionEvent::FirstVersionDelivered { delivery_id }, None)
+                    .await?;
             }
         }
         if lost.is_empty() {
@@ -3881,6 +4019,43 @@ struct DeliveryFolder {
     repo: PathBuf,
     target: String,
     session_branch: String,
+}
+
+/// A Git folder of the session where its cards have branches: the repository and the branches
+/// a card's commits count against (the session branch, then the target it was launched with).
+pub(crate) struct CardRepo {
+    pub(crate) folder_id: String,
+    pub(crate) repo: PathBuf,
+    pub(crate) bases: Vec<String>,
+}
+
+/// The session's writable Git folders that have a binding.
+pub(crate) async fn card_repos(
+    store: &WorkspaceStore,
+    session: &Session,
+) -> Result<Vec<CardRepo>, DaemonError> {
+    let folders = session_folders(store, session).await?;
+    let git = (folders.into_iter())
+        .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
+    Ok(git
+        .filter_map(|f| {
+            let binding =
+                (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == f.id)?;
+            let bases = [&binding.session_branch, &binding.target_branch];
+            let bases = bases.into_iter().flatten().cloned().collect();
+            Some(CardRepo {
+                folder_id: f.id,
+                repo: f.path,
+                bases,
+            })
+        })
+        .collect())
+}
+
+/// The card's own branch: the one it recorded, when it is the name the app gives it.
+pub(crate) fn own_card_branch(sid: &SessionId, card: &SessionCard) -> Option<String> {
+    let name = card_branch_name(sid, &card.code)?;
+    (card.branch_name.as_deref() == Some(name.as_str())).then_some(name)
 }
 
 /// The project's folders the session works in: those its bindings name (all without any).

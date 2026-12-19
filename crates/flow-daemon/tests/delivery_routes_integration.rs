@@ -462,24 +462,14 @@ async fn copy_to_project_is_all_or_nothing_and_asks_before_replacing() -> TestRe
     Ok(())
 }
 
-/// FIRST-02: a session whose Cards step makes K-1 and K-2 and whose per-card step writes one
-/// file each delivers after each card: its first version is recorded once, with one
-/// `FirstVersionDelivered`. The cards show their real branches and their commits not yet in
-/// the session; Keep is kept; deleting a card with such commits needs the user's confirmation
-/// and then removes its branch, and nothing else in the repository changes.
+/// A daemon whose fake Hermes prints cards K-1 and K-2 and then runs `k1` for K-1 (K-2 writes
+/// `two.txt`), the flow `flw_cards` (a Cards step, then a per-card step) and the project.
 #[cfg(unix)]
-#[tokio::test]
-async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestResult {
-    use flow_contracts::{
-        EventFilter, EventPayload, EventStore as _, FlowEngineBackend as _, SessionEvent,
-    };
-    let tmp = TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
-    let ws = root.join("ws");
-    repo(&ws)?;
+async fn cards_daemon(root: &Path, ws: &Path, k1: &str) -> TestResult<(RunningDaemon, Value)> {
+    use flow_contracts::FlowEngineBackend as _;
     let cards = r#"[{"code":"K-1","title":"One","brief":"First"},{"code":"K-2","title":"Two","brief":"Second"}]"#;
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) echo one > one.txt ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
+        "#!/bin/sh\ncase \"$*\" in *\"Card K-1:\"*) {k1} ;; *\"Card K-2:\"*) echo two > two.txt ;; *) printf '%s\\n' '{cards}' ;; esac\n"
     );
     let (d, project) = writer_daemon_with(&root, &ws, &script).await?;
     let mut ids = Vec::new();
@@ -503,6 +493,23 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
     let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow)?;
     let (status, body) = send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    Ok((d, project))
+}
+
+/// FIRST-02: a session whose Cards step makes K-1 and K-2 and whose per-card step writes one
+/// file each delivers after each card: its first version is recorded once, with one
+/// `FirstVersionDelivered`. The cards show their real branches and their commits not yet in
+/// the session; Keep is kept; deleting a card with such commits needs the user's confirmation
+/// and then removes its branch, and nothing else in the repository changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestResult {
+    use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
     let before = fingerprint(&ws)?;
     let extra = json!({"flow_id": "flw_cards", "delivery_policy": "AfterEachCard"});
     let done = completed_session(&d, &project, extra).await?;
@@ -581,28 +588,45 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
     assert_eq!(status, StatusCode::OK, "{kept}");
     assert_eq!(card(&kept, "K-1")["keep_unfinished_branch"], json!(true));
 
-    // (card, query, answer, its branch afterwards)
+    // K-1's checkout is back, with an untracked file.
+    let folder = project["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?;
+    let c1_id = flow_contracts::CardId::new(c1["id"].as_str().ok_or("no id")?);
+    let dest = (WorkspacePaths::of(&ws).card_worktree(&sid, folder, &c1_id)).ok_or("no path")?;
+    git(
+        &ws,
+        &["worktree", "add", "-q", &dest.to_string_lossy(), &k1],
+    )?;
+    std::fs::write(dest.join("scratch.txt"), "mine\n")?;
+    // (card, query, answer, refusal code, its branch and checkout left afterwards)
     let c2_uri = format!("{uri}/cards/{}", c2["id"].as_str().ok_or("no id")?);
-    let c1_uri = format!("{uri}/cards/{}", c1["id"].as_str().ok_or("no id")?);
-    for (target, query, expected, branch_left) in [
-        (&c2_uri, "", StatusCode::CONFLICT, Some(&k2)),
+    let c1_uri = format!("{uri}/cards/{c1_id}");
+    let confirm = "?confirm_delete_commits=true";
+    let (refused, ok) = (StatusCode::CONFLICT, StatusCode::OK);
+    for (target, query, expected, code, left) in [
+        (&c2_uri, "", refused, "card_has_commits", true),
         (
             &c2_uri,
             "?confirm_delete_commits=false",
-            StatusCode::CONFLICT,
-            Some(&k2),
+            refused,
+            "card_has_commits",
+            true,
         ),
+        (&c2_uri, confirm, ok, "", false),
         (
-            &c2_uri,
-            "?confirm_delete_commits=true",
-            StatusCode::OK,
-            None,
+            &c1_uri,
+            "",
+            refused,
+            "uncommitted_changes_would_be_lost",
+            true,
         ),
-        (&c1_uri, "", StatusCode::OK, None),
+        (&c1_uri, confirm, ok, "", false),
     ] {
         let (status, body) =
             send(&d, Method::DELETE, &format!("{target}{query}"), Value::Null).await?;
         assert_eq!(status, expected, "{query}: {body}");
+        assert!(body.to_string().contains(code), "{query}: {body}");
         let refs = git(
             &ws,
             &[
@@ -612,11 +636,10 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
             ],
         )?;
         let name = if target == &c2_uri { &k2 } else { &k1 };
-        assert_eq!(
-            refs.lines().any(|r| r == name),
-            branch_left.is_some(),
-            "{query}: {refs}"
-        );
+        assert_eq!(refs.lines().any(|r| r == name), left, "{query}: {refs}");
+        if target == &c1_uri {
+            assert_eq!(dest.exists(), left, "{query}");
+        }
     }
     let (_, after) = send(&d, Method::GET, &uri, Value::Null).await?;
     assert_eq!(after["cards"].as_array().map(Vec::len), Some(0), "{after}");
@@ -632,6 +655,55 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
         ]
     };
     assert_eq!(kept(&now), kept(&before));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// FIRST-02: a card its step is running cannot be deleted, even confirmed: 409 `card_running`,
+/// and its branch stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_running_card_is_not_deleted() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "sleep 20").await?;
+    let folder = &project["linked_folders"][0]["id"];
+    let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "delivery_policy": "Manual",
+        "folder_bindings": [{"folder_id": folder, "target_branch": "main"}]});
+    let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
+    let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let k1 = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
+    let uri = format!("/api/sessions/{sid}");
+    let mut running = None;
+    for _ in 0..300 {
+        let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let card = (now["cards"].as_array().into_iter().flatten()).find(|c| c["code"] == "K-1");
+        let cps = store.db().list_checkpoints(&sid).await?;
+        if let Some(card) = card
+            && cps.iter().any(|cp| {
+                cp.card_id.as_ref().map(flow_contracts::CardId::as_str) == card["id"].as_str()
+                    && cp.state == flow_contracts::CardExecutionState::Running
+                    && cp.run_id.is_some()
+            })
+        {
+            running = card["id"].as_str().map(str::to_owned);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let card_id = running.ok_or("K-1 never ran")?;
+    let target = format!("{uri}/cards/{card_id}?confirm_delete_commits=true");
+    let (status, body) = send(&d, Method::DELETE, &target, Value::Null).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("card_running"), "{body}");
+    git(&ws, &["rev-parse", "--verify", &k1])?;
     d.shutdown().await;
     Ok(())
 }
