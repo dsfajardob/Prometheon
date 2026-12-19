@@ -274,6 +274,7 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
         | DaemonError::Serialization(_)
         | DaemonError::Conflict { .. }
         | DaemonError::MigrationFailed { .. }
+        | DaemonError::DataDirLocked { .. }
         | DaemonError::Internal(_)
         | DaemonError::NonLoopbackBind(_) => None,
     }
