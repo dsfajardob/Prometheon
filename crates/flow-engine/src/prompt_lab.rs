@@ -345,7 +345,8 @@ pub fn compute_lab_preflight(input: &LabPreflightInput<'_>) -> Result<LabPreflig
     }
     let past = average(input.past_runs);
     let output_of = |input_tokens: u64| past.map_or(input_tokens, |p| p.output_tokens);
-    let wrapper_tokens = tokens_of(&judge_prompt_text("", &[], "", ""));
+    let criteria = crate::rubric_criterion_ids(exp);
+    let wrapper_tokens = tokens_of(&judge_prompt_text("", &criteria, "", ""));
     let mut runs = Vec::new();
     let mut per_harness: BTreeMap<&HarnessId, u32> = BTreeMap::new();
     let mut tokens = TokenUsage::default();

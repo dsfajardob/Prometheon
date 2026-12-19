@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use flow_contracts::{
-    JudgeVerdict, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef, PluginId,
-    WorkspacePaths,
+    JudgeVerdict, LabCaseId, LabCell, LabExperiment, LabExperimentId, LabMark, LabRunRef,
+    LabVariantId, PluginId, WorkspacePaths,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::{AssertSqlSafe, ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -162,5 +162,56 @@ impl LabStore {
 
     pub async fn verdicts(&self, id: &LabExperimentId) -> Result<Vec<JudgeVerdict>, DaemonError> {
         self.list("verdicts", id).await
+    }
+
+    /// Drops the cells, marks and verdicts of one case, made from its older text.
+    pub async fn forget_case(
+        &self,
+        id: &LabExperimentId,
+        case: &LabCaseId,
+    ) -> Result<(), DaemonError> {
+        let cell = "$.cell.case_id";
+        self.forget(id, [cell, cell, "$.case_id", "$.case_id"], case.as_str())
+            .await
+    }
+
+    /// Drops the cells, marks and verdicts of one variant, made from its older text.
+    pub async fn forget_variant(
+        &self,
+        id: &LabExperimentId,
+        variant: &LabVariantId,
+    ) -> Result<(), DaemonError> {
+        let cell = "$.cell.arm.variant_id";
+        let compared = ["$.compared[0].variant_id", "$.compared[1].variant_id"];
+        let paths = [cell, cell, compared[0], compared[1]];
+        self.forget(id, paths, variant.as_str()).await
+    }
+
+    /// Deletes the cells, marks and verdicts (twice, one per compared arm) whose JSON holds
+    /// `value` at the given path; nothing is created when the file is not there.
+    async fn forget(
+        &self,
+        id: &LabExperimentId,
+        paths: [&str; 4],
+        value: &str,
+    ) -> Result<(), DaemonError> {
+        if !tokio::fs::try_exists(&self.path).await? {
+            return Ok(());
+        }
+        let mut conn = self.write().await?;
+        for (table, path) in ["cells", "marks", "verdicts", "verdicts"]
+            .into_iter()
+            .zip(paths)
+        {
+            let sql = format!(
+                "DELETE FROM {table} WHERE experiment_id = ?1 AND json_extract(json, '{path}') = ?2"
+            );
+            sqlx::query(AssertSqlSafe(sql))
+                .bind(id.as_str())
+                .bind(value)
+                .execute(&mut conn)
+                .await?;
+        }
+        Ok(())
     }
 }

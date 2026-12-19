@@ -1,6 +1,6 @@
 //! The Prompt Lab's routes, served only behind the module gate (`/api/modules/prompt_lab/…`,
 //! `?project_id=`): experiments with their cases and variants, the preflight, start, cancel,
-//! progress over a WebSocket, the user's marks and judge requests. An experiment starts only here,
+//! progress over a WebSocket, the user's marks, judge requests, the rubric and the scores. An experiment starts only here,
 //! from a user's confirmed preflight hash and within its limits (D-088); nothing else starts one.
 //! GETs read the lab file read-only and start nothing.
 
@@ -29,11 +29,14 @@ use flow_contracts::{
     AgentId, AgentProfile, Blake3Hash, ComposedPromptBundle, ContractResult, EmergencyStopCounts,
     FieldValidationError, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabExperiment,
     LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark,
-    LabPreflight, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse, LabVariantId,
-    NodeKind, PromptTarget, PromptVariant, TokenUsage,
+    LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
+    LabVariantId, NodeKind, PromptTarget, PromptVariant, TokenUsage, VariantScore,
     traits::{EmergencyStopHook, HostModuleScope},
 };
-use flow_engine::{HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog};
+use flow_engine::{
+    HarnessCatalogView, LabRefusal, compute_lab_preflight, merge_harness_catalog, score_experiment,
+    validate_rubric,
+};
 use sqlx::Row;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -132,6 +135,8 @@ pub(super) fn router() -> Router<AppState> {
         .route(&format!("{exp}/ws"), get(progress))
         .route(&format!("{exp}/marks"), put(put_mark))
         .route(&format!("{exp}/judge"), post(judge))
+        .route(&format!("{exp}/rubric"), put(put_rubric))
+        .route(&format!("{exp}/scores"), get(scores))
         .layer(Extension(Arc::new(Labs::default())))
 }
 
@@ -181,6 +186,9 @@ async fn create(
     for (i, v) in exp.variants.iter().enumerate() {
         safe_id(&format!("variants[{i}].variant_id"), v.variant_id.as_str())?;
     }
+    if let Some(rubric) = &exp.rubric {
+        validate_rubric(rubric).map_err(invalid)?;
+    }
     ensure_no_secret(&exp)?;
     let store = lab_store(&scope)?;
     let _edit = labs.edits.lock().await;
@@ -213,18 +221,35 @@ async fn list(
     Ok(Json(out))
 }
 
-/// Changes a stored experiment under the edit lock; 409 while it runs.
+fn invalid(f: FieldValidationError) -> Spec002ApiError {
+    field_err(&f.field, &f.code, f.message)
+}
+
+/// What an edit made stale: the stored cells, marks and verdicts of a changed or deleted case or
+/// variant, which no score or judge-only run may use after it.
+enum Stale {
+    Nothing,
+    Case(LabCaseId),
+    Variant(LabVariantId),
+}
+
+/// Changes a stored experiment under the edit lock and drops what the change made stale; 409
+/// while it runs.
 async fn edit(
     scope: &HostModuleScope,
     labs: &Labs,
     id: &LabExperimentId,
-    change: impl FnOnce(&mut LabExperiment),
+    change: impl FnOnce(&mut LabExperiment) -> Stale,
 ) -> ApiResult<Json<LabExperiment>> {
     let store = lab_store(scope)?;
     let _edit = labs.edits.lock().await;
     labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
-    change(&mut exp);
+    match change(&mut exp) {
+        Stale::Nothing => {}
+        Stale::Case(case) => store.forget_case(id, &case).await?,
+        Stale::Variant(variant) => store.forget_variant(id, &variant).await?,
+    }
     store.save_experiment(&exp).await?;
     Ok(Json(exp))
 }
@@ -239,8 +264,12 @@ async fn put_case(
     ensure_no_secret(&case)?;
     edit(&scope, &labs, &id, |exp| {
         match exp.cases.iter_mut().find(|c| c.case_id == case.case_id) {
-            Some(old) => *old = case,
-            None => exp.cases.push(case),
+            Some(old) if *old == case => Stale::Nothing,
+            Some(old) => Stale::Case(std::mem::replace(old, case).case_id),
+            None => {
+                exp.cases.push(case);
+                Stale::Nothing
+            }
         }
     })
     .await
@@ -253,6 +282,7 @@ async fn delete_case(
 ) -> ApiResult<Json<LabExperiment>> {
     edit(&scope, &labs, &id, |exp| {
         exp.cases.retain(|c| c.case_id != case_id);
+        Stale::Case(case_id)
     })
     .await
 }
@@ -268,8 +298,12 @@ async fn put_variant(
     edit(&scope, &labs, &id, |exp| {
         let old = (exp.variants.iter_mut()).find(|v| v.variant_id == variant.variant_id);
         match old {
-            Some(old) => *old = variant,
-            None => exp.variants.push(variant),
+            Some(old) if *old == variant => Stale::Nothing,
+            Some(old) => Stale::Variant(std::mem::replace(old, variant).variant_id),
+            None => {
+                exp.variants.push(variant);
+                Stale::Nothing
+            }
         }
     })
     .await
@@ -282,8 +316,38 @@ async fn delete_variant(
 ) -> ApiResult<Json<LabExperiment>> {
     edit(&scope, &labs, &id, |exp| {
         exp.variants.retain(|v| v.variant_id != variant_id);
+        Stale::Variant(variant_id)
     })
     .await
+}
+
+/// Sets the rubric a judge scores (`null` removes it); checked purely first.
+async fn put_rubric(
+    Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
+    AxumPath(id): AxumPath<LabExperimentId>,
+    Json(rubric): Json<Option<LabRubric>>,
+) -> ApiResult<Json<LabExperiment>> {
+    if let Some(r) = &rubric {
+        validate_rubric(r).map_err(invalid)?;
+    }
+    edit(&scope, &labs, &id, |exp| {
+        exp.rubric = rubric;
+        Stale::Nothing
+    })
+    .await
+}
+
+/// Each arm's evidence in its own columns, from the stored cells, marks and verdicts; no run.
+async fn scores(
+    Extension(scope): Extension<HostModuleScope>,
+    AxumPath(id): AxumPath<LabExperimentId>,
+) -> ApiResult<Json<Vec<VariantScore>>> {
+    let store = lab_store(&scope)?;
+    let exp = load(&store, &id).await?;
+    let (cells, marks) = (store.cells(&id).await?, store.marks(&id).await?);
+    let verdicts = store.verdicts(&id).await?;
+    Ok(Json(score_experiment(&exp, &cells, &marks, &verdicts)))
 }
 
 async fn get_experiment(
