@@ -2306,7 +2306,10 @@ mod tests {
 
         let count = "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%card_run_intervals%'";
         let in_state_db: i64 = sqlx::query_scalar(count).fetch_one(db.pool()).await?;
-        assert_eq!(in_state_db, 0, "HC8: work intervals belong only in WorkspaceDb");
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: work intervals belong only in WorkspaceDb"
+        );
         let in_store: i64 = sqlx::query_scalar(count).fetch_one(ws_db.pool()).await?;
         assert_eq!(in_store, 4, "the table and its three indexes");
 

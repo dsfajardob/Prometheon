@@ -411,7 +411,10 @@ mod tests {
             (defaults_json(9000, 0.6), None),
             (defaults_json(9000, 1.0), None),
             (defaults_json(4000, 0.6), Some("estimate_defaults.m.tokens")),
-            (defaults_json(9000, 1.5), Some("estimate_defaults.cache_read_ratio")),
+            (
+                defaults_json(9000, 1.5),
+                Some("estimate_defaults.cache_read_ratio"),
+            ),
         ];
         for (json, want_err) in cases {
             let parsed = serde_json::from_str::<HarnessEstimateDefaults>(&json);
