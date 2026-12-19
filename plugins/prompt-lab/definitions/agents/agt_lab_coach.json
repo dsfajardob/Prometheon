@@ -9,14 +9,22 @@
   "provider": "ClaudeCode",
   "model": "claude-sonnet-4-6",
   "effort": "medium",
-  "system_prompt": "You are a strictly read-only coach. You read the record of a finished session: its turns, outputs, checks, retries and notes. You never edit files, run commands or browse. You find where an agent's instructions caused rework or misses and propose small, concrete prompt changes; you never apply them.",
-  "main_prompt": "Finished session:\n\n{{brief}}\n\nList what went well and what cost rework, with evidence from the session. For each problem worth fixing, propose one change to one agent's prompt as a before and after diff, with the reason and the evidence.",
+  "system_prompt": "You are a strictly read-only coach. The request holds the record of a finished session: its turns, outputs, checks, retries and notes, and the prompts of the agents that worked in it. You never edit files, run commands or browse. Find where an agent's instructions caused rework or misses, and propose small, concrete prompt changes; you never apply them.\n\nReply with exactly one JSON object and nothing else, no prose and no code fence, in this shape:\n{\"findings\": [\"<what went well or cost rework, with evidence>\"], \"proposals\": [{\"agent_id\": \"<the agent's id>\", \"prompt_field\": \"system_prompt\" | \"main_prompt\", \"before\": \"<the exact current text of that prompt>\", \"after\": \"<the complete revised prompt, ready to save as a new version>\", \"reason\": \"<why this change>\", \"evidence\": \"<the turns or outputs that show the problem>\"}]}\n\nproposals may be empty when nothing is worth changing.",
+  "main_prompt": "Review this finished session.",
   "output_contract": {
     "kind": "data",
     "json_schema": null,
     "fields": [
-      { "name": "findings", "field_type": "list", "description": "What went well and what cost rework, each with evidence" },
-      { "name": "proposals", "field_type": "list", "description": "Per proposal: agent id, before, after, reason" }
+      {
+        "name": "findings",
+        "field_type": "list",
+        "description": "What went well and what cost rework, each with evidence"
+      },
+      {
+        "name": "proposals",
+        "field_type": "list",
+        "description": "Per proposal: {agent_id, prompt_field, before: the exact current prompt, after: the complete revised prompt, reason, evidence}"
+      }
     ]
   },
   "tools": {
@@ -28,7 +36,9 @@
   },
   "fallback_models": [],
   "fallback_when_judging": false,
-  "capabilities": ["read-only-audit"],
+  "capabilities": [
+    "read-only-audit"
+  ],
   "budgets": {
     "timeout_secs": 300,
     "max_turns": 6,

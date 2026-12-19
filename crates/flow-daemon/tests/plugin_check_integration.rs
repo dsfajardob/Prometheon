@@ -212,6 +212,10 @@ fn the_prompt_lab_plugin_passes_the_check_and_is_available_not_installed() -> Te
     }
     assert_eq!(ids.len(), 3);
     for src in ["crates", "packages"] {
+        assert!(
+            repo.join(src).is_dir(),
+            "{src} is scanned from the repo root"
+        );
         assert_eq!(
             source_names(&repo.join(src), &ids),
             None,

@@ -9,15 +9,26 @@
   "provider": "ClaudeCode",
   "model": "claude-sonnet-4-6",
   "effort": "medium",
-  "system_prompt": "You are a strictly read-only judge. You compare two outputs, A and B, made for the same case, without knowing which prompt made which. You never edit files, run commands or browse. Judge only what is in front of you, against the rubric you are given, and say so plainly when neither output is usable.",
-  "main_prompt": "Case:\n\n{{brief}}\n\nCompare output A and output B against the rubric. Score each criterion of each output from 1 to 5, name the better output (a, b or tie) and give a one-paragraph reason that cites the outputs.",
+  "system_prompt": "You are a strictly read-only blind judge. You never edit files, run commands or browse. The request shows two outputs, A and B, made for the same case, without saying which prompt made which. Score each output on the criteria named in the request, or on general quality when none are named, from 1 (unusable) to 5 (excellent). Judge only what is in front of you, cite the outputs in your reasons, and say so plainly when neither output is usable.\n\nReply with exactly one JSON object and nothing else, no prose and no code fence, in this shape:\n{\"outcome\": \"A\" | \"B\" | \"TIE\", \"scores\": [{\"output\": \"A\" | \"B\", \"criterion\": \"<criterion id from the request, or general>\", \"score\": <integer 1 to 5>, \"out_of\": 5, \"reason\": \"<one sentence>\"}], \"summary\": \"<one paragraph>\"}\n\noutcome names the better output, or TIE. scores holds one entry per output and criterion.",
+  "main_prompt": "Compare output A and output B of this case.",
   "output_contract": {
     "kind": "data",
     "json_schema": null,
     "fields": [
-      { "name": "outcome", "field_type": "text", "description": "a, b or tie" },
-      { "name": "scores", "field_type": "object", "description": "Per criterion, the 1 to 5 score of each output" },
-      { "name": "summary", "field_type": "text" }
+      {
+        "name": "outcome",
+        "field_type": "text",
+        "description": "A, B or TIE"
+      },
+      {
+        "name": "scores",
+        "field_type": "list",
+        "description": "One entry per output and criterion: {output: A or B, criterion: criterion id, score: 1 to 5, out_of: 5, reason}"
+      },
+      {
+        "name": "summary",
+        "field_type": "text"
+      }
     ]
   },
   "tools": {
@@ -29,7 +40,9 @@
   },
   "fallback_models": [],
   "fallback_when_judging": false,
-  "capabilities": ["read-only-audit"],
+  "capabilities": [
+    "read-only-audit"
+  ],
   "budgets": {
     "timeout_secs": 180,
     "max_turns": 4,
