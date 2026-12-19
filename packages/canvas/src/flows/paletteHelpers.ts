@@ -1,10 +1,13 @@
 import type {
+  AgentProfile,
   FlowNode,
   FlowNodeUiMeta,
   NodeId,
   NodeKindTag,
   NodePosition,
+  PluginListEntry,
   PluginRegistry,
+  SessionTemplateDocument,
 } from '@prometheon/contracts';
 import type {
   FlowPaletteDropPayload,
@@ -168,4 +171,61 @@ export function parseFlowPaletteDropPayload(
     return null;
   }
   return null;
+}
+
+/** The name of plugin `pluginId` from the plugin list, else the id itself. */
+export function pluginDisplayName(
+  pluginId: string,
+  installed: readonly PluginListEntry[],
+): string {
+  return installed.find((e) => e.manifest.plugin_id === pluginId)?.manifest.name ?? pluginId;
+}
+
+/** True when the plugin list holds plugin `pluginId` and it is not on (turned off, needs approval,
+ *  incompatible): its contributions stop showing at once, without waiting for a reload. A plugin the
+ *  list does not hold falls back to its id, so it is not hidden. */
+export function pluginIsListedOff(
+  pluginId: string,
+  installed: readonly PluginListEntry[],
+): boolean {
+  const entry = installed.find((e) => e.manifest.plugin_id === pluginId);
+  return entry !== undefined && entry.state !== 'on';
+}
+
+export interface PluginAgentGroup {
+  readonly pluginId: string;
+  readonly title: string;
+  readonly agents: readonly AgentProfile[];
+}
+
+/** One group per plugin the agents come from (`source_plugin_id`), in order of first appearance. */
+export function groupPluginAgents(
+  agents: readonly AgentProfile[],
+  installed: readonly PluginListEntry[],
+): readonly PluginAgentGroup[] {
+  const byPlugin = new Map<string, AgentProfile[]>();
+  for (const agent of agents) {
+    const pluginId = agent.ui_meta?.source_plugin_id;
+    if (pluginId === undefined || pluginId === null || pluginIsListedOff(pluginId, installed)) continue;
+    const list = byPlugin.get(pluginId) ?? [];
+    list.push(agent);
+    byPlugin.set(pluginId, list);
+  }
+  return [...byPlugin].map(([pluginId, list]) => ({
+    pluginId,
+    title: pluginDisplayName(pluginId, installed),
+    agents: list,
+  }));
+}
+
+const PLUGIN_SOURCE_PREFIX = 'plugin:';
+
+/** The name of the plugin a session template comes from (its source reads `plugin:<id>/<file>`), else null. */
+export function sessionTemplatePluginName(
+  doc: SessionTemplateDocument,
+  installed: readonly PluginListEntry[],
+): string | null {
+  if (!doc.file_path.startsWith(PLUGIN_SOURCE_PREFIX)) return null;
+  const pluginId = doc.file_path.slice(PLUGIN_SOURCE_PREFIX.length).split('/')[0] ?? '';
+  return pluginId.length > 0 ? pluginDisplayName(pluginId, installed) : null;
 }

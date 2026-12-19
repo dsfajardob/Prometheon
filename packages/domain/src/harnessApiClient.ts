@@ -10,6 +10,7 @@ import type {
   FlowConnectionDef,
   FlowEndpointNodeDef,
   FlowGraph,
+  FlowTemplateListEntry,
   FlowId,
   FlowInputBindingDef,
   FlowLoopBindingDef,
@@ -109,7 +110,7 @@ export interface HarnessConfigApiClient {
     harnessId: HarnessId,
     req: InvocationPreviewRequest,
   ) => Promise<InvocationPreview>;
-  listFlowGraphTemplates(): Promise<FlowGraph[]>;
+  listFlowGraphTemplates(): Promise<FlowTemplateListEntry[]>;
   readonly getFlowConfigFile?: (
     flowId: FlowId,
   ) => Promise<FlowConfigFileDocumentWithWarnings>;
@@ -171,6 +172,16 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
   ): Promise<FlowConfigFile>;
   importAgentConfig(config: AgentConfigFile): Promise<AgentProfile>;
   exportAgentConfig(agentId: AgentId): Promise<AgentConfigFile>;
+}
+
+/** A flow template, with the plugin it comes from while that plugin is on (missing otherwise). */
+function parseFlowTemplateListEntry(value: unknown, field: string): FlowTemplateListEntry {
+  const pluginId = expectRecord(value, field)['source_plugin_id'];
+  if (pluginId !== undefined && pluginId !== null && typeof pluginId !== 'string') {
+    throw new Error(`${field}.source_plugin_id must be a string`);
+  }
+  const graph = parseFlowGraph(value, field);
+  return typeof pluginId === 'string' ? { ...graph, source_plugin_id: pluginId } : graph;
 }
 
 function parseHarnessCommandSpec(
@@ -1104,13 +1115,13 @@ export function createHarnessConfigApiClient(
       );
     },
 
-    listFlowGraphTemplates(): Promise<FlowGraph[]> {
+    listFlowGraphTemplates(): Promise<FlowTemplateListEntry[]> {
       return fetchJson(
         `${normalizedBase}/api/flow-graph-templates`,
         { method: 'GET' },
         (raw) =>
-          expectArray(raw, 'FlowGraph[]').map((item, idx) =>
-            parseFlowGraph(item, `FlowGraph[${String(idx)}]`),
+          expectArray(raw, 'FlowTemplateListEntry[]').map((item, idx) =>
+            parseFlowTemplateListEntry(item, `FlowTemplateListEntry[${String(idx)}]`),
           ),
       );
     },

@@ -1,15 +1,17 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowGraph, FlowId } from '@prometheon/contracts';
-import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore } from '@prometheon/domain';
+import type { FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
+import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
 import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
 import { Copy, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
+import { pluginDisplayName, pluginIsListedOff } from './paletteHelpers';
 
 export interface FlowTemplateGalleryProps {
-  readonly templates: readonly FlowGraph[];
+  /** A template a plugin contributes carries `source_plugin_id`; a user file with the same id does not. */
+  readonly templates: readonly FlowTemplateListEntry[];
   readonly onUseTemplate: (template: FlowGraph) => void | Promise<void>;
   readonly onDuplicateTemplate?: ((template: FlowGraph) => void | Promise<void>) | undefined;
   readonly onExportTemplate?: ((template: FlowGraph) => void) | undefined;
@@ -57,8 +59,11 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
   const [confirmState, setConfirmState] = useState<PendingTemplateConfirm>({ open: false });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
   const settings = useAppSettingsStore((s) => s.settings);
-  const sortedTemplates = useMemo<readonly FlowGraph[]>(() => sortFlowTemplates(templates), [templates]);
-  const hasActions = onDuplicateTemplate !== undefined || onExportTemplate !== undefined || onDeleteTemplate !== undefined;
+  const installedPlugins = usePluginsStore((s) => s.installed);
+  const sortedTemplates = useMemo<readonly FlowTemplateListEntry[]>(
+    () => sortFlowTemplates(templates).filter((t) => t.source_plugin_id == null || !pluginIsListedOff(t.source_plugin_id, installedPlugins)),
+    [templates, installedPlugins],
+  );
 
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) return;
@@ -89,6 +94,10 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
           const prerequisites = getFlowTemplatePrerequisites(tpl);
           const isBusy = pendingTemplateId === tpl.id;
           const configPath = `flow-templates/${tpl.id}.json → ${tpl.ui_meta?.engine_class ?? turnRoundFlowEngine.className}`;
+          // A plugin's template is read-only: it can be copied, never deleted.
+          const fromPlugin = tpl.source_plugin_id != null ? pluginDisplayName(tpl.source_plugin_id, installedPlugins) : undefined;
+          const deleteTemplate = fromPlugin === undefined ? onDeleteTemplate : undefined;
+          const hasActions = onDuplicateTemplate !== undefined || onExportTemplate !== undefined || deleteTemplate !== undefined;
           const buttonTestId = useButtonTestIdPrefix !== undefined ? `${useButtonTestIdPrefix}-${tpl.id}` : `use-flow-template-${tpl.id}`;
           return (
             <article key={tpl.id} data-testid={`${cardTestIdPrefix}-${tpl.id}`} className={CARD_CLASS}>
@@ -113,7 +122,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                         <span className="inline-flex items-center gap-2"><FileCode2 aria-hidden="true" /><span>Export JSON</span></span>
                       </DropdownMenuItem>
                     ) : null}
-                    {onDeleteTemplate !== undefined ? (
+                    {deleteTemplate !== undefined ? (
                       <>
                         {onDuplicateTemplate !== undefined || onExportTemplate !== undefined ? <DropdownMenuSeparator /> : null}
                         <DropdownMenuItem destructive testId={`delete-flow-template-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'delete', template: tpl }); }}>
@@ -131,7 +140,10 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                 </div>
               ) : null}
               <div className="flex items-center justify-between gap-2">
-                <p title={configPath} className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{formatTemplateMeta(tpl)}</p>
+                <p title={configPath} className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">
+                  {formatTemplateMeta(tpl)}
+                  {fromPlugin !== undefined ? <span data-testid={`flow-template-source-${tpl.id}`}> · From {fromPlugin}</span> : null}
+                </p>
                 <Button variant="secondary" size="sm" disabled={isBusy} onClick={(): void => { void onUseTemplate(tpl); }} testId={buttonTestId}>
                   {useButtonTestIdPrefix === undefined ? <span data-testid={`template-use-${tpl.id}`}>{isBusy ? 'Creating…' : 'Use template'}</span> : <span>{isBusy ? 'Creating…' : 'Use template'}</span>}
                 </Button>
