@@ -13,7 +13,7 @@ use crate::{
     definition_history::lock_definition_writes,
     definitions::*,
     error::*,
-    library_db::LibraryConfigStore,
+    library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::*,
     projects_db::*,
     projects_routes::*,
@@ -154,22 +154,36 @@ fn find_src(
         LibraryConfigStore::new(&st.data_dir),
     );
     let msg = format!("Source '{sid}' not found");
-    let src = store
-        .load()?
+    let cfg = store.load()?;
+    refuse_installed_plugin_source(&cfg, &sid)?;
+    let src = cfg
         .sources
         .into_iter()
         .find(|s| s.id == sid)
         .ok_or(DaemonError::NotFound(msg))?;
     Ok((store, sid, src))
 }
+/// An installed plugin's source (EPC-024) is managed from `/api/plugins` only: the legacy source
+/// routes never update, replace or delete it.
+fn refuse_installed_plugin_source(
+    cfg: &LibrarySourcesConfigFile,
+    sid: &LibrarySourceId,
+) -> Res<()> {
+    if InstalledPluginExclusions::of(cfg).source_ids.contains(sid) {
+        let detail = "this source belongs to an installed plugin; manage it from Plugins";
+        return Err(Spec002ApiError::conflict(detail, vec![]).into());
+    }
+    Ok(())
+}
 fn merged_srcs(st: &AppState) -> Res<(Vec<LocalMcpServerConfig>, Vec<LibrarySourceRecord>)> {
     let store = LibraryConfigStore::new(&st.data_dir);
     let (cfg, b) = (store.load()?, store.discover_builtin_plugin_sources());
     let bids: HashSet<_> = b.iter().map(|(s, _)| &s.id).collect();
+    let installed = InstalledPluginExclusions::of(&cfg);
     let mut out: Vec<_> = cfg
         .sources
         .into_iter()
-        .filter(|s| !bids.contains(&s.id))
+        .filter(|s| !bids.contains(&s.id) && !installed.source_ids.contains(&s.id))
         .collect();
     out.extend(b.into_iter().map(|(s, _)| s));
     Ok((cfg.local_mcp_servers, out))
@@ -328,6 +342,8 @@ async fn install_source(
     Json(req): Json<InstallLibrarySourceRequest>,
 ) -> Res<Json<LibrarySourceRecord>> {
     seg(&raw, "source_id", "bad_id")?;
+    let sid = LibrarySourceId::new(raw.as_str());
+    refuse_installed_plugin_source(&LibraryConfigStore::new(&st.data_dir).load()?, &sid)?;
     ensure_no_secret(&req)?;
     let bad_c =
         |c: &str| c.trim().is_empty() || c.starts_with('-') || c.contains(char::is_whitespace);
@@ -562,6 +578,7 @@ async fn collect_items_ro(
         }
     }
     let (cfg_mcps, srcs) = merged_srcs(st)?;
+    let installed = InstalledPluginExclusions::of(&LibraryConfigStore::new(&st.data_dir).load()?);
     let mut items = Vec::new();
     for src in srcs {
         let Some(dir) = dir_ro(&src, &wss) else {
@@ -572,6 +589,9 @@ async fn collect_items_ro(
         };
         let en: HashSet<_> = src.enabled_item_ids.iter().collect();
         for mut it in scan_library_tree(&src.id, &files, &descs, &caps).0 {
+            if installed.excludes(&it.source_id, it.plugin_manifest.as_ref()) {
+                continue;
+            }
             it.enabled = en.contains(&it.id)
                 || it
                     .plugin_manifest
@@ -665,10 +685,7 @@ async fn put_local_mcp(
             return Err(DaemonError::FieldValidation(errs).into());
         }
     }
-    let store = LibraryConfigStore::new(&st.data_dir);
-    let mut cfg = store.load()?;
-    cfg.local_mcp_servers = servers;
-    store.save(&cfg)?;
+    let cfg = LibraryConfigStore::new(&st.data_dir).replace_local_mcps(servers)?;
     Ok(Json(cfg.local_mcp_servers))
 }
 async fn put_plugin_settings(
