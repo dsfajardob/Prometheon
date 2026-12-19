@@ -708,6 +708,11 @@ async fn put_plugin_settings(
         },
         None => PluginEnablementScope::App,
     };
+    // A request that will be refused writes nothing: the turn-on check runs before the
+    // settings are saved.
+    if req.enabled == Some(true) && plugins_routes::is_installed(&st, &pid_s)? {
+        plugins_routes::ensure_can_turn_on(&st, &pid_s, &scope).await?;
+    }
     let settings = map.into_iter().collect();
     let set = SetPluginSettingsRequest {
         scope: scope.clone(),

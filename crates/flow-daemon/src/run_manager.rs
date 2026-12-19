@@ -1550,9 +1550,9 @@ impl RunManager {
                 .map(|b| b.for_run(&run_id, (pause_drain.clone(), cancel.clone()))),
         });
         set_system_prompts(&mut planned, &composed_prompts);
-        for (id, composed) in consult_prompts {
+        for (id, parts) in consult_prompts {
             if let Some(node) = planned.get_mut(&id) {
-                node.consult_system_parts = Some(composed.parts);
+                node.consult_system_parts = Some(parts);
             }
         }
         // A session step run's human review nodes wait at a gate the person decides.
@@ -2461,7 +2461,9 @@ fn run_plugins_for(
 /// plugins resolve differently for a consult, for consults; and activity notes by node.
 type InjectionOutput = (
     BTreeMap<NodeId, ComposedSystemPrompt>,
-    BTreeMap<NodeId, ComposedSystemPrompt>,
+    // A consult's system parts per node: an empty list when the consult resolution adds nothing,
+    // so a consult never falls back to the work parts (which can carry plugin skills).
+    BTreeMap<NodeId, Vec<ComposedPromptPart>>,
     Vec<(NodeId, String)>,
 );
 
@@ -2724,9 +2726,8 @@ async fn apply_workspace_library_injection(
         if let Some(consult) = consult_plugins.get(&node.id) {
             let consult_asm = assemble(PluginRunKind::Consult, consult);
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
-            if let Some(composed) = compose(&skills) {
-                consult_prompts_out.insert(node.id.clone(), composed);
-            }
+            let parts = compose(&skills).map(|c| c.parts).unwrap_or_default();
+            consult_prompts_out.insert(node.id.clone(), parts);
         }
 
         let granted = tools.granted(&node.id);
@@ -2977,8 +2978,15 @@ mod tests {
         );
         // The consult prompt is composed from the consult resolution (here the same plugin, its
         // permission setting forced safe).
+        let consult_text = consult.get(&node).map(|parts| {
+            parts
+                .iter()
+                .map(|p| p.content.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         assert!(
-            rendered(&consult).is_some_and(|r| r.contains("PROBE-SKILL")),
+            consult_text.is_some_and(|r| r.contains("PROBE-SKILL")),
             "{consult:?}"
         );
         assert!(notes.is_empty());

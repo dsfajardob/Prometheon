@@ -428,12 +428,23 @@ async fn a_plugin_runs_where_it_is_on_in_the_node_worktree_and_never_after_its_f
         .await?;
     assert!(other.iter().all(|r| !r.contains("server.mjs")), "{other:?}");
 
-    // A settings file that cannot be read: no plugin for the run.
+    // A settings file that cannot be read: no plugin for the run, even one the app has on (read
+    // as an empty project layer, the app layer alone would turn it on).
+    assert_eq!(
+        e.enable(ID, json!({ "kind": "app" })).await?.0,
+        StatusCode::NO_CONTENT
+    );
     let saved = std::fs::read_to_string(&settings)?;
     std::fs::write(&settings, "{ not json")?;
-    let (_, unread) = e.run(&on_ws, &[("kept", &kept)]).await?;
+    let (_, unread) = e.run(&on_ws, &[("dropped", &dropped)]).await?;
     assert!(!unread[0].contains("server.mjs"), "{}", unread[0]);
     std::fs::write(&settings, saved)?;
+    let off = json!({ "scope": { "kind": "app" }, "enabled": false });
+    let enablement = format!("/api/plugins/{ID}/enablement");
+    assert_eq!(
+        e.call(Method::PUT, &enablement, Some(off)).await?.0,
+        StatusCode::NO_CONTENT
+    );
 
     // Files changed after approval: listed as needing approval and never injected.
     std::fs::write(plugin.join("server.mjs"), "// changed\n")?;

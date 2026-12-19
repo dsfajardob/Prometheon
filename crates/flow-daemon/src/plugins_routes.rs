@@ -898,7 +898,7 @@ fn check_id(id: &str) -> Result<(), Spec002ApiError> {
 
 /// 404 when `id` is not installed; 409 with the reason unless the plugin, as its files are now
 /// for `scope`, is listed Off or On.
-async fn ensure_can_turn_on(
+pub(crate) async fn ensure_can_turn_on(
     st: &AppState,
     id: &str,
     scope: &PluginEnablementScope,
