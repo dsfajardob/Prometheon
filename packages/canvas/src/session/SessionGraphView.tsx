@@ -1132,10 +1132,11 @@ export function computeQueueAhead(
 /**
  * The agents of a turn of the round's card step that no card of the round uses: their nodes,
  * found through the session's launched flow, are listed in `session.round_team.off_round_node_ids`.
+ * Nothing is off the round while its cards are being chosen (`choosing`: a select gate is open).
  */
-export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn): ReadonlySet<string> | undefined {
+export function computeOffRoundAgentKeys(session: Session, turn: SessionTurn, choosing = false): ReadonlySet<string> | undefined {
   const team = session.round_team;
-  if (team == null || team.off_round_node_ids.length === 0 || turn.round !== team.round) return undefined;
+  if (choosing || team == null || team.off_round_node_ids.length === 0 || turn.round !== team.round) return undefined;
   const off = new Set(team.off_round_node_ids);
   const bindings = (session.launch_snapshot?.flow.agents ?? []).filter((b) => (b.turn_id ?? null) === (turn.step_id ?? null));
   // An agent on several nodes of the step is off the round only when every one of them is.
@@ -1189,6 +1190,7 @@ export function buildSessionGraphTopology(params: {
   } = params;
 
   const agentProfileIndex = buildAgentProfileIndex(agents ?? []);
+  const choosingCards = (gates ?? []).some((g) => g.session_id === session.id && g.kind === 'select_items');
 
   const fallbackJumpToConsultTarget = (
     fromTurnId: TurnId,
@@ -1311,7 +1313,7 @@ export function buildSessionGraphTopology(params: {
         autoGate: isAutoGate(turnGateKind(session, turn), yolo),
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
-        offRoundAgentKeys: computeOffRoundAgentKeys(session, turn),
+        offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,

@@ -31,14 +31,15 @@ use flow_contracts::{
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
     LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
-    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet, TriggerAttribution, TurnConversationItem,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, WorkspacePaths, YoloConfig,
-    generate_prefixed_ulid, is_safe_relative_path, now_utc_ms, session_branch_name,
+    ReviseSessionSpecResponse, RouteTarget, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session,
+    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet,
+    TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
+    is_safe_relative_path, now_utc_ms, session_branch_name,
 };
 use flow_engine::{
     DEFAULT_SPEC_DOC_PATH, LOCAL_MODEL_PREFIX, LimitHold, LimitWhy, PreflightFacts,
@@ -50,7 +51,7 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
-        routing::{available_routes, describe_routes, draft_owner},
+        routing::{available_routes, draft_owner},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
         waves::{compute_waves, remove_card, validate_card_dependency_graph},
@@ -3404,6 +3405,7 @@ pub(crate) fn owner_routes(
                 card_folder(session, folder_id.clone(), linked).as_deref(),
             ),
             folder_id,
+            owners_checked: Some(true),
         });
     Some(routes.collect())
 }
@@ -3423,11 +3425,7 @@ pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), S
             None => errors.push(field_err(
                 format!("cards.{}", card.code),
                 "no_owner_route",
-                format!(
-                    "No owner route of card '{}''s folder takes it; tag it with one of: {}",
-                    card.code,
-                    describe_routes(&routes)
-                ),
+                no_owner_message(&card.code, &routes),
             )),
         }
     }
@@ -3438,8 +3436,25 @@ pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), S
     Err(Spec002ApiError::unprocessable(detail.join("; "), errors))
 }
 
+/// Why no agent takes the card `code` in its folder, in plain words, with the tags that would
+/// give it one: "No agent takes card C-3 in this folder. Tag it with one of: web → Web Dev."
+fn no_owner_message(code: &str, routes: &[RouteTarget]) -> String {
+    if routes.is_empty() {
+        return format!("No agent takes card {code} in this folder, whatever its tags.");
+    }
+    let routes = (routes.iter())
+        .map(|r| match r.tag.as_deref() {
+            None => format!("any tag → {}", r.agent_name),
+            Some(tag) => format!("{tag} → {}", r.agent_name),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("No agent takes card {code} in this folder. Tag it with one of: {routes}.")
+}
+
 /// The owners a card in `folder` may get (`GET /api/sessions/{id}/routes?folder=`), from the
-/// flow's router edges; a pure read.
+/// flow's router edges; a pure read. `owners_checked` is set when the session's cards have
+/// owner routes at all.
 async fn get_session_routes(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -3465,13 +3480,16 @@ async fn get_session_routes(
         )));
     };
     let folder_id = card_folder(&session, trim_opt(query.folder), &folders);
-    let routes = card_routing(&session).map_or_else(Vec::new, |(graph, step)| {
+    let routing = card_routing(&session);
+    let owners_checked = routing.is_some().then_some(true);
+    let routes = routing.map_or_else(Vec::new, |(graph, step)| {
         available_routes(&graph, &step, folder_id.as_deref())
     });
     Ok(Json(AvailableRoutesResponse {
         session_id,
         folder_id,
         routes,
+        owners_checked,
     }))
 }
 

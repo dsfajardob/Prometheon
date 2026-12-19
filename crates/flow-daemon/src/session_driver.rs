@@ -1547,8 +1547,8 @@ impl Driver {
     }
 
     /// Who works in this round: the team of each per-card step over the round's selected
-    /// cards ([`compute_round_team`]). A step no selected card reaches is left out: none of
-    /// its nodes is off-round yet.
+    /// cards ([`compute_round_team`]), with the roster of every per-card step. A step no
+    /// selected card reaches is left out of the members: none of its nodes is off-round yet.
     fn round_team(&self, session: &Session) -> RoundTeamSummary {
         let open: BTreeSet<&CardId> = self.state.open_cards().map(|c| &c.id).collect();
         let selected: Vec<SessionCard> = (session.cards.iter())
@@ -1560,9 +1560,11 @@ impl Driver {
             round,
             members: Vec::new(),
             off_round_node_ids: Vec::new(),
+            roster: Vec::new(),
         };
         for turn in self.state.turns.iter().filter(|t| t.per_card()) {
             let step = compute_round_team(&self.graph, &turn.step.id, round, &selected);
+            team.roster.extend(step.roster);
             if !step.members.is_empty() {
                 team.members.extend(step.members);
                 team.off_round_node_ids.extend(step.off_round_node_ids);
@@ -1593,7 +1595,13 @@ impl Driver {
         self.pick_up_requeued().await?;
         self.phases = BTreeMap::new();
         self.apply(EngineEvent::RoundStarted { round })?;
-        let team = self.round_team(&self.session().await?);
+        // While the round's cards are still being chosen it has only its roster: its members
+        // and off-round nodes are written when its per-card step starts.
+        let team = RoundTeamSummary {
+            members: Vec::new(),
+            off_round_node_ids: Vec::new(),
+            ..self.round_team(&self.session().await?)
+        };
         self.edit(|s| {
             s.current_round = round;
             s.round_team = Some(team.clone());

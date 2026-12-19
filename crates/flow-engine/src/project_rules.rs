@@ -1789,6 +1789,7 @@ mod tests {
             session_id: flow_contracts::SessionId::new("ses_1"),
             folder_id: id.map(str::to_owned),
             routes,
+            owners_checked: Some(true),
         };
         let routes = [
             folder(Some("web"), vec![route("ui"), route("")]),
