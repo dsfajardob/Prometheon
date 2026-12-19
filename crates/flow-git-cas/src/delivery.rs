@@ -443,6 +443,30 @@ async fn merge_tree_on(
     Ok(Merged::Tree(tree))
 }
 
+/// The variables through which the daemon's environment would put an identity (or a date) of
+/// its own into a commit: removed from every `commit-tree` the driver runs, so the commit is
+/// the repository's Git config identity alone.
+const COMMIT_IDENTITY_ENV_KEYS: [&str; 7] = [
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+    "EMAIL",
+];
+
+/// The environment changes of a `commit-tree`: [`COMMIT_IDENTITY_ENV_KEYS`] removed, then
+/// `extra`.
+fn commit_env<'a>(extra: &[(&'a str, Option<&'a OsStr>)]) -> Vec<(&'a str, Option<&'a OsStr>)> {
+    let mut envs: Vec<(&str, Option<&OsStr>)> = COMMIT_IDENTITY_ENV_KEYS
+        .iter()
+        .map(|key| (*key, None))
+        .collect();
+    envs.extend_from_slice(extra);
+    envs
+}
+
 /// Commits `tree` on top of `first` as the repository's own identity with `message` verbatim;
 /// `KeepAgentName` keeps `second` as a second parent, `UseGitConfig` squashes. A repository
 /// without an identity is the missing-identity error.
@@ -469,7 +493,7 @@ async fn commit_tree(
         CommitAuthorMode::UseGitConfig => {}
     }
     args.extend(["-m", message]);
-    let made = git_raw(repo, &args).await?;
+    let made = git_raw_env(repo, &args, &commit_env(&[])).await?;
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
@@ -1038,7 +1062,8 @@ impl DeliveryDriver for GitDeliveryDriver {
             return Ok(plan_take_back(req, false).await?.preview);
         };
         let _guard = lock.lock().await;
-        Ok(plan_take_back(req, true).await?.preview)
+        let is_git_repo = own_repo(&req.record.repo).await?;
+        Ok(plan_take_back(req, is_git_repo).await?.preview)
     }
 
     /// See [`take_back_now`]: one revert commit on the session branch, moved by a
@@ -1048,7 +1073,8 @@ impl DeliveryDriver for GitDeliveryDriver {
             return take_back_now(req, false).await;
         };
         let _guard = lock.lock().await;
-        take_back_now(req, true).await
+        let is_git_repo = own_repo(&req.record.repo).await?;
+        take_back_now(req, is_git_repo).await
     }
 
     /// Commits in a throwaway worktree detached at the session head (hooks run there), then
@@ -1071,7 +1097,8 @@ impl DeliveryDriver for GitDeliveryDriver {
 /// Moves the user's branch `target_ref` from `old` to `new` as [`DeliverRequest`] describes:
 /// `merge --ff-only` in the checkout that has it open, else a compare-and-swap `update-ref`.
 /// `None` when it moved; else why nothing changed and the files in the way. `action` names
-/// what to do again (`deliver`).
+/// what to do again (`deliver`). A target that is a symbolic ref is refused: writing through
+/// it would move the branch it points at without the checkout that may have that one open.
 async fn advance_target(
     repo: &Path,
     target_ref: &str,
@@ -1081,12 +1108,21 @@ async fn advance_target(
 ) -> ContractResult<Option<(String, Option<Vec<String>>)>> {
     let branch = short_name(target_ref);
     let refused = |reason: String| Some((reason, None));
+    if git_raw(repo, ["symbolic-ref", "-q", target_ref])
+        .await?
+        .code
+        == Some(0)
+    {
+        return Ok(refused(format!(
+            "branch '{branch}' points at another branch; nothing was changed"
+        )));
+    }
     let checkout = match open_checkout(repo, target_ref).await? {
         Ok(checkout) => checkout,
         Err(reason) => return Ok(refused(reason)),
     };
     let Some(checkout) = checkout else {
-        let moved = git_raw(repo, ["update-ref", target_ref, new, old]).await?;
+        let moved = git_raw(repo, ["update-ref", "--no-deref", target_ref, new, old]).await?;
         if moved.code != Some(0) {
             return Ok(refused(format!(
                 "branch '{branch}' moved meanwhile; nothing was changed: {}",
@@ -1169,6 +1205,7 @@ const TAKE_BACK_TRAILER: &str = "Prometheon-Take-Back:";
 
 impl GitDeliveryDriver {
     /// The repository's lock, or `None` when the folder is not a Git repository of its own.
+    /// The caller asks [`own_repo`] again once it holds the lock: that answer is the one used.
     async fn take_back_lock(
         &self,
         req: &TakeBackRequest,
@@ -1183,12 +1220,23 @@ impl GitDeliveryDriver {
 /// Git with `GIT_CEILING_DIRECTORIES` set to the repository's parent, so it never finds a
 /// repository above the folder.
 async fn git_ceiled(repo: &Path, args: &[&str]) -> ContractResult<GitOut> {
+    git_ceiled_env(repo, args, &[]).await
+}
+
+/// [`git_ceiled`] with further environment changes, as [`git_raw_env`] takes them.
+async fn git_ceiled_env(
+    repo: &Path,
+    args: &[&str],
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitOut> {
     let canonical = tokio::fs::canonicalize(repo).await.ok();
     let parent = canonical
         .as_deref()
         .and_then(Path::parent)
         .map(Path::as_os_str);
-    git_raw_env(repo, args, &[("GIT_CEILING_DIRECTORIES", parent)]).await
+    let mut envs = envs.to_vec();
+    envs.push(("GIT_CEILING_DIRECTORIES", parent));
+    git_raw_env(repo, args, &envs).await
 }
 
 /// `repo` is the top folder of a Git repository (not a folder inside another one).
@@ -1247,22 +1295,61 @@ async fn diff_stats(repo: &Path, old: &str, new: &str) -> ContractResult<Vec<Dif
         .collect())
 }
 
-/// The commit between the delivered head and `target_head` that takes `delivery` back.
+/// How many commits after the delivered head are searched for a take-back commit. Past them a
+/// take-back made earlier is not found in Git; the store's mark on the delivery record
+/// (`DeliveryRecord::taken_back`, the caller's fact) is the backstop.
+const TAKE_BACK_SEARCH_LIMIT: &str = "--max-count=200";
+
+/// The commit between the delivered head and `target_head` that takes `delivery` back. Only a
+/// commit Git would have made for it counts: the trailer block (not any line of the message,
+/// which an agent's commit delivered later could carry) names exactly this delivery, it has
+/// one parent, and its tree is the delivery's revert computed from that parent.
 async fn revert_in(
     repo: &Path,
     target_head: &str,
     delivered: &str,
+    previous: &str,
     delivery: &str,
 ) -> ContractResult<Option<String>> {
-    let trailer = format!("{TAKE_BACK_TRAILER} {delivery}");
+    let key = TAKE_BACK_TRAILER.trim_end_matches(':');
+    let format = format!("--format=%H%x1f%P%x1f%T%x1f%(trailers:key={key},valueonly)%x1e");
     let range = format!("{delivered}..{target_head}");
-    let log = git(repo, ["log", "--format=%H%x1f%B%x1e", range.as_str(), "--"]).await?;
-    Ok(log.split('\x1e').find_map(|entry| {
-        let (commit, body) = entry.split_once('\x1f')?;
-        body.lines()
-            .any(|line| line.trim() == trailer)
-            .then(|| commit.trim().to_owned())
-    }))
+    let args = [
+        "log",
+        TAKE_BACK_SEARCH_LIMIT,
+        format.as_str(),
+        range.as_str(),
+        "--",
+    ];
+    let log = git_ceiled(repo, &args).await?;
+    if log.code != Some(0) {
+        return Err(ContractError::Git(format!(
+            "git log in '{}' failed: {}",
+            repo.display(),
+            log.stderr
+        )));
+    }
+    for entry in log.stdout.split('\x1e') {
+        let mut fields = entry.trim_start_matches('\n').split('\x1f');
+        let (Some(commit), Some(parents), Some(tree), Some(values)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if !values.lines().any(|value| value.trim() == delivery) {
+            continue;
+        }
+        let mut parents = parents.split_whitespace();
+        let (Some(parent), None) = (parents.next(), parents.next()) else {
+            continue;
+        };
+        if let Merged::Tree(reverted) = revert_tree(repo, delivered, parent, previous).await?
+            && reverted == tree.trim()
+        {
+            return Ok(Some(commit.trim().to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// One branch to move from `head` to a revert commit of `tree`.
@@ -1359,7 +1446,7 @@ async fn gather(
         .collect();
     preview.files = diff_stats(repo, previous, delivered).await?;
     let delivery = record.delivery_id.as_str();
-    facts.revert_found = revert_in(repo, &target_head, delivered, delivery).await?;
+    facts.revert_found = revert_in(repo, &target_head, delivered, previous, delivery).await?;
 
     let Some(session_head) = ref_head(repo, &session_ref).await? else {
         facts.unwritable = Some(format!(
@@ -1442,7 +1529,7 @@ async fn revert_commit(
         "-m",
         message,
     ];
-    let made = git_ceiled(repo, &args).await?;
+    let made = git_ceiled_env(repo, &args, &commit_env(&[])).await?;
     if made.code == Some(0) {
         return Ok(Ok(made.stdout));
     }
