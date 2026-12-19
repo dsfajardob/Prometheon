@@ -39,7 +39,7 @@ use flow_engine::{
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
-            fix_cards_to_select, restore_reopen, select_fix_card,
+            fix_cards_to_select, reopen_for_requeued, restore_reopen, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
@@ -390,6 +390,25 @@ pub(crate) const fn bring_target_refusal(status: SessionStatus) -> Option<&'stat
         SessionStatus::NeedsYou | SessionStatus::Pausing => Some(
             "this session waits for a decision or is pausing; bring the target in once it runs, pauses or completes",
         ),
+    }
+}
+
+/// Why cards cannot be put back on the Backlog in a session with `status`: one that ended any
+/// way but `Completed` runs nothing more (a `Completed` one is reopened for them).
+pub(crate) const fn requeue_refusal(status: SessionStatus) -> Option<&'static str> {
+    match status {
+        SessionStatus::Running
+        | SessionStatus::Paused
+        | SessionStatus::Pausing
+        | SessionStatus::NeedsYou
+        | SessionStatus::BlockedNeedsYou
+        | SessionStatus::Completed => None,
+        SessionStatus::Cancelled
+        | SessionStatus::Stopped
+        | SessionStatus::StoppedAtLimit
+        | SessionStatus::Failed => {
+            Some("This session has ended; start a new session to redo these cards")
+        }
     }
 }
 
@@ -1695,9 +1714,12 @@ impl Driver {
                 return Ok(false);
             }
             EngineCommand::FinishSession => {
-                // Cards put back on the Backlog meanwhile run in one more round, if allowed.
-                let more = self.state.round < self.state.max_rounds.get();
-                if !self.finished && more && self.pick_up_requeued().await? {
+                // Cards put back on the Backlog meanwhile run in one more round, added for
+                // them when the session has none left: they are never left on the Backlog.
+                if !self.finished && self.pick_up_requeued().await? {
+                    if self.state.round >= self.state.max_rounds.get() {
+                        self.add_round().await?;
+                    }
                     self.start_round(self.state.round.saturating_add(1)).await?;
                     return Ok(true);
                 }
@@ -2274,11 +2296,7 @@ impl Driver {
             let why = "A step of the session is running; take it back once it has finished";
             return Ok(Err(("session_busy", why.to_owned())));
         }
-        let req = TakeBackRequest {
-            session_branch: take_back_branch(&session, &record, &self.sid),
-            record,
-            message: format!("Take back {delivery_id}: {}", session.title),
-        };
+        let req = take_back_request(&session, record, &self.sid);
         if req.record.taken_back.is_none() {
             // A take-back Git would refuse is answered before anything is logged, so a refusal
             // leaves no started take-back for every later start to look up again. `take_back`
@@ -2326,6 +2344,19 @@ impl Driver {
             let text = format!("Delivery {delivery_id} was taken back, but {reason}");
             self.note(text).await;
         }
+        // A session branch a tidy-up deleted gets no revert: the target was taken back alone.
+        // Git has written the revert: a failed read here never keeps the record from being kept.
+        let delivery = self.runs.delivery_driver();
+        let (repo, branch) = (&req.record.repo, &req.session_branch);
+        let gone = matches!(delivery.branch_head(repo, branch).await, Ok(None));
+        if gone && req.record.taken_back.is_none() {
+            let target = &req.record.target_branch;
+            self.note(format!(
+                "Delivery {delivery_id} was taken back on {target} only: the session branch \
+                 {branch} was tidied away"
+            ))
+            .await;
+        }
         if let Some(mark) = &req.record.taken_back {
             let why = format!(
                 "Delivery {delivery_id} was taken back by {}",
@@ -2341,7 +2372,7 @@ impl Driver {
         self.store.db().save_delivery(&record).await?;
         self.mark_taken_back(&record).await?;
         let first = session.turns.first().map(|t| t.id.clone());
-        if let Some(turn_id) = session.active_turn_id.clone().or(first) {
+        if let Some(turn_id) = session.active_turn_id.clone().or(first).filter(|_| !gone) {
             let title = format!("after taking back {delivery_id}");
             self.commit_documents_out(&turn_id, &title).await;
         }
@@ -2349,9 +2380,11 @@ impl Driver {
     }
 
     /// At start: a take-back logged as started whose record has no mark (the daemon stopped
-    /// between Git's revert and keeping the record) is looked up in Git, read-only. A revert
-    /// found there is kept on the record; [`Self::recover_deliveries`] then marks its cards and
-    /// logs it. A failure is noted and never stops the driver.
+    /// between Git's revert and keeping the record) is looked up in Git. When the target holds
+    /// its revert, the session branch gets its own revert if it missed it (the daemon stopped
+    /// between the two refs), through the same path as a second take-back, and the revert is
+    /// kept on the record; [`Self::recover_deliveries`] then marks its cards and logs it. A
+    /// target without the revert is left alone. A failure is noted and never stops the driver.
     async fn recover_take_backs(&self) {
         if let Err(err) = self.try_recover_take_backs().await {
             self.note(format!("A take-back could not be reconciled: {err}"))
@@ -2379,13 +2412,16 @@ impl Driver {
             .collect();
         let (session, delivery) = (self.session().await?, self.runs.delivery_driver());
         for record in lost {
-            let req = TakeBackRequest {
-                session_branch: take_back_branch(&session, &record, &self.sid),
-                record,
-                message: String::new(),
-            };
+            let req = take_back_request(&session, record, &self.sid);
             let preview = delivery.preview_take_back(&req).await?;
             if let Some(TakeBackBlocked::AlreadyTakenBack { revert_commit }) = preview.blocked {
+                if let TakeBackOutcome::SessionBranchNotReverted { reason, .. } =
+                    delivery.take_back(&req).await?
+                {
+                    let id = &req.record.delivery_id;
+                    self.note(format!("Delivery {id} was taken back, but {reason}"))
+                        .await;
+                }
                 let mut record = req.record;
                 record.taken_back = Some(TakenBackMark {
                     revert_commit,
@@ -2422,15 +2458,22 @@ impl Driver {
     /// to start again on a fresh branch from the session's head: its own branch, whose work the
     /// take-back reverted, is deleted with its checkout in every Git folder of the session.
     /// Everything is checked first, and a refusal (its code naming the card) changes nothing:
-    /// a card not taken back, running, with commits not in the session, or with uncommitted
-    /// changes in its checkout. A branch that moved or is open elsewhere when it is deleted
-    /// stops there (the cards before it are put back). The engine takes them at its next round
-    /// ([`Self::pick_up_requeued`]), never in the one going on.
+    /// a session that ended any way but `Completed`, a card not taken back, a session branch a
+    /// tidy-up deleted, a card running, with commits not in the session, or with uncommitted
+    /// changes in its checkout. Then each session branch gets the revert of the delivery it may
+    /// have missed (refused `session_not_reverted` when it cannot), so no card branches from
+    /// work that was taken back. A branch that moved or is open elsewhere when it is deleted
+    /// stops there (the cards before it are put back). A live session takes them at its next
+    /// round ([`Self::pick_up_requeued`]), never in the one going on; a `Completed` one is
+    /// reopened with one round for them.
     async fn requeue_taken_back(
         &mut self,
         card_ids: Option<Vec<CardId>>,
     ) -> Result<Result<(), DriverRefusal>, DaemonError> {
         let session = self.session().await?;
+        if let Some(why) = requeue_refusal(session.status) {
+            return Ok(Err(("session_ended", why.to_owned())));
+        }
         let taken =
             |c: &&SessionCard| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_some();
         let cards: Vec<SessionCard> = match card_ids {
@@ -2453,6 +2496,25 @@ impl Driver {
             None => session.cards.iter().filter(taken).cloned().collect(),
         };
         let delivery = self.runs.delivery_driver();
+        // The take-backs of these cards, one per delivery and folder.
+        let ids: BTreeSet<&DeliveryId> = (cards.iter())
+            .filter_map(|c| c.taken_back_delivery_id.as_ref())
+            .collect();
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let reqs: Vec<TakeBackRequest> = (records.into_iter())
+            .filter(|r| r.taken_back.is_some() && ids.contains(&r.delivery_id))
+            .map(|r| take_back_request(&session, r, &self.sid))
+            .collect();
+        for req in &reqs {
+            let (repo, branch) = (&req.record.repo, &req.session_branch);
+            if delivery.branch_head(repo, branch).await?.is_none() {
+                let why = format!(
+                    "The session branch {branch} was tidied away; start a new session to redo \
+                     these cards"
+                );
+                return Ok(Err(("session_branch_gone", why)));
+            }
+        }
         let repos = card_repos(&self.store, &session).await?;
         // Per card: (repo, its branch, the head counted, its checkout when there is one).
         let mut plans = Vec::with_capacity(cards.len());
@@ -2497,6 +2559,25 @@ impl Driver {
             }
             plans.push(plan);
         }
+        // A session branch the take-back did not revert (its swap failed, or the daemon stopped
+        // between the two refs) gets that revert now, as a second take-back gives it.
+        for req in &reqs {
+            let left = match delivery.take_back(req).await? {
+                TakeBackOutcome::TakenBack { .. } | TakeBackOutcome::AlreadyTakenBack { .. } => {
+                    continue;
+                }
+                TakeBackOutcome::SessionBranchNotReverted { reason, .. }
+                | TakeBackOutcome::Refused { reason, .. } => reason,
+                TakeBackOutcome::Conflict { files } => {
+                    format!("later commits change the same lines: {}", files.join(", "))
+                }
+            };
+            let why = format!(
+                "The session branch {} still holds the work of delivery {}: {left}",
+                req.session_branch, req.record.delivery_id
+            );
+            return Ok(Err(("session_not_reverted", why)));
+        }
         let (from, to) = (BoardColumn::Done, BoardColumn::Backlog);
         for (card, plan) in cards.iter().zip(plans) {
             let code = card.code.as_str();
@@ -2537,7 +2618,46 @@ impl Driver {
             };
             self.event(event, None).await?;
         }
+        if session.status == SessionStatus::Completed && !cards.is_empty() {
+            self.reopen_requeued(&cards).await?;
+        }
         Ok(Ok(()))
+    }
+
+    /// Reopens a `Completed` session for the `cards` just put back on the Backlog: one round is
+    /// added and started, and they run in it ([`reopen_for_requeued`]).
+    async fn reopen_requeued(&mut self, cards: &[SessionCard]) -> Result<(), DaemonError> {
+        self.pick_up_requeued().await?;
+        let reopened = reopen_for_requeued(self.state.clone());
+        let reopened = reopened.map_err(|e| DaemonError::Internal(format!("{e:?}")))?;
+        let Some((state, reopen)) = reopened else {
+            return Ok(());
+        };
+        self.state = state;
+        let codes: Vec<&str> = cards.iter().map(|c| c.code.as_str()).collect();
+        let reason = format!(
+            "Round {} added to redo {}, put back on the Backlog after a take-back",
+            reopen.round,
+            codes.join(", ")
+        );
+        let ids = cards.iter().map(|c| c.id.clone()).collect();
+        self.reopen(SessionStatus::Completed, &reopen, reason, Some(ids))
+            .await
+    }
+
+    /// One more round for cards put back on the Backlog in the session's last one, in the
+    /// engine and in the stored snapshot.
+    async fn add_round(&mut self) -> Result<(), DaemonError> {
+        let max_rounds = self.state.max_rounds.saturating_add(1);
+        self.state.max_rounds = max_rounds;
+        let db = self.store.db();
+        db.raise_snapshot_max_rounds(&self.sid, max_rounds).await?;
+        self.edit(|s| {
+            if let Some(snapshot) = s.launch_snapshot.as_mut() {
+                snapshot.max_rounds = Some(max_rounds);
+            }
+        })
+        .await
     }
 
     /// Cards on the Backlog that the engine still has in Done (put back after a take-back)
@@ -2660,7 +2780,13 @@ impl Driver {
             BringTargetStep::FixConflicts {
                 reopen: Some(reopen),
                 ..
-            } => self.reopen(status, &reopen, &folder.target).await?,
+            } => {
+                let (max_rounds, target) = (reopen.max_rounds, &folder.target);
+                let reason = format!(
+                    "Round {max_rounds} added to fix the conflict brought in from {target}"
+                );
+                self.reopen(status, &reopen, reason, None).await?;
+            }
             BringTargetStep::FixConflicts { reopen: None, .. }
                 if status == SessionStatus::Completed =>
             {
@@ -2678,14 +2804,16 @@ impl Driver {
         Ok(outcome)
     }
 
-    /// Reopens a `Completed` session for its fix card: `SessionReopened` is logged first, then
-    /// the session gets its added round (in the stored snapshot too) and goes on, and the
+    /// Reopens a `Completed` session for its fix card, or for the cards put back on the Backlog
+    /// (`requeued_cards`), for `reason`: `SessionReopened` is logged first, then the session
+    /// gets its added round (in the stored snapshot too) and goes on; for a fix card the
     /// selection gate opens again in that round.
     async fn reopen(
         &mut self,
         status: SessionStatus,
         reopen: &Reopen,
-        target: &str,
+        reason: String,
+        requeued_cards: Option<Vec<CardId>>,
     ) -> Result<(), DaemonError> {
         let now = Lifecycle {
             status,
@@ -2695,12 +2823,11 @@ impl Driver {
         let next = transition(&now, &LifecycleRequest::Reopen, &self.state);
         let next = next.map_err(|e| DaemonError::Unprocessable(format!("{e:?}")))?;
         let (max_rounds, round) = (reopen.max_rounds, reopen.round);
-        let reason =
-            format!("Round {max_rounds} added to fix the conflict brought in from {target}");
         let reopened = SessionEvent::SessionReopened {
             session_id: self.sid.clone(),
             max_rounds,
             reason: reason.clone(),
+            requeued_cards,
         };
         self.event(reopened, None).await?;
         (self.finished, self.ended) = (false, None);
@@ -4478,6 +4605,21 @@ async fn delivery_folder(
             Err(format!("{} was not delivered: {why}", folder.label))
         }
     })
+}
+
+/// What taking `record` back asks of the delivery driver: its folder's session branch and the
+/// message of the revert commits.
+pub(crate) fn take_back_request(
+    session: &Session,
+    record: DeliveryRecord,
+    sid: &SessionId,
+) -> TakeBackRequest {
+    let message = format!("Take back {}: {}", record.delivery_id, session.title);
+    TakeBackRequest {
+        session_branch: take_back_branch(session, &record, sid),
+        record,
+        message,
+    }
 }
 
 /// The session branch of the folder `record` delivered: its binding's, else the session's name.

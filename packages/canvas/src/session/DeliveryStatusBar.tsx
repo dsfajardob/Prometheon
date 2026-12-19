@@ -22,7 +22,8 @@ export function describeDeliveryWait(wait: DeliveryWaitInfo): string {
     // Files in the way are uncommitted changes or untracked or ignored files: named, the reason is in the details.
     case 'refused': return wait.files.length > 0 ? `files in the way: ${namePaths(wait.files)}` : wait.reason;
     case 'due': return 'due now';
-    case 'round_integration': return "waits for the round's Integration to pass";
+    // No flow has an Integration step yet: the daemon delivers these when the round ends.
+    case 'round_integration': return 'waits for the end of the round';
     case 'final_turn': return 'waits for the final turn';
     case 'you': return 'waits for you to deliver';
     default: return wait satisfies never;

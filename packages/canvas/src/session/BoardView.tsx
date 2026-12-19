@@ -12,6 +12,7 @@ import type {
   OpenGate,
   Session,
   SessionCard,
+  SessionStatus,
   SessionTurn,
   SessionViewProps,
 } from '@prometheon/contracts';
@@ -39,6 +40,9 @@ function recordedName(): string {
 }
 
 const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
+
+/** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
+const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
 
 const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
 
@@ -119,6 +123,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [backlogBusy, setBacklogBusy] = useState<string | null>(null);
   const [backlogError, setBacklogError] = useState<{ readonly key: string; readonly text: RefusalText } | null>(null);
   const takenBackCards = session.cards.filter((c) => c.column === 'Done' && c.taken_back_delivery_id != null);
+  // A session that ended any way but Completed runs nothing more: its cards cannot be redone.
+  const canRedo = !SESSION_ENDED_FOR_GOOD.has(session.status);
   const sendToBacklog = (key: string, cardIds?: readonly CardId[]): void => {
     setBacklogBusy(key);
     setBacklogError(null);
@@ -373,7 +379,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
               Taken back <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
             </Button>
           ) : null}
-          {takenBackCards.length > 1 ? (
+          {canRedo && takenBackCards.length > 1 ? (
             <Button variant="ghost" size="sm" testId="board-backlog-all" disabled={backlogBusy !== null} onClick={() => { sendToBacklog('all'); }}>
               <RotateCcw />
               Send all taken-back to Backlog
@@ -806,7 +812,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                               </Button>
                             ) : null}
                           </div>
-                        ) : card.column === 'Done' && card.taken_back_delivery_id != null ? (
+                        ) : canRedo && card.column === 'Done' && card.taken_back_delivery_id != null ? (
                           <Button variant="ghost" size="xs" testId={`board-backlog-${card.code}`} disabled={backlogBusy !== null} onClick={() => { sendToBacklog(card.id, [card.id]); }}>
                             <RotateCcw />
                             Back to Backlog

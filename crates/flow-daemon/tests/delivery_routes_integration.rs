@@ -803,12 +803,15 @@ async fn a_running_card_is_not_deleted() -> TestResult {
     Ok(())
 }
 
-/// UNDO-02: K-1 and K-2 are delivered one by one. The preview changes nothing; each refusal
-/// answers 409 with its code and changes nothing; a take-back keeps its revert on the record,
-/// reverts `main` and the session branch, marks the card and is logged once; a second one is
-/// refused. A stop between Git's revert and keeping the record is reconciled once at the next
-/// start; cards that are not taken back are refused and one (its old branch deleted), then all,
-/// go back to Backlog.
+/// UNDO-02: K-1 and K-2 are delivered one by one (fast-forwards). The preview changes nothing;
+/// each refusal answers 409 with its code and changes nothing; a take-back keeps its revert on
+/// the record, reverts `main` and the session branch, marks the card and is logged once; a
+/// second one is refused. A stop between the target's revert and the session branch's (so
+/// before the record was kept) is reconciled once at the next start: the session branch gets
+/// its revert then. Cards that are not taken back are refused; one (its old branch deleted),
+/// then the other, go back to Backlog. Each reopens the completed session for one round, in
+/// which the card redoes the same lines and is delivered again: its work is on `main` and the
+/// status bar counts it delivered (EPC009-FIX).
 #[cfg(unix)]
 #[tokio::test]
 async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
@@ -947,8 +950,9 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
     assert!(body.to_string().contains("already_taken_back"), "{body}");
     assert_eq!(snap()?, refs);
 
-    // The daemon stopped after Git's revert, before the record and the event were kept: the
-    // next start finds the revert from `DeliveryTakeBackStarted` and keeps both, once.
+    // The daemon stopped after the target's revert, before the session branch's, the record
+    // and the event were kept: the next start finds the revert from `DeliveryTakeBackStarted`,
+    // gives the session branch its revert, with the same shared base, and keeps both, once.
     let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
@@ -957,6 +961,14 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
     store.db().save_delivery(&lost).await?;
     let gone = "DELETE FROM events WHERE kind = 'session.delivery_taken_back'";
     sqlx::query(gone).execute(store.db().pool()).await?;
+    let session_revert = git(&ws, &["rev-parse", &branch])?;
+    let before_revert = git(&ws, &["rev-parse", &format!("{session_revert}^1")])?;
+    let full = format!("refs/heads/{branch}");
+    git(&ws, &["update-ref", &full, &before_revert, &session_revert])?;
+    assert_eq!(
+        shown(&ws, &format!("{branch}:one.txt"))?.as_deref(),
+        Some("one")
+    );
     d.shutdown().await;
 
     let config = DaemonConfig {
@@ -965,7 +977,8 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(NoClis)).await?;
+    let hermes = Arc::new(FakeHermes(root.join("hermes")));
+    let d = start_daemon_with_detector(support::accepted(config), hermes).await?;
     let requeue = format!("{uri}/cards/requeue-taken-back");
     let (status, body) = send(&d, Method::POST, &requeue, json!({"card_ids": [k2]})).await?;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
@@ -973,32 +986,14 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
         body.to_string().contains("not_taken_back") && body.to_string().contains("K-2"),
         "{body}"
     );
+    assert_eq!(shown(&ws, &format!("{branch}:one.txt"))?, None);
+    let redone = git(&ws, &["rev-parse", &branch])?;
+    assert_ne!(redone, session_revert);
+    let parents = git(&ws, &["log", "-1", "--format=%P", &redone])?;
+    let base = git(&ws, &["rev-parse", &format!("{revert}^2")])?;
+    assert_eq!(parents, format!("{before_revert} {base}"));
     let (status, body) = send(&d, Method::POST, &taken(&d2), Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let columns = |s: &Value| {
-        ["K-1", "K-2"].map(|c| {
-            (
-                card(s, c)["column"].clone(),
-                card(s, c)["taken_back_delivery_id"].is_string(),
-            )
-        })
-    };
-    let (status, one) = send(&d, Method::POST, &requeue, json!({"card_ids": [k1]})).await?;
-    assert_eq!(status, StatusCode::OK, "{one}");
-    assert_eq!(
-        columns(&one),
-        [(json!("Backlog"), false), (json!("Done"), true)]
-    );
-    // K-1 starts again on a fresh branch: its old one is gone.
-    assert!(card(&one, "K-1")["branch_name"].is_null(), "{one}");
-    let old = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
-    assert!(!snap()?.contains(&format!("refs/heads/{old} ")));
-    let (status, all) = send(&d, Method::POST, &requeue, json!({})).await?;
-    assert_eq!(status, StatusCode::OK, "{all}");
-    assert_eq!(
-        columns(&all),
-        [(json!("Backlog"), false), (json!("Backlog"), false)]
-    );
     let flow_daemon::WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
         return Err("workspace not open".into());
     };
@@ -1019,13 +1014,68 @@ async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
             .map(|m| m.revert_commit.as_str())
             .any(|c| c == revert)
     );
+
+    // K-1 goes back alone: its old branch is deleted, and the completed session is reopened
+    // for one round in which K-1 redoes `one.txt` on a fresh branch and is delivered again.
+    let old = flow_contracts::card_branch_name(&sid, "K-1").ok_or("no name")?;
+    let old_head = git(&ws, &["rev-parse", &old])?;
+    let (status, one) = send(&d, Method::POST, &requeue, json!({"card_ids": [k1]})).await?;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert!(
+        card(&one, "K-1")["taken_back_delivery_id"].is_null(),
+        "{one}"
+    );
+    assert_ne!(card(&one, "K-1")["column"], json!("Done"), "{one}");
+    assert_eq!(
+        (
+            &card(&one, "K-2")["column"],
+            card(&one, "K-2")["taken_back_delivery_id"].is_string()
+        ),
+        (&json!("Done"), true)
+    );
+    assert!(!snap()?.contains(&format!("refs/heads/{old} {old_head}")));
+    let status_uri = format!("{uri}/delivery-status");
+    redelivered(&d, &uri, &status_uri, &[&k1]).await?;
+    assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
+    assert_eq!(shown(&ws, "main:two.txt")?, None);
+    let (status, all) = send(&d, Method::POST, &requeue, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    redelivered(&d, &uri, &status_uri, &[&k1, &k2]).await?;
+    assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
+    assert_eq!(shown(&ws, "main:two.txt")?.as_deref(), Some("two"));
     d.shutdown().await;
     Ok(())
+}
+
+/// Waits until the session at `uri` has completed and its status bar (`status_uri`) counts
+/// every one of `cards` delivered.
+#[cfg(unix)]
+async fn redelivered(
+    d: &RunningDaemon,
+    uri: &str,
+    status_uri: &str,
+    cards: &[&Value],
+) -> TestResult {
+    let mut last = Value::Null;
+    for _ in 0..300 {
+        let (_, session) = send(d, Method::GET, uri, Value::Null).await?;
+        let (_, bar) = send(d, Method::GET, status_uri, Value::Null).await?;
+        let delivered = bar[0]["delivered"].as_array().cloned().unwrap_or_default();
+        if session["status"] == "Completed" && cards.iter().all(|c| delivered.contains(c)) {
+            return Ok(());
+        }
+        last = json!({"status": session["status"], "bar": bar});
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(format!("not delivered again: {last}").into())
 }
 
 /// UNDO-02: while K-2 runs, taking K-1's delivery back is refused `session_busy` and changes
 /// nothing. At the gate before `check` it is taken back and K-1 put back; the next round runs
 /// K-1 on a fresh branch from the session's head, so its work is on the session branch again.
+/// EPC009-FIX: `main` moved after the session started, so K-1's delivery was a merge; the
+/// timing turned `Manual` before K-2 was done, so K-2 was never delivered. Delivering after
+/// the take-back brings K-1's redone work and K-2's, and keeps the user's commits on `main`.
 #[cfg(unix)]
 #[tokio::test]
 async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch() -> TestResult {
@@ -1034,8 +1084,9 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = root.join("ws");
     repo(&ws)?;
-    let k2 = "sleep 4; echo two > two.txt";
-    let (d, project) = cards_daemon_with(&root, &ws, ("echo one > one.txt", k2), true).await?;
+    let k2 = "sleep 5; echo two > two.txt";
+    let k1 = "sleep 2; echo one > one.txt";
+    let (d, project) = cards_daemon_with(&root, &ws, (k1, k2), true).await?;
     let folder = &project["linked_folders"][0]["id"];
     let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
         "yolo_enabled": false, "turns": [], "delivery_policy": "AfterEachCard", "max_rounds": 2,
@@ -1045,17 +1096,40 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");
     let branch = flow_contracts::session_branch_name(&sid);
+    // The user commits on `main` once the session branch exists: K-1's delivery is a merge.
+    let full = format!("refs/heads/{branch}");
+    for _ in 0..300 {
+        if shown(&ws, &full)?.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    std::fs::write(ws.join("early.txt"), "early\n")?;
+    git(&ws, &["add", "early.txt"])?;
+    git(&ws, &["commit", "-qm", "user work before the delivery"])?;
     let mut d1 = None;
     for _ in 0..300 {
         let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
         d1 = (records.as_array().into_iter().flatten())
-            .find_map(|r| r["delivery_id"].as_str().map(str::to_owned));
+            .find_map(|r| Some((r["delivery_id"].as_str()?, r["delivered_head"].as_str()?)))
+            .map(|(id, head)| (id.to_owned(), head.to_owned()));
         if d1.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let d1 = d1.ok_or("K-1 was never delivered")?;
+    let (d1, merge) = d1.ok_or("K-1 was never delivered")?;
+    // K-2 still runs: from now on nothing is delivered unless asked.
+    let (status, body) = send(
+        &d,
+        Method::PATCH,
+        &uri,
+        json!({"delivery_policy": "Manual"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parents = git(&ws, &["log", "-1", "--format=%P", &merge])?;
+    assert_eq!(parents.split(' ').count(), 2, "a merge delivery: {parents}");
     let taken = format!("{uri}/deliveries/{d1}/take-back");
     let snapshot = || -> TestResult<String> {
         let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
@@ -1102,9 +1176,20 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let gate = gate.ok_or("check never waited")?;
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    assert_eq!(
+        records.as_array().map(Vec::len),
+        Some(1),
+        "K-2 is not delivered: {records}"
+    );
+    // The user's own commit after the delivery, then the take-back.
+    std::fs::write(ws.join("late.txt"), "late\n")?;
+    git(&ws, &["add", "late.txt"])?;
+    git(&ws, &["commit", "-qm", "user work after the delivery"])?;
     let (status, body) = send(&d, Method::POST, &taken, Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(shown(&ws, &format!("{branch}:one.txt"))?, None);
+    assert_eq!(shown(&ws, "main:one.txt")?, None);
     let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
     let k1 = (now["cards"].as_array().into_iter().flatten())
         .find(|c| c["code"] == "K-1")
@@ -1133,6 +1218,109 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     assert_eq!(back.as_deref(), Some("one"));
     let parent = git(&ws, &["rev-parse", &format!("{k1_branch}^")])?;
     git(&ws, &["merge-base", "--is-ancestor", &head, &parent])?;
+
+    // Delivered now: K-1's redone work and K-2's reach `main`, the user's commits stay.
+    let k2_id = (now["cards"].as_array().into_iter().flatten())
+        .find(|c| c["code"] == "K-2")
+        .map(|c| c["id"].clone())
+        .ok_or("no K-2")?;
+    for _ in 0..300 {
+        let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let k = (now["cards"].as_array().into_iter().flatten()).find(|c| c["code"] == "K-1");
+        if k.is_some_and(|c| c["column"] == "Done") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (path, text) in [
+        ("one.txt", "one"),
+        ("two.txt", "two"),
+        ("early.txt", "early"),
+        ("late.txt", "late"),
+    ] {
+        assert_eq!(
+            shown(&ws, &format!("main:{path}"))?.as_deref(),
+            Some(text),
+            "{path}"
+        );
+    }
+    let (_, bar) = send(
+        &d,
+        Method::GET,
+        &format!("{uri}/delivery-status"),
+        Value::Null,
+    )
+    .await?;
+    let delivered = bar[0]["delivered"].as_array().cloned().unwrap_or_default();
+    assert!(
+        delivered.contains(&k1) && delivered.contains(&k2_id),
+        "{bar}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// EPC009-FIX: with tidy-up on, delivering a completed session deletes its merged session
+/// branch. The delivery is still taken back, on `main` alone, with a note on the turn; its
+/// cards cannot go back to the Backlog (`session_branch_gone`), and nothing else changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tidied_away_session_branch_takes_back_on_the_target_alone() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    repo(&ws)?;
+    let (d, project) = cards_daemon(&root, &ws, "echo one > one.txt").await?;
+    let pid = project["id"].as_str().ok_or("no id")?;
+    let patch = json!({"settings": {"tidy_up": true}});
+    let (status, body) = send(&d, Method::PATCH, &format!("/api/projects/{pid}"), patch).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let extra = json!({"flow_id": "flw_cards", "delivery_policy": "Manual"});
+    let done = completed_session(&d, &project, extra).await?;
+    let sid = SessionId::new(done["id"].as_str().ok_or("no id")?);
+    let uri = format!("/api/sessions/{sid}");
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
+    let branch = flow_contracts::session_branch_name(&sid);
+    assert_eq!(shown(&ws, &format!("refs/heads/{branch}"))?, None, "tidied");
+
+    let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
+    let d1 = records[0]["delivery_id"].as_str().ok_or("no delivery")?;
+    let (status, record) = send(
+        &d,
+        Method::POST,
+        &format!("{uri}/deliveries/{d1}/take-back"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    let revert = git(&ws, &["rev-parse", "main"])?;
+    assert_eq!(record["taken_back"]["revert_commit"], json!(revert));
+    assert_eq!(shown(&ws, "main:one.txt")?, None);
+    assert_eq!(shown(&ws, "main:two.txt")?, None);
+    assert_eq!(git(&ws, &["status", "--porcelain"])?, "");
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let said = (now["turns"].as_array().into_iter().flatten())
+        .flat_map(|t| t["activity"].as_array().into_iter().flatten())
+        .filter_map(|a| a["text"].as_str())
+        .any(|text| text.contains("was tidied away"));
+    assert!(said, "{now}");
+
+    let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+    let requeue = format!("{uri}/cards/requeue-taken-back");
+    let (status, body) = send(&d, Method::POST, &requeue, json!({})).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("session_branch_gone"), "{body}");
+    let (_, after) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let taken = (after["cards"].as_array().into_iter().flatten())
+        .filter(|c| c["column"] == "Done" && c["taken_back_delivery_id"].is_string())
+        .count();
+    assert_eq!(taken, 2, "{after}");
+    let refs_after = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
+    assert_eq!(refs_after, refs);
     d.shutdown().await;
     Ok(())
 }

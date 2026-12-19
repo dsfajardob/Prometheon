@@ -52,6 +52,8 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
       const updated = await store.client.deleteSessionCard(session.id, card.id, confirmed);
       const latest = useSessionStore.getState();
       latest.setSessions(latest.sessions.map((s) => (s.id === updated.id ? updated : s)));
+      // No event follows a delete: the status bar is read again so it drops the card.
+      if (latest.deliveries[session.id] !== undefined) void latest.loadDeliveryStatus(session.id, store.client);
     } catch (err: unknown) {
       const code = err instanceof Spec002ApiError ? err.fields[0]?.code : undefined;
       if (!confirmed && (code === 'card_has_commits' || code === 'uncommitted_changes_would_be_lost')) {

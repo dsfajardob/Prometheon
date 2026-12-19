@@ -15,8 +15,6 @@ import type {
   CheckDirectoryResponse,
   CommitAuthorMode,
   ConcurrencySettings,
-  CopySessionDocsRequest,
-  CopySessionDocsResponse,
   CreateDirectoryRequest,
   CreateSessionCardRequest,
   CreateSessionRequest,
@@ -212,7 +210,6 @@ export interface Spec003ApiClient {
     config: SessionTemplateConfigFile,
   ): Promise<SessionTemplateDocument>;
   listAttention(): Promise<AttentionItem[]>;
-  copySessionToProject?: (sessionId: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>;
   /** `POST /api/sessions/{id}/deliver`: delivers every folder now (also Try again), one result each. */
   deliverSession?: (sessionId: SessionId) => Promise<DeliverResponse>;
   /** `POST /api/sessions/{id}/folders/{folder_id}/bring-target`: merges the target into the session after a conflict. */
@@ -850,14 +847,6 @@ function parseSessionFolderBinding(value: unknown, field: string): SessionFolder
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     ...(rec['target_branch'] !== undefined ? { target_branch: expectNullableString(rec['target_branch'], `${field}.target_branch`) } : {}),
     ...(rec['session_branch'] !== undefined ? { session_branch: expectNullableString(rec['session_branch'], `${field}.session_branch`) } : {}),
-  };
-}
-
-function parseCopySessionDocsResponse(value: unknown, field: string = 'CopySessionDocsResponse'): CopySessionDocsResponse {
-  const rec = expectRecord(value, field);
-  return {
-    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
-    written_paths: expectStringArray(rec['written_paths'], `${field}.written_paths`),
   };
 }
 
@@ -1712,14 +1701,6 @@ export function createSpec003ApiClient(
           expectArray(raw, 'AttentionItem[]').map((item, idx) =>
             parseAttentionItem(item, `AttentionItem[${String(idx)}]`),
           ),
-      );
-    },
-
-    copySessionToProject(sessionId: SessionId, req: CopySessionDocsRequest): Promise<CopySessionDocsResponse> {
-      return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/copy-to-project`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
-        (raw) => parseCopySessionDocsResponse(raw, 'CopySessionDocsResponse'),
       );
     },
 

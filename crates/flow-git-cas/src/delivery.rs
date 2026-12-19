@@ -1499,8 +1499,11 @@ impl DeliveryDriver for GitDeliveryDriver {
         Ok(plan_take_back(req, is_git_repo).await?.preview)
     }
 
-    /// See [`take_back_now`]: one revert commit on the session branch, moved by a
-    /// compare-and-swap `update-ref`; the target gets it with the next delivery.
+    /// See [`take_back_now`]: one revert commit on the target branch, written as `deliver`
+    /// writes it, and one on the session branch, moved by a compare-and-swap `update-ref`.
+    /// Both take the same base commit as their second parent ([`shared_base`]), so the next
+    /// delivery merges from the code before the delivery: redone and undelivered session
+    /// work reaches the target, and the user's own target commits stay.
     async fn take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
         let Some(lock) = self.take_back_lock(req).await? else {
             return take_back_now(req, false, &self.identity_env).await;
@@ -1627,8 +1630,11 @@ async fn advance_target(
 // (`git merge-tree --merge-base`, then `git commit-tree` as the repository's identity) and
 // written as `deliver` writes it ([`advance_target`]), and the same revert on the session
 // branch by a compare-and-swap `update-ref --no-deref`. Both are computed and checked before
-// either ref moves. What blocks it is decided by the pure rules of
-// `flow_engine::session_engine::take_back`; this code only gathers the facts and acts.
+// either ref moves. Both reverts also take one shared base commit as their second parent
+// ([`shared_base`]): without it the two branches would still meet at the delivered session
+// commit, and the next delivery would keep the revert's removal even of work redone since.
+// What blocks it is decided by the pure rules of `flow_engine::session_engine::take_back`;
+// this code only gathers the facts and acts.
 
 use flow_contracts::{DiffFileStat, DiffFileStatus, TakeBackBlocked};
 use flow_engine::session_engine::take_back::{TakeBackFacts, take_back_blocked};
@@ -1737,7 +1743,8 @@ const TAKE_BACK_SEARCH_LIMIT: &str = "--max-count=200";
 /// The commit between the delivered head and `target_head` that takes `delivery` back. Only a
 /// commit Git would have made for it counts: the trailer block (not any line of the message,
 /// which an agent's commit delivered later could carry) names exactly this delivery, it has
-/// one parent, and its tree is the delivery's revert computed from that parent.
+/// one parent (or two: the second is the shared base, [`shared_base`]), and its tree is the
+/// delivery's revert computed from the first.
 async fn revert_in(
     repo: &Path,
     target_head: &str,
@@ -1774,7 +1781,7 @@ async fn revert_in(
             continue;
         }
         let mut parents = parents.split_whitespace();
-        let (Some(parent), None) = (parents.next(), parents.next()) else {
+        let (Some(parent), _, None) = (parents.next(), parents.next(), parents.next()) else {
             continue;
         };
         if let Merged::Tree(reverted) = revert_tree(repo, delivered, parent, previous).await?
@@ -1882,13 +1889,9 @@ async fn gather(
     let delivery = record.delivery_id.as_str();
     facts.revert_found = revert_in(repo, &target_head, delivered, previous, delivery).await?;
 
-    let Some(session_head) = ref_head(repo, &session_ref).await? else {
-        facts.unwritable = Some(format!(
-            "branch '{}' is gone; nothing was changed",
-            req.session_branch
-        ));
-        return Ok(None);
-    };
+    // A session branch that is gone (a tidy-up deleted it once it was merged) gets no revert:
+    // the target is taken back alone.
+    let session_head = ref_head(repo, &session_ref).await?;
     // A target open in a checkout is written there with `merge --ff-only`, so only the
     // session branch must not be open anywhere.
     let open = worktree_branches(repo).await?;
@@ -1901,7 +1904,8 @@ async fn gather(
     };
     facts.unwritable = match unwritable(repo, &target_ref, &[]).await? {
         Some(reason) => Some(reason),
-        None => unwritable(repo, &session_ref, &open).await?,
+        None if session_head.is_some() => unwritable(repo, &session_ref, &open).await?,
+        None => None,
     };
     if facts.unwritable.is_some() {
         return Ok(None);
@@ -1923,47 +1927,60 @@ async fn gather(
             Some(tree)
         }
     };
-    let session_tree = match revert_tree(repo, delivered, &session_head, previous).await? {
-        Merged::Conflict(files) => {
-            facts.conflicts.extend(files);
-            None
+    let mut session = None;
+    if let Some(head) = session_head {
+        match revert_tree(repo, delivered, &head, previous).await? {
+            Merged::Conflict(files) => facts.conflicts.extend(files),
+            Merged::Unchanged => {}
+            Merged::Tree(tree) => {
+                session = Some(BranchRevert {
+                    full_ref: session_ref,
+                    head,
+                    tree,
+                });
+            }
         }
-        Merged::Unchanged => None,
-        Merged::Tree(tree) => Some(tree),
-    };
+    }
     Ok(target_tree.map(|tree| Reverts {
         target: BranchRevert {
             full_ref: target_ref,
             head: target_head,
             tree,
         },
-        session: session_tree.map(|tree| BranchRevert {
-            full_ref: session_ref,
-            head: session_head,
-            tree,
-        }),
+        session,
     }))
 }
 
-/// The revert commit of `revert` with `message`, as the repository's identity; `Err` with the
+/// The revert commit of `revert` with `message`, as the repository's identity, with the shared
+/// base `base` ([`shared_base`]) as its second parent when there is one; `Err` with the
 /// reason when the repository has no identity.
 async fn revert_commit(
     repo: &Path,
     revert: &BranchRevert,
+    base: Option<&str>,
+    message: &str,
+    env: &IdentityEnv,
+) -> ContractResult<Result<String, String>> {
+    let mut parents = vec![revert.head.as_str()];
+    parents.extend(base);
+    commit_as(repo, &revert.tree, &parents, message, env).await
+}
+
+/// `git commit-tree` of `tree` with `parents` and `message`, as the repository's identity;
+/// `Err` with the reason when the repository has no identity.
+async fn commit_as(
+    repo: &Path,
+    tree: &str,
+    parents: &[&str],
     message: &str,
     env: &IdentityEnv,
 ) -> ContractResult<Result<String, String>> {
     // `useConfigOnly` (a flag, never a config write): no identity made up from the host name.
-    let args = [
-        "-c",
-        "user.useConfigOnly=true",
-        "commit-tree",
-        revert.tree.as_str(),
-        "-p",
-        revert.head.as_str(),
-        "-m",
-        message,
-    ];
+    let mut args = vec!["-c", "user.useConfigOnly=true", "commit-tree", tree];
+    for parent in parents {
+        args.extend(["-p", parent]);
+    }
+    args.extend(["-m", message]);
     let made = git_ceiled_env(repo, &args, &env.vars()).await?;
     if made.code == Some(0) {
         return Ok(Ok(made.stdout));
@@ -1978,6 +1995,78 @@ async fn revert_commit(
     )))
 }
 
+/// The session commit the delivery brought (`S1`): the delivered head when the session branch
+/// holds it (a fast-forward, or a merge delivery the session brought in since), else the
+/// second parent of a merge delivery when the session branch holds that. `None` for a squash:
+/// the two branches never met at a session commit, so they still meet where they did before.
+async fn delivered_session_commit(
+    repo: &Path,
+    previous: &str,
+    delivered: &str,
+    session_head: &str,
+) -> ContractResult<Option<String>> {
+    if is_ancestor(repo, delivered, session_head).await? {
+        return Ok(Some(delivered.to_owned()));
+    }
+    let line = git(repo, ["rev-list", "--parents", "--max-count=1", delivered]).await?;
+    let mut parents = line.split_whitespace().skip(1);
+    if let (Some(first), Some(second), None) = (parents.next(), parents.next(), parents.next())
+        && first == previous
+        && is_ancestor(repo, second, session_head).await?
+    {
+        return Ok(Some(second.to_owned()));
+    }
+    Ok(None)
+}
+
+/// The shared base of a take-back (`X`): one new commit whose tree is the code before the
+/// delivery, the merge base `B` of the previous head and the delivered session commit `S1`,
+/// and whose parent is `S1`. Both reverts take it as their second parent, so the target and
+/// the session branch then meet at `X`: what the session branch holds beyond `B` (work redone
+/// or never delivered) counts as the session's change, the user's commits on the target as the
+/// target's, and the delivered work stays removed unless redone. The session revert is never
+/// made a child of the target revert: that tree holds the user's commits, which the next
+/// delivery would then delete. `Ok(None)` when no base is needed (a squash); `Err` with the
+/// reason when the repository has no identity. Nothing is moved.
+async fn shared_base(
+    req: &TakeBackRequest,
+    session_head: &str,
+    env: &IdentityEnv,
+) -> ContractResult<Result<Option<String>, String>> {
+    let record = &req.record;
+    let repo = record.repo.as_path();
+    let (previous, delivered) = (
+        record.previous_head.as_str(),
+        record.delivered_head.as_str(),
+    );
+    let Some(brought) = delivered_session_commit(repo, previous, delivered, session_head).await?
+    else {
+        return Ok(Ok(None));
+    };
+    let base = git_ceiled(repo, &["merge-base", previous, brought.as_str()]).await?;
+    if base.code != Some(0) || base.stdout.is_empty() {
+        return Ok(Ok(None));
+    }
+    let tree = format!("{}^{{tree}}", base.stdout);
+    let tree = git(repo, ["rev-parse", "--verify", tree.as_str()]).await?;
+    let message = format!(
+        "Take back {}: the delivered work removed",
+        record.delivery_id.as_str()
+    );
+    let made = commit_as(repo, &tree, &[brought.as_str()], &message, env).await?;
+    Ok(made.map(Some))
+}
+
+/// The second parent of the target's revert `revert_commit`: its shared base, when it has one.
+async fn base_of(repo: &Path, revert_commit: &str) -> ContractResult<Option<String>> {
+    if revert_commit.is_empty() || !revert_commit.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let spec = format!("{revert_commit}^2");
+    let out = git_ceiled(repo, &["rev-parse", "--verify", "--quiet", spec.as_str()]).await?;
+    Ok((out.code == Some(0) && !out.stdout.is_empty()).then_some(out.stdout))
+}
+
 /// The message of a take-back commit: the request's, then the trailer naming the delivery.
 fn take_back_message(req: &TakeBackRequest) -> String {
     format!(
@@ -1988,8 +2077,10 @@ fn take_back_message(req: &TakeBackRequest) -> String {
 }
 
 /// The delivery was taken back on the target by `revert_commit`. A session branch without that
-/// revert (a take-back that stopped between the two refs) gets it now, by a compare-and-swap;
-/// `SessionBranchNotReverted` says why it could not. The target is never touched.
+/// revert (a take-back that stopped between the two refs, or whose session swap failed) gets
+/// it now, by a compare-and-swap, with the target revert's shared base ([`shared_base`]) as
+/// its second parent too; `SessionBranchNotReverted` says why it could not. A session branch
+/// that is gone needs nothing. The target is never touched.
 async fn session_after_take_back(
     req: &TakeBackRequest,
     revert_commit: String,
@@ -2036,7 +2127,9 @@ async fn session_after_take_back(
         head,
         tree,
     };
-    let commit = match self::revert_commit(repo, &revert, &take_back_message(req), env).await? {
+    let base = base_of(repo, &revert_commit).await?;
+    let message = take_back_message(req);
+    let commit = match self::revert_commit(repo, &revert, base.as_deref(), &message, env).await? {
         Ok(commit) => commit,
         Err(reason) => return not_reverted(reason),
     };
@@ -2057,8 +2150,9 @@ async fn session_after_take_back(
     Ok(TakeBackOutcome::AlreadyTakenBack { revert_commit })
 }
 
-/// Commits both reverts, then moves the target as `deliver` does and the session branch by a
-/// compare-and-swap, or says why nothing changed. The target is never rolled back.
+/// Commits the shared base and both reverts, then moves the target as `deliver` does and the
+/// session branch by a compare-and-swap, or says why nothing changed. A session branch that
+/// is gone gets nothing: the target is taken back alone. The target is never rolled back.
 async fn take_back_now(
     req: &TakeBackRequest,
     is_git_repo: bool,
@@ -2086,12 +2180,20 @@ async fn take_back_now(
     };
     let repo = req.record.repo.as_path();
     let message = take_back_message(req);
-    let target_commit = match revert_commit(repo, &target, &message, env).await? {
+    let base = match &session {
+        Some(session) => match shared_base(req, &session.head, env).await? {
+            Ok(base) => base,
+            Err(reason) => return Ok(refused(reason)),
+        },
+        None => None,
+    };
+    let base = base.as_deref();
+    let target_commit = match revert_commit(repo, &target, base, &message, env).await? {
         Ok(commit) => commit,
         Err(reason) => return Ok(refused(reason)),
     };
     let session_commit = match &session {
-        Some(session) => match revert_commit(repo, session, &message, env).await? {
+        Some(session) => match revert_commit(repo, session, base, &message, env).await? {
             Ok(commit) => Some((session, commit)),
             Err(reason) => return Ok(refused(reason)),
         },

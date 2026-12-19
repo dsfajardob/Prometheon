@@ -1217,4 +1217,32 @@ describe('project settings wire (SCOPES-01)', () => {
     expect(serializeProjectSettings(parsed)).toEqual(parsed);
     expect(() => parseProjectSettings({ preferences: { default_max_parallel_cards: 'three' } }, 'settings')).toThrow();
   });
+
+  it('keeps every field the daemon sends through a read and a write (EPC009-FIX)', async () => {
+    const { parseProjectSettings, serializeProjectSettings } = await import('./spec002ApiClient');
+    // `Required<ProjectSettings>`: a field added to the wire type fails to compile here until it
+    // is listed, and then fails this test until it is read and written.
+    const every = {
+      rag_strategy: 'none',
+      git_name: 'Ignored',
+      git_email: 'ignored@example.invalid',
+      yolo_defaults: true,
+      yolo: { auto_resolve_gates: ['approve_card'], auto_answer_questions: false },
+      delivery_policy: 'AfterEachCard',
+      commit_author_mode: 'UseGitConfig',
+      card_commits: true,
+      tidy_up: true,
+      clean_code_patterns: ['*.notes.md'],
+      note_limit: 7,
+      documents_folder: 'docs/record',
+      documents_of_record: true,
+      documents_folder_id: 'fld_docs',
+      env_names: ['PATH'],
+      disabled_node_ids: ['node_a'],
+      preferences: { default_cli: { harness_id: 'Codex', model: null, effort: 'high' }, default_max_parallel_cards: 2 },
+    } satisfies Required<ProjectSettings>;
+    const parsed = parseProjectSettings(every, 'settings');
+    expect(parsed).toEqual(every);
+    expect(serializeProjectSettings(parsed)).toEqual(every);
+  });
 });

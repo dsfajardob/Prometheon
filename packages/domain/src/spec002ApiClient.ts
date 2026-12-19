@@ -389,6 +389,8 @@ export function parseProjectSettings(value: unknown, field: string): ProjectSett
   if (rec['clean_code_patterns'] !== undefined) out.clean_code_patterns = parseOpt(rec['clean_code_patterns'], (v) => expectStringArray(v, `${field}.clean_code_patterns`));
   if (rec['note_limit'] !== undefined) out.note_limit = expectNullableNumber(rec['note_limit'], `${field}.note_limit`);
   if (rec['documents_folder'] !== undefined) out.documents_folder = expectNullableString(rec['documents_folder'], `${field}.documents_folder`);
+  if (rec['documents_of_record'] !== undefined) out.documents_of_record = parseOpt(rec['documents_of_record'], (v) => expectBoolean(v, `${field}.documents_of_record`));
+  if (rec['documents_folder_id'] !== undefined) out.documents_folder_id = expectNullableString(rec['documents_folder_id'], `${field}.documents_folder_id`);
   if (rec['env_names'] !== undefined) out.env_names = parseOpt(rec['env_names'], (v) => expectStringArray(v, `${field}.env_names`));
   if (rec['disabled_node_ids'] !== undefined) out.disabled_node_ids = parseOpt(rec['disabled_node_ids'], (v) => expectStringArray(v, `${field}.disabled_node_ids`));
   if (rec['yolo'] !== undefined) out.yolo = parseOpt(rec['yolo'], (v) => parseProjectYolo(v, `${field}.yolo`));
@@ -409,6 +411,8 @@ export function serializeProjectSettings(settings: ProjectSettings): ProjectSett
   if (settings.clean_code_patterns !== undefined) out.clean_code_patterns = settings.clean_code_patterns === null ? null : [...settings.clean_code_patterns];
   if (settings.note_limit !== undefined) out.note_limit = settings.note_limit;
   if (settings.documents_folder !== undefined) out.documents_folder = settings.documents_folder;
+  if (settings.documents_of_record !== undefined) out.documents_of_record = settings.documents_of_record;
+  if (settings.documents_folder_id !== undefined) out.documents_folder_id = settings.documents_folder_id;
   if (settings.env_names !== undefined) out.env_names = settings.env_names === null ? null : [...settings.env_names];
   if (settings.disabled_node_ids !== undefined) out.disabled_node_ids = settings.disabled_node_ids === null ? null : [...settings.disabled_node_ids];
   if (settings.yolo !== undefined) out.yolo = settings.yolo === null ? null : { ...settings.yolo };

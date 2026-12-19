@@ -1271,6 +1271,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           set((state) => ({
             sessions: upsertSessionInList(state.sessions, updated),
           }));
+          // No event follows a delete: the status bar is read again so it drops the card.
+          if (get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, activeClient);
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
