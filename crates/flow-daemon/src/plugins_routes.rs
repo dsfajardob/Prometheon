@@ -42,7 +42,9 @@ use crate::{
     flow_configs::list_flow_template_graphs,
     library_db::LibraryConfigStore,
     library_fetch::{fetch_pinned_source, shallow_clone_git},
-    plugin_definitions::{Contributed, check_contributed, live_ids, read_contributed, reindex},
+    plugin_definitions::{
+        Contributed, check_contributed, check_contributed_in, live_ids, read_contributed, reindex,
+    },
     plugin_modules::known_module_ids,
     project_settings_file::edit_project_settings_file,
     projects_routes::open_project_store_for_write,
@@ -96,6 +98,8 @@ struct Package {
     review: PluginTrustReview,
     review_hash: Blake3Hash,
     content_hash: Blake3Hash,
+    /// The manifest field that makes it incompatible, when it is.
+    incompatible_field: Option<String>,
     /// The definition files it contributes, read when it is fetched (else empty).
     contributed: Vec<Contributed>,
 }
@@ -168,12 +172,32 @@ fn unfit(
     })
 }
 
+/// The manifest field an incompatibility the manifest check found comes from.
+fn incompatible_field(c: &PluginCompatibility) -> Option<String> {
+    let PluginCompatibility::Incompatible { reason } = c else {
+        return None;
+    };
+    let field = match reason {
+        PluginIncompatibility::UnsupportedSchemaVersion { .. } => "manifest.schema_version",
+        PluginIncompatibility::HostApiOutOfRange { .. } => "manifest.host_api",
+        PluginIncompatibility::UnknownHostModule { .. }
+        | PluginIncompatibility::HostModuleTaken { .. } => "manifest.host_module",
+        PluginIncompatibility::UnknownCapability { .. } => "manifest.capabilities",
+        PluginIncompatibility::PackageUnreadable { .. } => "source",
+    };
+    Some(field.to_owned())
+}
+
+type ReadManifest = (
+    PrometheonPluginManifest,
+    PluginCompatibility,
+    Option<String>,
+);
+
 /// Validates the manifest. A capability or surface slot this app does not know makes the plugin
-/// incompatible and is left out of the typed manifest, so the plugin is still listed.
-fn read_manifest(
-    raw: &str,
-    id: &str,
-) -> Result<(PrometheonPluginManifest, PluginCompatibility), Box<Unfit>> {
+/// incompatible and is left out of the typed manifest, so the plugin is still listed. Returns the
+/// field an incompatibility comes from with it.
+fn read_manifest(raw: &str, id: &str) -> Result<ReadManifest, Box<Unfit>> {
     let Ok(mut value) = serde_json::from_str::<Value>(raw) else {
         let reason = "prometheon-plugin.json is not JSON.".to_owned();
         return Err(unfit(None, id, "manifest", "invalid_manifest", reason));
@@ -181,6 +205,7 @@ fn read_manifest(
     let original = value.clone();
     let mut compatibility =
         check_plugin_compatibility(&value, PLUGIN_HOST_API_VERSION, &known_module_ids());
+    let mut field = incompatible_field(&compatibility);
     let known = |v: &Value| serde_json::from_value::<PluginCapabilityKind>(v.clone()).is_ok();
     if let Some(caps) = value.get_mut("capabilities").and_then(Value::as_array_mut) {
         caps.retain(known);
@@ -191,20 +216,22 @@ fn read_manifest(
     };
     let surfaces = value.pointer_mut("/contributes/surfaces");
     if let Some(surfaces) = surfaces.and_then(Value::as_array_mut) {
-        let unknown = surfaces.iter().find(|s| !slot_known(s)).map(|s| {
-            let slot = s.get("slot").map_or_else(String::new, Value::to_string);
-            format!("slot:{}", slot.trim_matches('"'))
+        let unknown = surfaces.iter().position(|s| !slot_known(s)).map(|i| {
+            let slot = surfaces.get(i).and_then(|s| s.get("slot"));
+            let slot = slot.map_or_else(String::new, Value::to_string);
+            (i, format!("slot:{}", slot.trim_matches('"')))
         });
         surfaces.retain(slot_known);
-        if let Some(capability) = unknown
+        if let Some((i, capability)) = unknown
             && compatibility == PluginCompatibility::Compatible
         {
             let reason = PluginIncompatibility::UnknownCapability { capability };
             compatibility = PluginCompatibility::Incompatible { reason };
+            field = Some(format!("manifest.contributes.surfaces[{i}].slot"));
         }
     }
     match validate_plugin_manifest(&value.to_string()) {
-        Ok(manifest) => Ok((manifest, compatibility)),
+        Ok(manifest) => Ok((manifest, compatibility, field)),
         Err(e) => {
             let (field, code) = match e {
                 PluginManifestError::Malformed => (String::new(), "invalid_manifest"),
@@ -222,7 +249,7 @@ fn read_manifest(
 /// a nested `.git` or over a cap is refused before a byte is read and without walking it in full.
 /// Only the root `.git` is skipped (its index changes with ordinary Git use); its files are
 /// pinned by the commit instead.
-fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
+pub(crate) fn list_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (&'static str, String)> {
     let io = |e: std::io::Error| ("unreadable", format!("The package cannot be read: {e}"));
     let too_large = |what: String| {
         (
@@ -385,7 +412,7 @@ fn inspect(dir: &Path) -> Inspected {
         let reason = "No prometheon-plugin.json at the package root.".to_owned();
         return refuse("source", "missing_manifest", reason);
     };
-    let (manifest, compatibility) = read_manifest(&raw, &id)?;
+    let (manifest, compatibility, incompatible_field) = read_manifest(&raw, &id)?;
     // The root `.git` is not pinned, so the server may not be started from it.
     let mut words =
         (manifest.mcp_server.iter()).flat_map(|m| std::iter::once(&m.command).chain(&m.args));
@@ -407,6 +434,7 @@ fn inspect(dir: &Path) -> Inspected {
         content_hash: Blake3Hash::new(hasher.finalize().to_hex().to_string()),
         manifest,
         compatibility,
+        incompatible_field,
         review,
         contributed: Vec::new(),
     })
@@ -418,20 +446,69 @@ pub(crate) fn package_content_hash(dir: &Path) -> Option<Blake3Hash> {
 }
 
 /// [`inspect`] with the contributed definition files read.
-async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
-    tokio::task::spawn_blocking(move || {
-        let mut p = inspect(&dir)?;
-        p.contributed = read_contributed(&dir, &p.manifest).map_err(|(field, reason)| {
-            let id = p.manifest.plugin_id.clone();
-            unfit(None, &id, &field, "invalid_definition", reason)
-        })?;
-        Ok(p)
-    })
-    .await
-    .map_err(|e| DaemonError::Internal(e.to_string()).into())
+fn inspect_package(dir: &Path) -> Inspected {
+    let mut p = inspect(dir)?;
+    p.contributed = read_contributed(dir, &p.manifest).map_err(|(field, reason)| {
+        let id = p.manifest.plugin_id.clone();
+        unfit(None, &id, &field, "invalid_definition", reason)
+    })?;
+    Ok(p)
 }
 
-struct TempDir(PathBuf);
+async fn inspect_blocking(dir: PathBuf) -> Res<Inspected> {
+    tokio::task::spawn_blocking(move || inspect_package(&dir))
+        .await
+        .map_err(|e| DaemonError::Internal(e.to_string()).into())
+}
+
+/// A local plugin folder as preview and install see it.
+pub(crate) struct CheckedPackage {
+    pub manifest: PrometheonPluginManifest,
+    pub compatibility: PluginCompatibility,
+    /// The manifest field that makes it incompatible, when it is.
+    pub incompatible_field: Option<String>,
+    pub review: PluginTrustReview,
+    pub review_hash: Blake3Hash,
+}
+
+/// The checks preview and install make on the local folder `dir`, without a running app: the
+/// package read, scanned and reviewed, then its contributed definitions checked against the
+/// shipped ones and those under `data_dir`. Reads only; runs nothing. `Err` names the field.
+pub(crate) fn check_package(
+    dir: &Path,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+) -> Result<CheckedPackage, FieldValidationError> {
+    let p = inspect_package(dir).map_err(|u| FieldValidationError {
+        field: u.field,
+        code: u.code.to_owned(),
+        message: u.reason,
+    })?;
+    match check_contributed_in(data_dir, registry, &p.manifest.plugin_id, &p.contributed) {
+        Ok(()) => {}
+        Err(DaemonError::FieldValidation(mut fields)) if !fields.is_empty() => {
+            return Err(fields.swap_remove(0));
+        }
+        Err(e) => {
+            let (field, code) = ("source".to_owned(), "unreadable".to_owned());
+            let message = e.to_string();
+            return Err(FieldValidationError {
+                field,
+                code,
+                message,
+            });
+        }
+    }
+    Ok(CheckedPackage {
+        manifest: p.manifest,
+        compatibility: p.compatibility,
+        incompatible_field: p.incompatible_field,
+        review: p.review,
+        review_hash: p.review_hash,
+    })
+}
+
+pub(crate) struct TempDir(pub PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -598,6 +675,7 @@ fn recorded_entry(record: InstalledPluginRecord) -> PluginListEntry {
     let package = Package {
         manifest,
         compatibility,
+        incompatible_field: None,
         review,
         review_hash,
         content_hash,
