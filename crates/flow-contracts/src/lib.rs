@@ -39,11 +39,11 @@ pub use catalog::{
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DeliverRequest,
-    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DocumentSyncDirection, GitIdentity,
-    GitIdentityReading, GitIdentitySource, MergeCardRequest, MergeOutcome, MissingGitIdentity,
-    SessionBranch, SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome,
-    TakeBackPreview, TakeBackRequest, TakenBackMark, card_branch_name, session_branch_name,
-    session_short_hash,
+    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DocumentSyncDirection,
+    FolderIdentity, GitIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
+    MergeCardRequest, MergeOutcome, MissingGitIdentity, SessionBranch, SessionDocumentItem,
+    SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
+    TakenBackMark, card_branch_name, session_branch_name, session_short_hash,
 };
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,

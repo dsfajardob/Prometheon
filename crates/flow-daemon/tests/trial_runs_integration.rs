@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -97,6 +99,7 @@ async fn boot_trial_daemon(data_dir: &Path) -> TestResult<(RunningDaemon, TempDi
         DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(TrialFakeDetector {

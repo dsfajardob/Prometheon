@@ -119,6 +119,32 @@ pub struct MissingGitIdentity {
     pub commands: Vec<String>,
 }
 
+/// One linked Git folder in `GET /api/git/identity`: who Git commits as there and where that
+/// came from. Read when asked for, never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderIdentity {
+    /// The linked folder (`LinkedFolder::id`).
+    pub folder_id: String,
+    pub path: PathBuf,
+    /// `None`: Git has no identity there, or it was not read yet (`stale`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<GitIdentityReading>,
+    pub differs_from_global: bool,
+    /// Not read in the last minute, or never: `POST /api/git/identity/read` reads it again.
+    pub stale: bool,
+}
+
+/// `GET /api/git/identity` and `POST /api/git/identity/read`: the global identity and, for a
+/// project, each of its linked Git folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct IdentityOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<GitIdentityReading>,
+    /// As [`FolderIdentity::stale`], for the global reading.
+    pub stale: bool,
+    pub folders: Vec<FolderIdentity>,
+}
+
 /// A file a change added that matches one of the project's `clean_code_patterns`. Only files
 /// new at the end of the change count; files the repository already had pass.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

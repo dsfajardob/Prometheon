@@ -5,6 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod support;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -188,6 +190,7 @@ async fn custom_agent_import_hash_gate_prepare_trial_and_library_sync() -> TestR
         DaemonConfig {
             data_dir: data_dir.clone(),
             port: 0,
+            git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         },
         Arc::new(EmptyDetector),

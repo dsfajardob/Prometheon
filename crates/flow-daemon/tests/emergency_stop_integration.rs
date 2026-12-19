@@ -11,6 +11,8 @@
 //! the emergency stop within five seconds, the children gone; the banner lists them with
 //! triggers held back until they are turned on again.
 
+mod support;
+
 use std::{
     os::unix::fs::PermissionsExt,
     process::Command,
@@ -99,6 +101,7 @@ async fn stop_everything_pauses_three_sessions_and_kills_their_clis() -> TestRes
     let config = DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;

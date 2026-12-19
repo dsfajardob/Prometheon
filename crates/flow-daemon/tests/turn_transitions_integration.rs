@@ -9,6 +9,8 @@
 //! that breaks its contract fails the turn, a retry opens the next attempt, and cards wait for
 //! the cards they depend on.
 
+mod support;
+
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -124,6 +126,7 @@ async fn boot_with(
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(cli))).await?;
@@ -678,6 +681,7 @@ async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepte
     let config = DaemonConfig {
         data_dir: data.path().to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
     let d = start_daemon_with_detector(config, Arc::new(FakeHermes(None))).await?;
