@@ -243,6 +243,39 @@ pub struct SelectCardsRequest {
     pub card_ids: Vec<CardId>,
 }
 
+/// One dependency between two cards of a session, by card code: `card_code` waits for
+/// `prerequisite_code` (an entry of the card's `depends_on_codes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardDependencyEdge {
+    pub prerequisite_code: String,
+    pub card_code: String,
+}
+
+/// Cards that may run together: every prerequisite of a card in wave `number` is Done or in
+/// an earlier wave. Waves count from 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanWave {
+    pub number: NonZeroU32,
+    pub card_codes: Vec<String>,
+}
+
+/// A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
+/// never stored. Done cards and cards put off for later are in no wave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionPlanResponse {
+    pub session_id: SessionId,
+    pub waves: Vec<PlanWave>,
+    pub edges: Vec<CardDependencyEdge>,
+    /// The longest chain of dependent cards still to do, first prerequisite first.
+    pub critical_path_codes: Vec<String>,
+}
+
+/// Makes a card wait for another card of its session; refused when it would close a cycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AddCardDependencyRequest {
+    pub prerequisite_code: String,
+}
+
 /// Where a session holds before work starts: a node of its flow graph, or one card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "target", rename_all = "snake_case")]
@@ -1521,6 +1554,28 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_dtos_read_their_wire_form_and_waves_count_from_one() -> Result<(), serde_json::Error> {
+        let plan = r#"{"session_id":"ses_1","waves":[{"number":1,"card_codes":["A-1"]},{"number":2,"card_codes":["A-2"]}],"edges":[{"prerequisite_code":"A-1","card_code":"A-2"}],"critical_path_codes":["A-1","A-2"]}"#;
+        // (wire form, whether it reads): a wave numbered 0 is refused.
+        for (json, reads) in [
+            (plan, true),
+            (
+                r#"{"session_id":"ses_1","waves":[{"number":0,"card_codes":[]}],"edges":[],"critical_path_codes":[]}"#,
+                false,
+            ),
+        ] {
+            let parsed = serde_json::from_str::<SessionPlanResponse>(json);
+            assert_eq!(parsed.is_ok(), reads, "{json}");
+            if let Ok(parsed) = parsed {
+                assert_eq!(serde_json::to_string(&parsed)?, json);
+            }
+        }
+        let req: AddCardDependencyRequest = serde_json::from_str(r#"{"prerequisite_code":"A-1"}"#)?;
+        assert_eq!(req.prerequisite_code, "A-1");
+        Ok(())
+    }
 
     #[test]
     fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>

@@ -2797,6 +2797,8 @@ async fn create_session_card(
     let card = SessionCard {
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
+        later: None,
+        preselected: None,
         auto_approved: None,
         qa_passed: None,
         qa_not_passed_flag: None,
@@ -3503,6 +3505,8 @@ pub(crate) fn apply_card_drafts(
         session.cards.push(SessionCard {
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,

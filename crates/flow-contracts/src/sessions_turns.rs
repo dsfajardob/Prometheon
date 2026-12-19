@@ -376,6 +376,14 @@ pub struct SessionCard {
     /// the user may put it back on the Backlog. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_back_delivery_id: Option<crate::DeliveryId>,
+    /// The user put the card off: it stays on the Backlog, outside the plan's waves, and YOLO
+    /// never chooses it. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
+    /// Ticked in advance for the next card selection; the user may still untick it. Kept in
+    /// the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preselected: Option<bool>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -1139,13 +1147,22 @@ mod tests {
                     auto_approved: Some(false),
                     qa_passed: Some(false),
                     qa_not_passed_flag: Some(true),
-                    ..card
+                    ..card.clone()
                 },
                 Some("\"qa_not_passed_flag\":true"),
             ),
+            (
+                SessionCard {
+                    later: Some(true),
+                    preselected: Some(false),
+                    ..card
+                },
+                Some("\"later\":true,\"preselected\":false"),
+            ),
         ] {
             let json = serde_json::to_string(&card)?;
-            assert_eq!(wire.is_some(), json.contains("auto_approved"));
+            let optional = ["auto_approved", "qa_passed", "later", "preselected"];
+            assert_eq!(wire.is_none(), optional.iter().all(|k| !json.contains(k)));
             assert!(wire.is_none_or(|w| json.contains(w)));
             assert_eq!(serde_json::from_str::<SessionCard>(&json)?, card);
         }

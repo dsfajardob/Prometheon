@@ -37,6 +37,11 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  Makes a card wait for another card of its session; refused when it would close a cycle. */
+export type AddCardDependencyRequest = {
+	prerequisite_code: string,
+};
+
 /**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
 export type AfterRestartPolicy = 
 /**  They wait, paused, until the user continues them. */
@@ -728,6 +733,15 @@ export type BuilderToolCallSummary = {
 export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
+};
+
+/**
+ *  One dependency between two cards of a session, by card code: `card_code` waits for
+ *  `prerequisite_code` (an entry of the card's `depends_on_codes`).
+ */
+export type CardDependencyEdge = {
+	prerequisite_code: string,
+	card_code: string,
 };
 
 /**
@@ -3210,6 +3224,15 @@ export type PlanQuotaWindow = {
 	reset_note: string,
 };
 
+/**
+ *  Cards that may run together: every prerequisite of a card in wave `number` is Done or in
+ *  an earlier wave. Waves count from 1.
+ */
+export type PlanWave = {
+	number: number,
+	card_codes: string[],
+};
+
 export type PluginCapabilityKind = "mcp_tools" | "skill" | "commands" | "inspector_trace";
 
 export type PluginInspectorTraceDef = {
@@ -3938,6 +3961,16 @@ export type SessionCard = {
 	 *  the user may put it back on the Backlog. Kept in the workspace store.
 	 */
 	taken_back_delivery_id?: DeliveryId | null,
+	/**
+	 *  The user put the card off: it stays on the Backlog, outside the plan's waves, and YOLO
+	 *  never chooses it. Kept in the workspace store.
+	 */
+	later?: boolean | null,
+	/**
+	 *  Ticked in advance for the next card selection; the user may still untick it. Kept in
+	 *  the workspace store.
+	 */
+	preselected?: boolean | null,
 };
 
 /**
@@ -4273,6 +4306,18 @@ export type SessionLaunchSnapshot = {
 export type SessionNodeOverride = {
 	node_id: NodeId,
 	changes: AgentOverride,
+};
+
+/**
+ *  A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
+ *  never stored. Done cards and cards put off for later are in no wave.
+ */
+export type SessionPlanResponse = {
+	session_id: SessionId,
+	waves: PlanWave[],
+	edges: CardDependencyEdge[],
+	/**  The longest chain of dependent cards still to do, first prerequisite first. */
+	critical_path_codes: string[],
 };
 
 /**  One finding of the checks run before a session launches. */
