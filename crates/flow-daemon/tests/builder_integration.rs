@@ -103,24 +103,25 @@ async fn connect_ws(
     Ok((stream, srv))
 }
 
-struct AllInstalledDetector;
+/// Every CLI installed in `.0`, where the E2E child's fake `claude` is.
+struct AllInstalledDetector(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for AllInstalledDetector {
     async fn detect(&self) -> Vec<HarnessDetection> {
         [
-            "ClaudeCode",
-            "Codex",
-            "Antigravity",
-            "Pi",
-            "Hermes",
-            "OpenCode",
+            ("ClaudeCode", "claude"),
+            ("Codex", "codex"),
+            ("Antigravity", "agy"),
+            ("Pi", "pi"),
+            ("Hermes", "hermes"),
+            ("OpenCode", "opencode"),
         ]
         .into_iter()
-        .map(|id| HarnessDetection {
+        .map(|(id, bin)| HarnessDetection {
             harness_id: HarnessId::new(id),
             installed: true,
-            resolved_path: Some(PathBuf::from(id.to_lowercase())),
+            resolved_path: Some(self.0.join(bin)),
             version: Some("1.0.0-fake".to_owned()),
             login: LoginState::Unknown,
             checked_versions: None,
@@ -316,8 +317,9 @@ async fn builder_end_to_end_draft_revert_hand_edit_conflicts_and_atomic_save() -
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
         }
         let old_path = std::env::var_os("PATH").unwrap_or_default();
-        let new_path =
-            std::env::join_paths(std::iter::once(bin_dir).chain(std::env::split_paths(&old_path)))?;
+        let new_path = std::env::join_paths(
+            std::iter::once(bin_dir.clone()).chain(std::env::split_paths(&old_path)),
+        )?;
         let out = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
@@ -325,6 +327,7 @@ async fn builder_end_to_end_draft_revert_hand_edit_conflicts_and_atomic_save() -
                 "--nocapture",
             ])
             .env("PATH", new_path)
+            .env("PROMETHEON_BUILDER_E2E_BIN", &bin_dir)
             .env("PROMETHEON_BUILDER_E2E_CHILD", "1")
             .env("FAKE_BUILDER_RECORD_TOKEN_FILE", &token_file)
             .env("PROMETHEON_BUILDER_SANDBOX_BRIDGE_DIR", &bridge_dir)
@@ -366,7 +369,10 @@ async fn run_e2e_child() -> TestResult {
             git_config_global: support::test_git_config(),
             ..DaemonConfig::default()
         }),
-        Arc::new(AllInstalledDetector),
+        Arc::new(AllInstalledDetector(PathBuf::from(
+            std::env::var_os("PROMETHEON_BUILDER_E2E_BIN")
+                .ok_or("missing PROMETHEON_BUILDER_E2E_BIN")?,
+        ))),
     )
     .await?;
     let bridge_router = daemon.router();
@@ -467,8 +473,8 @@ async fn run_e2e_child() -> TestResult {
             "role": "Tester",
             "runtime": {
                 "runtime_kind": "cli_harness",
-                "provider": "Pi",
-                "model": "pi-default",
+                "provider": "Hermes",
+                "model": "hermes-default",
                 "system_prompt": "No MCP",
                 "main_prompt": "{{brief}}",
                 "tools": { "read": false, "edit": false, "shell": false, "web": false, "library_item_ids": [] }
@@ -501,7 +507,7 @@ async fn run_e2e_child() -> TestResult {
         .ok_or("missing draft id")?
         .to_owned();
 
-    // Non-MCP harness must be rejected with HTTP 422.
+    // A harness without MCP (Hermes) is refused with HTTP 422 before anything runs.
     let (non_mcp_st, _) = send_raw(
         &daemon,
         Method::POST,
