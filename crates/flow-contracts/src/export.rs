@@ -254,6 +254,7 @@ pub fn collect_types() -> Types {
         .register::<crate::CardDependencyEdge>()
         .register::<crate::PlanWave>()
         .register::<crate::SessionPlanResponse>()
+        .register::<crate::session_runtime::PreRunEstimateResponse>()
         .register::<crate::AvailableRoutesResponse>()
         .register::<crate::RoundTeamSummary>()
         .register::<crate::AddCardDependencyRequest>()

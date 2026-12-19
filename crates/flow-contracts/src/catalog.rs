@@ -7,7 +7,7 @@
 //! What a harness can *do* (its flags, its stream format, its capabilities) stays in its
 //! harness class.
 //!
-//! This module holds types only. No logic, no I/O.
+//! This module holds types and the checks a file must pass to load. No I/O.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -82,6 +82,98 @@ pub struct ModelPrice {
     pub cached_input: Option<f64>,
 }
 
+/// A labelled range, `min` to `max` inclusive. A definition file with `min` above `max` does
+/// not load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EstimateRange {
+    #[specta(type = specta_typescript::Number)]
+    pub min: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub max: u64,
+}
+
+/// What one piece of work of a size takes before the workspace has history of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SizeEstimateDefault {
+    /// Active work, in seconds.
+    pub duration_secs: EstimateRange,
+    /// Input and output tokens together.
+    pub tokens: EstimateRange,
+}
+
+/// `estimate_defaults` of a harness definition file: the ranges an estimate starts from for
+/// cards of each size, and for the integration that follows a card. Checked when the file is
+/// read: every `min` at most its `max`, and `cache_read_ratio` between 0 and 1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Type)]
+pub struct HarnessEstimateDefaults {
+    pub s: SizeEstimateDefault,
+    pub m: SizeEstimateDefault,
+    pub l: SizeEstimateDefault,
+    pub integration: SizeEstimateDefault,
+    /// The share of input tokens expected to be read from the provider's cache.
+    #[specta(type = specta_typescript::Number)]
+    pub cache_read_ratio: f64,
+}
+
+impl HarnessEstimateDefaults {
+    /// The first field that breaks a rule, named as it is in the file.
+    ///
+    /// # Errors
+    /// A `min` above its `max`, or a `cache_read_ratio` outside 0..=1.
+    pub fn validate(&self) -> Result<(), String> {
+        let sizes = [
+            ("s", &self.s),
+            ("m", &self.m),
+            ("l", &self.l),
+            ("integration", &self.integration),
+        ];
+        for (size, def) in sizes {
+            for (field, range) in [("duration_secs", def.duration_secs), ("tokens", def.tokens)] {
+                if range.min > range.max {
+                    return Err(format!(
+                        "estimate_defaults.{size}.{field}: min {} is above max {}",
+                        range.min, range.max
+                    ));
+                }
+            }
+        }
+        if !(0.0..=1.0).contains(&self.cache_read_ratio) {
+            return Err(format!(
+                "estimate_defaults.cache_read_ratio: {} is not between 0 and 1",
+                self.cache_read_ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for HarnessEstimateDefaults {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            s: SizeEstimateDefault,
+            m: SizeEstimateDefault,
+            l: SizeEstimateDefault,
+            integration: SizeEstimateDefault,
+            cache_read_ratio: f64,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let defaults = Self {
+            s: raw.s,
+            m: raw.m,
+            l: raw.l,
+            integration: raw.integration,
+            cache_read_ratio: raw.cache_read_ratio,
+        };
+        defaults.validate().map_err(serde::de::Error::custom)?;
+        Ok(defaults)
+    }
+}
+
 /// One model a harness offers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct HarnessModelDef {
@@ -143,6 +235,10 @@ pub struct HarnessDefinitionFile {
     /// `*`), never counted as repeats by the loop guard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub polling_tools: Vec<String>,
+    /// Where estimates start before the workspace has history. Left out, cards run by this
+    /// harness have no default estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_defaults: Option<HarnessEstimateDefaults>,
 }
 
 /// What the user's own OpenAI-compatible local model server answered when asked for its models
@@ -296,4 +392,44 @@ pub struct RemovedModelWarning {
     pub harness_id: HarnessId,
     pub missing_model: String,
     pub suggested_replacements: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults_json(m_tokens_max: u64, ratio: f64) -> String {
+        let size = r#"{"duration_secs":{"min":60,"max":600},"tokens":{"min":1000,"max":9000}}"#;
+        format!(
+            r#"{{"s":{size},"m":{{"duration_secs":{{"min":60,"max":600}},"tokens":{{"min":5000,"max":{m_tokens_max}}}}},"l":{size},"integration":{size},"cache_read_ratio":{ratio}}}"#
+        )
+    }
+
+    #[test]
+    fn estimate_defaults_load_only_with_ordered_ranges_and_a_ratio_in_0_to_1() {
+        let cases: [(String, Option<&str>); 4] = [
+            (defaults_json(9000, 0.6), None),
+            (defaults_json(9000, 1.0), None),
+            (defaults_json(4000, 0.6), Some("estimate_defaults.m.tokens")),
+            (defaults_json(9000, 1.5), Some("estimate_defaults.cache_read_ratio")),
+        ];
+        for (json, want_err) in cases {
+            let parsed = serde_json::from_str::<HarnessEstimateDefaults>(&json);
+            match (parsed, want_err) {
+                (Ok(_), None) => {}
+                (Err(err), Some(field)) => assert!(err.to_string().contains(field), "{err}"),
+                (other, want) => panic!("{json}: got {other:?}, wanted error {want:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_harness_file_without_estimate_defaults_still_loads() -> Result<(), serde_json::Error> {
+        let file: HarnessDefinitionFile = serde_json::from_str(
+            r#"{"schema_version":1,"harness_id":"claude","harness_class":"ClaudeCodeHarness",
+                "display_name":"Claude Code","binary_name":"claude","commands":[],"models":[]}"#,
+        )?;
+        assert_eq!(file.estimate_defaults, None);
+        Ok(())
+    }
 }

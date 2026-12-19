@@ -1497,6 +1497,8 @@ mod tests {
 
         let session = Session {
             round_team: None,
+            first_estimate: None,
+            current_estimate: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
