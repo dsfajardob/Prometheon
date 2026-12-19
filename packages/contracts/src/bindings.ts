@@ -2834,6 +2834,11 @@ export type LabArmScores = {
 	criteria: LabCriterionScore[],
 };
 
+export type LabCancelResponse = {
+	/**  `false` when it was not running. */
+	cancelled: boolean,
+};
+
 /**  One input every variant is run against. Passes the shared secret scan wherever it is written. */
 export type LabCase = {
 	case_id: LabCaseId,
@@ -2887,6 +2892,41 @@ export type LabExperiment = {
 
 export type LabExperimentId = string;
 
+/**  One experiment in the list of a workspace's experiments. */
+export type LabExperimentSummary = {
+	experiment_id: LabExperimentId,
+	name: string,
+	target: PromptTarget,
+	case_count: number,
+	variant_count: number,
+	created_at_utc_ms: number,
+	/**  Whether this daemon is running it now. */
+	running: boolean,
+};
+
+/**
+ *  An experiment with everything kept about it: cells, the user's marks and the judges'
+ *  verdicts, each in its own list.
+ */
+export type LabExperimentView = {
+	experiment: LabExperiment,
+	cells: LabCell[],
+	marks: LabMark[],
+	verdicts: JudgeVerdict[],
+	/**  Whether this daemon is running it now. */
+	running: boolean,
+};
+
+/**
+ *  Asks a blind judge to compare each variant's stored output with the baseline's, case by case.
+ *  Without `confirmed_preflight_hash` the answer is the judge's own preflight (its run count,
+ *  no cell runs); sent again with that preflight's hash, the judge runs start. No cell runs again.
+ */
+export type LabJudgeRequest = {
+	judge_agent_id: AgentId,
+	confirmed_preflight_hash?: Blake3Hash | null,
+};
+
 export type LabLimitKind = "runs" | "estimated_tokens" | "estimated_cost";
 
 /**  Bounds an experiment never passes. */
@@ -2935,7 +2975,16 @@ export type LabPreflight = {
 	estimated_tokens: TokenUsage,
 	/**  An estimate; `None` when a model has no catalog price. */
 	estimated_cost_usd?: number | null,
-	/**  The limits this experiment would pass; it does not start while any is listed. */
+	/**
+	 *  How many past runs of the target the estimate rests on; `None` or 0 means a rough
+	 *  estimate from the texts alone.
+	 */
+	estimated_from_past_runs?: number | null,
+	/**
+	 *  The limits this experiment would pass; it does not start while any is listed.
+	 *  `EstimatedCost` listed with `estimated_cost_usd` at `None` means the cost is unknown (a
+	 *  model has no catalog price) while a cost limit is set.
+	 */
 	exceeded_limits: LabLimitKind[],
 	/**  Covers every planned run, the judge runs, the limits and `baseline_revision`. */
 	preflight_hash: Blake3Hash,
@@ -2946,6 +2995,11 @@ export type LabProposalId = string;
 
 /**  Pushed while an experiment runs. */
 export type LabRunEvent = { kind: "cell_changed"; cell: LabCell } | { kind: "verdict_recorded"; verdict: JudgeVerdict } | 
+/**
+ *  A run failed while its CLI is held (`reason` is the hold's); the experiment goes on by
+ *  itself once the hold clears. Not an end: it sends no `Finished`.
+ */
+{ kind: "paused"; experiment_id: LabExperimentId; reason: LimitHoldReason } | 
 /**
  *  `status` follows `stopped`: `Succeeded` or `Failed` (a run failed) only with `None`,
  *  when every run ran; `Cancelled` with `Some(_)`, whether a limit or the user stopped it.
@@ -2982,6 +3036,16 @@ export type LabScoring =
 { kind: "checks_only" } | 
 /**  A judge agent compares two outputs of a case without knowing which arm made which. */
 { kind: "blind_judge"; judge_agent_id: AgentId };
+
+/**  Starts an experiment the user confirmed with the hash of the preflight they saw. */
+export type LabStartRequest = {
+	confirmed_preflight_hash: Blake3Hash,
+};
+
+/**  An experiment or a judge request started; follow it over the experiment's WebSocket. */
+export type LabStartResponse = {
+	experiment_id: LabExperimentId,
+};
 
 /**  Why runs were left out. */
 export type LabStopReason = { kind: "limit"; limit: LabLimitKind } | { kind: "user_stopped" };
