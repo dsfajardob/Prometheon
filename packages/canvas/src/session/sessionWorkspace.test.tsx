@@ -782,7 +782,8 @@ describe('SessionWorkspace & 9 Views', () => {
     const copySpy = vi.fn<(sid: SessionId, req: CopySessionDocsRequest) => Promise<CopySessionDocsResponse>>()
       .mockResolvedValue({ folder_id: 'fld_web', written_paths: ['docs/factory/spec.md'] });
     const docsClient = docsClientOf([{ relative_path: 'spec.md', kind: 'spec', title: 'spec.md' }], copySpy);
-    useSessionStore.getState().setClient(createSpec003ApiClient('http://127.0.0.1:4310'));
+    const plan = { session_id: 'ses_multi_cards', waves: [{ number: 1, card_codes: ['C-1', 'C-2'] }], edges: [], critical_path_codes: [], later_codes: [], waiting_on_blocked_codes: [] };
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), getSessionPlan: async () => plan });
 
     render(<Harness initialSessionId="ses_multi_cards" initialTab="board" documentsClient={docsClient} />);
     expect((await screen.findByTestId('board-card-folder-C-1')).textContent).toContain('API Repo');
@@ -798,6 +799,8 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(updated?.cards.find((c) => c.code === 'C-1')?.folder_id).toBe('fld_web');
     });
 
+    // Cards are chosen in Plan only while the select gate is open.
+    useSessionStore.setState({ gates: [{ gate_id: 'gt_sel', session_id: 'ses_multi_cards', kind: 'select_items', version: 1, prompt: 'Choose the cards to build', opened_at_utc_ms: 1 }] });
     fireEvent.click(screen.getByTestId('session-tab-plan'));
     expect(await screen.findByTestId('plan-group-frame-grp_checkout')).toBeDefined();
     expect(screen.getByTestId('plan-card-folder-C-1').textContent).toContain('Web Repo');

@@ -280,6 +280,11 @@ pub struct SessionPlanResponse {
     /// Cards still to do that wait, directly or through other cards, on a Blocked card or on a
     /// card that no longer exists.
     pub waiting_on_blocked_codes: Vec<String>,
+    /// The cards ticked in advance at the next selection, and the ones Select wave 1 ticks:
+    /// the Backlog cards of wave 1 that wait on no missing card (never a card put off for
+    /// later, Blocked or at work).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preselected_codes: Vec<String>,
 }
 
 /// An agent node a card may be given to: where a router edge of the session's flow leads for

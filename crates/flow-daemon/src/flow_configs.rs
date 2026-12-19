@@ -240,14 +240,8 @@ fn validate_protected_documents_declared(
         let Some(protected) = &turn.protected_documents else {
             continue;
         };
-        let contracts = config
-            .agents
-            .iter()
-            .filter(|binding| binding.turn_id.as_ref() == Some(&turn.id))
-            .filter_map(|binding| binding.agent_id.as_ref())
-            .filter_map(|id| agents.iter().find(|agent| &agent.id == id))
-            .map(|agent| &agent.output_contract);
-        let declared = documents_of_record_paths(contracts);
+        let declared =
+            flow_engine::project_rules::step_documents_of_record(&config.agents, &turn.id, agents);
         if let Some(path) = protected.iter().find(|path| !declared.contains(path)) {
             return refuse_step(
                 turn.id.as_str(),

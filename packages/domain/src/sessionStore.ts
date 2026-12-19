@@ -25,6 +25,7 @@ import type {
   Session,
   SessionCard,
   SessionId,
+  SessionPlanResponse,
   SessionPreflightResponse,
   SessionTurn,
   SpecCheckAttempt,
@@ -93,6 +94,8 @@ interface SessionStoreData {
   readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
   /** Takes deliveries back and puts their cards back on the Backlog; null without a daemon. */
   readonly takeBackClient: TakeBackApiClient | null;
+  /** Each session's plan as the daemon last computed it; absent until read. */
+  readonly plans: Readonly<Record<SessionId, SessionPlanResponse>>;
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -141,6 +144,8 @@ async function runDeliveryAction(
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
 const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+/** The number of each session's newest plan read: an older answer arriving later is dropped. */
+const planReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -211,10 +216,41 @@ export interface GateNotice {
   readonly text: string;
 }
 
-/** The failed check a turn waits on for a person, or null when it waits on none. */
+/** What the daemon says on a turn when a person let its output go on without a passing check
+ * (`WENT_ON_UNCHECKED` in `crates/flow-daemon/src/sessions_db.rs`). */
+const WENT_ON_UNCHECKED = 'Went on without a passing check';
+/** How the daemon's sentence for a check that could not run begins (`CHECK_NOT_RUN` in
+ * `crates/flow-engine/src/session_engine/spec_check.rs`). */
+const CHECK_NOT_RUN = 'The check could not run: ';
+/** What the turn says after a person answered a held check (`RETRY_THE_CHECK` and the revise
+ * line in `crates/flow-daemon/src/sessions_routes.rs`). */
+const RETRY_THE_CHECK = 'Retry the check';
+const REVISE_ASKED = 'Revise asked for: ';
+
+/** The failed check a turn waits on for a person, or null when it waits on none. A failed check
+ * the person let go on after it (in an earlier round, say) no longer waits, as the daemon's
+ * Needs you reads it (`check_failed`). */
 export function failedSpecCheck(turn: SessionTurn | undefined): SpecCheckAttempt | null {
   const last = turn?.spec_checks?.at(-1);
-  return turn?.status === 'WaitingForYou' && last !== undefined && !last.passed ? last : null;
+  if (turn?.status !== 'WaitingForYou' || last === undefined || last.passed) return null;
+  const wentOn = turn.activity.some((a) => a.text === WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
+  return wentOn ? null : last;
+}
+
+/** Whether a check that could not run holds the turn for a person: since its last check, the
+ * last thing the turn said about its check is that it could not run (no answer came after). */
+export function checkNotRun(turn: SessionTurn | undefined): boolean {
+  if (turn?.status !== 'WaitingForYou') return false;
+  const lastCheckAt = turn.spec_checks?.at(-1)?.checked_at_utc_ms ?? Number.NEGATIVE_INFINITY;
+  const said = turn.activity
+    .filter((a) => a.text.startsWith(CHECK_NOT_RUN) || a.text === WENT_ON_UNCHECKED || a.text === RETRY_THE_CHECK || a.text.startsWith(REVISE_ASKED))
+    .at(-1);
+  return said !== undefined && said.text.startsWith(CHECK_NOT_RUN) && said.timestamp_utc_ms >= lastCheckAt;
+}
+
+/** Whether the turn waits on a person's answer to its check: a failed check or one that could not run. */
+export function specCheckWaits(turn: SessionTurn | undefined): boolean {
+  return failedSpecCheck(turn) !== null || checkNotRun(turn);
 }
 
 export type AttentionResolutionDecision =
@@ -370,6 +406,13 @@ export interface SessionStoreState extends SessionStoreData {
   readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
   /** Puts taken-back cards (every one when `cardIds` is missing) back on the Backlog; null when they went. */
   readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
+  /** Reads the session's plan from the daemon; answers why it could not be read, or null. */
+  readonly loadPlan: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<string | null>;
+  /**
+   * Makes the card wait for the card `code`, or no longer (`remove`), and keeps the session the
+   * daemon answers with. Answers the daemon's refusal in its own words (a cycle, named), or null.
+   */
+  readonly editCardDependency: (sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -461,6 +504,7 @@ function createInitialData(): SessionStoreData {
     focusedBreakpointId: null,
     deliveries: {},
     takeBackClient: null,
+    plans: {},
   };
 }
 
@@ -1926,10 +1970,39 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
+    async loadPlan(sessionId: SessionId, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.getSessionPlan === undefined) return 'The plan needs the Prometheon daemon.';
+      const read = (planReads.get(sessionId) ?? 0) + 1;
+      planReads.set(sessionId, read);
+      try {
+        const plan = await active.getSessionPlan(sessionId);
+        if (planReads.get(sessionId) === read) set((state) => ({ plans: { ...state.plans, [sessionId]: plan } }));
+        return null;
+      } catch (err: unknown) {
+        return planReads.get(sessionId) === read ? extractErrorMessage(err) : null;
+      }
+    },
+
+    async editCardDependency(sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.addCardDependency === undefined || active.removeCardDependency === undefined) return 'Changing what a card waits for needs the Prometheon daemon.';
+      try {
+        const updated = remove ? await active.removeCardDependency(sessionId, cardId, code) : await active.addCardDependency(sessionId, cardId, code);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+        return null;
+      } catch (err: unknown) {
+        // A generic detail ("Card group validation failed") says less than the field that failed.
+        const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+        return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
+      }
+    },
+
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
       deliveryReads.clear();
+      planReads.clear();
       set(createInitialData());
     },
   }));

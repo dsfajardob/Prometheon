@@ -52,6 +52,7 @@ import type {
   SessionPreflightCheck,
   SessionPreflightResponse,
   SessionStatus,
+  SessionPlanResponse,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTimelineSpan,
@@ -230,6 +231,12 @@ export interface Spec003ApiClient {
   answerSpecCheck?: (sessionId: SessionId, turnId: TurnId, answer: SpecCheckAnswer) => Promise<Session>;
   /** Decides an open gate against the version the user saw; a 409 throws `GateConflictError`. */
   decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
+  /** The session's plan (`GET /api/sessions/{id}/plan`), computed by the daemon on each read. */
+  getSessionPlan?: (sessionId: SessionId) => Promise<SessionPlanResponse>;
+  /** Makes the card wait for `prerequisiteCode`; a cycle or an unknown code answers 422 with its message. */
+  addCardDependency?: (sessionId: SessionId, cardId: CardId, prerequisiteCode: string) => Promise<Session>;
+  /** The card no longer waits for the card `code`. */
+  removeCardDependency?: (sessionId: SessionId, cardId: CardId, code: string) => Promise<Session>;
   /** Chooses the cards that go on at a select-cards gate; a 409 throws `GateConflictError`. */
   selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
   /** Pauses, stops now, resumes, cancels or finishes the session; the daemon answers with it. */
@@ -820,6 +827,29 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
     ...(rec['keep_unfinished_branch'] !== undefined ? { keep_unfinished_branch: parseNullableBoolean(rec['keep_unfinished_branch'], `${field}.keep_unfinished_branch`) } : {}),
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
+    ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
+    ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+  };
+}
+
+function parseSessionPlan(value: unknown, field: string = 'SessionPlanResponse'): SessionPlanResponse {
+  const rec = expectRecord(value, field);
+  const codes = (key: string): string[] => expectStringArray(rec[key], `${field}.${key}`);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    waves: expectArray(rec['waves'], `${field}.waves`).map((raw, i) => {
+      const w = expectRecord(raw, `${field}.waves[${String(i)}]`);
+      return { number: expectNumber(w['number'], `${field}.waves.number`), card_codes: expectStringArray(w['card_codes'], `${field}.waves.card_codes`) };
+    }),
+    edges: expectArray(rec['edges'], `${field}.edges`).map((raw, i) => {
+      const e = expectRecord(raw, `${field}.edges[${String(i)}]`);
+      return { prerequisite_code: expectString(e['prerequisite_code'], `${field}.edges.prerequisite_code`), card_code: expectString(e['card_code'], `${field}.edges.card_code`) };
+    }),
+    critical_path_codes: codes('critical_path_codes'),
+    max_parallel_cards: expectNullableNumber(rec['max_parallel_cards'], `${field}.max_parallel_cards`),
+    later_codes: codes('later_codes'),
+    waiting_on_blocked_codes: codes('waiting_on_blocked_codes'),
+    ...(rec['preselected_codes'] !== undefined ? { preselected_codes: codes('preselected_codes') } : {}),
   };
 }
 
@@ -1760,6 +1790,26 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/spec/revise`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) },
         (raw) => parseReviseSessionSpecResponse(raw, 'ReviseSessionSpecResponse'),
+      );
+    },
+
+    getSessionPlan(sessionId: SessionId): Promise<SessionPlanResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/plan`, { method: 'GET' }, (raw) => parseSessionPlan(raw));
+    },
+
+    addCardDependency(sessionId: SessionId, cardId: CardId, prerequisiteCode: string): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/dependencies`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prerequisite_code: prerequisiteCode }) },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    removeCardDependency(sessionId: SessionId, cardId: CardId, code: string): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/dependencies/${encodeURIComponent(code)}`,
+        { method: 'DELETE' },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 

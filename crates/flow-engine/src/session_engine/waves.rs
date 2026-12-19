@@ -204,6 +204,7 @@ pub fn compute_waves(
             .map(|s| cards_at_once(s.max_parallel_cards, default_max_parallel_cards)),
         later_codes: g.codes(|i| deferred.contains(&i)),
         waiting_on_blocked_codes: g.codes(|i| waiting.contains(&i)),
+        preselected_codes: preselected_codes(cards),
     }
 }
 
@@ -283,6 +284,21 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
     };
     // A card waiting on a missing card never runs, so it is never ticked in advance.
     g.codes(|i| first.contains(&i) && backlog(i) && !g.missing_prerequisite(i))
+}
+
+/// Removes the card `id` and, unless another card keeps its code, that code from every other
+/// card's dependencies, so that no card is left waiting for a card that is gone. Answers the
+/// code taken out of the dependencies, if any.
+pub fn remove_card(cards: &mut Vec<SessionCard>, id: &CardId) -> Option<String> {
+    let at = cards.iter().position(|c| &c.id == id)?;
+    let gone = cards.remove(at).code;
+    if cards.iter().any(|c| c.code == gone) {
+        return None;
+    }
+    for card in cards.iter_mut() {
+        card.depends_on_codes.retain(|code| code != &gone);
+    }
+    Some(gone)
 }
 
 /// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
@@ -511,6 +527,29 @@ mod tests {
         assert_eq!(preselected_codes(&cards), strs(&["B"]));
         let with_missing = vec![backlog("M", &["Z"])?, backlog("N", &[])?];
         assert_eq!(preselected_codes(&with_missing), strs(&["N"]));
+        // A deleted card leaves no card waiting for it, unless another card keeps its code.
+        let mut left = vec![
+            backlog("P", &[])?,
+            backlog("Q", &["P", "A"])?,
+            backlog("P", &[])?,
+        ];
+        let first_p = left[0].id.clone();
+        left[2].id = CardId::new("crd_P2");
+        assert_eq!(remove_card(&mut left, &first_p), None);
+        assert_eq!(left[0].depends_on_codes, strs(&["P", "A"]));
+        assert_eq!(
+            remove_card(&mut left, &CardId::new("crd_P2")),
+            Some("P".to_owned())
+        );
+        assert_eq!(
+            (left.len(), left[0].depends_on_codes.clone()),
+            (1, strs(&["A"]))
+        );
+        // The plan carries the same preselection, not wave 1 wholesale.
+        let mixed = vec![card("K", "Blocked", &[], false)?, backlog("L", &[])?];
+        assert_eq!(plan(&mixed)?.waves[0].card_codes, strs(&["K", "L"]));
+        assert_eq!(plan(&mixed)?.preselected_codes, strs(&["L"]));
+        assert_eq!(plan(&with_missing)?.preselected_codes, strs(&["N"]));
         let done = |code: &str, deps: &[&str]| card(code, "Done", deps, false);
         let only_later = vec![
             done("A", &[])?,

@@ -20,14 +20,14 @@ use flow_contracts::{
     FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, RoundTeamSummary,
-    RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord,
-    SessionBranch, SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId,
-    SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt,
-    StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
-    TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths, generate_prefixed_ulid,
-    now_utc_ms, session_branch_name,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
+    RoundTeamSummary, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
+    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -49,13 +49,14 @@ use flow_engine::{
         routing::compute_round_team,
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
-            CheckContext, CheckEffect, CheckEvent, CheckPhase, refused_protected_edits,
-            resume_phase, step_check,
+            CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
+            refused_protected_edits, resume_phase, step_check,
         },
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
         take_back::cards_to_mark,
+        waves::remove_card,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
@@ -1657,9 +1658,12 @@ impl Driver {
                 if step.check_by.is_some() {
                     match self.check_phase(&turn_id, &step).await? {
                         CheckPhase::Passed | CheckPhase::Unchecked => {}
+                        // A paused session starts no checker: it runs once the session resumes.
                         CheckPhase::Writing { .. } => {
-                            self.fold_check(&turn_id, CheckEvent::WritersFinished)
-                                .await?;
+                            if self.sync().await? != Some(Halt::Paused) {
+                                self.fold_check(&turn_id, CheckEvent::WritersFinished)
+                                    .await?;
+                            }
                             return Ok(false);
                         }
                         CheckPhase::Checking { .. } | CheckPhase::NeedsYou { .. } => {
@@ -2075,8 +2079,16 @@ impl Driver {
                 }
             }
         }
-        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        // No card is left waiting for the card that is gone.
+        let mut gone = None;
+        self.edit(|s| gone = remove_card(&mut s.cards, card_id))
+            .await?;
         self.state.cards.retain(|c| &c.id != card_id);
+        if let Some(gone) = gone {
+            for card in &mut self.state.cards {
+                card.depends_on_codes.retain(|code| code != &gone);
+            }
+        }
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))
     }
@@ -3392,10 +3404,7 @@ impl Driver {
                 .as_ref()
                 .map_or_else(|e| Some(e.clone()), failed_node);
             // Git's own words can run long: the turn keeps the start, the run keeps it all.
-            let reason = reason.map(|text| match text.char_indices().nth(MAX_REASON_CHARS) {
-                Some((end, _)) => format!("{}…", &text[..end]),
-                None => text,
-            });
+            let reason = reason.map(clip_reason);
             if let Some(text) = &reason {
                 self.edit_turn(&key.turn_id, |t, now| {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
@@ -4481,7 +4490,11 @@ impl Driver {
             .run_id)
     }
 
-    /// A checker ended: its verdict (none when its run failed) is the check.
+    /// A checker ended. A run that succeeded handed in the check: its verdict (an unreadable
+    /// one fails the check). One that judged nothing records no check: cut by stop now or a
+    /// pause, or ended while the session is paused, the check runs again once it resumes (its
+    /// phase is rebuilt from the store); one that could not start, failed, ran out of quota or
+    /// was cancelled any other way waits for a person.
     async fn checked(
         &mut self,
         (turn_id, run_id, result): (TurnId, Option<RunId>, RunResult),
@@ -4489,7 +4502,8 @@ impl Driver {
         if let Some(run_id) = &run_id {
             self.live.remove(run_id);
         }
-        if self.runs.stopping() || self.sync().await? == Some(Halt::Ended) {
+        let halt = self.sync().await?;
+        if self.runs.stopping() || halt == Some(Halt::Ended) {
             return Ok(());
         }
         let Some(CheckPhase::Checking {
@@ -4498,23 +4512,61 @@ impl Driver {
         else {
             return Ok(());
         };
-        let verdict = match result {
-            Ok(details) if details.summary.status == RunStatus::Succeeded => details
-                .nodes
-                .into_iter()
-                .find(|n| n.node_id == checker_node_id)
-                .and_then(|n| verdict_output(n.outputs)),
-            Ok(_) => None,
-            Err(reason) => {
-                self.say(&turn_id, format!("The checker did not run: {reason}"), None)
-                    .await?;
-                None
-            }
+        // Stop now or a pause ended it: the check runs again once the session goes on.
+        let end = match &run_id {
+            Some(run_id) => self.runs.attempt_end(run_id).await,
+            None => None,
         };
-        let checked_at_utc_ms = now_utc_ms();
-        let event = CheckEvent::Checked {
-            verdict,
-            checked_at_utc_ms,
+        let paused = halt == Some(Halt::Paused)
+            || matches!(end, Some(AttemptEnd::StopNow | AttemptEnd::Drained));
+        let event = match result {
+            Ok(details) if details.summary.status == RunStatus::Succeeded => {
+                let checker = details
+                    .nodes
+                    .into_iter()
+                    .find(|n| n.node_id == checker_node_id);
+                // A CLI out of quota ends its node without failing it, and judged nothing.
+                let quota = checker.as_ref().and_then(|n| match &n.quota_status {
+                    QuotaStatus::Exhausted { provider, .. } => Some(provider.clone()),
+                    QuotaStatus::Healthy | QuotaStatus::Warning { .. } => None,
+                });
+                match quota {
+                    Some(provider) => CheckEvent::NotRun {
+                        reason: format!("the checker's CLI ({provider}) ran out of quota"),
+                    },
+                    None => CheckEvent::Checked {
+                        verdict: checker.and_then(|n| verdict_output(n.outputs)),
+                        checked_at_utc_ms: now_utc_ms(),
+                    },
+                }
+            }
+            Ok(_) if paused => {
+                self.phases.remove(&turn_id);
+                let text =
+                    "The check stopped before it ended; it runs again when the session goes on";
+                return self.say(&turn_id, text.to_owned(), None).await;
+            }
+            Err(_) if paused => {
+                self.phases.remove(&turn_id);
+                return Ok(());
+            }
+            // Cancelled another way (through the run API): a person decides.
+            Ok(details) if details.summary.status == RunStatus::Cancelled => CheckEvent::NotRun {
+                reason: "the check was cancelled".to_owned(),
+            },
+            Ok(details) => {
+                let failed = details
+                    .nodes
+                    .iter()
+                    .find(|n| n.status == NodeRunStatus::Failed);
+                let reason = failed.and_then(|n| n.error.clone());
+                CheckEvent::NotRun {
+                    reason: clip_reason(reason.unwrap_or_else(|| "its run failed".to_owned())),
+                }
+            }
+            Err(reason) => CheckEvent::NotRun {
+                reason: clip_reason(reason),
+            },
         };
         self.fold_check(&turn_id, event).await
     }
@@ -4672,6 +4724,15 @@ impl Driver {
     }
 }
 
+/// The start of a long reason (Git's own words can run long), which the turn keeps; the run
+/// keeps all of it.
+fn clip_reason(text: String) -> String {
+    match text.char_indices().nth(MAX_REASON_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
 /// A verdict node's verdict: its structured result when it handed one in, else its text;
 /// never an asset or a workspace.
 fn verdict_output(mut outputs: BTreeMap<flow_contracts::PortId, FlowValue>) -> Option<FlowValue> {
@@ -4696,6 +4757,8 @@ fn doc_hashes(docs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Blake3Hash> 
 pub(crate) struct StoredCheck {
     pub attempts: Vec<SpecCheckAttempt>,
     pub answers: Vec<GateDecisionRecord>,
+    /// When a check of this round last could not run (its `TurnHeld`).
+    pub not_run_at: Option<i64>,
 }
 
 impl StoredCheck {
@@ -4709,7 +4772,7 @@ impl StoredCheck {
             session_id: Some(sid.clone()),
             run_id: None,
         };
-        let (mut attempts, mut since, mut now) = (Vec::new(), 0, 0);
+        let (mut attempts, mut since, mut now, mut not_run_at) = (Vec::new(), 0, 0, None);
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             let EventPayload::Session(event) = stored.payload else {
                 continue;
@@ -4717,32 +4780,53 @@ impl StoredCheck {
             if let SessionEvent::RoundStarted { round: started } = event {
                 now = started;
                 if started == round {
-                    (attempts, since) = (Vec::new(), stored.ts_utc_ms);
+                    (attempts, since, not_run_at) = (Vec::new(), stored.ts_utc_ms, None);
                 }
             } else if let SessionEvent::SpecChecked {
                 turn_id: of,
                 attempt,
                 ..
-            } = event
-                && &of == turn_id
+            } = &event
+                && of == turn_id
                 && now == round
             {
-                attempts.push(attempt);
+                attempts.push(attempt.clone());
+            } else if let SessionEvent::TurnHeld {
+                turn_id: Some(of),
+                reason: Some(reason),
+            } = &event
+                && of == turn_id
+                && now == round
+                && reason.starts_with(CHECK_NOT_RUN)
+            {
+                not_run_at = Some(stored.ts_utc_ms);
             }
         }
         let answers = db.check_answers(sid, turn_id).await?.into_iter();
         let answers = answers.filter(|a| a.decided_at_utc_ms >= since).collect();
-        Ok(Self { attempts, answers })
+        Ok(Self {
+            attempts,
+            answers,
+            not_run_at,
+        })
+    }
+
+    /// A check that could not run waits since the last stored attempt (or there is none).
+    pub(crate) fn not_run_waits(&self) -> bool {
+        self.not_run_at.is_some_and(|at| {
+            (self.attempts.last()).is_none_or(|last| !last.passed && at >= last.checked_at_utc_ms)
+        })
     }
 
     /// Where the check stands (`resume_phase`): a "go on anyway" this round let it through; the
-    /// last "revise" restarts the writers only when it came after the last check.
+    /// last "revise" restarts the writers only when it came after the last check, or after a
+    /// check that could not run.
     pub(crate) fn phase(&self, step: &FlowTurnDef) -> CheckPhase {
         let unchecked = (self.answers.iter()).any(|a| a.decision == GateDecision::Approve);
         let revised = (self.answers.iter().rev())
             .find(|a| matches!(a.decision, GateDecision::SendBack { .. }))
             .map(|a| a.decided_at_utc_ms);
-        resume_phase(step, &self.attempts, unchecked, revised)
+        resume_phase(step, &self.attempts, unchecked, revised, self.not_run_at)
     }
 
     /// What the writers revise after a failed check: the comment of a "revise" given after
@@ -4764,16 +4848,7 @@ impl StoredCheck {
 
 /// A failed check's findings as a revision request.
 pub(crate) fn findings_note(check: &SpecCheckAttempt) -> String {
-    let mut note = "The check of your output failed. Revise it for these findings:".to_owned();
-    for f in &check.findings {
-        note.push_str("\n- ");
-        if let Some(path) = &f.path {
-            note.push_str(path);
-            note.push_str(" — ");
-        }
-        note.push_str(&f.message);
-    }
-    note
+    findings_comment("The check of your output failed.", check)
 }
 
 /// Documents of record (DOCUMENTS-04): a failure is logged and said on the turn, and never stops

@@ -55,7 +55,14 @@ pub enum CheckEvent {
     GoOnAnyway,
     /// The person answered Needs you with "revise the step": a fresh set of retries.
     ReviseStep { comment: String },
+    /// The checker could not start, or its run failed (a quota, a crash): no verdict, so
+    /// nothing was judged. A person decides; it uses no retry and never sends the writers back.
+    NotRun { reason: String },
 }
+
+/// How the sentence of a check that could not run begins (on the turn and in its
+/// `SessionEvent::TurnHeld`), so the store tells it from a failed check after a restart.
+pub const CHECK_NOT_RUN: &str = "The check could not run: ";
 
 /// What the step's check needs from the flow and the session at the moment of an event.
 #[derive(Clone, Copy, Debug)]
@@ -63,8 +70,9 @@ pub struct CheckContext<'a> {
     pub step: &'a FlowTurnDef,
     /// The tools the checker node is granted in the flow.
     pub checker_grants: &'a ToolGrantSet,
-    /// The documents of record the step's own agents declare now
-    /// (`project_rules::step_documents_of_record`).
+    /// The documents of record the step's own agent nodes declare now (their agents'
+    /// `OutputContract::Text` files, read by the driver from the flow it runs); only these
+    /// may be locked.
     pub declared_documents: &'a [String],
     /// The content hash of each document in the session's documents folder, by relative path.
     pub document_hashes: &'a BTreeMap<String, Blake3Hash>,
@@ -127,10 +135,43 @@ pub fn check_retries(step: &FlowTurnDef) -> u32 {
 /// "revise the step" (the stored escalation decision): only an answer given after the last stored
 /// attempt starts the writers again, so an older answer never carries past a later set of failed
 /// checks, and an answer in the same millisecond waits for a person (fail-safe, CON-006). A check
-/// that was running when the daemon stopped resumes as writing: the driver sends
-/// [`CheckEvent::WritersFinished`] again and the checker runs once more.
+/// that was running when the daemon stopped, or that stop now cut, resumes as writing: the
+/// driver sends [`CheckEvent::WritersFinished`] again and the checker runs once more.
+/// `not_run_at_utc_ms` is when a check of this round last could not run ([`CheckEvent::NotRun`]):
+/// after the last stored attempt it waits for a person, unless they answered after it.
 #[must_use]
 pub fn resume_phase(
+    step: &FlowTurnDef,
+    attempts: &[SpecCheckAttempt],
+    unchecked: bool,
+    revise_answered_at_utc_ms: Option<i64>,
+    not_run_at_utc_ms: Option<i64>,
+) -> CheckPhase {
+    let phase = judged_phase(step, attempts, unchecked, revise_answered_at_utc_ms);
+    let not_run = not_run_at_utc_ms.filter(|at| {
+        attempts
+            .last()
+            .is_none_or(|last| !last.passed && *at >= last.checked_at_utc_ms)
+    });
+    let Some(at) = not_run else {
+        return phase;
+    };
+    if unchecked {
+        return CheckPhase::Unchecked;
+    }
+    if revise_answered_at_utc_ms.is_some_and(|answered| answered > at) {
+        return CheckPhase::START;
+    }
+    match phase {
+        CheckPhase::Writing { attempt }
+        | CheckPhase::Checking { attempt, .. }
+        | CheckPhase::NeedsYou { attempt } => CheckPhase::NeedsYou { attempt },
+        CheckPhase::Passed | CheckPhase::Unchecked => phase,
+    }
+}
+
+/// [`resume_phase`] from the stored attempts and answers alone.
+fn judged_phase(
     step: &FlowTurnDef,
     attempts: &[SpecCheckAttempt],
     unchecked: bool,
@@ -206,7 +247,11 @@ pub fn step_check(
                     CheckEffect::Lock { locked, dropped },
                 )
             } else if attempt.get() <= retries {
-                let comment = revision_comment(&record, retries);
+                let intro = format!(
+                    "The check of your output failed (revision {} of {retries}).",
+                    attempt.get()
+                );
+                let comment = findings_comment(&intro, &record);
                 step(
                     CheckPhase::Writing {
                         attempt: attempt.saturating_add(1),
@@ -230,6 +275,14 @@ pub fn step_check(
                 )
             })
         }
+        (CheckPhase::Checking { attempt, .. }, CheckEvent::NotRun { reason }) => Ok(step(
+            CheckPhase::NeedsYou { attempt: *attempt },
+            None,
+            CheckEffect::NeedsYou {
+                sentence: format!("{CHECK_NOT_RUN}{reason}"),
+                yolo_held: ctx.yolo_enabled,
+            },
+        )),
         (CheckPhase::NeedsYou { .. }, CheckEvent::GoOnAnyway) => Ok(step(
             CheckPhase::Unchecked,
             None,
@@ -249,7 +302,8 @@ pub fn step_check(
             CheckEvent::WritersFinished
             | CheckEvent::Checked { .. }
             | CheckEvent::GoOnAnyway
-            | CheckEvent::ReviseStep { .. },
+            | CheckEvent::ReviseStep { .. }
+            | CheckEvent::NotRun { .. },
         ) => Err(UnexpectedCheckEvent {
             phase: phase.clone(),
         }),
@@ -327,12 +381,11 @@ fn finding(message: String, path: Option<String>) -> OutputFinding {
     }
 }
 
-/// The revision request a failed check sends back: each finding with its document and place.
-fn revision_comment(check: &SpecCheckAttempt, retries: u32) -> String {
-    let mut comment = format!(
-        "The check of your output failed (revision {} of {retries}). Revise it for these findings:",
-        check.attempt.get()
-    );
+/// The revision request a failed check sends back: `intro`, then each finding with its
+/// document and place.
+#[must_use]
+pub fn findings_comment(intro: &str, check: &SpecCheckAttempt) -> String {
+    let mut comment = format!("{intro} Revise it for these findings:");
     for f in &check.findings {
         comment.push_str("\n- ");
         if let Some(path) = &f.path {
@@ -754,13 +807,77 @@ mod tests {
                 .map_or(CheckPhase::START, |st| st.phase.clone());
             let attempts: Vec<SpecCheckAttempt> =
                 steps.into_iter().filter_map(|st| st.attempt).collect();
-            let rebuilt = resume_phase(&s, &attempts, unchecked, revise_answered);
+            let rebuilt = resume_phase(&s, &attempts, unchecked, revise_answered, None);
             assert_eq!(rebuilt, live, "{attempts:?}");
             assert_eq!(
                 run_from(&s, false, rebuilt, vec![next.clone()]),
                 run_from(&s, false, live, vec![next])
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_that_could_not_run_waits_for_a_person_without_using_a_retry() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 2}))?;
+        let not_run = || CheckEvent::NotRun {
+            reason: "quota".to_owned(),
+        };
+        for yolo in [false, true] {
+            let events = vec![
+                CheckEvent::WritersFinished,
+                rejected(),
+                CheckEvent::WritersFinished,
+                not_run(),
+            ];
+            let steps = run(&s, yolo, events)?;
+            let last = steps.last().ok_or("no step")?;
+            let second = NonZeroU32::MIN.saturating_add(1);
+            assert_eq!(
+                (&last.phase, &last.attempt),
+                (&CheckPhase::NeedsYou { attempt: second }, &None)
+            );
+            assert_eq!(
+                last.effect,
+                CheckEffect::NeedsYou {
+                    sentence: format!("{CHECK_NOT_RUN}quota"),
+                    yolo_held: yolo
+                }
+            );
+        }
+        // Rebuilt from the store: the attempt it was checking waits, until a person answers.
+        let attempts: Vec<SpecCheckAttempt> = run(&s, false, exhaust(0))?
+            .into_iter()
+            .filter_map(|st| st.attempt)
+            .collect();
+        let waits = CheckPhase::NeedsYou {
+            attempt: NonZeroU32::MIN.saturating_add(1),
+        };
+        assert_eq!(resume_phase(&s, &attempts, false, None, Some(9)), waits);
+        assert_eq!(
+            resume_phase(&s, &[], false, None, Some(9)),
+            CheckPhase::NeedsYou {
+                attempt: NonZeroU32::MIN
+            }
+        );
+        assert_eq!(
+            resume_phase(&s, &attempts, true, None, Some(9)),
+            CheckPhase::Unchecked
+        );
+        assert_eq!(
+            resume_phase(&s, &attempts, false, Some(10), Some(9)),
+            CheckPhase::START
+        );
+        // A revise given before it, or a check stored after it, leaves the usual phase.
+        assert_eq!(resume_phase(&s, &attempts, false, Some(8), Some(9)), waits);
+        assert_eq!(
+            resume_phase(&s, &attempts, false, None, Some(6)),
+            CheckPhase::Writing {
+                attempt: NonZeroU32::MIN.saturating_add(1)
+            }
+        );
+        let waiting = run_from(&s, false, waits, vec![CheckEvent::GoOnAnyway])?;
+        assert_eq!(waiting[0].effect, CheckEffect::GoOnUnchecked);
         Ok(())
     }
 }

@@ -26,7 +26,7 @@ import {
   createBuilderApiClient,
   describeSessionStand,
   differingFolders,
-  failedSpecCheck,
+  specCheckWaits,
   findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
@@ -924,9 +924,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
-                // A turn held by a failed spec check is answered here, whichever list found it.
+                // A turn held by its spec check (failed, or could not run) is answered here, whichever list found it.
                 const checkTurn = sessions.find((x) => x.id === item.session_id)?.turns.find((t) => t.id === item.turn_id);
-                const checkFailed = failedSpecCheck(checkTurn) !== null;
+                const checkFailed = specCheckWaits(checkTurn);
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
