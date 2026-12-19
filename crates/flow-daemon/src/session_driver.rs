@@ -1094,6 +1094,22 @@ impl Driver {
                 })
                 .await?;
             }
+            // Only cards put off for later are left: the select gate's turn says so, once.
+            let select = (self.state.gates.iter())
+                .find(|g| g.decision.is_none() && g.gate.kind == GateKind::SelectItems);
+            let turn =
+                select.and_then(|g| Some((g.gate.turn_id.clone()?, g.gate.opened_at_utc_ms)));
+            if let (Some(summary), Some((turn, opened))) = (out.later_summary, turn) {
+                // Said since the gate opened (any line after it, not only the last).
+                let said = |t: &SessionTurn| {
+                    (t.activity.iter()).any(|a| a.timestamp_utc_ms >= opened && a.text == summary)
+                };
+                if !session.turns.iter().any(|t| t.id == turn && said(t)) {
+                    let item = |now| make_turn_activity_item(summary.clone(), now);
+                    self.edit_turn(&turn, |t, now| t.activity.push(item(now)))
+                        .await?;
+                }
+            }
             return Ok(out.commands);
         }
     }
