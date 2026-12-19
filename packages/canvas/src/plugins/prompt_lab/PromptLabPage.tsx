@@ -2,14 +2,16 @@ import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView,
-  LabJudgeRequest, LabMark, LabPreflight, LabRunEvent, LabStartRequest, LabStartResponse, PluginSurfaceProps,
-  PromptTarget, PromptVariant, RunId,
+  LabJudgeRequest, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, PluginSurfaceProps,
+  PromptTarget, PromptVariant, RunId, VariantScore,
 } from '@prometheon/contracts';
 import {
   Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
   SectionHeading, Textarea, ToggleGroup, ToggleGroupItem,
 } from '@prometheon/ui';
 import { ExperimentMatrix, sameRef } from './ExperimentMatrix';
+import { RubricEditor } from './RubricEditor';
+import { ScoreSummary } from './ScoreSummary';
 
 /** One prompt the lab may vary, with its current saved text. */
 export interface PromptLabTarget {
@@ -37,6 +39,8 @@ export interface PromptLabClient {
   readonly startJudge: (id: LabExperimentId, req: LabJudgeRequest) => Promise<LabStartResponse>;
   readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
+  readonly putRubric: (id: LabExperimentId, rubric: LabRubric | null) => Promise<LabExperiment>;
+  readonly scores: (id: LabExperimentId) => Promise<readonly VariantScore[]>;
   readonly readOutput: (runId: RunId) => Promise<string>;
   readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
 }
@@ -96,12 +100,17 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [pending, setPending] = useState<Pending | null>(null);
   const [live, setLive] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, paused: '' });
+  const [scores, setScores] = useState<{ readonly id: LabExperimentId; readonly rows: readonly VariantScore[] } | null>(null);
 
   const attempt = (work: () => Promise<void>): void => {
     setError(null);
     work().catch((e: unknown) => { setError(message(e)); });
   };
-  const refresh = async (id: LabExperimentId): Promise<void> => { setView(await client.getExperiment(id)); };
+  // Scores are read again after each change that moves them: a load, a rubric save, a mark, a run's end.
+  const loadScores = (id: LabExperimentId): void => {
+    client.scores(id).then((rows) => { setScores({ id, rows }); }, (e: unknown) => { setError(message(e)); });
+  };
+  const refresh = async (id: LabExperimentId): Promise<void> => { setView(await client.getExperiment(id)); loadScores(id); };
 
   // A new host means another open project: read its experiments again.
   useEffect(() => {
@@ -118,11 +127,13 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   useEffect(() => {
     if (id === null || !running) return undefined;
     const done = new Set<string>();
+    const reScore = (): void => { client.scores(id).then((rows) => { setScores({ id, rows }); }, (e: unknown) => { setError(message(e)); }); };
     return client.follow(id, (ev) => {
       if (ev.kind === 'paused') {
         setProgress((p) => ({ ...p, paused: `Paused while the CLI is held (${ev.reason.replace('_', ' ')}); it goes on by itself.` }));
       } else if (ev.kind === 'finished') {
         setLive(false);
+        reScore();
       } else {
         if (ev.kind === 'verdict_recorded') {
           done.add(ev.verdict.judge_run_id);
@@ -138,6 +149,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
       // The daemon closes the feed once the experiment ended: read what it kept.
       setLive(false);
       client.getExperiment(id).then(setView, (e: unknown) => { setError(message(e)); });
+      reScore();
     });
   }, [client, id, running]);
 
@@ -164,6 +176,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
     if (id === null) return;
     const experiment = await work(id);
     setView((v) => v && { ...v, experiment });
+    loadScores(id);
   });
   const confirm = (p: Pending): void => attempt(async () => {
     if (id === null) return;
@@ -281,12 +294,15 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
               }}>Ask the judge</Button>
             </div>
           )}
+          <RubricEditor key={id} rubric={exp.rubric ?? null} disabled={busy} onSave={(r): void => { edit((eid) => client.putRubric(eid, r)); }} />
+          <ScoreSummary scores={scores?.id === id ? scores.rows : []} variants={exp.variants} rubric={exp.rubric ?? null} />
           <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput}
             agentName={(agentId): string => targets.find((t) => t.agentId === agentId)?.agentName ?? agentId}
             onMark={(cell, mark): void => attempt(async () => {
               if (id === null) return;
               const saved = await client.putMark(id, { cell, mark, note: null, marked_at_utc_ms: Date.now() });
               setView((v) => v && { ...v, marks: [...v.marks.filter((m) => !sameRef(m.cell, cell)), saved] });
+              loadScores(id);
             })} />
         </>
       ) : null}
@@ -315,6 +331,7 @@ function Preflight(props: {
       <CardHeader><CardTitle>{judge === null ? 'Before the experiment runs' : 'Before the judge runs'}</CardTitle></CardHeader>
       <CardContent className="space-y-1.5 text-sm">
         {changed ? <p role="status" className="text-status-warning" data-testid="lab-preflight-changed">The figures changed since you looked: these are the new ones. Check them, then start.</p> : null}
+        {judge !== null ? <p className="tabular-nums" data-testid="lab-preflight-judge">{`Scoring by judge adds ${String(p.judge_runs)} ${p.judge_runs === 1 ? 'run' : 'runs'}.`}</p> : null}
         <p className="tabular-nums" data-testid="lab-preflight-runs">{`${String(total)} runs: ${String(p.runs.length)} prompt runs and ${String(p.judge_runs)} judge runs`}</p>
         {p.runs_per_plan.map((r) => (
           <p key={`${r.harness_id}-${r.plan_label ?? ''}`} className="tabular-nums">

@@ -47,6 +47,8 @@ function fake(over: Partial<PromptLabClient> = {}): { client: PromptLabClient; e
     startJudge: vi.fn(() => Promise.resolve({ experiment_id: 'exp1' })),
     cancel: vi.fn(() => Promise.resolve({ cancelled: true })),
     putMark: vi.fn((_id, m) => Promise.resolve(m)),
+    putRubric: vi.fn(() => Promise.resolve(EXP)),
+    scores: vi.fn(() => Promise.resolve([])),
     readOutput: vi.fn(() => Promise.resolve('hello output')),
     follow: vi.fn((_id, handler: (ev: LabRunEvent) => void, onClose: () => void) => { on = handler; closed = onClose; return (): void => undefined; }),
     ...over,
