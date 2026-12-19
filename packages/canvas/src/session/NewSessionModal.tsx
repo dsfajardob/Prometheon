@@ -560,7 +560,6 @@ function NewSessionModalBody(
     const fetchBranches = listFolderBranches ??
       (listForProject !== undefined ? (id: string): Promise<readonly string[]> => listForProject(chosenId, id) : undefined);
     if (fetchBranches === undefined) return;
-    setBranchErrorByFolderId(({ [folderId]: _cleared, ...rest }) => rest);
     void fetchBranches(folderId)
       .then((b) => {
         if (isCancelled()) return;
@@ -1303,7 +1302,10 @@ function NewSessionModalBody(
                             value={targetBranchByFolderId[folder.id] ?? ''}
                             branches={[...(localBranchesByFolderId[folder.id] ?? []), ...(storeFolderBranches[folder.id] ?? [])]}
                             error={branchErrorByFolderId[folder.id]}
-                            onRetry={(): void => readBranches(folder.id)}
+                            onRetry={(): void => {
+                              setBranchErrorByFolderId(({ [folder.id]: _cleared, ...rest }) => rest);
+                              readBranches(folder.id);
+                            }}
                             placeholder="Default branch"
                             align="end"
                             testIdPrefix="new-session-folder-branch"
