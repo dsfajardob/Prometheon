@@ -5,7 +5,7 @@
 //! GETs read the lab file read-only and start nothing.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -41,7 +41,10 @@ use sqlx::Row;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use super::{runner, store::LabStore};
+use super::{
+    runner,
+    store::{LabStore, Stale},
+};
 use crate::{
     catalog_routes::read_catalog,
     definition_history::{agent_history_dir_for, current_revision, flow_history_dir},
@@ -225,16 +228,8 @@ fn invalid(f: FieldValidationError) -> Spec002ApiError {
     field_err(&f.field, &f.code, f.message)
 }
 
-/// What an edit made stale: the stored cells, marks and verdicts of a changed or deleted case or
-/// variant, which no score or judge-only run may use after it.
-enum Stale {
-    Nothing,
-    Case(LabCaseId),
-    Variant(LabVariantId),
-}
-
-/// Changes a stored experiment under the edit lock and drops what the change made stale; 409
-/// while it runs.
+/// Changes a stored experiment under the edit lock and drops what the change made stale (no
+/// score or judge-only run may use it after), in one transaction; 409 while it runs.
 async fn edit(
     scope: &HostModuleScope,
     labs: &Labs,
@@ -245,12 +240,8 @@ async fn edit(
     let _edit = labs.edits.lock().await;
     labs.idle(&key(scope, id)?)?;
     let mut exp = load(&store, id).await?;
-    match change(&mut exp) {
-        Stale::Nothing => {}
-        Stale::Case(case) => store.forget_case(id, &case).await?,
-        Stale::Variant(variant) => store.forget_variant(id, &variant).await?,
-    }
-    store.save_experiment(&exp).await?;
+    let stale = change(&mut exp);
+    store.save_edit(&exp, &stale).await?;
     Ok(Json(exp))
 }
 
@@ -321,7 +312,8 @@ async fn delete_variant(
     .await
 }
 
-/// Sets the rubric a judge scores (`null` removes it); checked purely first.
+/// Sets the rubric a judge scores (`null` removes it); checked purely first. When its set of
+/// criterion ids changes, the verdicts scored under the old ones are dropped with it.
 async fn put_rubric(
     Extension(scope): Extension<HostModuleScope>,
     Extension(labs): Extension<Arc<Labs>>,
@@ -331,9 +323,19 @@ async fn put_rubric(
     if let Some(r) = &rubric {
         validate_rubric(r).map_err(invalid)?;
     }
+    let ids = |r: &Option<LabRubric>| -> BTreeSet<String> {
+        (r.iter().flat_map(|r| &r.criteria))
+            .map(|c| c.criterion_id.clone())
+            .collect()
+    };
     edit(&scope, &labs, &id, |exp| {
+        let changed = ids(&exp.rubric) != ids(&rubric);
         exp.rubric = rubric;
-        Stale::Nothing
+        if changed {
+            Stale::Verdicts
+        } else {
+            Stale::Nothing
+        }
     })
     .await
 }
@@ -676,8 +678,11 @@ async fn cancel(
     }))
 }
 
+/// Keeps the user's mark on a stored cell, under the edit lock so no edit drops the cell
+/// meanwhile; 422 `no_such_cell` when the cell is not stored.
 async fn put_mark(
     Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
     AxumPath(id): AxumPath<LabExperimentId>,
     Json(mark): Json<LabMark>,
 ) -> ApiResult<Json<LabMark>> {
@@ -687,7 +692,12 @@ async fn put_mark(
     }
     ensure_no_secret(&mark)?;
     let store = lab_store(&scope)?;
+    let _edit = labs.edits.lock().await;
     load(&store, &id).await?;
+    if !store.cells(&id).await?.iter().any(|c| c.cell == mark.cell) {
+        let msg = "No stored output to mark: run this case on this side first";
+        return Err(field_err("cell", "no_such_cell", msg));
+    }
     store.save_mark(&mark).await?;
     Ok(Json(mark))
 }

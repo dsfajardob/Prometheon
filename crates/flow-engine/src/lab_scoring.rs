@@ -66,11 +66,12 @@ pub fn validate_rubric(rubric: &LabRubric) -> Result<(), FieldValidationError> {
     Ok(())
 }
 
-/// The criterion ids a judge is asked to score: the rubric's, or none for general quality.
+/// The criteria a judge is asked to score, as (id, label): the rubric's, or none for general
+/// quality.
 #[must_use]
-pub fn rubric_criterion_ids(exp: &LabExperiment) -> Vec<String> {
+pub fn rubric_criteria(exp: &LabExperiment) -> Vec<(String, String)> {
     (exp.rubric.iter().flat_map(|r| &r.criteria))
-        .map(|c| c.criterion_id.clone())
+        .map(|c| (c.criterion_id.clone(), c.label.clone()))
         .collect()
 }
 
@@ -141,6 +142,10 @@ fn disagrees(v: &JudgeVerdict, marks: &[LabMark]) -> Option<bool> {
     }
 }
 
+fn is_finished(c: &LabCell) -> bool {
+    matches!(c.status, LabCellStatus::Succeeded | LabCellStatus::Failed)
+}
+
 fn score_arm(
     exp: &LabExperiment,
     arm: LabArm,
@@ -150,7 +155,7 @@ fn score_arm(
 ) -> VariantScore {
     let finished: Vec<&LabCell> = (cells.iter())
         .filter(|c| c.cell.arm == arm)
-        .filter(|c| matches!(c.status, LabCellStatus::Succeeded | LabCellStatus::Failed))
+        .filter(|c| is_finished(c))
         .collect();
     let checks: Vec<bool> = (finished.iter())
         .filter_map(|c| c.output_check.as_ref().map(|r| r.passed()))
@@ -249,7 +254,8 @@ fn score_arm(
 }
 
 /// Each arm's evidence, the baseline first and then the variants in order, from what is stored:
-/// no run starts. Rubric means come from the judges' scores of the experiment's rubric criteria.
+/// no run starts. Rubric means come from the judges' scores of the experiment's rubric criteria;
+/// only marks on a stored finished cell count.
 #[must_use]
 pub fn score_experiment(
     exp: &LabExperiment,
@@ -260,9 +266,13 @@ pub fn score_experiment(
     let variants = exp.variants.iter().map(|v| LabArm::Variant {
         variant_id: v.variant_id.clone(),
     });
+    let marks: Vec<LabMark> = (marks.iter())
+        .filter(|m| cells.iter().any(|c| c.cell == m.cell && is_finished(c)))
+        .cloned()
+        .collect();
     std::iter::once(LabArm::Baseline)
         .chain(variants)
-        .map(|arm| score_arm(exp, arm, cells, marks, verdicts))
+        .map(|arm| score_arm(exp, arm, cells, &marks, verdicts))
         .collect()
 }
 
@@ -409,7 +419,12 @@ mod tests {
             verdict(2, json!({"kind": "winner", "arm": BASE()}), &[]),
             verdict(3, json!({"kind": "no_verdict", "reason": "x"}), &[]),
         ];
-        let marks = [mark(0, V0(), true), mark(0, BASE(), false)];
+        // A mark on a cell that is not stored (case 7) does not count.
+        let marks = [
+            mark(0, V0(), true),
+            mark(0, BASE(), false),
+            mark(7, V0(), true),
+        ];
         let [base, v0] =
             <[VariantScore; 2]>::try_from(score_experiment(&exp(5), &cells, &marks, &verdicts))
                 .unwrap();

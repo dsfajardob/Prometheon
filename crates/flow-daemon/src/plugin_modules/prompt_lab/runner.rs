@@ -22,7 +22,7 @@ use flow_engine::{
     HarnessCatalogView, LabPlanStep, LabPreflightInput, LabRefusal, TRIAL_AGENT_NODE_ID,
     agent_binding::ensure_prompt_input_placeholder, baseline_agent, build_lab_execution_plan,
     check_rubric_reading, estimate_cost_usd, estimate_token_count, prepare_blind_judge_prompt,
-    render_agent_main_prompt, resolve_variant_agent, rubric_criterion_ids, unblind_judge_verdict,
+    render_agent_main_prompt, resolve_variant_agent, rubric_criteria, unblind_judge_verdict,
 };
 use tokio::{sync::broadcast, task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -228,7 +228,7 @@ pub fn judge_preflight(job: &LabJob, outputs: &[StoredOutput]) -> Result<LabPref
     let pairs = judge_pairs(exp, outputs);
     let (mut tokens, mut cost) = (TokenUsage::default(), Some(0.0));
     let mut prompts = Vec::with_capacity(pairs.len());
-    let criteria = rubric_criterion_ids(exp);
+    let criteria = rubric_criteria(exp);
     for (case, [a, b]) in &pairs {
         let task = job.case_input(case);
         // Estimated from the prompt `judge` sends.
@@ -636,7 +636,7 @@ impl Lab {
             &exp.experiment_id,
             &case_id,
             &task,
-            &rubric_criterion_ids(exp),
+            &rubric_criteria(exp),
             (&compared[0], &a),
             (&compared[1], &b),
         );

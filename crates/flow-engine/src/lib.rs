@@ -144,8 +144,8 @@ pub use git_identity::{
     parse_config_listing, parse_ident, resolve_git_identity,
 };
 pub use lab_scoring::{
-    MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criterion_ids,
-    score_experiment, validate_rubric,
+    MIN_SCORED_CASES, RUBRIC_PASS_SCORE, check_rubric_reading, rubric_criteria, score_experiment,
+    validate_rubric,
 };
 pub use library_inject::{
     AssembledLibraryInjection, LibraryInjectionItem, PluginRunContext, assemble_library_injection,
