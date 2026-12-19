@@ -138,9 +138,6 @@ pub fn local_time_to_utc(local_ms: i64, zone: &ZoneOffsets) -> i64 {
     }
 }
 
-/// The schedule's slots in `(after, until]`, oldest first, at most `limit`. With no `until`,
-/// the next `limit` slots. `anchor_utc_ms` is when the trigger was turned on (intervals count
-/// from it).
 /// The offsets of each day a caller looks at: `zones(d)` covers day `d` (UTC days since
 /// 1970-01-01) with the day before and the day after it, so local day `d` too.
 pub type DayZones<'a> = &'a dyn Fn(i64) -> ZoneOffsets;
@@ -150,6 +147,9 @@ fn offset_ms_at(zones: DayZones<'_>, utc_ms: i64) -> i64 {
     zones(utc_ms.div_euclid(DAY_MS)).ms_at(utc_ms)
 }
 
+/// The schedule's slots in `(after, until]`, oldest first, at most `limit`. With no `until`,
+/// the next `limit` slots. `anchor_utc_ms` is when the trigger was turned on (intervals count
+/// from it).
 fn slots_after(
     schedule: &TriggerSchedule,
     anchor_utc_ms: i64,
