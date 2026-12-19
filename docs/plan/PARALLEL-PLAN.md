@@ -14,6 +14,8 @@ Line B's operating manual is [`LANE-B.md`](LANE-B.md), its live status [`LANE-B-
 
 ---
 
+> **Live progress of both lines: [`PROGRESS.md`](PROGRESS.md).**
+
 ## 1. Where the product stands (2026-12-19)
 
 - **Done, 315 of 619 task rows (51%).**

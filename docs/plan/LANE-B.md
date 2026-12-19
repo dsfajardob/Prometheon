@@ -142,6 +142,9 @@ Each item is one small task with its own fast gate. Name it `B0-NN` (for example
 
 ## 9. LANE-B-STATUS.md
 
+Also keep, in it, the Line B tables of `docs/plan/PROGRESS.md` (§4 feature board and your rows of §6 tasks in flight), in the same columns and with the same stage names. Update them in the same commit as each dispatch, gate result, review verdict and merge. Line A copies them into `PROGRESS.md` whenever it merges `lane-b`.
+
+
 Keep it under 6 KB, current, on `lane-b`, with these sections:
 - **Now:** the item, the feature and the task in flight, and the agents running.
 - **Done on lane-b:** features merged, with their review notes and the `lane-b` commit.
