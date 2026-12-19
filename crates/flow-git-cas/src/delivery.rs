@@ -7,8 +7,9 @@
 //! memory (`git merge-tree`, `git commit-tree`), so no checkout of the user's is touched. The
 //! one exception is a delivery to a branch a checkout has open: that checkout is advanced with
 //! `git merge --ff-only` and nothing else. Commits are made as the repository's own Git
-//! identity: the driver never writes Git config and has no identity of its own. The clean-code
-//! check before a merge runs in the daemon.
+//! identity: the driver never writes Git config and has no identity of its own. Every identity
+//! read and every commit of the driver goes through its [`IdentityEnv`], so what it reports is
+//! what it commits as. The clean-code check before a merge runs in the daemon.
 
 use std::{
     collections::BTreeMap,
@@ -33,6 +34,7 @@ use tokio::{
     sync::{Mutex, OwnedMutexGuard},
 };
 
+use crate::identity::{IdentityEnv, read_global_identity_in, read_identity_in};
 use crate::worktree::{ISOLATED_GIT_ENV_KEYS, SharedRepoLocks, validate_branch_ref};
 
 /// The longest any one git process may run; past it the process is killed.
@@ -49,12 +51,51 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 /// [`crate::GitWorktreeDriver`] so ref writes of both never interleave.
 pub struct GitDeliveryDriver {
     repo_locks: SharedRepoLocks,
+    identity_env: IdentityEnv,
 }
 
 impl GitDeliveryDriver {
+    /// A driver that reads and commits with the daemon's own Git configuration.
     #[must_use]
     pub fn new(repo_locks: SharedRepoLocks) -> Self {
-        Self { repo_locks }
+        Self {
+            repo_locks,
+            identity_env: IdentityEnv::Process,
+        }
+    }
+
+    /// The same driver reading and committing with the configuration `env` names.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
+    }
+
+    /// Fails with the missing-identity error when Git has no identity (author and committer)
+    /// to commit with in `repo`, read exactly as this driver's commits are made.
+    ///
+    /// # Errors
+    /// The missing-identity error; when Git cannot be read.
+    pub async fn require_identity(&self, repo: &Path) -> ContractResult<()> {
+        match read_identity_in(repo, &self.identity_env).await? {
+            Some(_) => Ok(()),
+            None => Err(missing_identity_error(repo)),
+        }
+    }
+
+    /// Commits `tree` with `parents` (in order) and `message` verbatim, as the identity this
+    /// driver reads, and returns the commit. Moves no ref and takes no lock.
+    ///
+    /// # Errors
+    /// The missing-identity error when Git has no identity there; when git fails.
+    pub async fn commit_tree(
+        &self,
+        repo: &Path,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+    ) -> ContractResult<String> {
+        commit_tree(repo, &self.identity_env, tree, parents, message).await
     }
 
     async fn repo_lock(&self, repo: &Path) -> ContractResult<Arc<Mutex<()>>> {
@@ -185,14 +226,18 @@ where
     git_exec(cwd, args, None, envs, GIT_TIMEOUT, false).await
 }
 
-/// [`git_raw`] for a git that runs the user's hooks: on Unix it gets a process group of its
+/// [`git_raw_env`] for a git that runs the user's hooks: on Unix it gets a process group of its
 /// own, and the whole group is ended when it runs too long or the call is dropped.
-pub(crate) async fn git_with_hooks<I, S>(cwd: &Path, args: I) -> ContractResult<GitOut>
+pub(crate) async fn git_with_hooks<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+) -> ContractResult<GitOut>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(git_exec(cwd, args, None, &[], GIT_TIMEOUT, true)
+    Ok(git_exec(cwd, args, None, envs, GIT_TIMEOUT, true)
         .await?
         .trimmed())
 }
@@ -534,57 +579,23 @@ async fn merge_tree_on(
     Ok(Merged::Tree(tree))
 }
 
-/// The variables through which the daemon's environment would put an identity (or a date) of
-/// its own into a commit: removed from every `commit-tree` the driver runs, so the commit is
-/// the repository's Git config identity alone.
-const COMMIT_IDENTITY_ENV_KEYS: [&str; 7] = [
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_AUTHOR_DATE",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "GIT_COMMITTER_DATE",
-    "EMAIL",
-];
-
-/// The environment changes of a `commit-tree`: [`COMMIT_IDENTITY_ENV_KEYS`] removed, then
-/// `extra`.
-fn commit_env<'a>(extra: &[(&'a str, Option<&'a OsStr>)]) -> Vec<(&'a str, Option<&'a OsStr>)> {
-    let mut envs: Vec<(&str, Option<&OsStr>)> = COMMIT_IDENTITY_ENV_KEYS
-        .iter()
-        .map(|key| (*key, None))
-        .collect();
-    envs.extend_from_slice(extra);
-    envs
-}
-
-/// Commits `tree` on top of `first` as the repository's own identity with `message` verbatim;
-/// `KeepAgentName` keeps `second` as a second parent, `UseGitConfig` squashes. A repository
-/// without an identity is the missing-identity error.
+/// Commits `tree` with `parents` and `message` verbatim as the identity `env` reads (none from
+/// the daemon's environment). A repository without an identity is the missing-identity error.
 async fn commit_tree(
     repo: &Path,
+    env: &IdentityEnv,
     tree: &str,
-    first: &str,
-    second: &str,
-    author_mode: CommitAuthorMode,
+    parents: &[&str],
     message: &str,
 ) -> ContractResult<String> {
     // `useConfigOnly` (a flag, never a config write) stops Git from making up an identity
     // from the account and host name when the repository has none.
-    let mut args = vec![
-        "-c",
-        "user.useConfigOnly=true",
-        "commit-tree",
-        tree,
-        "-p",
-        first,
-    ];
-    match author_mode {
-        CommitAuthorMode::KeepAgentName => args.extend(["-p", second]),
-        CommitAuthorMode::UseGitConfig => {}
+    let mut args = vec!["-c", "user.useConfigOnly=true", "commit-tree", tree];
+    for parent in parents {
+        args.extend(["-p", parent]);
     }
     args.extend(["-m", message]);
-    let made = git_raw_env(repo, &args, &commit_env(&[])).await?;
+    let made = git_raw_env(repo, &args, &env.vars()).await?;
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
@@ -597,6 +608,15 @@ async fn commit_tree(
     }))
 }
 
+/// The parents of a merge commit of `second` onto `first`: `KeepAgentName` keeps `second` as a
+/// second parent, `UseGitConfig` squashes.
+fn merge_parents<'a>(first: &'a str, second: &'a str, mode: CommitAuthorMode) -> Vec<&'a str> {
+    match mode {
+        CommitAuthorMode::KeepAgentName => vec![first, second],
+        CommitAuthorMode::UseGitConfig => vec![first],
+    }
+}
+
 /// The missing-identity error when `stderr` of a commit in `repo` says it had none.
 pub(crate) fn missing_identity(repo: &Path, stderr: &str) -> Option<ContractError> {
     let missing = [
@@ -606,14 +626,17 @@ pub(crate) fn missing_identity(repo: &Path, stderr: &str) -> Option<ContractErro
     ]
     .iter()
     .any(|hint| stderr.contains(hint));
-    missing.then(|| {
-        ContractError::Git(format!(
-            "missing Git identity: '{}' has no user.name and user.email to commit with; \
-             run git config user.name \"<your name>\" and git config user.email \
-             \"<your email>\" there",
-            repo.display()
-        ))
-    })
+    missing.then(|| missing_identity_error(repo))
+}
+
+/// The missing-identity error of `repo`.
+fn missing_identity_error(repo: &Path) -> ContractError {
+    ContractError::Git(format!(
+        "missing Git identity: '{}' has no user.name and user.email to commit with; \
+         run git config user.name \"<your name>\" and git config user.email \
+         \"<your email>\" there",
+        repo.display()
+    ))
 }
 
 /// The checkout of `repo` (any worktree) that has `full_ref` open, if one does; `Err` with the
@@ -828,11 +851,11 @@ fn unsupported<T>(what: &str) -> ContractResult<T> {
 #[async_trait]
 impl DeliveryDriver for GitDeliveryDriver {
     async fn identity(&self, repo: &Path) -> ContractResult<Option<GitIdentityReading>> {
-        crate::identity::read_identity(repo).await
+        read_identity_in(repo, &self.identity_env).await
     }
 
     async fn global_identity(&self) -> ContractResult<Option<GitIdentityReading>> {
-        crate::identity::read_global_identity().await
+        read_global_identity_in(&self.identity_env).await
     }
 
     async fn ensure_session_branch(
@@ -1068,53 +1091,16 @@ impl DeliveryDriver for GitDeliveryDriver {
         if git(repo, ["rev-parse", session_tree.as_str()]).await? == tree {
             return Ok(MergeOutcome::NothingToMerge);
         }
-        // `useConfigOnly` (a flag, never a config write) stops Git from making up an identity
-        // from the account and host name when the repository has none.
-        let mut args = vec![
-            "-c",
-            "user.useConfigOnly=true",
-            "commit-tree",
-            tree.as_str(),
-            "-p",
-            session_head.as_str(),
-        ];
         let message = match req.author_mode {
-            CommitAuthorMode::KeepAgentName => {
-                args.extend(["-p", card_head.as_str()]);
-                req.message.clone()
-            }
+            CommitAuthorMode::KeepAgentName => req.message.clone(),
             CommitAuthorMode::UseGitConfig => format!(
                 "{}\n\n{CARD_TRAILER}: {}\n{CARD_HEAD_TRAILER}: {card_head}",
                 req.message.trim_end(),
                 req.card_branch
             ),
         };
-        args.extend(["-m", message.as_str()]);
-        let made = git_raw(repo, &args).await?;
-        if made.code != Some(0) {
-            let missing = [
-                "auto-detection is disabled",
-                "identity unknown",
-                "empty ident",
-            ]
-            .iter()
-            .any(|hint| made.stderr.contains(hint));
-            return Err(ContractError::Git(if missing {
-                format!(
-                    "missing Git identity: '{}' has no user.name and user.email to commit with; \
-                     run git config user.name \"<your name>\" and git config user.email \
-                     \"<your email>\" there",
-                    repo.display()
-                )
-            } else {
-                format!(
-                    "git commit-tree in '{}' failed: {}",
-                    repo.display(),
-                    made.stderr
-                )
-            }));
-        }
-        let commit = made.stdout;
+        let parents = merge_parents(&session_head, &card_head, req.author_mode);
+        let commit = self.commit_tree(repo, &tree, &parents, &message).await?;
         git(
             repo,
             [
@@ -1154,15 +1140,9 @@ impl DeliveryDriver for GitDeliveryDriver {
                 Merged::Conflict(files) => return Ok(DeliveryOutcome::Conflict { files }),
                 Merged::Unchanged => return Ok(delivered(old.clone())),
                 Merged::Tree(tree) => {
-                    commit_tree(
-                        repo,
-                        &tree,
-                        &old,
-                        &session_head,
-                        req.author_mode,
-                        &req.message,
-                    )
-                    .await?
+                    let parents = merge_parents(&old, &session_head, req.author_mode);
+                    self.commit_tree(repo, &tree, &parents, &req.message)
+                        .await?
                 }
             }
         };
@@ -1212,16 +1192,9 @@ impl DeliveryDriver for GitDeliveryDriver {
             }
             Merged::Tree(tree) => tree,
         };
-        // `KeepAgentName` is what keeps the target as the second parent.
-        let commit = commit_tree(
-            repo,
-            &tree,
-            &session_head,
-            &target_head,
-            CommitAuthorMode::KeepAgentName,
-            message,
-        )
-        .await?;
+        // The target is always the second parent.
+        let parents = [session_head.as_str(), target_head.as_str()];
+        let commit = self.commit_tree(repo, &tree, &parents, message).await?;
         git(
             repo,
             [
@@ -1317,11 +1290,11 @@ impl DeliveryDriver for GitDeliveryDriver {
     /// compare-and-swap `update-ref`; the target gets it with the next delivery.
     async fn take_back(&self, req: &TakeBackRequest) -> ContractResult<TakeBackOutcome> {
         let Some(lock) = self.take_back_lock(req).await? else {
-            return take_back_now(req, false).await;
+            return take_back_now(req, false, &self.identity_env).await;
         };
         let _guard = lock.lock().await;
         let is_git_repo = own_repo(&req.record.repo).await?;
-        take_back_now(req, is_git_repo).await
+        take_back_now(req, is_git_repo, &self.identity_env).await
     }
 
     /// Commits in a throwaway worktree detached at the session head (hooks run there), then
@@ -1337,7 +1310,8 @@ impl DeliveryDriver for GitDeliveryDriver {
         let lock = self.repo_lock(repo).await?;
         let _guard = lock.lock().await;
         refuse_symbolic(repo, &session_ref).await?;
-        crate::documents::commit_documents(repo, &session_ref, documents, message).await
+        let env = &self.identity_env;
+        crate::documents::commit_documents(repo, &session_ref, documents, message, env).await
     }
 }
 
@@ -1764,6 +1738,7 @@ async fn revert_commit(
     repo: &Path,
     revert: &BranchRevert,
     message: &str,
+    env: &IdentityEnv,
 ) -> ContractResult<Result<String, String>> {
     // `useConfigOnly` (a flag, never a config write): no identity made up from the host name.
     let args = [
@@ -1776,7 +1751,7 @@ async fn revert_commit(
         "-m",
         message,
     ];
-    let made = git_ceiled_env(repo, &args, &commit_env(&[])).await?;
+    let made = git_ceiled_env(repo, &args, &env.vars()).await?;
     if made.code == Some(0) {
         return Ok(Ok(made.stdout));
     }
@@ -1795,6 +1770,7 @@ async fn revert_commit(
 async fn take_back_now(
     req: &TakeBackRequest,
     is_git_repo: bool,
+    env: &IdentityEnv,
 ) -> ContractResult<TakeBackOutcome> {
     let plan = plan_take_back(req, is_git_repo).await?;
     let refused = |reason: String| TakeBackOutcome::Refused {
@@ -1822,12 +1798,12 @@ async fn take_back_now(
         req.message.trim_end(),
         req.record.delivery_id.as_str()
     );
-    let target_commit = match revert_commit(repo, &target, &message).await? {
+    let target_commit = match revert_commit(repo, &target, &message, env).await? {
         Ok(commit) => commit,
         Err(reason) => return Ok(refused(reason)),
     };
     let session_commit = match &session {
-        Some(session) => match revert_commit(repo, session, &message).await? {
+        Some(session) => match revert_commit(repo, session, &message, env).await? {
             Ok(commit) => Some((session, commit)),
             Err(reason) => return Ok(refused(reason)),
         },

@@ -41,7 +41,6 @@ use flow_engine::{
 };
 use flow_git_cas::{
     GitDeliveryDriver, delivery::squashed_card_head, ensure_card_checkout, git_raw_below,
-    require_git_identity,
 };
 use tokio::{sync::oneshot, task::JoinSet};
 
@@ -1628,7 +1627,7 @@ impl Driver {
             .map_err(|e| e.0.detail)?;
         let bindings = session.folder_bindings.clone().unwrap_or_default();
         let root = tokio::fs::canonicalize(&store.paths().workspace_root).await;
-        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let delivery = self.runs.delivery_driver();
         let mut base = None;
         for folder in folders
             .iter()
@@ -1762,7 +1761,7 @@ impl Driver {
                 let nodes = details.nodes.iter().rev();
                 let last = nodes.filter(|n| in_step(&n.node_id) && !n.outputs.is_empty());
                 let last = last.map(|n| n.node_id.clone()).next();
-                let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+                let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
                 match moved.await {
@@ -2028,7 +2027,7 @@ impl Driver {
         let Some((merges, patterns, _)) = self.card_merges(&done).await? else {
             return Ok(Vec::new());
         };
-        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let delivery = self.runs.delivery_driver();
         let (refused, mut notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
         let mut found = Vec::new();
         for (m, refusal) in refused {
@@ -2061,7 +2060,7 @@ impl Driver {
         let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
             return Ok(None);
         };
-        let delivery = GitDeliveryDriver::new(self.runs.repo_locks());
+        let delivery = self.runs.delivery_driver();
         let (refused, notes) = merge_all_or_none(&delivery, &merges, &patterns).await;
         let why = (refused.iter())
             .map(|(m, refusal)| {
@@ -2934,15 +2933,10 @@ async fn move_unit_branch(
                     }
                 };
             }
-            let mut args = vec!["-c", "user.useConfigOnly=true", "commit-tree", &tree];
-            for parent in &parents {
-                args.extend(["-p", &parent.commit]);
-            }
+            let commits: Vec<&str> = parents.iter().map(|p| p.commit.as_str()).collect();
             let message = format!("Combine the work of the run on {name}");
-            args.extend(["-m", &message]);
-            git_text(repo, &args).await.map_err(|e| {
-                format!("The run's snapshots could not be combined with this repository's Git identity: {e}")
-            })?
+            let made = delivery.commit_tree(repo, &tree, &commits, &message).await;
+            made.map_err(|e| format!("The run's snapshots could not be combined: {e}"))?
         }
     };
     if target == base {
@@ -3320,7 +3314,9 @@ async fn precheck_card(
             m.session_branch
         )));
     }
-    (require_git_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
+    // Read as the merge commits: through the driver's Git configuration, never the daemon's
+    // identity variables.
+    (delivery.require_identity(repo).await).map_err(|e| Refusal::User(e.to_string()))?;
     let head = format!("{session_ref}^{{commit}}");
     let session_head = git_text(repo, &["rev-parse", "--verify", &head]).await;
     let session_head = session_head.map_err(Refusal::User)?;
@@ -3451,7 +3447,7 @@ pub(crate) async fn remove_session_card_worktrees(
 ) {
     let folders = load_probed_project_folders(store, session.project_id.as_ref(), 0).await;
     let folders = folders.unwrap_or_default();
-    let delivery = GitDeliveryDriver::new(runs.repo_locks());
+    let delivery = runs.delivery_driver();
     let prefix = format!(
         "{APP_BRANCH_PREFIX}card-{}-",
         session_short_hash(&session.id)

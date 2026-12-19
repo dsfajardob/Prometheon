@@ -10,7 +10,7 @@ use flow_contracts::{
     WORKSPACE_DIR_NAME, WorkspacePaths, WorktreeDriver,
 };
 use flow_git_cas::{
-    FsAssetStore, GitWorktreeDriver, SharedRepoLocks, validate_blake3_hash,
+    FsAssetStore, GitWorktreeDriver, IdentityEnv, SharedRepoLocks, validate_blake3_hash,
     worktree::ensure_workspace_git_exclude,
 };
 use tokio::sync::{Mutex, RwLock};
@@ -381,6 +381,9 @@ pub struct WorkspaceStores {
     repo_locks: SharedRepoLocks,
     data_dir: Option<PathBuf>,
     active_runs: Arc<std::sync::RwLock<HashMap<RunId, PathBuf>>>,
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (`DaemonConfig::git_config_global`).
+    identity_env: IdentityEnv,
 }
 
 impl WorkspaceStores {
@@ -392,7 +395,21 @@ impl WorkspaceStores {
             repo_locks: Arc::new(Mutex::new(HashMap::new())),
             data_dir: None,
             active_runs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same stores whose Git drivers read and commit with `env`.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
+    }
+
+    /// The Git configuration of every identity read and commit of the daemon's Git drivers.
+    #[must_use]
+    pub fn identity_env(&self) -> &IdentityEnv {
+        &self.identity_env
     }
 
     #[must_use]
@@ -623,12 +640,14 @@ impl WorkspaceStores {
         dir_lock: Option<DirectoryLock>,
     ) -> Arc<WorkspaceStore> {
         let asset_store = Arc::new(PersistingAssetStore::new(&workspace.assets, db.clone()));
-        let worktree_driver: Arc<dyn WorktreeDriver> =
-            Arc::new(GitWorktreeDriver::with_repo_locks(
+        let worktree_driver: Arc<dyn WorktreeDriver> = Arc::new(
+            GitWorktreeDriver::with_repo_locks(
                 db.pool().clone(),
                 Arc::clone(&asset_store) as Arc<dyn AssetStore>,
                 Arc::clone(&self.repo_locks),
-            ));
+            )
+            .with_identity_env(self.identity_env.clone()),
+        );
         Arc::new(WorkspaceStore {
             paths: workspace,
             db,

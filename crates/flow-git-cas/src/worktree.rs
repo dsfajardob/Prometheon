@@ -22,6 +22,7 @@ use tokio::{process::Command, sync::Mutex};
 use tracing::{debug, warn};
 
 use crate::{
+    identity::IdentityEnv,
     leases::{
         WorktreeLease, delete_lease, delete_lease_by_id, get_lease, init_worktree_leases_schema,
         lease_id_for, list_all_leases, list_expired_leases, now_unix_ms, upsert_lease,
@@ -237,6 +238,15 @@ where
 }
 
 pub(crate) async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    run_git_bytes_env(cwd, args, &[]).await
+}
+
+/// [`run_git_bytes`] with environment changes: `Some` sets a variable, `None` removes it.
+async fn run_git_bytes_env(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, Option<&OsStr>)],
+) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(cwd)
@@ -249,6 +259,7 @@ pub(crate) async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> 
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
+    apply_envs(&mut cmd, envs);
     match tokio::time::timeout(GIT_PROBE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => Some(out.stdout),
         _ => None,
@@ -256,11 +267,29 @@ pub(crate) async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> 
 }
 
 pub(crate) async fn run_git_probe(cwd: &Path, args: &[&str]) -> Option<String> {
+    run_git_probe_env(cwd, args, &[]).await
+}
+
+/// [`run_git_probe`] with environment changes, as [`run_git_bytes_env`] takes them.
+async fn run_git_probe_env(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, Option<&OsStr>)],
+) -> Option<String> {
     Some(
-        String::from_utf8_lossy(&run_git_bytes(cwd, args).await?)
+        String::from_utf8_lossy(&run_git_bytes_env(cwd, args, envs).await?)
             .trim()
             .to_owned(),
     )
+}
+
+fn apply_envs(cmd: &mut Command, envs: &[(&str, Option<&OsStr>)]) {
+    for (key, value) in envs {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
 }
 
 /// Resolved Git working-tree metadata for a directory inside a Git checkout or linked worktree.
@@ -493,6 +522,8 @@ pub struct GitWorktreeDriver {
     lease_ttl_ms: u64,
     repo_locks: SharedRepoLocks,
     worktree_options: Arc<Mutex<HashMap<PathBuf, WorktreeOptions>>>,
+    /// The Git configuration of its snapshot commits and merges.
+    identity_env: IdentityEnv,
 }
 
 impl fmt::Debug for GitWorktreeDriver {
@@ -523,7 +554,16 @@ impl GitWorktreeDriver {
             lease_ttl_ms: DEFAULT_LEASE_TTL_MS,
             repo_locks,
             worktree_options: Arc::new(Mutex::new(HashMap::new())),
+            identity_env: IdentityEnv::Process,
         }
+    }
+
+    /// The same driver committing and merging with the configuration `env` names, never with
+    /// an identity from the daemon's environment.
+    #[must_use]
+    pub fn with_identity_env(mut self, env: IdentityEnv) -> Self {
+        self.identity_env = env;
+        self
     }
 
     /// Configures the lease TTL in milliseconds.
@@ -979,7 +1019,10 @@ async fn ensure_ignored_unstaged(top: &Path, rels: &[String]) -> ContractResult<
     Ok(())
 }
 
-async fn git_cmd_with_identity(top: &Path) -> Command {
+/// A git command in `top` with the configuration `env` names and no identity from the
+/// daemon's environment; the fallback identity where that configuration has none.
+async fn git_cmd_with_identity(top: &Path, env: &IdentityEnv) -> Command {
+    let envs = env.vars();
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(top)
@@ -988,13 +1031,16 @@ async fn git_cmd_with_identity(top: &Path) -> Command {
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
-    if run_git_probe(top, &["config", "--get", "user.name"])
+    apply_envs(&mut cmd, &envs);
+    // IDENTITY-FALLBACK: a snapshot or merge in a repository without an identity is made as
+    // "Prometheon <prometheon@local>"; whether to keep that is a separate product decision.
+    if run_git_probe_env(top, &["config", "--get", "user.name"], &envs)
         .await
         .is_none()
     {
         cmd.args(["-c", "user.name=Prometheon"]);
     }
-    if run_git_probe(top, &["config", "--get", "user.email"])
+    if run_git_probe_env(top, &["config", "--get", "user.email"], &envs)
         .await
         .is_none()
     {
@@ -1049,12 +1095,18 @@ async fn classify_commit_or_merge_err(
     None
 }
 
-async fn commit_with_options(top: &Path, msg: &str, hooks_enabled: bool) -> ContractResult<()> {
-    let signing = run_git_probe(top, &["config", "--bool", "--get", "commit.gpgsign"])
+async fn commit_with_options(
+    top: &Path,
+    msg: &str,
+    hooks_enabled: bool,
+    env: &IdentityEnv,
+) -> ContractResult<()> {
+    let gpgsign = ["config", "--bool", "--get", "commit.gpgsign"];
+    let signing = run_git_probe_env(top, &gpgsign, &env.vars())
         .await
         .as_deref()
         == Some("true");
-    let mut cmd = git_cmd_with_identity(top).await;
+    let mut cmd = git_cmd_with_identity(top, env).await;
     cmd.arg("commit");
     if !hooks_enabled {
         cmd.arg("--no-verify");
@@ -1323,7 +1375,8 @@ impl WorktreeDriver for GitWorktreeDriver {
             };
 
         let commit_msg = format!("flow checkpoint {hidden_ref}");
-        commit_with_options(toplevel, &commit_msg, options.hooks_enabled).await?;
+        let env = &self.identity_env;
+        commit_with_options(toplevel, &commit_msg, options.hooks_enabled, env).await?;
 
         let commit_sha = run_git_stdout_trimmed(toplevel, ["rev-parse", "HEAD"]).await?;
 
@@ -1444,15 +1497,16 @@ impl WorktreeDriver for GitWorktreeDriver {
             ));
         }
         let rev = resolve_base_ref(raw_rev)?;
-        let requires_signing = run_git_probe(
+        let requires_signing = run_git_probe_env(
             &git_info.toplevel,
             &["config", "--bool", "--get", "commit.gpgsign"],
+            &self.identity_env.vars(),
         )
         .await
         .as_deref()
             == Some("true");
 
-        let mut cmd = git_cmd_with_identity(&git_info.toplevel).await;
+        let mut cmd = git_cmd_with_identity(&git_info.toplevel, &self.identity_env).await;
         cmd.args(["merge", "--no-edit"]);
         if !options.hooks_enabled {
             cmd.arg("--no-verify");

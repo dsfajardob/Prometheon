@@ -24,6 +24,7 @@ use crate::delivery::{
     GitOut, busy, common_dir, git, git_bytes, git_raw, git_raw_env, git_with_hooks,
     missing_identity, nul_paths, require_head, worktree_branches,
 };
+use crate::identity::IdentityEnv;
 
 /// Content hash of a document, the same for the session's copy and the folder's.
 fn content_hash(bytes: &[u8]) -> String {
@@ -392,6 +393,7 @@ pub(crate) async fn commit_documents(
     session_ref: &str,
     documents: &BTreeMap<String, Vec<u8>>,
     message: &str,
+    env: &IdentityEnv,
 ) -> ContractResult<Option<String>> {
     for path in documents.keys() {
         let into_git = Path::new(path)
@@ -421,7 +423,7 @@ pub(crate) async fn commit_documents(
     ];
     git(repo, [&add[..], &place[..]].concat()).await?;
     // A refused commit leaves HEAD where it was; removing the worktree drops what was written.
-    let made = commit_in(repo, &dest, documents, message).await;
+    let made = commit_in(repo, &dest, documents, message, env).await;
     guard.dest = None;
     discard_worktree(repo, &dest).await;
     let Some(commit) = made? else {
@@ -445,6 +447,7 @@ async fn commit_in(
     dest: &Path,
     documents: &BTreeMap<String, Vec<u8>>,
     message: &str,
+    env: &IdentityEnv,
 ) -> ContractResult<Option<String>> {
     let mut written: Vec<&str> = Vec::new();
     for (path, content) in documents {
@@ -471,7 +474,8 @@ async fn commit_in(
     }
     // `useConfigOnly` (a flag, never a config write): no identity made up from the host name.
     let message = format!("--message={message}");
-    // Hooks run here; Git starts no background maintenance afterwards.
+    // Hooks run here; Git starts no background maintenance afterwards. The identity is the
+    // one the driver reads (`env`), none from the daemon's environment.
     let out = git_with_hooks(
         dest,
         [
@@ -485,6 +489,7 @@ async fn commit_in(
             "-q",
             &message,
         ],
+        &env.vars(),
     )
     .await?;
     if out.code != Some(0) {

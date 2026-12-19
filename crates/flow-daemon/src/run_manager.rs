@@ -40,7 +40,9 @@ use flow_engine::{
     library_scan::scan_library_tree,
     resolve_agent, trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
-use flow_git_cas::{list_leases_for_run, worktree::probe_git_workspace};
+use flow_git_cas::{
+    GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
+};
 use flow_harnesses::{
     LOG_COALESCE_INTERVAL_MS, runner::LOCAL_MODEL_SERVER_URL_VAR, tool_transport::plan_tool_run,
 };
@@ -1048,6 +1050,20 @@ impl RunManager {
         }
     }
 
+    /// The one Git configuration of every identity read and commit of the daemon's Git drivers
+    /// (delivery, worktree snapshots, code nodes): the workspaces' (`DaemonConfig::git_config_global`).
+    #[must_use]
+    pub fn identity_env(&self) -> IdentityEnv {
+        self.workspaces.identity_env().clone()
+    }
+
+    /// The Git delivery driver: the workspaces' shared repository locks and
+    /// [`Self::identity_env`]. The one place the daemon makes such a driver.
+    #[must_use]
+    pub fn delivery_driver(&self) -> GitDeliveryDriver {
+        GitDeliveryDriver::new(self.repo_locks()).with_identity_env(self.identity_env())
+    }
+
     /// The per-repository locks the workspaces' Git drivers share.
     #[must_use]
     pub fn repo_locks(&self) -> flow_git_cas::SharedRepoLocks {
@@ -1672,6 +1688,7 @@ impl RunManager {
             None => gated,
         };
         let code_waits = Arc::clone(&queue_waits);
+        let code_identity = self.identity_env();
         let agent_workspace = (
             is_git_workspace,
             workspace_git_head.clone(),
@@ -1704,13 +1721,16 @@ impl RunManager {
                         agent_workspace,
                     )),
                 );
-                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(CodeExecutor::new(
-                    lease_tracker,
-                    Arc::clone(&asset_store) as Arc<dyn AssetStore>,
-                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
-                    is_git_workspace,
-                    workspace_git_head,
-                ));
+                let code: Arc<dyn flow_contracts::NodeExecutor> = Arc::new(
+                    CodeExecutor::new(
+                        lease_tracker,
+                        Arc::clone(&asset_store) as Arc<dyn AssetStore>,
+                        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                        is_git_workspace,
+                        workspace_git_head,
+                    )
+                    .with_identity_env(code_identity),
+                );
                 let code = match lane {
                     Some(lane) => Arc::new(Serial {
                         inner: code,

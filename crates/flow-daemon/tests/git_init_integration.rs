@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+mod support;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 async fn send(
@@ -48,6 +50,7 @@ async fn git_init_previews_without_writing_and_needs_confirm_and_a_writable_fold
     let daemon = start_daemon(DaemonConfig {
         data_dir: tmp.path().join("data"),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     })
     .await?;
