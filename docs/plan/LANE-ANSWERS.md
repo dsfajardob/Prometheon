@@ -38,6 +38,21 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   KNOWUI needs `knowledge_enabled` or `brain_write` to survive a reload sooner, say so in
   `LANE-B-STATUS.md` and the commit is cherry-picked to `dev` first.
 
+- **EPC-007 is on `dev` (2026-12-20, a5c678f4).** What it changes for Line B at its next merge
+  of `dev`:
+  - `WORKSPACE_SCHEMA_VERSION` is **31** (30 is the Prompt Lab column, 31 the card run
+    intervals). A step added on `lane-b` takes 32 or later.
+  - The fix of the UI parsers named above (TEAM-11) is now on `dev`: no cherry-pick is needed.
+  - `persist_flow_file_with_settings` (`crates/flow-daemon/src/flow_configs.rs`) takes
+    `source: Option<FlowFileSource>` (settings, appetite policy, definition version) and then
+    `origin`; a caller that passed `Some(settings)` passes `Some(FlowFileSource { .. })` or
+    `None` (None keeps what the stored file carries).
+  - Shipped flow templates and agents carry `definition_version`; a write keeps the stored
+    file's version (`definition_updates::version_to_write`). A plugin that seeds or rewrites a
+    definition file goes through the same save path, never a raw file write.
+  - Known and carried to EPC-008 (do not fix in parallel): `parseAgentConfigFile` in
+    `packages/domain/src/harnessApiClient.ts` drops about 20 fields of an agent file on import.
+
 ## Handoffs delivered to Line B
 - **H1 (2026-12-19):** EPC-014 Prompt Lab on `dev` at 5c1cc801 (schema 30). B0-03 is free.
 
