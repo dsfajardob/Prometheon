@@ -15,7 +15,7 @@ use std::{collections::HashMap, ffi::OsStr, path::PathBuf, process::Stdio, sync:
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, Query, State, rejection::QueryRejection},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, put},
@@ -31,7 +31,7 @@ use serde::Deserialize;
 use crate::{
     delivery_routes::refused,
     error::{DaemonError, Spec002ApiError},
-    folder_probe::{branch_head_readonly, detect_git_repo_readonly},
+    folder_probe::{branch_head_readonly, detect_git_repo_readonly, refs_are_reftable},
     routes::AppState,
     session_driver::session_folders,
     sessions_routes::find_session_store_for_write,
@@ -86,6 +86,13 @@ fn bad(field: &str, code: &str, why: &str) -> Spec002ApiError {
         message: why.to_owned(),
     };
     Spec002ApiError::unprocessable(why, vec![field])
+}
+
+/// A query value that is missing or cannot be read answers 422 like any other bad query.
+fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
+    query
+        .map(|Query(q)| q)
+        .map_err(|r| bad("query", "bad_query", &r.body_text()))
 }
 
 fn diff_changed() -> Spec002ApiError {
@@ -188,10 +195,10 @@ async fn require_git() -> ApiResult<()> {
         match parts[..] {
             [major, minor, ..] if (major, minor) >= (2, 44) => None,
             _ if version.is_empty() => {
-                Some("Card diffs need Git 2.44 or newer, and no Git was found.".to_owned())
+                Some("Card diffs need Git 2.44 or newer, and no Git was found: install Git 2.44 or newer and restart the app.".to_owned())
             }
             _ => Some(format!(
-                "Card diffs need Git 2.44 or newer; this Git is {version}."
+                "Card diffs need Git 2.44 or newer; this Git is {version}: update Git to 2.44 or newer and restart the app."
             )),
         }
     });
@@ -218,24 +225,25 @@ async fn current(
         let files = card_diff(&card.repo, DiffFrom::Commit(base), head).await;
         return Ok((files.map_err(git_err)?, false, true));
     }
+    let Some(session_head) = branch_head_readonly(&card.repo, &card.session_branch) else {
+        if refs_are_reftable(&card.repo) {
+            let why = "This view cannot read a repository that stores its refs as a reftable.";
+            return Err(refused("folder", "refs_not_readable", why.to_owned()));
+        }
+        let why = "No step has worked in this folder yet, so it has no session branch.";
+        return Err(refused("folder", "no_session_branch", why.to_owned()));
+    };
     let branch = card.card_branch.as_deref();
     let Some(head) = branch.and_then(|b| branch_head_readonly(&card.repo, b)) else {
         return Err(Spec002ApiError::not_found(
-            "The card's branch is gone and no merged diff was recorded for it.",
+            "The card has no branch in this folder: its work has not started, or its branch is \
+             gone and no merged diff was recorded for it.",
         ));
     };
     let reviewed = commits.and_then(|c| c.reviewed_sha.as_deref());
-    let session_head;
     let from = match reviewed.filter(|_| since_last_review) {
         Some(sha) => DiffFrom::Commit(sha),
-        None => {
-            let Some(found) = branch_head_readonly(&card.repo, &card.session_branch) else {
-                let why = "No step has worked in this folder yet, so it has no session branch.";
-                return Err(refused("folder", "no_session_branch", why.to_owned()));
-            };
-            session_head = found;
-            DiffFrom::MergeBaseWith(&session_head)
-        }
+        None => DiffFrom::MergeBaseWith(&session_head),
     };
     let files = card_diff(&card.repo, from, &head).await.map_err(git_err)?;
     Ok((files, matches!(from, DiffFrom::Commit(_)), false))
@@ -259,8 +267,9 @@ async fn current_diffs(card: &CardInFolder) -> ApiResult<Vec<CardDiffFiles>> {
 async fn get_diff(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
-    Query(query): Query<DiffQuery>,
+    query: Result<Query<DiffQuery>, QueryRejection>,
 ) -> ApiResult<Json<CardDiffResponse>> {
+    let query = read_query(query)?;
     let since_last_review = match query.since.as_deref() {
         None => false,
         Some("last_review") => true,
@@ -354,8 +363,9 @@ async fn checked_file(
 async fn get_lines(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
-    Query(query): Query<FileQuery>,
+    query: Result<Query<FileQuery>, QueryRejection>,
 ) -> ApiResult<Json<DiffLinesResponse>> {
+    let query = read_query(query)?;
     let start = query.start.filter(|s| *s > 0);
     let Some(start) = start else {
         return Err(bad("start", "bad_start", "Lines are counted from 1."));
@@ -369,8 +379,9 @@ async fn get_lines(
 async fn get_raw(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
-    Query(query): Query<FileQuery>,
+    query: Result<Query<FileQuery>, QueryRejection>,
 ) -> ApiResult<Response> {
+    let query = read_query(query)?;
     let repo = checked_file(&state, ids, &query).await?;
     let bytes = file_raw(&repo, &query.commit, &query.path)
         .await
@@ -401,10 +412,10 @@ async fn get_raw(
 async fn put_viewed_files(
     State(state): State<AppState>,
     AxumPath(ids): AxumPath<(String, String)>,
-    Query(query): Query<DiffQuery>,
+    query: Result<Query<DiffQuery>, QueryRejection>,
     Json(request): Json<UpdateViewedFilesRequest>,
 ) -> ApiResult<StatusCode> {
-    let card = find(&state, ids, query.folder, true).await?;
+    let card = find(&state, ids, read_query(query)?.folder, true).await?;
     let diffs = current_diffs(&card).await?;
     let listed = |path: &str, hash: &str| {
         (diffs.iter().flat_map(|d| &d.files))

@@ -376,6 +376,13 @@ pub fn branch_head_readonly(dir: &Path, branch: &str) -> Option<String> {
     (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
+/// Whether the repository of `dir` stores its refs as a reftable, which
+/// [`branch_head_readonly`] cannot read (zero subprocesses).
+#[must_use]
+pub fn refs_are_reftable(dir: &Path) -> bool {
+    resolve_git_dirs_readonly(dir).is_some_and(|dirs| dirs.common_dir.join("reftable").is_dir())
+}
+
 /// Refreshes `(is_writable_on_disk, git_branch, is_git_repo, link_status)` on `folder`.
 pub async fn probe_existing_folder(folder: &mut LinkedFolder, live: bool) {
     let Some(meta) = tokio::fs::metadata(&folder.path)

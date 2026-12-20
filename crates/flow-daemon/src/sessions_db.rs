@@ -1081,28 +1081,29 @@ impl WorkspaceDb {
     ) -> Result<(), DaemonError> {
         let mut tx = self.pool().begin().await?;
         for file in files {
-            let query = if file.viewed {
+            sqlx::query(
+                "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
+            )
+            .bind(card_id.as_str())
+            .bind(folder_id)
+            .bind(&file.path)
+            .execute(&mut *tx)
+            .await?;
+            if file.viewed {
                 sqlx::query(
-                    "INSERT OR REPLACE INTO card_file_views
-                        (card_id, folder_id, path, session_id, patch_hash, viewed_at_utc_ms)
+                    "INSERT INTO card_file_views
+                        (session_id, card_id, folder_id, path, patch_hash, viewed_at_utc_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
-            } else {
-                sqlx::query(
-                    "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
-                )
-            };
-            let query = query
+                .bind(session_id.as_str())
                 .bind(card_id.as_str())
                 .bind(folder_id)
-                .bind(&file.path);
-            let query = if file.viewed {
-                let query = query.bind(session_id.as_str());
-                query.bind(file.patch_hash.as_str()).bind(now_utc_ms())
-            } else {
-                query
-            };
-            query.execute(&mut *tx).await?;
+                .bind(&file.path)
+                .bind(file.patch_hash.as_str())
+                .bind(now_utc_ms())
+                .execute(&mut *tx)
+                .await?;
+            }
         }
         tx.commit().await?;
         Ok(())

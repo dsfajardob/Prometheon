@@ -10,7 +10,10 @@
 
 mod support;
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use axum::{
     body::{Body, to_bytes},
@@ -23,6 +26,24 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Every file under `roots`: its path, size and modification time.
+fn snapshot(roots: &[PathBuf]) -> TestResult<Vec<(PathBuf, u64, SystemTime)>> {
+    let (mut files, mut stack) = (Vec::new(), roots.to_vec());
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                stack.push(path);
+            } else {
+                files.push((path, meta.len(), meta.modified()?));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
 
 fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
     let config = support::test_git_config().ok_or("no sandbox config")?;
@@ -180,6 +201,25 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
         session_branch_name(&sid),
         card_branch_name(&sid, "K-1").ok_or("no branch")?,
     );
+    let base = format!("/api/sessions/{sid}/cards/{card_id}");
+    // Before any branch exists: no session branch (409); a query value missing (422).
+    let (st, early) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let code = |b: &Value| b["fields"][0]["code"].clone();
+    assert_eq!(
+        (st, code(&early)),
+        (StatusCode::CONFLICT, json!("no_session_branch"))
+    );
+    let (st, early) = call(
+        &d,
+        Method::GET,
+        &format!("{base}/diff/raw?path=a.txt"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        (st, code(&early)),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("bad_query"))
+    );
     let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0";
     let mut first_heads = Vec::new();
     for repo in [ws.path(), other.path()] {
@@ -191,7 +231,12 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
             &[("a.txt", b"1\n2\nthree\n4\n5\n"), ("i.png", png)],
         )?);
     }
-    let base = format!("/api/sessions/{sid}/cards/{card_id}");
+    let watched = [
+        ws.path().join(".git"),
+        other.path().join(".git"),
+        ws.path().join(".prometheon"),
+    ];
+    let before = snapshot(&watched)?;
 
     // The live diff: the card's branch from its merge base with the session branch.
     let (st, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
@@ -278,6 +323,11 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     assert_eq!(
         (st, refused["fields"][0]["code"].clone()),
         (StatusCode::CONFLICT, json!("diff_changed"))
+    );
+    assert_eq!(
+        snapshot(&watched)?,
+        before,
+        "a GET wrote to the repository or the store"
     );
 
     // A mark: set, kept, refused for another hash, and in the other folder only its own.
