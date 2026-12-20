@@ -24,7 +24,9 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
-    CardHolder, InvocationPromptInput, compose_invocation_prompt,
+    CardHolder, InvocationPromptInput,
+    agent_binding::with_handed_text_slot,
+    compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
@@ -431,6 +433,8 @@ pub fn apply_session_context(
             source: Some("feedback".to_owned()),
             content: format!("## Feedback from the person\n{}", note.trim()),
         });
+    // The graph as bound, for the binder's rule run again with the session's brief.
+    let bound = flow.clone();
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -444,6 +448,13 @@ pub fn apply_session_context(
         else {
             continue;
         };
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        if !ctx.brief.trim().is_empty() {
+            vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
+        }
+        if let Some(n) = bound.nodes.iter().find(|n| n.id == node.id) {
+            *prompt_template = with_handed_text_slot(&bound, n, prompt_template, vars);
+        }
         let kind = ctx.node_kinds.get(&node.id).copied();
         let contract = node_output_contract(&plan.snapshot.output_contract, kind, output_globs);
         let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
@@ -483,9 +494,6 @@ pub fn apply_session_context(
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
-        if !ctx.brief.trim().is_empty() {
-            vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
-        }
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
             vars.insert("card.code".to_owned(), card.code.clone());
