@@ -375,7 +375,7 @@ if [ "$mode" = "rust" ]; then
   node scripts/verify-types.mjs > "$tmp.types" 2>&1 && echo "== specta types ok" || { fail=1; echo "== specta types FAILED"; tail -20 "$tmp.types"; }
   cargo clippy --workspace --all-targets -- -D warnings > "$tmp.clippy" 2>&1 && echo "== clippy ok" || { fail=1; echo "== clippy FAILED"; tail -40 "$tmp.clippy"; }
   # --no-fail-fast: one failing test file never hides the result of the files after it.
-  cargo test --workspace --no-fail-fast > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -E -A4 "FAILED|failed|panicked|error" "$tmp.ct" | tail -80; }
+  cargo test --workspace --no-fail-fast > "$tmp.ct" 2>&1 && echo "== cargo test ok" || { fail=1; echo "== cargo test FAILED"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.ct" | grep -E -A4 "FAILED|failed|panicked|error" | tail -80; }
 elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
@@ -417,7 +417,7 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   # shellcheck disable=SC2086
   cargo test $pkg_args --no-fail-fast > "$tmp.ct" 2>&1 \
     && echo "== cargo test ($pkg_args ) ok" \
-    || { fail=1; echo "== cargo test ($pkg_args ) FAILED"; grep -E -A4 "FAILED|failed|panicked|error" "$tmp.ct" | tail -80; }
+    || { fail=1; echo "== cargo test ($pkg_args ) FAILED"; grep -vE "^test result: ok|\.\.\. ok$" "$tmp.ct" | grep -E -A4 "FAILED|failed|panicked|error" | tail -80; }
 elif [ "$mode" = "fast" ]; then
   echo "== rust skipped (--fast: no crates/ changes)"
 fi

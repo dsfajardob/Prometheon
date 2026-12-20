@@ -36,7 +36,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
   they open.
 - **Feature branches** (each from the epic, 39ad549d): the full gate part 7 runs on
-  `sync/EPC-008-part7` (adds QA-09, REVIEW-02B, 04, 05, BOARD-02D). On Antigravity: WORK-05,
+  `sync/EPC-008-part7` (adds QA-09, REVIEW-02B, 04, 05, BOARD-02D, WORK-05). On Antigravity:
   DIFF-06 (from the part 7 tree). Then REVIEW-02C; then COMMENT, ADVICE, INTEGRATION.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
@@ -79,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-390 of 661 plan rows done (59%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+391 of 661 plan rows done (59%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
