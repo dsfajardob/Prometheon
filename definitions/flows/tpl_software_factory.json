@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 3,
+  "definition_version": 4,
   "flow_id": "tpl_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
@@ -607,7 +607,7 @@
     {
       "id": "edge-sf-qa-loopback",
       "from_node": "agent-qa",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "dev-loop",
       "to_port": "feedback",
       "kind": "LoopBack",
@@ -688,7 +688,7 @@
     {
       "id": "edge-sf-qa-int-loopback",
       "from_node": "agent-qa-int",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "int-loop",
       "to_port": "feedback",
       "kind": "LoopBack",
