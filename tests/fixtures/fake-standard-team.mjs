@@ -20,7 +20,8 @@
 //   (placeholder identity, no global or system Git configuration); QA approves.
 // - QA sends back once a card whose acceptance criteria hold REJECT_ONCE: it rejects with
 //   QA_FINDING and leaves a marker in the run's folder, next to its checkout (never in the work);
-//   finding the marker on its next round, it approves.
+//   finding the marker on its next round, it approves. It rejects a card whose acceptance
+//   criteria hold REJECT_ALWAYS with QA_FINDING every round.
 // - A developer fails (exit code 1, CANNOT_BUILD on stderr) on a card whose acceptance criteria
 //   hold CANNOT_BUILD.
 import { execFileSync } from 'node:child_process';
@@ -34,6 +35,7 @@ const QUESTION = 'Which screen shows the saved note first?';
 const ANSWER = 'The note list shows the saved note first.';
 const REFUSAL_KEY = 'too big for the appetite';
 const REJECT_ONCE = 'QA sends this card back once.';
+const REJECT_ALWAYS = 'QA rejects this card every round.';
 const QA_FINDING = 'The saved note is not shown after a reload.';
 const CANNOT_BUILD = 'The developer cannot build this card.';
 
@@ -215,7 +217,7 @@ async function play(prompt) {
     return lines.join('\n');
   }
   if (prompt.includes('You are the QA reviewer')) {
-    if (prompt.includes(REJECT_ONCE) && !sentBackBefore()) {
+    if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;
     }
     return 'approved\nEvery acceptance criterion holds.\n\nFollow-ups\n- None.';
