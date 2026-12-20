@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
+import type { DragEvent, ReactElement } from 'react';
 import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BoardColumn,
   CardId,
-  CardSize,
-  CreateSessionCardRequest,
+  CardMoveReason,
   GateDecision,
   LinkedFolder,
   OpenGate,
@@ -17,57 +16,108 @@ import type {
   SessionViewProps,
 } from '@prometheon/contracts';
 import {
+  cardDeletable,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
   isWaitingToResume,
-  ownerRoutesKey,
-  useAppSettingsStore,
   useProjectStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { RefusalText } from '@prometheon/domain';
-import { AlertTriangle, ArrowRight, CheckCircle2, CircleDot, Folder, Link2, Play, Plus, RotateCcw, Search, Zap } from 'lucide-react';
-import { Badge, Button, FIELD_CLASS } from '@prometheon/ui';
+import type { CardMove, RefusalText } from '@prometheon/domain';
+import { AlertTriangle, ArrowRight, Folder, Link2, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import {
-  formatBoardColumnLabel,
-  formatRelativeTime,
-  formatTokensCompact,
-  ownerLabel,
-} from './sessionFormatters';
+  ActionMenu,
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Badge,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenuItem,
+  FIELD_CLASS,
+  toast,
+} from '@prometheon/ui';
+import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
-
-/** The user's display name when one is set, else You. Recorded in the session only, never passed to Git. */
-function recordedName(): string {
-  const name = useAppSettingsStore.getState().settings.profile?.display_name?.trim() ?? '';
-  return name.length > 0 ? name : 'You';
-}
-
-const CARD_SIZES: readonly CardSize[] = ['S', 'M', 'L'];
+import { CardEditDialog } from './CardEditDialog';
+import { motionDuration } from '../settings/applySettings';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
 
 const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
 
-function renderCardStatusIcon(column: BoardColumn): ReactElement {
-  switch (column) {
+/** Why a card moved, in the words a person uses; a new reason fails the build until it has words. */
+export const MOVE_REASON_LABEL: Readonly<Record<CardMoveReason, string>> = {
+  finished: 'Done',
+  requeued: 'Back on the Backlog after a take-back',
+  sent_back_to_fix: 'Sent back to fix',
+  merge_blocked: 'Merge needs attention',
+  returned: 'Returned to the Backlog',
+  started: 'Started',
+  checking: 'Being checked',
+  findings_returned: 'QA sent it back',
+  passed_checks: 'Passed its checks',
+  checks_not_passed: 'Did not pass its checks',
+  next_round: 'Runs again next round',
+  failed: 'Its run failed',
+  sent_back: 'Sent back at review',
+  prerequisite_blocked: 'A card it waits for is blocked, gone or not chosen',
+} satisfies Record<CardMoveReason, string>;
+
+/** The moves whose reason and comment the card keeps showing: it went back for something. */
+const SENT_BACK_REASONS: ReadonlySet<CardMoveReason> = new Set<CardMoveReason>(['sent_back', 'findings_returned', 'sent_back_to_fix', 'returned']);
+
+/** A move this recent slides in; older ones (the log read again on connect) do not. */
+const FRESH_MOVE_MS = 5_000;
+const MOVE_MS = 180;
+
+type Light = { readonly tone: 'idle' | 'running' | 'success' | 'warning' | 'error'; readonly label: string };
+
+/** Session statuses in which the run works on cards: only then does a card's light pulse. */
+const SESSION_RUNS: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Running', 'NeedsYou', 'Pausing']);
+
+/**
+ * The status light, from what the card carries (its column, how its last attempt ended, the QA
+ * flags) and whether the session runs at all. The one place that picks a card's tone.
+ */
+function cardLight(card: SessionCard, status: SessionStatus): Light {
+  if (card.qa_not_passed_flag === true && card.column !== 'Done') return { tone: 'warning', label: 'QA not passed' };
+  switch (card.column) {
     case 'Done':
-      return <CheckCircle2 className="h-3.5 w-3.5 text-status-success" />;
+      return { tone: 'success', label: 'Done' };
     case 'Blocked':
-      return <AlertTriangle className="h-3.5 w-3.5 text-status-error" />;
+      return { tone: 'error', label: 'Blocked' };
     case 'HumanReview':
-      return <CircleDot className="h-3.5 w-3.5 text-status-warning" />;
-    case 'Backlog':
+      return { tone: 'warning', label: 'Waits for review' };
     case 'InProgress':
     case 'ToTest':
-      return <CircleDot className="h-3.5 w-3.5 text-status-idle" />;
-    default: {
-      const unreachable: never = column;
-      return unreachable;
-    }
+      if (card.stopped_by != null) return { tone: 'idle', label: 'Stopped part-way' };
+      if (!SESSION_RUNS.has(status)) return { tone: 'idle', label: 'Not running' };
+      return { tone: 'running', label: card.column === 'ToTest' ? 'Being checked' : 'Working' };
+    case 'Backlog':
+      return { tone: 'idle', label: 'Waiting' };
+    default:
+      return card.column satisfies never;
   }
 }
+
+const LIGHT_CLASS: Record<Light['tone'], string> = {
+  idle: 'bg-status-idle',
+  running: 'bg-status-running motion-safe:animate-pulse',
+  success: 'bg-status-success',
+  warning: 'bg-status-warning',
+  error: 'bg-status-error',
+};
 
 function findFirstCardProducingTurn(
   session: Session,
@@ -105,14 +155,80 @@ function findFirstCardProducingTurn(
   });
 }
 
+/** Asks for an optional comment, then returns the card to the Backlog; a refusal stays here in the daemon's words. */
+function ReturnDialog(props: { readonly session: Session; readonly card: SessionCard; readonly onClose: () => void }): ReactElement {
+  const { session, card, onClose } = props;
+  const [comment, setComment] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent testId="board-return-dialog">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setBusy(true);
+            void useSessionStore.getState().returnCard(session.id, card.id, comment.trim() || null).then((refused) => {
+              setBusy(false);
+              if (refused === null) onClose();
+              else setError(refused);
+            });
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Return <span className="font-mono tabular-nums">{card.code}</span> to the Backlog</DialogTitle>
+            <DialogDescription>Any work under way on it stops, and the round goes on without it.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 px-5 py-4">
+            <textarea aria-label="Comment" data-testid="board-return-comment" rows={3} autoFocus value={comment} onChange={(e) => { setComment(e.target.value); }} placeholder="Why it goes back (optional)" className={`${FIELD_CLASS} min-h-16 w-full py-1.5`} />
+            {error !== null ? <p role="alert" data-testid="board-return-error" className="text-xs text-status-error">{error}</p> : null}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={busy} testId="board-return-submit">Return</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** How long a card has been in its column, from the Board's one clock: "5m", "2h", "under 1m". */
+function columnAge(enteredMs: number, nowMs: number): string {
+  const age = formatRelativeTime(enteredMs, Math.max(nowMs, enteredMs));
+  return age === 'just now' ? 'under 1m' : age.replace(' ago', '');
+}
+
+/** The acceptance criteria on a card's face: how many, one per non-empty line. */
+function acceptanceCount(text: string): string {
+  const n = text.split('\n').filter((line) => line.trim().length > 0).length;
+  return n === 1 ? '1 acceptance criterion' : `${String(n)} acceptance criteria`;
+}
+
+/** The move each card element last slid in for, so that a render never slides it twice. */
+const slidFor = new WeakMap<HTMLElement, CardMove>();
+
+/** A fresh move into the card's column slides it in; a move that starts and ends in one column does not. */
+function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: BoardColumn): void {
+  if (el === null || move === undefined || move.to !== column || slidFor.get(el) === move) return;
+  slidFor.set(el, move);
+  const duration = motionDuration(MOVE_MS);
+  if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || duration === 0) return;
+  el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration, easing: 'ease-out' });
+}
+
 export function BoardView(props: SessionViewProps): ReactElement {
   const { session, agents, onSelectTurn, onOpenView } = props;
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
   const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
+  const moves = useSessionStore((state) => state.cardMoves[session.id]);
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
+  // No bindings, or an empty list, means every folder of the project.
+  const bound = session.folder_bindings?.length ?? 0;
+  const severalFolders = (bound > 0 ? bound : (project?.linked_folders.length ?? 0)) > 1;
   const writableScopedFolders = useMemo<readonly LinkedFolder[]>(() => {
     const folders = project?.linked_folders ?? [];
     const scoped = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
@@ -122,13 +238,20 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [agentFilter, setAgentFilter] = useState<string>('ALL');
   const [tagFilter, setTagFilter] = useState<string>('ALL');
   const [roundFilter, setRoundFilter] = useState<string>('ALL');
-  const [showAddForm, setShowAddForm] = useState<boolean>(false);
   const [takenBackOnly, setTakenBackOnly] = useState<boolean>(false);
-  // A missing owner route shows by the open add form, else in the banner.
-  const bannerMessage = errorMessage ?? (showAddForm ? null : ownerRouteRefusal);
+  // The card dialog: `card: null` creates a Backlog card.
+  const [editing, setEditing] = useState<{ readonly card: SessionCard | null } | null>(null);
+  const [returning, setReturning] = useState<SessionCard | null>(null);
+  const [deleting, setDeleting] = useState<SessionCard | null>(null);
+  const [dragging, setDragging] = useState<SessionCard | null>(null);
+  // A refusal shows in the open dialog, else in the banner.
+  const bannerMessage = editing !== null ? null : (errorMessage ?? ownerRouteRefusal);
   // Back to Backlog: what is being sent (a card id, or 'all') and the refusal it got.
   const [backlogBusy, setBacklogBusy] = useState<string | null>(null);
   const [backlogError, setBacklogError] = useState<{ readonly key: string; readonly text: RefusalText } | null>(null);
+  // The retry of a blocked merge: the card being tried and the refusal it got.
+  const [mergeBusy, setMergeBusy] = useState<CardId | null>(null);
+  const [mergeError, setMergeError] = useState<{ readonly cardId: CardId; readonly text: string } | null>(null);
   const takenBackCards = session.cards.filter((c) => c.column === 'Done' && c.taken_back_delivery_id != null);
   // A session that ended any way but Completed, or used all its rounds, runs nothing more: its
   // cards cannot be redone. The limit is the daemon's: the launch's, else the flow's, else 1.
@@ -150,23 +273,21 @@ export function BoardView(props: SessionViewProps): ReactElement {
     </p>
   ) : null);
 
-  const [newTitle, setNewTitle] = useState<string>('');
-  const [newGroup, setNewGroup] = useState<string>('');
-  const [newTags, setNewTags] = useState<string>('');
-  const [newAcceptanceCriteria, setNewAcceptanceCriteria] = useState<string>('');
-  const [newDependsOn, setNewDependsOn] = useState<string>('');
-  // The folder ('' lets the daemon pick it) and the owner: a route, by its place in that
-  // folder's routes, when owners are checked; else an agent of the session, by name.
-  const [newFolder, setNewFolder] = useState<string>('');
-  const [newOwner, setNewOwner] = useState<string>('');
-  const folderRoutes = useSessionStore((state) => state.ownerRoutes[ownerRoutesKey(session.id, newFolder || null)]) ?? [];
-  const ownersChecked = useSessionStore((state) => state.ownersChecked[session.id] === true);
+  const retryMerge = (card: SessionCard): void => {
+    setMergeBusy(card.id);
+    setMergeError(null);
+    void useSessionStore.getState().retryCardMerge(session.id, card.id).then((refused) => {
+      setMergeBusy(null);
+      if (refused !== null) setMergeError({ cardId: card.id, text: refused });
+    });
+  };
+
+  // One clock for the whole Board: the time cards have been in their column moves once a minute.
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
-    if (showAddForm) void useSessionStore.getState().loadOwnerRoutes(session.id, newFolder || null);
-  }, [showAddForm, session.id, newFolder]);
-  const [newColumn, setNewColumn] = useState<BoardColumn>('Backlog');
-  const [newSize, setNewSize] = useState<CardSize>('M');
-  const [renderClockMs] = useState<number>(() => Date.now());
+    const tick = setInterval(() => { setNowMs(Date.now()); }, 60_000);
+    return (): void => { clearInterval(tick); };
+  }, []);
   const gates = useSessionStore((state) => state.gates);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   // The ticks belong to one select gate: a new one starts with no card chosen.
@@ -179,6 +300,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const selectGate = sessionGates.find((g) => g.kind === 'select_items') ?? null;
   const selectGateId = selectGate?.gate_id ?? null;
   const chosenCardIds = chosen.gateId === selectGateId ? chosen.ids : [];
+  // The chosen cards that wait for a card neither chosen nor Done: the run would hold them up.
+  const picked = session.cards.filter((c) => chosenCardIds.includes(c.id));
+  const startable = new Set([...picked.map((c) => c.code), ...session.cards.filter((c) => c.column === 'Done').map((c) => c.code)]);
+  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter((code) => !startable.has(code)).map((code) => `${c.code} waits for ${code}, which is not chosen.`));
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -199,29 +324,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const cardProducingTurn = useMemo<SessionTurn | undefined>(
     () => findFirstCardProducingTurn(session, agents),
     [session, agents],
-  );
-
-  const readyWaveBacklogCards = useMemo<readonly SessionCard[]>(
-    () =>
-      session.cards.filter((card) => {
-        if (card.column !== 'Backlog') {
-          return false;
-        }
-        const unmet = getUnmetCardDependencies(card, session.cards);
-        const wave = waveByCardId.get(card.id) ?? 1;
-        return unmet.length === 0 && wave === 1;
-      }),
-    [session.cards, waveByCardId],
-  );
-
-  const hasReadyBacklogCard = useMemo<boolean>(
-    () =>
-      session.cards.some(
-        (card) =>
-          card.column === 'Backlog' &&
-          getUnmetCardDependencies(card, session.cards).length === 0,
-      ),
-    [session.cards],
   );
 
   const distinctAgents = useMemo<readonly string[]>(() => {
@@ -279,56 +381,23 @@ export function BoardView(props: SessionViewProps): ReactElement {
     });
   }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
 
-  const handleCreateCard = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    const trimmed = newTitle.trim();
-    if (trimmed.length === 0) {
+  // A person moves a card only back to the Backlog; the run moves it everywhere else.
+  const startDrag = (event: DragEvent<HTMLElement>, card: SessionCard): void => {
+    if (card.column === 'Done') {
+      event.preventDefault();
+      toast.warning('A Done card stays Done', { description: 'Its work is finished; add a new card for anything more.' });
       return;
     }
-    const tags = newTags
-      .split(',')
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
-    const dependsOnCodes = newDependsOn
-      .split(',')
-      .map((code) => code.trim())
-      .filter((code) => code.length > 0);
-    const acceptanceCriteria = newAcceptanceCriteria.trim();
-    const owner = ownersChecked && newOwner !== '' ? folderRoutes[Number(newOwner)] : undefined;
-    if (owner?.tag != null && !tags.includes(owner.tag)) tags.push(owner.tag);
-    const ownerName = ownersChecked ? owner?.agent_name : newOwner || undefined;
-    const req: CreateSessionCardRequest = {
-      title: trimmed,
-      brief: trimmed,
-      acceptance_criteria:
-        acceptanceCriteria.length > 0 ? acceptanceCriteria : null,
-      column: newColumn,
-      group_name: newGroup.trim().length > 0 ? newGroup.trim() : null,
-      tags,
-      depends_on_codes: dependsOnCodes,
-      assigned_agent_name: ownerName ?? null,
-      ...(newFolder !== '' ? { folder_id: newFolder } : {}),
-      author_name: recordedName(),
-      round: session.current_round,
-      size: newSize,
-    };
-    // A refused card keeps the form open with the daemon's words by the owner.
-    if ((await useSessionStore.getState().addCard(session.id, req)) === null) return;
-    setNewTitle('');
-    setNewGroup('');
-    setNewTags('');
-    setNewAcceptanceCriteria('');
-    setNewDependsOn('');
-    setNewOwner('');
-    setShowAddForm(false);
+    event.dataTransfer.setData('text/plain', card.code);
+    setDragging(card);
   };
-
-  const handlePromoteReadyWave = async (): Promise<void> => {
-    for (const card of readyWaveBacklogCards) {
-      await useSessionStore
-        .getState()
-        .updateCard(session.id, card.id, { column: 'InProgress' });
-    }
+  const dropOn = (column: BoardColumn): void => {
+    const card = dragging;
+    setDragging(null);
+    // A drop on the card's own column is the cancel gesture.
+    if (card === null || card.column === column) return;
+    if (column === 'Backlog') setReturning(card);
+    else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
   };
 
   return (
@@ -413,32 +482,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {hasReadyBacklogCard && readyWaveBacklogCards.length > 0 ? (
-            <Button
-              variant="ghost"
-              testId="board-promote-ready-wave"
-              onClick={() => {
-                void handlePromoteReadyWave();
-              }}
-            >
-              <Play />
-              Start ready wave
-            </Button>
-          ) : null}
-
-          <Button
-            variant="secondary"
-            testId="board-add-card-toggle"
-            ariaPressed={showAddForm}
-            onClick={() => {
-              setShowAddForm((prev) => !prev);
-            }}
-          >
-            <Plus />
-            Add card
-          </Button>
-        </div>
+        <Button variant="secondary" testId="board-add-card-toggle" onClick={() => { setEditing({ card: null }); }}>
+          <Plus />
+          Add card
+        </Button>
       </div>
 
       {backlogErrorLine('all')}
@@ -470,7 +517,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {selectGate !== null ? (
-        <div data-testid="board-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+        <div data-testid="board-select-gate" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
           <p className="min-w-0 flex-1 text-foreground">
             {selectGate.prompt}{' '}
             <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
@@ -486,116 +533,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
               });
             }}
           >
-            Go on with these cards
+            Start the chosen cards
           </Button>
+          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.join(' ')}</p> : null}
         </div>
-      ) : null}
-
-      {showAddForm ? (
-        <form
-          onSubmit={(e) => { void handleCreateCard(e); }}
-          className="grid grid-cols-12 gap-2 rounded-lg border border-border bg-card p-3 shadow-card"
-        >
-          <input
-            type="text"
-            required
-            value={newTitle}
-            onChange={(e) => {
-              setNewTitle(e.target.value);
-            }}
-            placeholder="Card title..."
-            className={`${FIELD_CLASS} col-span-4`}
-          />
-          <input
-            type="text"
-            value={newGroup}
-            onChange={(e) => {
-              setNewGroup(e.target.value);
-            }}
-            placeholder="Group (e.g. setup)"
-            className={`${FIELD_CLASS} col-span-2`}
-          />
-          <input
-            type="text"
-            value={newTags}
-            onChange={(e) => {
-              setNewTags(e.target.value);
-            }}
-            placeholder="Tags (comma-separated)"
-            className={`${FIELD_CLASS} col-span-2`}
-          />
-          <select aria-label="Owner" data-testid="board-add-card-owner" value={newOwner} onChange={(e) => { setNewOwner(e.target.value); }} className={`${FIELD_CLASS} col-span-1 px-2`}>
-            <option value="">Any owner</option>
-            {ownersChecked
-              ? folderRoutes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)
-              : agents.map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
-          </select>
-          <select
-            aria-label="Column"
-            value={newColumn}
-            onChange={(e) => {
-              const found = ALL_BOARD_COLUMNS.find((c) => c === e.target.value);
-              if (found !== undefined) {
-                setNewColumn(found);
-              }
-            }}
-            className={`${FIELD_CLASS} col-span-1 px-2`}
-          >
-            {ALL_BOARD_COLUMNS.map((col) => (
-              <option key={col} value={col}>
-                {formatBoardColumnLabel(col)}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Size"
-            value={newSize}
-            onChange={(e) => {
-              const found = CARD_SIZES.find((s) => s === e.target.value);
-              if (found !== undefined) {
-                setNewSize(found);
-              }
-            }}
-            className={`${FIELD_CLASS} col-span-1 px-2`}
-          >
-            {CARD_SIZES.map((s) => (
-              <option key={s} value={s}>
-                Size {s}
-              </option>
-            ))}
-          </select>
-          <Button type="submit" variant="primary" className="col-span-1">
-            Create
-          </Button>
-          <input
-            type="text"
-            data-testid="board-add-card-ac"
-            value={newAcceptanceCriteria}
-            onChange={(e) => {
-              setNewAcceptanceCriteria(e.target.value);
-            }}
-            placeholder="Acceptance criteria (optional)..."
-            className={`${FIELD_CLASS} col-span-7`}
-          />
-          <input
-            type="text"
-            data-testid="board-add-card-deps"
-            value={newDependsOn}
-            onChange={(e) => {
-              setNewDependsOn(e.target.value);
-            }}
-            placeholder="Depends on codes (e.g. C-1, C-2)"
-            className={`${FIELD_CLASS} ${writableScopedFolders.length > 0 ? 'col-span-3' : 'col-span-5'}`}
-          />
-          {writableScopedFolders.length > 0 ? (
-            <select aria-label="Folder" data-testid="board-add-card-folder" value={newFolder} onChange={(e) => { setNewFolder(e.target.value); setNewOwner(''); }} className={`${FIELD_CLASS} col-span-2 px-2`}>
-              <option value="">Default folder</option>
-              {writableScopedFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-            </select>
-          ) : null}
-          {ownersChecked && folderRoutes.length === 0 ? <p data-testid="board-add-card-no-owner" className="col-span-12 text-[11px] text-muted-foreground">No agent can take cards in this folder.</p> : null}
-          {ownerRouteRefusal !== null ? <p role="alert" data-testid="board-add-card-owner-error" className="col-span-12 text-[11px] text-status-error">{ownerRouteRefusal}</p> : null}
-        </form>
       ) : null}
 
       {session.cards.length === 0 ? (
@@ -625,16 +566,20 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {/* Lanes */}
-      <div className="grid grid-cols-6 gap-2.5 overflow-x-auto">
+      <div className="grid grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
           const columnCards = filteredCards.filter(
             (card) => card.column === column,
           );
+          // While a card is dragged only the Backlog shows itself as a target.
+          const target = dragging !== null && column === 'Backlog';
           return (
             <div
               key={column}
               data-testid={`board-col-${column}`}
-              className="flex min-w-[200px] flex-col rounded-lg bg-muted/40"
+              onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
+              onDrop={(e) => { e.preventDefault(); dropOn(column); }}
+              className={`flex min-w-0 flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
             >
               <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
                 <span className="text-xs font-medium text-foreground">
@@ -655,18 +600,37 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const reviewGate = sessionGates.find((g) => g.card_id === card.id) ?? null;
                   const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
                   const isChosen = chosenCardIds.includes(card.id);
+                  const move = moves?.[card.id];
+                  const light = cardLight(card, session.status);
+                  // The reason and comment of the card's last move stay while it went back for something.
+                  const reason = move?.to === card.column ? (move.reason ?? null) : null;
+                  const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
+                  // Each fact shows once there is something to show: a card that never ran shows none.
+                  const ran = card.column !== 'Backlog' || card.iteration > 1 || card.total_tokens > 0;
+                  const entered = card.column_entered_at_utc_ms ?? null;
+                  // The column is the heading already: the line shows the loop and the time alone; the
+                  // sentence is its name, and the title adds the tokens, shown nowhere else.
+                  const loop = ran ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
+                  const age = entered === null ? null : columnAge(entered, nowMs);
+                  const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
+                  const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
+                  const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   return (
                     <div
                       key={card.id}
+                      ref={(el) => { slideIn(el, move, card.column); }}
                       data-testid={`board-card-${card.code}`}
                       data-hover={hoverOf(card.code)}
+                      draggable={card.column !== 'Backlog'}
+                      onDragStart={(e) => { startDrag(e, card); }}
+                      onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
                       onMouseLeave={() => { setHovered(null); }}
                       className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-                          {selectGate !== null ? (
+                        <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {selectGate !== null && card.column === 'Backlog' ? (
                             <input
                               type="checkbox"
                               aria-label={`Choose ${card.code}`}
@@ -680,7 +644,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           ) : null}
                           {card.code}
                         </span>
-                        {renderCardStatusIcon(card.column)}
+                        <span data-testid={`board-card-light-${card.code}`} data-tone={light.tone} role="img" aria-label={light.label} title={light.label} className={`size-2 rounded-full ${LIGHT_CLASS[light.tone]}`} />
                       </div>
 
                       <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
@@ -690,15 +654,25 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       {card.acceptance_criteria !== null &&
                       card.acceptance_criteria !== undefined &&
                       card.acceptance_criteria.trim().length > 0 ? (
-                        <p
-                          data-testid={`board-card-ac-${card.code}`}
-                          className="mt-1.5 text-[11px] leading-snug text-muted-foreground"
-                        >
-                          {card.acceptance_criteria}
-                        </p>
+                        <details className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                          <summary className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
+                          <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
+                        </details>
+                      ) : null}
+
+                      {showMove ? (
+                        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
+                          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{MOVE_REASON_LABEL[reason]}</p>
+                          {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
+                          {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
+                        </div>
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
+                        {card.sent_back_count > 0 ? (
+                          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>Sent back <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
+                        ) : null}
                         {card.auto_approved === true ? (
                           <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
                             <Zap className="size-2.5" aria-hidden="true" />
@@ -716,7 +690,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             Waiting to resume
                           </span>
                         ) : null}
-                        {card.column !== 'Done' ? (
+                        {card.column === 'Backlog' ? (
                           <span
                             data-testid={`board-card-wave-${card.code}`}
                             className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
@@ -732,7 +706,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             {tag}
                           </span>
                         ))}
-                        {card.folder_id ? (
+                        {severalFolders && card.folder_id ? (
                           <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
                             <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
                           </span>
@@ -742,20 +716,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             <Link2 className="size-2.5" aria-hidden="true" />{card.group_id}
                           </span>
                         ) : null}
-                        {card.group_name !== null &&
-                        card.group_name !== undefined &&
-                        card.group_name.length > 0 ? (
-                          <span
-                            className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}
-                          >
-                            group: {card.group_name}
-                          </span>
-                        ) : null}
-                        <span
-                          className={`${PILL_CLASS} bg-secondary text-muted-foreground`}
-                        >
-                          iter {String(card.iteration)}/{String(card.max_iterations)}
-                        </span>
                       </div>
 
                       {unmetDeps.length > 0 ? (
@@ -767,24 +727,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </div>
                       ) : null}
 
-                      {card.depends_on_codes.length > 0 ? (
-                        <p className="mt-2 text-[11px] text-muted-foreground">
-                          Depends on {card.depends_on_codes.join(', ')}
-                        </p>
+                      {loop !== null || age !== null || card.assigned_agent_name != null ? (
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
+                          <span data-testid={`board-card-line-${card.code}`} className="shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
+                            {loop}
+                            {loop !== null && age !== null ? ' · ' : null}
+                            {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
+                          </span>
+                        </div>
                       ) : null}
-
-                      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                        <span className="truncate">
-                          by {card.assigned_agent_name ?? card.author_name}
-                        </span>
-                        <span className="shrink-0 tabular-nums">
-                          {formatTokensCompact(card.total_tokens)} tok &middot;{' '}
-                          {formatRelativeTime(
-                            card.updated_at_utc_ms,
-                            Math.max(renderClockMs, session.updated_at_utc_ms),
-                          )}
-                        </span>
-                      </div>
 
                       {reviewGate !== null && sendBack?.cardId === card.id ? (
                         <form
@@ -809,32 +761,25 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </form>
                       ) : null}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {card.column === 'HumanReview' || reviewGate !== null ? (
+                        {reviewGate !== null ? (
                           <div className="flex items-center gap-1">
                             <Button
                               variant="secondary"
                               size="xs"
                               testId={`board-approve-${card.code}`}
                               disabled={reviewBusy}
-                              onClick={() => {
-                                void (reviewGate !== null
-                                  ? decideOnBoard(reviewGate, { decision: 'approve' })
-                                  : useSessionStore.getState().updateCard(session.id, card.id, { column: 'Done' }));
-                              }}
+                              onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
                               className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
                               Approve
                             </Button>
-                            {reviewGate === null || gateCanSendBack(reviewGate) ? (
+                            {gateCanSendBack(reviewGate) ? (
                               <Button
                                 variant="ghost"
                                 size="xs"
                                 testId={`board-send-back-${card.code}`}
                                 disabled={reviewBusy}
-                                onClick={() => {
-                                  if (reviewGate !== null) setSendBack({ cardId: card.id, note: '' });
-                                  else void useSessionStore.getState().updateCard(session.id, card.id, { column: 'InProgress' });
-                                }}
+                                onClick={() => { setSendBack({ cardId: card.id, note: '' }); }}
                               >
                                 Send back
                               </Button>
@@ -845,58 +790,27 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             <RotateCcw />
                             Back to Backlog
                           </Button>
-                        ) : card.column === 'Blocked' ? (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => {
-                              void useSessionStore
-                                .getState()
-                                .updateCard(session.id, card.id, {
-                                  column: 'Backlog',
-                                });
-                            }}
-                          >
+                        ) : card.column === 'Blocked' && reason === 'merge_blocked' ? (
+                          <Button variant="ghost" size="xs" testId={`board-retry-merge-${card.code}`} disabled={mergeBusy === card.id} onClick={() => { retryMerge(card); }}>
                             <RotateCcw />
-                            Backlog
+                            Try the merge again
                           </Button>
                         ) : (
                           <span />
                         )}
 
-                        {card.column === 'Backlog' && writableScopedFolders.length > 0 ? (
-                          <select aria-label={`Target folder for ${card.code}`} data-testid={`board-card-folder-select-${card.code}`} value={card.folder_id ?? ''}
-                            onChange={(e) => { void useSessionStore.getState().updateCard(session.id, card.id, { folder_id: e.target.value || null }); }}
-                            className="h-6 max-w-[115px] cursor-pointer rounded-sm bg-transparent px-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                          >
-                            <option value="">Folder...</option>
-                            {writableScopedFolders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
-                          </select>
+                        {card.column === 'Backlog' && !isChosen ? (
+                          <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
+                            <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem>
+                            {cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
+                          </ActionMenu>
+                        ) : card.column !== 'Backlog' && card.column !== 'Done' ? (
+                          <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
+                            <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem>
+                          </ActionMenu>
                         ) : null}
-                        <select
-                          aria-label={`Move ${card.code} stage`}
-                          value={card.column}
-                          onChange={(e) => {
-                            const found = ALL_BOARD_COLUMNS.find(
-                              (c) => c === e.target.value,
-                            );
-                            if (found !== undefined) {
-                              void useSessionStore
-                                .getState()
-                                .updateCard(session.id, card.id, {
-                                  column: found,
-                                });
-                            }
-                          }}
-                          className="h-6 cursor-pointer rounded-sm bg-transparent px-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                        >
-                          {ALL_BOARD_COLUMNS.map((col) => (
-                            <option key={col} value={col}>
-                              {formatBoardColumnLabel(col)}
-                            </option>
-                          ))}
-                        </select>
                       </div>
+                      {mergeError?.cardId === card.id ? <p role="alert" data-testid={`board-retry-merge-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{mergeError.text}</p> : null}
                       {backlogErrorLine(card.id)}
                     </div>
                   );
@@ -906,6 +820,32 @@ export function BoardView(props: SessionViewProps): ReactElement {
           );
         })}
       </div>
+
+      {editing !== null ? (
+        <CardEditDialog session={session} agents={agents} card={editing.card} folders={writableScopedFolders} onClose={() => { setEditing(null); }} />
+      ) : null}
+      {returning !== null ? <ReturnDialog session={session} card={returning} onClose={() => { setReturning(null); }} /> : null}
+      <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}>
+        <AlertDialogContent testId="board-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleting?.code ?? ''}?</AlertDialogTitle>
+            <AlertDialogDescription>The card leaves the Backlog for good.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="ghost" onClick={() => { setDeleting(null); }}>Cancel</Button>
+            <Button
+              variant="destructive"
+              testId="board-delete-confirm"
+              onClick={() => {
+                if (deleting !== null) void useSessionStore.getState().removeCard(session.id, deleting.id);
+                setDeleting(null);
+              }}
+            >
+              Delete
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

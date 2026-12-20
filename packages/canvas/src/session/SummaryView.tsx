@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import { Spec002ApiError, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, cardDeletable, useSessionStore } from '@prometheon/domain';
 import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
@@ -29,7 +29,11 @@ import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActual
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
 
-/** Keep or delete the cards an ended session left unfinished; both go through the daemon. */
+/**
+ * Keep or delete the cards an ended session left unfinished; both go through the daemon, which
+ * changes only a Backlog card (and deletes only one that no card waits for). Any other card says
+ * that it goes back to the Backlog first.
+ */
 function UnfinishedCards(props: { readonly session: Session; readonly cards: readonly SessionCard[] }): ReactElement {
   const { session, cards } = props;
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +80,8 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
       <ul>
         {cards.map((card) => {
           const branch = card.branch_name ?? `card/${session.id}/${card.code}`;
+          const kept = card.keep_unfinished_branch === true;
+          const inBacklog = card.column === 'Backlog';
           return (
             <li
               key={card.id}
@@ -90,14 +96,19 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                     {session.project_name}: branch <span className="font-mono">{branch}</span> with{' '}
                     {String(card.commits_count)} commits
                   </p>
+                  {inBacklog ? null : (
+                    <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-[11px] text-muted-foreground">
+                      {kept ? 'To delete it, return it to the Backlog on the Board first.' : 'To keep its branch or delete it, return it to the Backlog on the Board first.'}
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
-                {card.keep_unfinished_branch === true ? (
+                {kept ? (
                   <span data-testid={`summary-kept-${card.code}`} className="px-2 text-xs text-muted-foreground">
                     Branch kept
                   </span>
-                ) : (
+                ) : inBacklog ? (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -108,19 +119,21 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                   >
                     Keep
                   </Button>
-                )}
-                <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`summary-card-menu-${card.code}`}>
-                  <DropdownMenuItem
-                    destructive
-                    testId={`summary-delete-card-${card.code}`}
-                    onSelect={() => {
-                      if (card.commits_count > 0) setConfirming({ card, loss: 'commits' });
-                      else void remove(card, false);
-                    }}
-                  >
-                    Delete
-                  </DropdownMenuItem>
-                </ActionMenu>
+                ) : null}
+                {cardDeletable(card, session.cards) ? (
+                  <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`summary-card-menu-${card.code}`}>
+                    <DropdownMenuItem
+                      destructive
+                      testId={`summary-delete-card-${card.code}`}
+                      onSelect={() => {
+                        if (card.commits_count > 0) setConfirming({ card, loss: 'commits' });
+                        else void remove(card, false);
+                      }}
+                    >
+                      Delete
+                    </DropdownMenuItem>
+                  </ActionMenu>
+                ) : null}
               </div>
             </li>
           );

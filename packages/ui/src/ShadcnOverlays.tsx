@@ -4,11 +4,12 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './Button';
 import { cn } from './classNames';
 
@@ -266,6 +267,18 @@ export interface DialogContentProps {
   readonly children: ReactNode;
 }
 
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(panel: HTMLElement): readonly HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+}
+
+/**
+ * The open dialog keeps the focus: it starts where the caller put it (`autoFocus`) or on the
+ * first control, Tab and Shift+Tab go round inside, and on close it goes back to the control
+ * that had it before the dialog opened, while that control is still in the document.
+ */
 export function DialogContent(props: DialogContentProps): ReactElement {
   const {
     role = 'dialog',
@@ -276,10 +289,45 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     children,
   } = props;
   const ctx = useContext(DialogContext);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Read while the dialog first renders, before any control of it takes the focus.
+  const [opener] = useState<Element | null>(() => document.activeElement);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel.parentElement)?.focus();
+    return (): void => {
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
+      if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [opener]);
+
+  const keepFocusInside = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const panel = panelRef.current;
+    if (event.key !== 'Tab' || panel === null) return;
+    // A dialog opened inside this one keeps its own Tab.
+    event.stopPropagation();
+    const controls = focusablesIn(panel);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (first === undefined || last === undefined) {
+      event.preventDefault();
+      return;
+    }
+    const active = document.activeElement;
+    if (event.shiftKey ? active === first || !panel.contains(active) : active === last || !panel.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
 
   return (
+    // The backdrop takes the keys too, so a click on it does not let Tab reach the page behind.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs"
+      tabIndex={-1}
+      onKeyDown={keepFocusInside}
       onClick={(event): void => {
         if (event.target === event.currentTarget && role !== 'alertdialog') {
           ctx?.onOpenChange(false);
@@ -287,6 +335,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
       }}
     >
       <div
+        ref={panelRef}
         role={role}
         aria-modal="true"
         {...(ariaLabel !== undefined
@@ -413,6 +462,7 @@ export const AlertDialogFooter: (props: DialogSectionProps) => ReactElement =
 interface PopoverContextValue {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly containerRef: RefObject<HTMLDivElement | null>;
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
@@ -474,7 +524,7 @@ export function Popover(props: PopoverProps): ReactElement {
   }, [open, setOpen]);
 
   return (
-    <PopoverContext.Provider value={{ open, setOpen }}>
+    <PopoverContext.Provider value={{ open, setOpen, containerRef }}>
       <div ref={containerRef} className={cn('relative inline-block', className)}>
         {children}
       </div>
@@ -625,6 +675,8 @@ export function DropdownMenuItem(props: DropdownMenuItemProps): ReactElement {
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       onClick={(): void => {
         if (!disabled) {
+          // The menu closes: its trigger takes the focus, so a dialog opened here gives it back there.
+          ctx?.containerRef.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus();
           onSelect?.();
           ctx?.setOpen(false);
         }
