@@ -7706,6 +7706,7 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         depends_on_codes,
         column: card.column,
         selected: true,
+        kind: card.kind.unwrap_or_default(),
     }
 }
 
