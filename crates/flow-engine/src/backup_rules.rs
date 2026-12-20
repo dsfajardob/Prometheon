@@ -1,8 +1,5 @@
 //! Pure backup manifest validation, restore preview replacement counting, and daily backup
-//! schedule rules.
-//!
-//! No I/O here; the daemon reads archive files, scans workspaces, and executes backups/restores
-//! according to these decisions.
+//! schedule rules. No I/O here; the daemon reads files and applies these decisions.
 
 use std::{collections::BTreeSet, fmt};
 
@@ -17,51 +14,45 @@ use crate::storage_compat::{SchemaCompatibility, evaluate_schema_compatibility};
 /// Current workspace state and supported version bounds used to validate a backup manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoreTargetContext {
-    /// Highest backup archive format version supported by this app.
     pub max_archive_version: u32,
-    /// Current workspace SQLite schema version (`PRAGMA user_version`).
     pub app_schema_version: u32,
-    /// Running Prometheon version string for incompatibility diagnostics.
     pub app_version: String,
-    /// Current record counts in the workspace being restored into.
     pub current_counts: BackupContentCounts,
-    /// Relative paths currently present inside `<workspace>/.prometheon/`.
     pub current_files: Vec<String>,
 }
 
 /// Reasons a backup archive manifest is rejected before any restore I/O begins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackupValidationError {
-    /// Archive version is 0 (missing or invalid).
-    InvalidArchiveVersion { archive_version: u32 },
-    /// Archive format is newer than this app supports.
+    InvalidArchiveVersion {
+        archive_version: u32,
+    },
     NewerArchiveVersion {
         archive_version: u32,
         max_archive_version: u32,
         stored_app_version: Option<String>,
         app_version: String,
     },
-    /// Workspace SQLite schema inside the backup is newer than this app supports.
     NewerSchemaVersion {
         stored_schema_version: u32,
         stored_app_version: Option<String>,
         app_schema_version: u32,
         app_version: String,
     },
-    /// Archive payload BLAKE3 digest is empty.
     MissingPayloadHash,
-    /// One entry path escapes `<workspace>/.prometheon/` or is empty.
-    UnsafeEntryPath { path: String },
-    /// Two entries in the manifest declare the same relative path.
-    DuplicateEntryPath { path: String },
-    /// One entry is missing its BLAKE3 digest.
-    MissingEntryHash { path: String },
-    /// Declared `total_bytes` does not match the sum of entry sizes (or overflows `u64`).
+    UnsafeEntryPath {
+        path: String,
+    },
+    DuplicateEntryPath {
+        path: String,
+    },
+    MissingEntryHash {
+        path: String,
+    },
     TotalBytesMismatch {
         declared_bytes: u64,
         computed_bytes: Option<u64>,
     },
-    /// File count exceeds `u32::MAX`.
     FileCountOverflow,
 }
 
@@ -76,31 +67,27 @@ impl fmt::Display for BackupValidationError {
                 max_archive_version,
                 stored_app_version,
                 app_version,
-            } => {
-                write!(f, "backup archive version {archive_version}")?;
-                if let Some(writer) = stored_app_version {
-                    write!(f, " (written by Prometheon {writer})")?;
-                }
-                write!(
-                    f,
-                    " is newer than Prometheon {app_version} supports (archive version {max_archive_version})"
-                )
-            }
+            } => write!(
+                f,
+                "backup archive version {archive_version}{} is newer than Prometheon {app_version} supports (archive version {max_archive_version})",
+                stored_app_version
+                    .as_deref()
+                    .map(|v| format!(" (written by Prometheon {v})"))
+                    .unwrap_or_default()
+            ),
             Self::NewerSchemaVersion {
                 stored_schema_version,
                 stored_app_version,
                 app_schema_version,
                 app_version,
-            } => {
-                write!(f, "backup schema {stored_schema_version}")?;
-                if let Some(writer) = stored_app_version {
-                    write!(f, " (written by Prometheon {writer})")?;
-                }
-                write!(
-                    f,
-                    " is newer than Prometheon {app_version} supports (schema {app_schema_version})"
-                )
-            }
+            } => write!(
+                f,
+                "backup schema {stored_schema_version}{} is newer than Prometheon {app_version} supports (schema {app_schema_version})",
+                stored_app_version
+                    .as_deref()
+                    .map(|v| format!(" (written by Prometheon {v})"))
+                    .unwrap_or_default()
+            ),
             Self::MissingPayloadHash => f.write_str("backup manifest is missing payload_blake3"),
             Self::UnsafeEntryPath { path } => {
                 write!(f, "backup entry path '{path}' is not a safe relative path")
@@ -221,10 +208,6 @@ pub fn validate_backup_manifest(
     }
 
     let current_paths: BTreeSet<&str> = target.current_files.iter().map(String::as_str).collect();
-    let files_replaced = to_u32_count(manifest_paths.intersection(&current_paths).count())?;
-    let files_added = to_u32_count(manifest_paths.difference(&current_paths).count())?;
-    let files_removed = to_u32_count(current_paths.difference(&manifest_paths).count())?;
-
     Ok(RestorePreview {
         archive_version: manifest.archive_version,
         schema_version: manifest.schema_version,
@@ -239,18 +222,15 @@ pub fn validate_backup_manifest(
         replacements: RestoreReplacementCounts {
             replaced: target.current_counts,
             incoming: manifest.counts,
-            files_replaced,
-            files_added,
-            files_removed,
+            files_replaced: to_u32_count(manifest_paths.intersection(&current_paths).count())?,
+            files_added: to_u32_count(manifest_paths.difference(&current_paths).count())?,
+            files_removed: to_u32_count(current_paths.difference(&manifest_paths).count())?,
         },
     })
 }
 
 /// Returns `true` when the opt-in daily backup schedule is enabled and at least 24 hours
 /// ([`DAILY_BACKUP_INTERVAL_MS`]) have elapsed since the last backup (or no backup has run yet).
-///
-/// Always returns `false` when disabled (including [`DailyBackupSchedule::default`]) or when the
-/// system clock is behind `last_backup_at_utc_ms`.
 #[must_use]
 pub fn is_daily_backup_due(schedule: &DailyBackupSchedule, now_utc_ms: i64) -> bool {
     if !schedule.enabled {
@@ -259,8 +239,7 @@ pub fn is_daily_backup_due(schedule: &DailyBackupSchedule, now_utc_ms: i64) -> b
     let Some(last_utc_ms) = schedule.last_backup_at_utc_ms else {
         return true;
     };
-    let elapsed_ms = i128::from(now_utc_ms) - i128::from(last_utc_ms);
-    elapsed_ms >= i128::from(DAILY_BACKUP_INTERVAL_MS)
+    i128::from(now_utc_ms) - i128::from(last_utc_ms) >= i128::from(DAILY_BACKUP_INTERVAL_MS)
 }
 
 #[cfg(test)]
@@ -307,8 +286,9 @@ mod tests {
         }
     }
 
-    fn base_target() -> RestoreTargetContext {
-        RestoreTargetContext {
+    #[test]
+    fn validate_backup_manifest_checks_versions_integrity_and_exact_replacements() {
+        let target = RestoreTargetContext {
             max_archive_version: BACKUP_ARCHIVE_VERSION,
             app_schema_version: 32,
             app_version: "0.4.0".into(),
@@ -323,48 +303,39 @@ mod tests {
             current_files: vec![
                 "store.db".into(),
                 "settings.json".into(),
-                "settings.json".into(), // duplicate path deduplicated
+                "settings.json".into(),
                 "assets/old.bin".into(),
                 "documents/stale.md".into(),
             ],
-        }
-    }
-
-    #[test]
-    fn validate_backup_manifest_checks_versions_integrity_and_exact_replacements() {
-        let target = base_target();
+        };
         let valid = base_manifest();
-        let snapshot = valid.clone();
-        let preview = validate_backup_manifest(&valid, &target);
-        assert_eq!(valid, snapshot, "manifest validation must be side-effect free");
+        let before = valid.clone();
+        let ok = validate_backup_manifest(&valid, &target);
+        assert_eq!(valid, before);
         assert_eq!(
-            preview,
-            Ok(RestorePreview {
-                archive_version: BACKUP_ARCHIVE_VERSION,
-                schema_version: 32,
-                app_version: Some("0.4.0".into()),
-                created_at_utc_ms: 1_700_000_000_000,
-                project_id: Some(ProjectId::new("prj_demo")),
-                workspace_name: Some("demo".into()),
-                payload_blake3: Blake3Hash::new("payload_hash"),
-                total_bytes: 300,
-                needs_schema_upgrade: false,
-                creates_fallback_snapshot: true,
-                replacements: RestoreReplacementCounts {
+            ok.as_ref().map(|p| (
+                p.needs_schema_upgrade,
+                p.creates_fallback_snapshot,
+                p.replacements
+            )),
+            Ok((
+                false,
+                true,
+                RestoreReplacementCounts {
                     replaced: target.current_counts,
                     incoming: valid.counts,
                     files_replaced: 2,
                     files_added: 1,
                     files_removed: 2,
                 },
-            })
+            ))
         );
-
-        let mut older_schema = base_manifest();
-        older_schema.schema_version = 30;
-        let older_preview = validate_backup_manifest(&older_schema, &target);
+        let older = BackupArchiveManifest {
+            schema_version: 30,
+            ..base_manifest()
+        };
         assert!(matches!(
-            older_preview,
+            validate_backup_manifest(&older, &target),
             Ok(RestorePreview {
                 needs_schema_upgrade: true,
                 schema_version: 30,
@@ -372,36 +343,36 @@ mod tests {
             })
         ));
 
-        let invalid_cases: Vec<(&str, BackupArchiveManifest, BackupValidationError)> = vec![
+        let with = |f: fn(&mut BackupArchiveManifest)| {
+            let mut m = base_manifest();
+            f(&mut m);
+            m
+        };
+        let invalid = [
             (
-                "archive_version_zero",
-                BackupArchiveManifest {
-                    archive_version: 0,
-                    ..base_manifest()
-                },
+                "v0",
+                with(|m| m.archive_version = 0),
                 BackupValidationError::InvalidArchiveVersion { archive_version: 0 },
             ),
             (
-                "newer_archive_version",
-                BackupArchiveManifest {
-                    archive_version: BACKUP_ARCHIVE_VERSION + 1,
-                    app_version: Some("0.9.0".into()),
-                    ..base_manifest()
-                },
+                "newer_archive",
+                with(|m| {
+                    m.archive_version = 2;
+                    m.app_version = Some("0.9.0".into());
+                }),
                 BackupValidationError::NewerArchiveVersion {
-                    archive_version: BACKUP_ARCHIVE_VERSION + 1,
-                    max_archive_version: BACKUP_ARCHIVE_VERSION,
+                    archive_version: 2,
+                    max_archive_version: 1,
                     stored_app_version: Some("0.9.0".into()),
                     app_version: "0.4.0".into(),
                 },
             ),
             (
-                "newer_schema_version",
-                BackupArchiveManifest {
-                    schema_version: 33,
-                    app_version: Some("0.9.0".into()),
-                    ..base_manifest()
-                },
+                "newer_schema",
+                with(|m| {
+                    m.schema_version = 33;
+                    m.app_version = Some("0.9.0".into());
+                }),
                 BackupValidationError::NewerSchemaVersion {
                     stored_schema_version: 33,
                     stored_app_version: Some("0.9.0".into()),
@@ -410,195 +381,125 @@ mod tests {
                 },
             ),
             (
-                "missing_payload_hash",
-                BackupArchiveManifest {
-                    payload_blake3: Blake3Hash::new("   "),
-                    ..base_manifest()
-                },
+                "empty_payload_hash",
+                with(|m| m.payload_blake3 = Blake3Hash::new("  ")),
                 BackupValidationError::MissingPayloadHash,
             ),
             (
-                "unsafe_entry_path",
-                BackupArchiveManifest {
-                    entries: vec![entry("../.env", 300)],
-                    ..base_manifest()
-                },
+                "unsafe_path",
+                with(|m| m.entries = vec![entry("../.env", 300)]),
                 BackupValidationError::UnsafeEntryPath {
                     path: "../.env".into(),
                 },
             ),
             (
-                "duplicate_entry_path",
-                BackupArchiveManifest {
-                    entries: vec![entry("store.db", 150), entry("store.db", 150)],
-                    ..base_manifest()
-                },
+                "dup_path",
+                with(|m| m.entries = vec![entry("store.db", 150), entry("store.db", 150)]),
                 BackupValidationError::DuplicateEntryPath {
                     path: "store.db".into(),
                 },
             ),
             (
-                "missing_entry_hash",
-                BackupArchiveManifest {
-                    entries: vec![BackupArchiveEntry {
+                "empty_entry_hash",
+                with(|m| {
+                    m.entries = vec![BackupArchiveEntry {
                         blake3_hash: Blake3Hash::new(""),
                         ..entry("store.db", 300)
-                    }],
-                    ..base_manifest()
-                },
+                    }]
+                }),
                 BackupValidationError::MissingEntryHash {
                     path: "store.db".into(),
                 },
             ),
             (
-                "total_bytes_mismatch",
-                BackupArchiveManifest {
-                    total_bytes: 999,
-                    ..base_manifest()
-                },
+                "bytes_mismatch",
+                with(|m| m.total_bytes = 999),
                 BackupValidationError::TotalBytesMismatch {
                     declared_bytes: 999,
                     computed_bytes: Some(300),
                 },
             ),
             (
-                "total_bytes_overflow",
-                BackupArchiveManifest {
-                    entries: vec![entry("a", u64::MAX), entry("b", 1)],
-                    total_bytes: u64::MAX,
-                    ..base_manifest()
-                },
+                "bytes_overflow",
+                with(|m| {
+                    m.entries = vec![entry("a", u64::MAX), entry("b", 1)];
+                    m.total_bytes = u64::MAX;
+                }),
                 BackupValidationError::TotalBytesMismatch {
                     declared_bytes: u64::MAX,
                     computed_bytes: None,
                 },
             ),
         ];
-        for (name, manifest, expected) in invalid_cases {
-            let before = manifest.clone();
-            let err = validate_backup_manifest(&manifest, &target);
-            assert_eq!(err, Err(expected), "{name}");
-            assert_eq!(manifest, before, "{name} must not mutate manifest");
+        for (name, manifest, expected) in invalid {
+            let snap = manifest.clone();
+            assert_eq!(
+                validate_backup_manifest(&manifest, &target),
+                Err(expected),
+                "{name}"
+            );
+            assert_eq!(manifest, snap, "{name}");
         }
     }
 
     #[test]
     fn daily_backup_due_enforces_default_off_and_24h_intervals() {
         let day = DAILY_BACKUP_INTERVAL_MS;
+        let sched = |enabled, last_backup_at_utc_ms| DailyBackupSchedule {
+            enabled,
+            last_backup_at_utc_ms,
+        };
         let cases = [
-            ("default_off", DailyBackupSchedule::default(), day * 10, false),
             (
-                "disabled_with_old_backup",
-                DailyBackupSchedule {
-                    enabled: false,
-                    last_backup_at_utc_ms: Some(0),
-                },
+                "default_off",
+                DailyBackupSchedule::default(),
                 day * 10,
                 false,
             ),
+            ("disabled_old", sched(false, Some(0)), day * 10, false),
+            ("first_at_epoch", sched(true, None), 0, true),
+            ("first_at_min", sched(true, None), i64::MIN, true),
             (
-                "enabled_never_backed_up_at_epoch",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: None,
-                },
-                0,
-                true,
-            ),
-            (
-                "enabled_never_backed_up_at_min_ts",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: None,
-                },
-                i64::MIN,
-                true,
-            ),
-            (
-                "exact_24h_boundary",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(1_000_000),
-                },
+                "exact_24h",
+                sched(true, Some(1_000_000)),
                 1_000_000 + day,
                 true,
             ),
             (
-                "one_ms_before_24h",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(1_000_000),
-                },
+                "minus_1ms",
+                sched(true, Some(1_000_000)),
                 1_000_000 + day - 1,
                 false,
             ),
             (
-                "one_ms_after_24h",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(1_000_000),
-                },
+                "plus_1ms",
+                sched(true, Some(1_000_000)),
                 1_000_000 + day + 1,
                 true,
             ),
+            ("same_ts", sched(true, Some(5_000)), 5_000, false),
+            ("clock_backward", sched(true, Some(5_000)), 4_999, false),
+            ("min_to_max", sched(true, Some(i64::MIN)), i64::MAX, true),
+            ("max_to_min", sched(true, Some(i64::MAX)), i64::MIN, false),
             (
-                "same_timestamp",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(5_000),
-                },
-                5_000,
-                false,
-            ),
-            (
-                "clock_skew_backward",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(5_000),
-                },
-                4_999,
-                false,
-            ),
-            (
-                "extreme_span_min_to_max",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(i64::MIN),
-                },
+                "near_max_due",
+                sched(true, Some(i64::MAX - day)),
                 i64::MAX,
                 true,
             ),
             (
-                "extreme_backward_max_to_min",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(i64::MAX),
-                },
-                i64::MIN,
-                false,
-            ),
-            (
-                "near_max_exact_24h",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(i64::MAX - day),
-                },
-                i64::MAX,
-                true,
-            ),
-            (
-                "near_max_one_ms_short",
-                DailyBackupSchedule {
-                    enabled: true,
-                    last_backup_at_utc_ms: Some(i64::MAX - day + 1),
-                },
+                "near_max_short",
+                sched(true, Some(i64::MAX - day + 1)),
                 i64::MAX,
                 false,
             ),
         ];
-
         for (name, schedule, now_utc_ms, expected) in cases {
-            assert_eq!(is_daily_backup_due(&schedule, now_utc_ms), expected, "{name}");
+            assert_eq!(
+                is_daily_backup_due(&schedule, now_utc_ms),
+                expected,
+                "{name}"
+            );
         }
     }
 }

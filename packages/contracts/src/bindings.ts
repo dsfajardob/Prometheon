@@ -617,11 +617,7 @@ export type BackupArchiveEntry = {
 	size_bytes: number,
 };
 
-/**
- *  Manifest header embedded in a single-file credential-free workspace backup archive.
- * 
- *  Never stores credentials, tokens, API keys, or environment variable values (HC2).
- */
+/**  Manifest header embedded in a single-file credential-free workspace backup archive (HC2). */
 export type BackupArchiveManifest = {
 	/**  Backup bundle format version ([`BACKUP_ARCHIVE_VERSION`]). */
 	archive_version: number,

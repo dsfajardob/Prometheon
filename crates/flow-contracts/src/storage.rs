@@ -69,7 +69,9 @@ pub struct DaemonSettingsFile {
 }
 
 /// High-level bucket of files stored inside `<workspace>/.prometheon/`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageUsageCategory {
     Database,
@@ -130,9 +132,7 @@ pub struct BackupArchiveEntry {
     pub size_bytes: u64,
 }
 
-/// Manifest header embedded in a single-file credential-free workspace backup archive.
-///
-/// Never stores credentials, tokens, API keys, or environment variable values (HC2).
+/// Manifest header embedded in a single-file credential-free workspace backup archive (HC2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct BackupArchiveManifest {
     /// Backup bundle format version ([`BACKUP_ARCHIVE_VERSION`]).
@@ -289,48 +289,27 @@ mod tests {
     #[test]
     fn backup_contracts_round_trip_and_export_without_secret_fields()
     -> Result<(), Box<dyn std::error::Error>> {
+        let counts = json!({
+            "sessions": 2, "runs": 4, "cards": 6, "agents": 1, "documents": 2, "assets": 3
+        });
         let manifest = json!({
-            "archive_version": BACKUP_ARCHIVE_VERSION,
-            "schema_version": 32,
-            "app_version": "0.4.0",
-            "created_at_utc_ms": 1_700_000_000_000_i64,
-            "project_id": "prj_1",
-            "workspace_name": "demo",
-            "payload_blake3": "abcd1234",
-            "total_bytes": 512,
-            "counts": {
-                "sessions": 2, "runs": 4, "cards": 6,
-                "agents": 1, "documents": 2, "assets": 3
-            },
-            "entries": [{
-                "path": "store.db",
-                "category": "database",
-                "blake3_hash": "deadbeef",
-                "size_bytes": 512
-            }],
+            "archive_version": BACKUP_ARCHIVE_VERSION, "schema_version": 32, "app_version": "0.4.0",
+            "created_at_utc_ms": 1_700_000_000_000_i64, "project_id": "prj_1", "workspace_name": "demo",
+            "payload_blake3": "abcd1234", "total_bytes": 512, "counts": counts,
+            "entries": [{ "path": "store.db", "category": "database", "blake3_hash": "deadbeef", "size_bytes": 512 }],
             "future_key": "kept"
         });
         let preview = json!({
-            "archive_version": BACKUP_ARCHIVE_VERSION,
-            "schema_version": 32,
-            "created_at_utc_ms": 1_700_000_000_000_i64,
-            "payload_blake3": "abcd1234",
-            "total_bytes": 512,
-            "needs_schema_upgrade": false,
-            "creates_fallback_snapshot": true,
+            "archive_version": BACKUP_ARCHIVE_VERSION, "schema_version": 32,
+            "created_at_utc_ms": 1_700_000_000_000_i64, "payload_blake3": "abcd1234",
+            "total_bytes": 512, "needs_schema_upgrade": false, "creates_fallback_snapshot": true,
             "replacements": {
                 "replaced": { "sessions": 1, "runs": 1, "cards": 1, "agents": 0, "documents": 0, "assets": 0 },
-                "incoming": { "sessions": 2, "runs": 4, "cards": 6, "agents": 1, "documents": 2, "assets": 3 },
-                "files_replaced": 1,
-                "files_added": 2,
-                "files_removed": 0
+                "incoming": counts, "files_replaced": 1, "files_added": 2, "files_removed": 0
             }
         });
         let usage = json!({
-            "project_id": "prj_1",
-            "workspace_root": "/work/demo",
-            "total_bytes": 1024,
-            "total_files": 4,
+            "project_id": "prj_1", "workspace_root": "/work/demo", "total_bytes": 1024, "total_files": 4,
             "categories": [
                 { "category": "database", "bytes": 512, "file_count": 1 },
                 { "category": "assets", "bytes": 512, "file_count": 3 }
@@ -351,21 +330,16 @@ mod tests {
         assert_eq!(default_schedule.last_backup_at_utc_ms, None);
 
         let ts = crate::export::render_typescript()?;
-        for type_name in [
+        for ty in [
             "export type BackupArchiveManifest =",
             "export type RestorePreview =",
             "export type StorageUsageBreakdown =",
             "export type DailyBackupSchedule =",
         ] {
-            let start = ts
-                .find(type_name)
-                .ok_or_else(|| format!("missing specta export {type_name}"))?;
-            let end = ts[start..]
-                .find(";\n")
-                .map(|offset| start + offset)
-                .unwrap_or(ts.len());
+            let start = ts.find(ty).ok_or_else(|| format!("missing {ty}"))?;
+            let end = ts[start..].find(";\n").map_or(ts.len(), |n| start + n);
             let body = ts[start..end].to_ascii_lowercase();
-            for forbidden in [
+            for bad in [
                 "secret",
                 "api_key",
                 "token",
@@ -374,10 +348,7 @@ mod tests {
                 "env_value",
                 "env:",
             ] {
-                assert!(
-                    !body.contains(forbidden),
-                    "{type_name} must not expose {forbidden}: {body}"
-                );
+                assert!(!body.contains(bad), "{ty} must not expose {bad}: {body}");
             }
         }
         Ok(())
