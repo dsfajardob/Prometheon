@@ -1093,6 +1093,19 @@ pub fn deserialize_definition_extra<'de, D: serde::Deserializer<'de>>(
     Ok(keys)
 }
 
+/// The `definition_version` a write of a flow or agent file carries. `stored` is `None` when no
+/// file exists yet and `Some(its version)` when one does. A version the write brings wins; else a
+/// stored file keeps its own, none included (none means 1); only a first copy, with no file at
+/// all, takes the shipped definition's.
+#[must_use]
+pub fn definition_version_to_write(
+    incoming: Option<NonZeroU32>,
+    stored: Option<Option<NonZeroU32>>,
+    shipped: Option<NonZeroU32>,
+) -> Option<NonZeroU32> {
+    incoming.or(stored.unwrap_or(shipped))
+}
+
 /// The version a user copy of a shipped definition is offered: the shipped one, when its
 /// `definition_version` is higher than the copy's (a missing version counts as 1 on both sides).
 /// A changed shipped file whose version was not raised offers nothing.
@@ -2078,6 +2091,26 @@ mod tests {
         let decoded: FlowConfigFile = serde_json::from_str(&json)?;
         assert_eq!(config, decoded);
         Ok(())
+    }
+
+    /// Only a first copy (no file) takes the shipped version; a stored file keeps its own.
+    #[test]
+    fn a_written_version_falls_back_to_the_shipped_one_only_without_a_file() {
+        let v = NonZeroU32::new;
+        for (incoming, stored, shipped, written) in [
+            (None, None, v(2), v(2)),
+            (None, Some(None), v(2), None),
+            (None, Some(v(1)), v(2), v(1)),
+            (v(3), None, v(2), v(3)),
+            (v(3), Some(v(1)), None, v(3)),
+            (None, None, None, None),
+        ] {
+            assert_eq!(
+                definition_version_to_write(incoming, stored, shipped),
+                written,
+                "{incoming:?} {stored:?} {shipped:?}"
+            );
+        }
     }
 
     /// A copy is offered the shipped version only when it is higher; missing counts as 1.

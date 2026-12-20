@@ -25,7 +25,7 @@ use flow_contracts::{
 use flow_daemon::{
     DaemonConfig, DaemonDb, RunningDaemon,
     agent_configs::seed_preconfigured_agents_from_dir,
-    definition_updates::definition_updates,
+    definition_updates::{ShippedKind, definition_updates, version_to_write},
     definitions::{
         build_harness_registry, load_agent_definition_entries_from,
         load_flow_definition_entries_from,
@@ -145,6 +145,9 @@ async fn an_agent_follows_the_shipped_version_unless_the_user_has_a_file() -> Te
         v1.path().join("agents/agt_up_user_file.json"),
     )?)?;
     user["name"] = json!("my agent");
+    user.as_object_mut()
+        .ok_or("not an object")?
+        .remove("definition_version");
     std::fs::write(agents.join("agt_up_user_file.json"), user.to_string())?;
 
     let db = DaemonDb::connect(data.path()).await?;
@@ -158,6 +161,24 @@ async fn an_agent_follows_the_shipped_version_unless_the_user_has_a_file() -> Te
     assert!(!agents.join("agt_up_shipped_only.json").exists());
     let updates = definition_updates(data.path(), Some(v2.path())).await;
     assert_eq!(updates.agents, vec![update(ids[1], 1, 2)?]);
+
+    // What a save, an import, a builder save or an export writes: a first copy (no file) takes
+    // the shipped 2; the existing copy without a version stays without one, so it is still offered.
+    let user_text = std::fs::read_to_string(agents.join("agt_up_user_file.json"))?;
+    let v2_root = Some(v2.path());
+    for (id, stored, incoming, written) in [
+        (ids[0], None, None, NonZeroU32::new(2)),
+        (ids[1], Some(user_text.as_str()), None, None),
+        (
+            ids[1],
+            Some(user_text.as_str()),
+            NonZeroU32::new(3),
+            NonZeroU32::new(3),
+        ),
+    ] {
+        let got = version_to_write(ShippedKind::Agents, id, incoming, stored, v2_root);
+        assert_eq!(got, written, "{id} {incoming:?}");
+    }
     Ok(())
 }
 
@@ -260,22 +281,25 @@ async fn a_copy_keeps_the_version_it_was_made_from() -> TestResult {
         shipped_version
     );
 
-    // A restore brings back the version of the restored revision, not the current file's.
+    // A restore brings back the version of the restored revision (none included), not the
+    // current file's.
     let probe = "agt_up_restore_probe";
-    for version in [2, 3] {
+    for version in [Value::Null, json!(2), json!(3)] {
         let mut cfg = shipped.clone();
         cfg["agent_id"] = json!(probe);
         cfg["name"] = json!(probe);
-        cfg["definition_version"] = json!(version);
+        cfg["definition_version"] = version;
         let (status, body) = send(&daemon, Method::POST, "/api/agents/import", Some(cfg)).await?;
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
     let file = data.path().join(format!("agents/{probe}.json"));
     assert_eq!(version_of(&file)?, json!(3));
-    let uri = format!("/api/agents/{probe}/versions/1/restore");
-    let (status, body) = send(&daemon, Method::POST, &uri, None).await?;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(version_of(&file)?, json!(2));
+    for (revision, version) in [(2, json!(2)), (1, Value::Null)] {
+        let uri = format!("/api/agents/{probe}/versions/{revision}/restore");
+        let (status, body) = send(&daemon, Method::POST, &uri, None).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(version_of(&file)?, version, "restored revision {revision}");
+    }
     daemon.shutdown().await;
     Ok(())
 }

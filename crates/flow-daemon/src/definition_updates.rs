@@ -10,19 +10,21 @@ use std::{
 };
 
 use axum::{Json, Router, extract::State, routing::get};
-use flow_contracts::{DefinitionUpdate, DefinitionUpdates, definition_update_available};
+use flow_contracts::{
+    DefinitionUpdate, DefinitionUpdates, definition_update_available, definition_version_to_write,
+};
 
 use crate::{
     definitions::{
         json_stem, load_agent_definition_entries_from, load_flow_definition_entries_from,
     },
-    flow_configs::FLOW_TEMPLATES_SUBDIR,
+    flow_configs::{FLOW_TEMPLATES_SUBDIR, stored_definition_version},
     routes::AppState,
 };
 
 /// The two kinds of shipped definition a user copy can follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShippedKind {
+pub enum ShippedKind {
     FlowTemplates,
     Agents,
 }
@@ -64,13 +66,35 @@ pub(crate) fn shipped_definition(
         .map(|(_, body)| body)
 }
 
-/// The `definition_version` of the daemon's own shipped definition `id` of `kind`: what the first
-/// user copy of it carries when nothing else gives one. None when there is no such definition or
-/// it has no version.
-pub(crate) fn shipped_definition_version(kind: ShippedKind, id: &str) -> Option<NonZeroU32> {
-    shipped_definition(kind, id, None)
+/// The `definition_version` of the shipped definition `id` of `kind` (from `root`, or the
+/// daemon's own definitions when `None`). None when there is no such definition or it has no
+/// version.
+fn shipped_definition_version(
+    kind: ShippedKind,
+    id: &str,
+    root: Option<&Path>,
+) -> Option<NonZeroU32> {
+    shipped_definition(kind, id, root)
         .and_then(|body| file_version(&body))
         .flatten()
+}
+
+/// The `definition_version` a write of the definition `id` of `kind` carries
+/// ([`definition_version_to_write`]): `incoming` if the write brings one, else the version of the
+/// stored file `stored_text` (None when there is no file), none included, else, for a first copy,
+/// the shipped one (from `root`, or the daemon's own definitions when `None`). Not for a restore,
+/// which writes the restored revision's own version.
+pub fn version_to_write(
+    kind: ShippedKind,
+    id: &str,
+    incoming: Option<NonZeroU32>,
+    stored_text: Option<&str>,
+    root: Option<&Path>,
+) -> Option<NonZeroU32> {
+    let stored = stored_text.map(|text| stored_definition_version(Some(text)));
+    let first_copy = incoming.is_none() && stored.is_none();
+    let shipped = first_copy.then(|| shipped_definition_version(kind, id, root));
+    definition_version_to_write(incoming, stored, shipped.flatten())
 }
 
 /// The version the daemon's own shipped definition `id` of `kind` offers a user copy at
@@ -80,7 +104,7 @@ pub(crate) fn offered_version(
     id: &str,
     installed: Option<NonZeroU32>,
 ) -> Option<NonZeroU32> {
-    definition_update_available(installed, shipped_definition_version(kind, id))
+    definition_update_available(installed, shipped_definition_version(kind, id, None))
 }
 
 /// The user copies of `kind` in `data_dir` whose shipped definition is newer, sorted by id. A

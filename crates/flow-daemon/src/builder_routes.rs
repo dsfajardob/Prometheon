@@ -768,16 +768,17 @@ async fn save_draft(
             None => None,
         };
         let mut config = a.config;
-        config.definition_version = config
-            .definition_version
-            .or_else(|| crate::flow_configs::stored_definition_version(stored.as_deref()))
-            .or_else(|| {
-                // A first copy of a shipped agent (global agents only) takes the shipped version.
-                let kind = crate::definition_updates::ShippedKind::Agents;
-                (path.as_ref()).and_then(|_| {
-                    crate::definition_updates::shipped_definition_version(kind, p.id.as_str())
-                })
-            });
+        // A global agent keeps its stored file's version (none included); only a first copy of a
+        // shipped agent takes the shipped one. A project agent has no file.
+        if path.is_some() {
+            config.definition_version = crate::definition_updates::version_to_write(
+                crate::definition_updates::ShippedKind::Agents,
+                p.id.as_str(),
+                config.definition_version,
+                stored.as_deref(),
+                None,
+            );
+        }
         let body = definition_file_body(
             &config,
             stored.as_deref(),

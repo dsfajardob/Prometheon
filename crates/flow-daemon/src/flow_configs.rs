@@ -649,15 +649,18 @@ pub(crate) async fn persist_flow_file_with_settings(
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let mut source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
-    // A source without a definition version keeps the stored file's; a first copy of a shipped
-    // flow takes the shipped one.
-    source.definition_version = source
-        .definition_version
-        .or_else(|| stored_definition_version(previous.as_deref()))
-        .or_else(|| {
-            let kind = crate::definition_updates::ShippedKind::FlowTemplates;
-            crate::definition_updates::shipped_definition_version(kind, graph.id.as_str())
-        });
+    // A restore writes the restored version's own definition version, none included. Otherwise a
+    // source without one keeps the stored file's (none included), and only a first copy of a
+    // shipped flow takes the shipped one.
+    if restored_from.is_none() {
+        source.definition_version = crate::definition_updates::version_to_write(
+            crate::definition_updates::ShippedKind::FlowTemplates,
+            graph.id.as_str(),
+            source.definition_version,
+            previous.as_deref(),
+            None,
+        );
+    }
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
