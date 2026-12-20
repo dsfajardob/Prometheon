@@ -35,6 +35,7 @@ pub mod delivery_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
 pub mod error;
+pub mod estimate_routes;
 pub mod event_store;
 pub mod flow_configs;
 pub mod folder_probe;
