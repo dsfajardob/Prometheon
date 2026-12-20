@@ -30,7 +30,8 @@ pub fn appetite_minutes(policy: &FlowAppetitePolicy, appetite: AppetiteChoice) -
 
 /// The size a specification's first non-empty line names: `Size: <size>`, the key in any
 /// case, the size as a word (`small`, `medium`, `large`) or a letter (`S`, `M`, `L`), maybe
-/// followed by a space or `(` and any text (`Size: Medium (about an hour)`). Markdown marks are
+/// followed by a space, `(`, `.`, `,` or `;` and any text (`Size: Medium (about an hour)`,
+/// `Size: Small.`). Markdown marks are
 /// allowed around the line (leading `#`, `>`, `-`, `*`) and around the key and the value (`*`,
 /// `_`, backticks), never inside a word. A leading byte order mark and a leading YAML front
 /// matter block (`---` to `---`) are skipped. Any other first line names none.
@@ -51,7 +52,7 @@ pub fn parse_size_header(spec: &str) -> Option<AppetiteChoice> {
         return None;
     }
     let word = unmark(value)
-        .split(|c: char| c.is_whitespace() || c == '(')
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '.' | ',' | ';'))
         .next()
         .map(unmark)?;
     match word.to_ascii_lowercase().as_str() {
@@ -226,6 +227,8 @@ mod tests {
             ("Size: XL", None),
             ("Size: small-ish", None),
             ("Size: Medium (about an hour)", Some(AppetiteChoice::Medium)),
+            ("Size: Small.", Some(AppetiteChoice::Small)),
+            ("Size: Medium, maybe Large", Some(AppetiteChoice::Medium)),
             ("Size: **Large**(long)", Some(AppetiteChoice::Large)),
             ("> - __Size__: _s_ for now", Some(AppetiteChoice::Small)),
             ("\u{feff}Size: L", Some(AppetiteChoice::Large)),
