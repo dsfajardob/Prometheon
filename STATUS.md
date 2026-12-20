@@ -31,13 +31,13 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
   the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
-  WORK-01, 07, 08, 09 are in the epic too (15fe8bd4, full gate green); WORK-10 goes before
-  WORK-02, which follows QA-01. DIFF has 01, 02, 04 (schema 32) and QA has 03, 04; both have
-  the epic merged in. Ready with a note written: DIFF-03; ready: WORK-03.
+  WORK-01, 07, 08, 09 are in the epic too (15fe8bd4, full gate green). WORK-10 and QA-01 are
+  merged on their branches and go into the epic behind one full gate; then WORK-02, REVIEW-01
+  and WORK-03 can start. DIFF has 01, 02, 04 (schema 32), DIFF-03 is in flight.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
-  (QA-01, QA-02, REVIEW-01). The driver's futures nearly fill a 2 MiB stack in a debug build
-  (WORK-10). Two Git isolation tests fail beside a full gate (carried row of the trigger tick):
+  (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
+  build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail beside a full gate (carried row of the trigger tick):
   no full gate while a task's fast gate tests the daemon; read the next failure's two values.
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
   (`task-open.sh <id> --note`) are in the session scratchpad only.
@@ -78,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-363 of 649 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+365 of 649 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
