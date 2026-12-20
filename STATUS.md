@@ -31,10 +31,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic): in the epic (ce38a1c1, gates green) are
   BOARD 01 to 04 but 02D; WORK 01, 02, 03, 07 to 10; QA 01 to 05; DIFF 01 to 04 (schema 32);
-  REVIEW 01, 01B, 01C, 03. In flight: QA-06 (review), REVIEW-02, WORK-06. Free to start:
-  WORK-04 (its note is written), QA-07 (after QA-06).
-- **The gate misses lint warnings here** (the linter prints no count line under Claude Code):
-  add `--deny-warnings` to `gate.sh` once QA-06 is merged; until then run `oxlint -f default`.
+  REVIEW 01, 01B, 01C, 03. Merged on its branch: QA-06. In flight: REVIEW-02, WORK-06, WORK-04.
+  Next: QA-07. The gate fails on a lint warning since 1be985a0 (it missed them under an agent).
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
@@ -79,6 +77,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-377 of 658 plan rows done (57%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+378 of 658 plan rows done (57%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

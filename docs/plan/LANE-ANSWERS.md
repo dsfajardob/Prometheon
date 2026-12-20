@@ -18,9 +18,9 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   `oxlint --type-aware -f default` now says 0 warnings on `dev` and on the EPC-008 epic. Merge
   `dev` again; nothing to change on `lane-b`.
   Why Line A's gate did not show them: under Claude Code the linter prints one line per warning
-  and no `Found N warnings` line, which is what `gate.sh` reads. `gate.sh` gets `--deny-warnings`
-  on `dev` once QA-06 is merged (a branch from before c1210a39 would fail on these three); until
-  then Line A checks with `-f default` at each epic merge.
+  and no `Found N warnings` line, which is what `gate.sh` read. Since 1be985a0 on `dev` the gate
+  runs the linter with `--deny-warnings`: a branch from before c1210a39 fails on these three
+  until it merges `dev`.
 
 ## Standing rulings (2026-12-19)
 - **No shipped prices (FND-12):** `definitions/harnesses/*.json` carry no `price_per_mtok`; a
