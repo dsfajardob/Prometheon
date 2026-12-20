@@ -161,6 +161,25 @@
     ],
     "context_providers": [
       { "id": "pinned_knowledge", "label": "Pinned knowledge", "tool": "knowledge_ground", "max_tokens": 2000 }
+    ],
+    "surfaces": [
+      {
+        "id": "brain",
+        "title": "Brain",
+        "slot": "project_section",
+        "view": "key_value",
+        "data_file": "brain/state.json",
+        "actions": ["brain_undo", "brain_clear"]
+      },
+      {
+        "id": "turn_brain_writes",
+        "title": "Brain writes",
+        "slot": "session_view_section",
+        "session_view": "turn",
+        "view": "table",
+        "data_file": "brain/history.json",
+        "actions": ["brain_undo"]
+      }
     ]
   },
   "skill_file": "SKILL.md",
