@@ -76,7 +76,11 @@ pub fn check_move(
         ),
         CardMoveReason::MergeBlocked => (not_done_or_blocked, Blocked, Mover::Run),
         CardMoveReason::Returned => (!matches!(from, Done | Backlog), Backlog, Mover::Person),
-        CardMoveReason::Started => (matches!(from, Backlog | Blocked), InProgress, Mover::Run),
+        CardMoveReason::Started => (
+            matches!(from, Backlog | Blocked | ToTest),
+            InProgress,
+            Mover::Run,
+        ),
         CardMoveReason::Checking => (from == InProgress, ToTest, Mover::Run),
         CardMoveReason::FindingsReturned => (from == ToTest, InProgress, Mover::Run),
         CardMoveReason::PassedChecks => (in_loop, HumanReview, Mover::Run),
@@ -295,7 +299,8 @@ mod tests {
         // refused start); a person may make none of them.
         let run_moves = [
             (SentBackToFix, HumanReview, InProgress, Backlog),
-            (Started, Backlog, InProgress, ToTest),
+            (Started, Backlog, InProgress, Done),
+            (Started, ToTest, InProgress, HumanReview),
             (Started, Blocked, InProgress, HumanReview),
             (Checking, InProgress, ToTest, Backlog),
             (FindingsReturned, ToTest, InProgress, HumanReview),

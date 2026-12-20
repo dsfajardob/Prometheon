@@ -292,11 +292,14 @@ pub struct ActiveNodeState {
     pub active_count: u32,
 }
 
-/// How many of a per-card turn's selected cards are not done yet. Never stored: the session
-/// read derives it.
+/// How far a per-card turn's selected cards got this round. Never stored: the session read
+/// derives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TurnCardProgress {
-    pub left: u32,
+    /// The selected cards that have left the step's line: they are in Human review, Done or
+    /// Blocked.
+    pub moved_on: u32,
+    /// The cards chosen for this round, less the cards returned to the Backlog in it.
     pub selected: u32,
 }
 
@@ -1930,7 +1933,13 @@ mod tests {
         let session = r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T",
             "brief":"","status":"Paused","yolo_enabled":false,"delivered_round":0,
             "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
-            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[{"id":"crd_1",
+            "active_turn_id":null,"linked_run_id":null,"turns":[{"id":"trn_1",
+            "session_id":"ses_1","order_index":1,"round":1,"title":"Build","requires":"",
+            "output_spec":{"requirement":"Required","expected_kind":"Code","description":""},
+            "human_gate":false,"loop_label":null,"status":"Running","started_at_utc_ms":null,
+            "ended_at_utc_ms":null,"duration_ms":0,"tokens":{"input_tokens":0,
+            "output_tokens":0},"agents":[],"outputs":[],"conversation":[],"activity":[]}],
+            "cards":[{"id":"crd_1",
             "session_id":"ses_1","code":"C-1","title":"t","brief":"b","column":"Done",
             "group_name":null,"tags":[],"depends_on_codes":[],"assigned_agent_name":null,
             "author_name":"me","round":1,"iteration":0,"max_iterations":3,"size":"M",
@@ -1942,6 +1951,8 @@ mod tests {
         assert_eq!(entered.collect::<Vec<_>>(), vec![None]);
         // WORK-01: the card's new marks and the read-only views are absent, and stay unwritten.
         assert_eq!(session.active_nodes, None);
+        let progress = session.turns.iter().map(|t| t.card_progress);
+        assert_eq!(progress.collect::<Vec<_>>(), vec![None]);
         for card in &session.cards {
             let marks = (card.conflict_retry_used, &card.folder_commits);
             assert_eq!(marks, (None, &None));
@@ -1951,7 +1962,9 @@ mod tests {
             }
         }
         let written = serde_json::to_string(&session)?;
-        assert!(!written.contains("active_nodes"), "{written}");
+        for key in ["active_nodes", "card_progress"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
         let old = r#"{"type":"card_moved","card_id":"crd_1","from":"InProgress","to":"Done","by":{"kind":"system"}}"#;
         let parsed: SessionEvent = serde_json::from_str(old)?;
         assert!(matches!(

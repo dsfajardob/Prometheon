@@ -175,6 +175,35 @@ impl WorkspaceEventStore {
         .map_err(|err| ContractError::Database(err.to_string()))?;
         rows.iter().map(row_to_stored_event).collect()
     }
+
+    /// What a round's card selection is read from: the session's rounds, card moves, gates
+    /// and conflict-fix cards, oldest first (never its run events).
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn selection_events(&self, sid: &SessionId) -> ContractResult<Vec<SessionEvent>> {
+        let rows = sqlx::query(
+            "SELECT seq, ts_utc_ms, session_id, run_id, payload_json FROM events
+             WHERE session_id = ?1
+             AND kind IN ('session.round_started', 'session.card_moved', 'session.gate_opened',
+                          'session.gate_resolved', 'session.conflict_fix_card_added')
+             ORDER BY seq ASC",
+        )
+        .bind(sid.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        let events = rows.iter().map(row_to_stored_event);
+        let session = events.filter_map(|stored| match stored {
+            Ok(StoredEvent {
+                payload: EventPayload::Session(event),
+                ..
+            }) => Some(Ok(event)),
+            Ok(_) => None,
+            Err(err) => Some(Err(err)),
+        });
+        session.collect()
+    }
 }
 
 impl WorkspaceEventStore {
