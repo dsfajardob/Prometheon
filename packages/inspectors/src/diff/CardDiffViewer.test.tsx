@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { CardDiffFile, CardDiffResponse, DiffHunk, DiffLinesResponse, SpecDiffLine } from '@prometheon/contracts';
+import type { CardDiffFile, CardDiffResponse, DiffHunk, DiffLinesResponse, ReviewComment, SpecDiffLine } from '@prometheon/contracts';
 import { CardDiffViewer } from './CardDiffViewer';
 import type { CardDiffViewerProps } from './CardDiffViewer';
+
+const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
 
 /** Stands in for IntersectionObserver: nothing is near the viewport until a test says so. */
 class FakeObserver {
@@ -197,5 +199,105 @@ describe('CardDiffViewer', () => {
     const huge = mount([file('huge.txt', { hunks: [hunk(1, Array.from({ length: 5000 }, (_, i) => ctx(i + 1)))] })]);
     FakeObserver.last?.show(1);
     expect(rows(huge.container)).toBe(200);
+  });
+
+  const makeComment = (over: Partial<ReviewComment> = {}): ReviewComment => ({
+    id: 'cmt_1', session_id: 'ses_1', card_id: 'crd_1', folder_id: 'fld_1', commit_sha: 'b',
+    path: 'a.txt', side: 'New', start_line: 31, end_line: 31, line_text: 'new 31',
+    body: 'Check null', state: 'Draft', anchor_status: 'Anchored', created_at_ms: 1, updated_at_ms: 1, ...over,
+  });
+
+  const lineEl = (container: HTMLElement, path: string, num: number): HTMLElement => {
+    const el = container.querySelector<HTMLElement>(`[data-diff-path="${path}"][data-diff-new-line="${String(num)}"]`);
+    if (el === null) throw new Error(`Missing line ${String(num)} in ${path}`);
+    return el;
+  };
+
+  it('writes a comment with c on a focused line and Cmd-Enter, closes on Escape, and guards shortcuts', async () => {
+    const onCreateComment = vi.fn(() => Promise.resolve());
+    const { container } = mount([file('a.txt'), file('b.txt')], { onCreateComment });
+    FakeObserver.last?.show();
+    const line31 = lineEl(container, 'a.txt', 31);
+    line31.focus();
+    fireEvent.keyDown(line31, { key: 'c' });
+
+    const box = screen.getByTestId('inline-comment-composer');
+    const textarea = within(box).getByRole('textbox');
+    expect(document.activeElement).toBe(textarea);
+    const classes = Array.from(box.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+
+    fireEvent.keyDown(textarea, { key: 'j' });
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(screen.queryByTestId('inline-comment-composer')).toBeNull();
+
+    line31.focus();
+    fireEvent.keyDown(line31, { key: 'c' });
+    const nextTextarea = within(screen.getByTestId('inline-comment-composer')).getByRole('textbox');
+    fireEvent.change(nextTextarea, { target: { value: 'Handle empty input' } });
+    await act(async () => { fireEvent.keyDown(nextTextarea, { key: 'Enter', metaKey: true }); });
+    expect(onCreateComment).toHaveBeenCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 31, end_line: 31, line_text: 'new 31', body: 'Handle empty input',
+    });
+    expect(screen.queryByTestId('inline-comment-composer')).toBeNull();
+  });
+
+  it('comments on a selected line range with Ctrl-Enter and quotes the selected new-side lines', async () => {
+    const onCreateComment = vi.fn(() => Promise.resolve());
+    const { container } = mount([file('a.txt')], { onCreateComment });
+    FakeObserver.last?.show();
+    fireEvent.mouseDown(lineEl(container, 'a.txt', 30), { button: 0 });
+    fireEvent.mouseEnter(lineEl(container, 'a.txt', 32));
+    fireEvent.mouseUp(window);
+
+    const box = screen.getByTestId('inline-comment-composer');
+    expect(box.textContent).toContain('Lines 30–32');
+    const textarea = within(box).getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: 'Extract helper' } });
+    await act(async () => { fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true }); });
+    expect(onCreateComment).toHaveBeenCalledWith({
+      commit_sha: 'b', path: 'a.txt', side: 'New', start_line: 30, end_line: 32, line_text: 'line 30\nnew 31\nline 32', body: 'Extract helper',
+    });
+  });
+
+  it('shows Draft, Open, Resolved and LineChanged threads with resolve/reopen, developer answer, and semantic tokens', async () => {
+    const onUpdateComment = vi.fn(() => Promise.resolve());
+    const onDeleteComment = vi.fn(() => Promise.resolve());
+    const comments: ReviewComment[] = [
+      makeComment({ id: 'c_draft', start_line: 30, end_line: 30, state: 'Draft', body: 'Draft note' }),
+      makeComment({ id: 'c_open', start_line: 31, end_line: 31, state: 'Open', body: 'Needs guard', developer_answer: 'Added guard' }),
+      makeComment({ id: 'c_res', start_line: 32, end_line: 32, state: 'Resolved', body: 'Fixed typo' }),
+      makeComment({ id: 'c_moved', start_line: 5, end_line: 6, line_text: 'old a\nold b', state: 'Open', anchor_status: 'LineChanged', body: 'Check old code' }),
+    ];
+    const { container } = mount([file('a.txt')], { comments, onUpdateComment, onDeleteComment });
+    FakeObserver.last?.show();
+
+    const draftThread = screen.getByTestId('comment-thread-c_draft');
+    expect(within(draftThread).getByTestId('comment-state-c_draft').textContent).toBe('Draft');
+    expect(within(draftThread).queryByRole('button', { name: 'Resolve' })).toBeNull();
+    expect(within(draftThread).queryByRole('button', { name: 'Reopen' })).toBeNull();
+    fireEvent.click(within(draftThread).getByRole('button', { name: 'Edit' }));
+    const editBox = within(screen.getByTestId('comment-editor-c_draft')).getByRole('textbox');
+    fireEvent.change(editBox, { target: { value: 'Edited draft' } });
+    await act(async () => { fireEvent.keyDown(editBox, { key: 'Enter', metaKey: true }); });
+    expect(onUpdateComment).toHaveBeenCalledWith('c_draft', { body: 'Edited draft' });
+
+    const openThread = screen.getByTestId('comment-thread-c_open');
+    expect(within(openThread).getByTestId('comment-answer-c_open').textContent).toContain('Added guard');
+    await act(async () => { fireEvent.click(within(openThread).getByRole('button', { name: 'Resolve' })); });
+    expect(onUpdateComment).toHaveBeenCalledWith('c_open', { state: 'Resolved' });
+    await act(async () => { fireEvent.click(within(openThread).getByRole('button', { name: 'Delete' })); });
+    expect(onDeleteComment).toHaveBeenCalledWith('c_open');
+
+    const resThread = screen.getByTestId('comment-thread-c_res');
+    await act(async () => { fireEvent.click(within(resThread).getByRole('button', { name: 'Reopen' })); });
+    expect(onUpdateComment).toHaveBeenCalledWith('c_res', { state: 'Open' });
+
+    const movedBox = screen.getByTestId('line-changed-comments-a.txt');
+    expect(movedBox.textContent).toContain('on a line that changed');
+    expect(within(movedBox).getByTestId('comment-quote-c_moved').textContent).toBe('old a\nold b');
+
+    const classes = Array.from(container.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
   });
 });
