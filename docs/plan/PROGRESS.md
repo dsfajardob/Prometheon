@@ -129,6 +129,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | BOARD-02 | A | implementing (Opus) | — | — | task/BOARD-02 in .worktrees/BOARD-02 | 2026-12-20 |
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | in review (Opus, as security-relevant code): `card_diff`, `file_lines`, `file_raw` read Git objects only; a commit is a full hex id, a path passes the safe path check, external diff drivers and text conversion are off | green (fast with Rust: tsc, lint, vitest 989, wire types, clippy and the tests of two crates; +437 non-test lines, over the 400 budget) | running | task/DIFF-02 in .worktrees/DIFF-02 (43e15809) | 2026-12-20 |
+| WORK, QA, REVIEW rows | A | design pass (Opus, read-only) running: rewrite the 14 rows of the three features to the ruling, from how a card runs, loops, is checked and merged today | — | — | dev (read-only); result in .worktrees/_orchestration/logs/EPC008-rows-WORK-QA-REVIEW.md | 2026-12-20 |
 
 ## 7. Waiting on the user
 
