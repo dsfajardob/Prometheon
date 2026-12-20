@@ -8,10 +8,11 @@ use std::{
 
 use flow_contracts::{
     AppetiteChoice, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowGraph, FlowTurnDef,
-    HarnessRegistry, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
+    HarnessRegistry, NodeId, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
     is_safe_relative_path,
 };
 use flow_engine::project_rules::apply_slot_assignments;
+use flow_engine::prompt_composer::writers_fed_in_step;
 use flow_engine::session_engine::{
     appetite::{check_plan_fit, parse_size_header},
     appetite_plan::{
@@ -90,6 +91,19 @@ pub(crate) fn step_appetite(
     let defaults = harness.and_then(|h| registry.estimate_defaults(&h));
     let part = appetite_part(role, held.or(store), &policy_of(session), defaults.as_ref());
     (part, store)
+}
+
+/// The writers of `step` not told the appetite: in the spec step, those another of its writers
+/// feeds, so only the first of a chain names the size; in any other step none.
+pub(crate) fn appetite_skipped(
+    session: &Session,
+    step: &FlowTurnDef,
+    graph: &FlowGraph,
+) -> BTreeSet<NodeId> {
+    match plan_role(steps_of(session), step) {
+        Some(PlanRole::Spec) => writers_fed_in_step(graph, &step.id),
+        Some(PlanRole::Planning) | None => BTreeSet::new(),
+    }
 }
 
 /// Whether `step_id` is the spec step of a session held to no size yet.

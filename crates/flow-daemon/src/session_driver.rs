@@ -2988,6 +2988,8 @@ impl Driver {
                 None => Vec::new(),
             },
             appetite,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -3111,6 +3113,13 @@ impl Driver {
                     }
                     None => None,
                 };
+                // Each node's prompt follows its own output kind; in the spec step only the
+                // writers no other writer feeds are asked for the size.
+                context.node_kinds = crate::agent_executor::node_kinds(&slice.graph);
+                if let Some(s) = session.as_ref() {
+                    let skipped = crate::appetite_planning::appetite_skipped;
+                    context.no_appetite = skipped(s, &step, &slice.graph);
+                }
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -4681,6 +4690,8 @@ impl Driver {
             breakpoints: None,
             owner_routes: Vec::new(),
             appetite: None,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
