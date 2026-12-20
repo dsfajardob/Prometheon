@@ -34,7 +34,7 @@ use crate::{
     workspace_stores::WorkspaceSearch,
 };
 
-const HISTORY_DIR: &str = ".history";
+pub(crate) const HISTORY_DIR: &str = ".history";
 static DEFINITION_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) async fn lock_definition_writes() -> tokio::sync::MutexGuard<'static, ()> {
@@ -65,7 +65,7 @@ pub(crate) fn etag_header(rev: u32) -> HeaderMap {
         .unwrap_or_default()
 }
 
-fn summary_at(
+pub(crate) fn summary_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     idx: usize,
@@ -377,7 +377,7 @@ pub(crate) fn map_path_err(err: std::io::Error) -> DaemonError {
     }
 }
 
-fn detail_at(
+pub(crate) fn detail_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     rev: u32,
@@ -389,7 +389,7 @@ fn detail_at(
     })
 }
 
-fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
+pub(crate) fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
     read_versions_ascending(dir)
         .into_iter()
         .find(|v| v.revision == rev)
