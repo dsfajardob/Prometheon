@@ -1173,6 +1173,19 @@ export type CreateAgentProfileRequest = {
 	loop_guard?: LoopGuardConfig | null,
 };
 
+/**  Request body for `POST /api/storage/backup`. */
+export type CreateBackupRequest = {
+	project_id?: ProjectId | null,
+	workspace_root?: string | null,
+	destination?: string | null,
+};
+
+/**  Response body for `POST /api/storage/backup`. */
+export type CreateBackupResponse = {
+	archive_path: string,
+	manifest: BackupArchiveManifest,
+};
+
 export type CreateDirectoryRequest = {
 	parent_path: string,
 	name: string,
@@ -1335,6 +1348,8 @@ export type DaemonSettingsFile = {
 	 *  sets it and only turning triggers on again removes it.
 	 */
 	triggers_held_since_utc_ms?: number | null,
+	/**  Opt-in daily workspace backup schedule (`enabled` defaults to `false`). */
+	daily_backup?: DailyBackupSchedule | null,
 } & AppSettings;
 
 /**
@@ -4828,6 +4843,19 @@ export type ResolvedAgentSettings = {
 	provenance: { [key in string]: FieldProvenance },
 };
 
+/**  Request body for `POST /api/storage/restore/preview` and `POST /api/storage/restore`. */
+export type RestoreBackupRequest = {
+	project_id?: ProjectId | null,
+	workspace_root?: string | null,
+	archive_path: string,
+};
+
+/**  Response body for `POST /api/storage/restore`. */
+export type RestoreBackupResponse = {
+	preview: RestorePreview,
+	fallback_backup_path?: string | null,
+};
+
 /**  Pure, side-effect-free preview of what restoring a verified backup archive will replace. */
 export type RestorePreview = {
 	archive_version: number,
@@ -6066,6 +6094,11 @@ export type StoppedSessionNotice = {
 	workspace?: string | null,
 };
 
+/**  Response body for `PATCH /api/storage/settings`. */
+export type StorageSettingsResponse = {
+	daily_backup: DailyBackupSchedule,
+};
+
 /**
  *  Disk usage summary for one workspace's `.prometheon` folder.
  * 
@@ -6088,6 +6121,16 @@ export type StorageUsageCategoryEntry = {
 	category: StorageUsageCategory,
 	bytes: number,
 	file_count: number,
+};
+
+/**  Aggregated and per-workspace disk usage returned by `GET /api/storage/usage`. */
+export type StorageUsageResponse = {
+	total_bytes: number,
+	total_files: number,
+	categories: StorageUsageCategoryEntry[],
+	workspaces: StorageUsageBreakdown[],
+	daily_backup: DailyBackupSchedule,
+	measured_at_utc_ms: number,
 };
 
 /**
@@ -6685,6 +6728,11 @@ export type UpdateSessionTurnRequest = {
 /**  Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full. */
 export type UpdateSessionYoloRequest = {
 	yolo: YoloConfig,
+};
+
+/**  Request body for `PATCH /api/storage/settings`. */
+export type UpdateStorageSettingsRequest = {
+	daily_backup_enabled?: boolean | null,
 };
 
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */

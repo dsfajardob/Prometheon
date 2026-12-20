@@ -61,6 +61,9 @@ pub struct DaemonSettingsFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub triggers_held_since_utc_ms: Option<i64>,
+    /// Opt-in daily workspace backup schedule (`enabled` defaults to `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_backup: Option<DailyBackupSchedule>,
     #[serde(flatten)]
     pub settings: AppSettings,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
@@ -213,6 +216,69 @@ pub struct DailyBackupSchedule {
     pub last_backup_at_utc_ms: Option<i64>,
 }
 
+/// Aggregated and per-workspace disk usage returned by `GET /api/storage/usage`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageUsageResponse {
+    #[specta(type = specta_typescript::Number)]
+    pub total_bytes: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub total_files: u64,
+    pub categories: Vec<StorageUsageCategoryEntry>,
+    pub workspaces: Vec<StorageUsageBreakdown>,
+    pub daily_backup: DailyBackupSchedule,
+    #[specta(type = specta_typescript::Number)]
+    pub measured_at_utc_ms: i64,
+}
+
+/// Request body for `POST /api/storage/backup`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<PathBuf>,
+}
+
+/// Response body for `POST /api/storage/backup`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CreateBackupResponse {
+    pub archive_path: PathBuf,
+    pub manifest: BackupArchiveManifest,
+}
+
+/// Request body for `POST /api/storage/restore/preview` and `POST /api/storage/restore`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestoreBackupRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+    pub archive_path: PathBuf,
+}
+
+/// Response body for `POST /api/storage/restore`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RestoreBackupResponse {
+    pub preview: RestorePreview,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_backup_path: Option<PathBuf>,
+}
+
+/// Request body for `PATCH /api/storage/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateStorageSettingsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_backup_enabled: Option<bool>,
+}
+
+/// Response body for `PATCH /api/storage/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StorageSettingsResponse {
+    pub daily_backup: DailyBackupSchedule,
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Serialize, de::DeserializeOwned};
@@ -246,6 +312,7 @@ mod tests {
             json!({}),
             json!({ "schema_version": 2, "app_version": "0.4.0", "stall_warn_minutes": 7 }),
             json!({ "stall_stop_minutes": 30, "future_key": { "a": 1 }, "other": "x" }),
+            json!({ "daily_backup": { "enabled": true, "last_backup_at_utc_ms": 42 }, "future_key": 9 }),
         ];
         for raw in cases {
             assert_eq!(round_trip::<DaemonSettingsFile>(&raw)?, raw, "{raw}");

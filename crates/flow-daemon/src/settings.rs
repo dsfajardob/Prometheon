@@ -11,8 +11,8 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, DaemonSettingsFile, DisclaimerAcceptance, FieldValidationError, HarnessId,
-    SETTINGS_SCHEMA_VERSION, UnknownKeys,
+    AppSettings, DaemonSettingsFile, DailyBackupSchedule, DisclaimerAcceptance,
+    FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
 };
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
@@ -57,6 +57,11 @@ const DISCLAIMER_ACCEPTANCE_KEY: &str = "disclaimer_acceptance";
 /// every write keeps the stored value, and only [`hold_triggers_locked`] and
 /// [`release_triggers_locked`] change it.
 const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
+
+/// The settings key of the opt-in daily workspace backup schedule
+/// (`DaemonSettingsFile::daily_backup`). Carried across every settings write and changed only by
+/// `/api/storage/settings` or the daily backup scheduler.
+const DAILY_BACKUP_KEY: &str = "daily_backup";
 
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
@@ -387,6 +392,7 @@ async fn write_settings(
         app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         // Carried over like the acceptance: only the emergency stop's hold changes it.
         triggers_held_since_utc_ms: held_in(stored),
+        daily_backup: daily_backup_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
     })
@@ -488,6 +494,45 @@ async fn write_triggers_key_locked(
 
 fn acceptance_in(file: &Map<String, Value>) -> Option<DisclaimerAcceptance> {
     serde_json::from_value(file.get(DISCLAIMER_ACCEPTANCE_KEY)?.clone()).ok()
+}
+
+fn daily_backup_in(file: &Map<String, Value>) -> Option<DailyBackupSchedule> {
+    serde_json::from_value(file.get(DAILY_BACKUP_KEY)?.clone()).ok()
+}
+
+/// Reads the persisted opt-in daily backup schedule without writing anything (defaults to disabled).
+pub(crate) async fn read_daily_backup_schedule(
+    data_dir: &Path,
+) -> Result<DailyBackupSchedule, Spec002ApiError> {
+    let path = settings_file_path(data_dir);
+    let Some(text) = read_settings_raw(&path).await? else {
+        return Ok(DailyBackupSchedule::default());
+    };
+    let file = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(&path, &err))?;
+    Ok(daily_backup_in(&file).unwrap_or_default())
+}
+
+/// Atomically updates `DaemonSettingsFile::daily_backup` under `state.settings_writes`, keeping
+/// all other settings, headers, and unknown keys intact.
+pub(crate) async fn update_daily_backup_schedule<F>(
+    state: &AppState,
+    update: F,
+) -> Result<DailyBackupSchedule, Spec002ApiError>
+where
+    F: FnOnce(&mut DailyBackupSchedule),
+{
+    let _writing = state.settings_writes.lock().await;
+    let nothing = Map::new();
+    let (merged, kept, mut stored) = patched_file(state, &nothing, false).await?;
+    let mut schedule = daily_backup_in(&stored).unwrap_or_default();
+    update(&mut schedule);
+    let value = serde_json::to_value(&schedule)
+        .map_err(|err| Spec002ApiError::internal(format!("Failed to serialize: {err}")))?;
+    stored.insert(DAILY_BACKUP_KEY.to_owned(), value);
+    write_settings(state, &merged, kept, Some(&nothing), &stored)
+        .await
+        .map(|_| schedule)
 }
 
 /// The disclaimer acceptance stored in the settings file, `None` when there is none (or it does
