@@ -59,7 +59,7 @@ use crate::{
 
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
-const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
+pub(crate) const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
 const FLOW_TEMPLATES_SEEDED_V2_HEADER: &str = "seeded-v2";
 const FLOW_TEMPLATES_SEEDED_V3_HEADER: &str = "seeded-v3";
 const FLOW_TEMPLATES_LAYOUT_V5_MARKER: &str = ".layout-v5";
@@ -746,7 +746,7 @@ pub async fn load_flow_config_document(
     )
 }
 
-fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>> {
+pub(crate) fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>> {
     let mut lines = contents.lines().map(str::trim).filter(|l| !l.is_empty());
     match lines.next()? {
         FLOW_TEMPLATES_SEEDED_V2_HEADER => Some(lines.map(|id| (id.to_owned(), None)).collect()),
@@ -764,7 +764,7 @@ fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>
     }
 }
 
-fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
+pub(crate) fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
     let mut sorted: Vec<(&str, Option<&str>)> = seeded
         .iter()
         .map(|(id, hash)| (id.as_str(), hash.as_deref()))
@@ -781,6 +781,12 @@ fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The text the seeding writes for the shipped template `config` (its hash is the one `.seeded`
+/// keeps for an unedited copy). Split out of [`ensure_flow_templates_seeded_from`].
+pub(crate) fn seeded_template_body(config: &FlowConfigFile) -> Result<String, serde_json::Error> {
+    Ok(format!("{}\n", serde_json::to_string_pretty(config)?))
 }
 
 /// Reconciles `{data_dir}/flow-templates/*.json` from `custom_definitions_root` (or the resolved
@@ -852,7 +858,7 @@ pub async fn ensure_flow_templates_seeded_from(
     for (config, _graph) in &templates {
         let id_str = config.flow_id.as_str();
         let path = flow_template_config_path(data_dir, &config.flow_id);
-        let body = format!("{}\n", serde_json::to_string_pretty(config)?);
+        let body = seeded_template_body(config)?;
         let shipped_hash = content_hash(&body);
 
         match seeded.get(id_str).cloned() {
@@ -1445,12 +1451,24 @@ pub async fn delete_flow_template_on_disk(
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
     let path = flow_template_config_path(data_dir, template_id);
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(DaemonError::NotFound(
-            format!("flow template '{template_id}' not found"),
-        )),
-        Err(err) => Err(DaemonError::Io(err)),
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DaemonError::NotFound(format!(
+                "flow template '{template_id}' not found"
+            )));
+        }
+        Err(err) => return Err(DaemonError::Io(err)),
     }
+    // Its kept revisions go with it: a later template under the same id starts a history of its own.
+    let history = (data_dir.join(FLOW_TEMPLATES_SUBDIR))
+        .join(crate::definition_history::HISTORY_DIR)
+        .join(template_id.as_str());
+    if let Err(err) = tokio::fs::remove_dir_all(&history).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %history.display(), error = %err, "could not remove a deleted template's history");
+    }
+    Ok(())
 }
 
 // ─── REST ROUTER & HANDLERS ─────────────────────────────────────────────────

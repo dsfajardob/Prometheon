@@ -149,7 +149,7 @@ function hasValidPosition(node) {
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
-const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null']);
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
 

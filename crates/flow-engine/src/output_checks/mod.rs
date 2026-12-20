@@ -17,7 +17,9 @@ use flow_contracts::{
 use serde_json::{Value, json};
 
 use crate::session_engine::routing::{draft_owner, owner_hint};
-pub use verdict_data::{check_consult_answer, verdict_approval};
+pub use verdict_data::{
+    answer_approval, check_consult_answer, is_result_envelope, verdict_approval,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyOutputCheck;

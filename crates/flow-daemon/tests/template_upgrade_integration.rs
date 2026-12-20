@@ -9,6 +9,7 @@
 //! copy is reported (`GET /api/definition-updates`, `update_available_version`), an unedited
 //! template copy follows the shipped file, and a copy keeps the version it was made from. Shipped
 //! definitions are temporary folders built from the repository's own files under made-up ids.
+//! TEAM-02B: installing the shipped version keeps the user's copy in the history first.
 
 mod support;
 
@@ -19,18 +20,23 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, CliProviderDetector, DefinitionUpdate, DefinitionUpdates, FlowConfigFileDocument,
-    HarnessDetection, HarnessRegistry, LoginState,
+    AgentConfigFileDocument, AgentId, CliProviderDetector, DefinitionUpdate, DefinitionUpdates,
+    FlowConfigFileDocument, FlowId, HarnessDetection, HarnessRegistry, LoginState,
 };
 use flow_daemon::{
     DaemonConfig, DaemonDb, RunningDaemon,
     agent_configs::seed_preconfigured_agents_from_dir,
-    definition_updates::{ShippedKind, definition_updates, version_to_write},
+    definition_updates::{
+        ShippedKind, definition_updates, install_agent_update, install_flow_template_update,
+        restore_flow_template_version, version_to_write,
+    },
     definitions::{
-        build_harness_registry, load_agent_definition_entries_from,
+        build_harness_registry, content_hash, load_agent_definition_entries_from,
         load_flow_definition_entries_from,
     },
-    flow_configs::{FLOW_TEMPLATES_SUBDIR, ensure_flow_templates_seeded_from},
+    flow_configs::{
+        FLOW_TEMPLATES_SUBDIR, delete_flow_template_on_disk, ensure_flow_templates_seeded_from,
+    },
     start_daemon_with_detector,
 };
 use flow_harnesses::DefaultHarnessRegistry;
@@ -329,6 +335,296 @@ async fn definition_updates_route_answers_for_the_daemons_own_definitions() -> T
     assert_eq!(status, StatusCode::OK, "{body}");
     let doc: FlowConfigFileDocument = serde_json::from_value(body)?;
     assert_eq!(doc.update_available_version, None);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// The install of a shipped template; an error is its HTTP status.
+async fn install_template(
+    data: &Path,
+    id: &str,
+    root: &Path,
+) -> TestResult<FlowConfigFileDocument> {
+    let installed = install_flow_template_update(data, &FlowId::new(id), Some(root)).await;
+    Ok(installed.map_err(|e| e.0.status.to_string())?)
+}
+
+/// The install of a shipped agent; an error is its HTTP status.
+async fn install_agent(
+    db: &DaemonDb,
+    data: &Path,
+    id: &str,
+    root: &Path,
+) -> TestResult<AgentConfigFileDocument> {
+    let registry = build_harness_registry(None);
+    let agent_id = AgentId::new(id);
+    let installed = install_agent_update(db, data, registry.as_ref(), &agent_id, Some(root)).await;
+    Ok(installed.map_err(|e| e.0.status.to_string())?)
+}
+
+/// The restore of a kept template revision; an error is its HTTP status.
+async fn restore_template(data: &Path, id: &str, revision: u32, root: &Path) -> TestResult {
+    let restored =
+        restore_flow_template_version(data, &FlowId::new(id), revision, Some(root)).await;
+    let _ = restored.map_err(|e| e.0.status.to_string())?;
+    Ok(())
+}
+
+/// The HTTP status an install was refused with, if it was.
+fn refused<T>(result: TestResult<T>) -> Option<String> {
+    result.err().map(|e| e.to_string())
+}
+
+/// The `name` of each revision kept in `dir`, oldest first.
+fn history_names(dir: &Path) -> TestResult<Vec<String>> {
+    let mut revisions: Vec<(u64, String)> = Vec::new();
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(entry.path())?)?;
+        let name = v["definition"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        revisions.push((v["revision"].as_u64().unwrap_or_default(), name));
+    }
+    revisions.sort();
+    Ok(revisions.into_iter().map(|(_, name)| name).collect())
+}
+
+#[tokio::test]
+async fn installing_a_shipped_template_keeps_the_copy_and_follows_later_versions() -> TestResult {
+    let (data, v1, v2, v3) = (
+        TempDir::new()?,
+        TempDir::new()?,
+        TempDir::new()?,
+        TempDir::new()?,
+    );
+    let ids = ["tpl_inst_edited", "tpl_inst_kept"];
+    for (root, version) in [(&v1, 1), (&v2, 2), (&v3, 3)] {
+        shipped_root(root.path(), true, &ids, version)?;
+    }
+    let dir = data.path().join(FLOW_TEMPLATES_SUBDIR);
+    let file = dir.join("tpl_inst_edited.json");
+    ensure_flow_templates_seeded_from(data.path(), Some(v1.path())).await?;
+    let mut edited: Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    edited["name"] = json!("my own name");
+    std::fs::write(&file, edited.to_string())?;
+
+    let install = |id: &'static str| install_template(data.path(), id, v2.path());
+    // An unedited copy has followed the shipped file already: nothing to install.
+    for (id, status) in [("tpl_inst_unknown", "404"), (ids[1], "409")] {
+        assert_eq!(refused(install(id).await).as_deref(), Some(status), "{id}");
+    }
+    let doc = install(ids[0]).await?;
+    assert_eq!(doc.config.name, "tpl_inst_edited v2");
+    let history = dir.join(".history").join(ids[0]);
+    assert_eq!(
+        history_names(&history)?,
+        ["my own name", "tpl_inst_edited v2"]
+    );
+    let marker = std::fs::read_to_string(dir.join(".seeded"))?;
+    let hash = content_hash(&std::fs::read_to_string(&file)?);
+    assert!(marker.contains(&format!("{}\t{hash}", ids[0])), "{marker}");
+    assert!(
+        definition_updates(data.path(), Some(v2.path()))
+            .await
+            .flow_templates
+            .is_empty()
+    );
+
+    // Restoring the user's revision brings the copy back, and the offer with it.
+    restore_template(data.path(), ids[0], 1, v2.path()).await?;
+    assert!(std::fs::read_to_string(&file)?.contains("my own name"));
+    let updates = definition_updates(data.path(), Some(v2.path())).await;
+    assert_eq!(updates.flow_templates, vec![update(ids[0], 1, 2)?]);
+
+    // Restoring the installed revision makes the copy unedited again: it follows the next
+    // shipped version at the next start.
+    restore_template(data.path(), ids[0], 2, v2.path()).await?;
+    let marker = std::fs::read_to_string(dir.join(".seeded"))?;
+    let hash = content_hash(&std::fs::read_to_string(&file)?);
+    assert!(marker.contains(&format!("{}\t{hash}", ids[0])), "{marker}");
+    ensure_flow_templates_seeded_from(data.path(), Some(v3.path())).await?;
+    assert_eq!(version_of(&file)?, json!(3));
+
+    // A deleted template takes its kept revisions with it. (Edited first: the delete seeds from
+    // the daemon's own definitions, which would drop an unedited copy of a made-up id itself.)
+    std::fs::write(&file, edited.to_string())?;
+    delete_flow_template_on_disk(data.path(), &FlowId::new(ids[0])).await?;
+    assert!(
+        !history.exists(),
+        "the history of a deleted template is left"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shipped_definition_holding_a_key_is_refused_and_nothing_changes() -> TestResult {
+    let (data, v1, v2) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (tpl, agt) = ("tpl_inst_keyed", "agt_inst_keyed");
+    // Key-shaped only once joined, so this file holds no key.
+    let key = ["sk-", "inst0123456789abcdefghijk"].concat();
+    for (flows, id, field) in [(true, tpl, "description"), (false, agt, "system_prompt")] {
+        shipped_root(v1.path(), flows, &[id], 1)?;
+        shipped_root(v2.path(), flows, &[id], 2)?;
+        let sub = if flows { "flows" } else { "agents" };
+        let shipped_file = v2.path().join(format!("{sub}/{id}.json"));
+        let mut shipped: Value = serde_json::from_str(&std::fs::read_to_string(&shipped_file)?)?;
+        shipped[field] = json!(format!("use {key}"));
+        std::fs::write(&shipped_file, shipped.to_string())?;
+    }
+    ensure_flow_templates_seeded_from(data.path(), Some(v1.path())).await?;
+    let tpl_file = data
+        .path()
+        .join(FLOW_TEMPLATES_SUBDIR)
+        .join(format!("{tpl}.json"));
+    let mut edited: Value = serde_json::from_str(&std::fs::read_to_string(&tpl_file)?)?;
+    edited["name"] = json!("my keyless template");
+    std::fs::write(&tpl_file, edited.to_string())?;
+    let agt_file = data.path().join(format!("agents/{agt}.json"));
+    std::fs::create_dir_all(data.path().join("agents"))?;
+    let mut user: Value = serde_json::from_str(&std::fs::read_to_string(
+        v1.path().join(format!("agents/{agt}.json")),
+    )?)?;
+    user["name"] = json!("my keyless agent");
+    std::fs::write(&agt_file, user.to_string())?;
+    let db = DaemonDb::connect(data.path()).await?;
+    let registry = build_harness_registry(None);
+    seed_preconfigured_agents_from_dir(&db, data.path(), Some(v2.path()), registry.as_ref())
+        .await?;
+
+    let (tpl_before, agt_before) = (
+        std::fs::read_to_string(&tpl_file)?,
+        std::fs::read_to_string(&agt_file)?,
+    );
+    let tpl_refused = install_template(data.path(), tpl, v2.path()).await;
+    assert_eq!(refused(tpl_refused).as_deref(), Some("422"));
+    let agt_refused = install_agent(&db, data.path(), agt, v2.path()).await;
+    assert_eq!(refused(agt_refused).as_deref(), Some("422"));
+    assert_eq!(std::fs::read_to_string(&tpl_file)?, tpl_before);
+    assert_eq!(std::fs::read_to_string(&agt_file)?, agt_before);
+    let agent = db.get_agent(&AgentId::new(agt)).await?.ok_or(agt)?;
+    assert_eq!(agent.name, "my keyless agent");
+    for history in [
+        data.path()
+            .join(FLOW_TEMPLATES_SUBDIR)
+            .join(".history")
+            .join(tpl),
+        data.path().join("agents/.history").join(agt),
+    ] {
+        assert!(!history.exists(), "{}", history.display());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn installing_a_shipped_agent_removes_the_user_file_and_reindexes_it() -> TestResult {
+    let (data, v1, v2) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let id = "agt_inst_edited";
+    shipped_root(v1.path(), false, &[id], 1)?;
+    shipped_root(v2.path(), false, &[id], 2)?;
+    let file = data.path().join(format!("agents/{id}.json"));
+    std::fs::create_dir_all(data.path().join("agents"))?;
+    let mut user: Value = serde_json::from_str(&std::fs::read_to_string(
+        v1.path().join(format!("agents/{id}.json")),
+    )?)?;
+    user["name"] = json!("my agent");
+    std::fs::write(&file, user.to_string())?;
+    let db = DaemonDb::connect(data.path()).await?;
+    let registry = build_harness_registry(None);
+    seed_preconfigured_agents_from_dir(&db, data.path(), Some(v2.path()), registry.as_ref())
+        .await?;
+
+    let unknown = install_agent(&db, data.path(), "agt_inst_unknown", v2.path()).await;
+    assert_eq!(refused(unknown).as_deref(), Some("404"));
+    let doc = install_agent(&db, data.path(), id, v2.path()).await?;
+    assert_eq!((doc.file_path, doc.update_available_version), (None, None));
+    assert!(!file.exists(), "the user file is still there");
+    let agent = db.get_agent(&AgentId::new(id)).await?.ok_or(id)?;
+    assert_eq!(agent.name, format!("{id} v2"));
+    let history = data.path().join("agents/.history").join(id);
+    assert_eq!(history_names(&history)?, ["my agent", "agt_inst_edited v2"]);
+    assert!(
+        definition_updates(data.path(), Some(v2.path()))
+            .await
+            .agents
+            .is_empty()
+    );
+    // Without a user file the agent follows the shipped definition: nothing to install.
+    let again = install_agent(&db, data.path(), id, v2.path()).await;
+    assert_eq!(refused(again).as_deref(), Some("409"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn install_update_routes_answer_and_a_restore_brings_the_agent_copy_back() -> TestResult {
+    let data = TempDir::new()?;
+    let daemon = start(data.path()).await?;
+    let (status, templates) = send(&daemon, Method::GET, "/api/flow-graph-templates", None).await?;
+    assert_eq!(status, StatusCode::OK, "{templates}");
+    let seeded = templates[0]["id"].as_str().ok_or("no seeded template")?;
+    let uri = format!("/api/flow-graph-templates/{seeded}/install-update");
+    let (status, body) = send(&daemon, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    for (template, expected) in [
+        (seeded, StatusCode::OK),
+        ("tpl_nope_none", StatusCode::NOT_FOUND),
+    ] {
+        let uri = format!("/api/flow-graph-templates/{template}/versions");
+        let (status, body) = send(&daemon, Method::GET, &uri, None).await?;
+        assert_eq!(status, expected, "{body}");
+    }
+    let (status, _) = send(
+        &daemon,
+        Method::POST,
+        "/api/agents/agt_nope_none/install-update",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A user copy at version 1 of a shipped agent at a higher version.
+    let shipped = (load_agent_definition_entries_from(None).iter())
+        .filter_map(|(_, body)| serde_json::from_str::<Value>(body).ok())
+        .find(|v| v["backing_kind"] == "ConfigFile" && v["definition_version"].as_u64() > Some(1))
+        .ok_or("no shipped agent above version 1")?;
+    let id = shipped["agent_id"].as_str().ok_or("no agent id")?;
+    let mut copy = shipped.clone();
+    copy["name"] = json!("my copy");
+    copy["definition_version"] = json!(1);
+    let (status, body) = send(&daemon, Method::POST, "/api/agents/import", Some(copy)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let file = data.path().join(format!("agents/{id}.json"));
+    let doc_uri = format!("/api/agents/{id}/config-file");
+    let (_, doc) = send(&daemon, Method::GET, &doc_uri, None).await?;
+    assert_eq!(
+        doc["update_available_version"],
+        shipped["definition_version"]
+    );
+
+    let uri = format!("/api/agents/{id}/install-update");
+    let (status, doc) = send(&daemon, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    assert!(
+        doc.get("update_available_version").is_none() && !file.exists(),
+        "{doc}"
+    );
+    let (_, versions) = send(
+        &daemon,
+        Method::GET,
+        &format!("/api/agents/{id}/versions"),
+        None,
+    )
+    .await?;
+    let users = versions[1]["revision"].as_u64().ok_or("no user revision")?;
+    let uri = format!("/api/agents/{id}/versions/{users}/restore");
+    let (status, body) = send(&daemon, Method::POST, &uri, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(std::fs::read_to_string(&file)?.contains("my copy"));
+    let (_, doc) = send(&daemon, Method::GET, &doc_uri, None).await?;
+    assert_eq!(
+        doc["update_available_version"],
+        shipped["definition_version"]
+    );
     daemon.shutdown().await;
     Ok(())
 }

@@ -560,6 +560,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flow-graph-templates/{id}/versions",
+            "/api/flow-graph-templates/tpl_software_factory/versions".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/runs/{id}",
             format!("/api/runs/{}", started.run_id),
             StatusCode::OK,

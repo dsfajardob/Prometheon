@@ -13,7 +13,15 @@ use crate::expr::{Expr, eval_expr, parse_expr};
 pub const MAX_CONDITION_LEN: usize = 512;
 
 /// The names a condition may start a path with.
-pub const CONDITION_ROOTS: [&str; 6] = ["output", "card", "tag", "iteration", "context", "verdict"];
+pub const CONDITION_ROOTS: [&str; 7] = [
+    "output",
+    "card",
+    "tag",
+    "iteration",
+    "context",
+    "verdict",
+    "approved",
+];
 
 const KEYWORDS: [&str; 5] = ["and", "or", "not", "in", "contains"];
 const LITERALS: [&str; 3] = ["true", "false", "null"];

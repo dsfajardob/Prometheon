@@ -28,6 +28,35 @@ pub fn verdict_approval(value: &FlowValue) -> Option<bool> {
     }
 }
 
+/// Whether a node's answer approves, as a loop or router condition reads it (`approved`):
+/// the answer `text` first (its leading word, or a JSON verdict when the whole text is
+/// JSON), else a JSON `result` that is not a CLI's raw result envelope. `None` cannot be read.
+#[must_use]
+pub fn answer_approval(text: Option<&FlowValue>, result: Option<&FlowValue>) -> Option<bool> {
+    let read = |value: &FlowValue| match value {
+        FlowValue::Text(s) => serde_json::from_str::<Value>(s.trim())
+            .map_or_else(|_| word_approval(s), |json| answer_json_approval(&json)),
+        FlowValue::Json(json) => answer_json_approval(json),
+        FlowValue::Skip | FlowValue::Asset(_) | FlowValue::Workspace(_) => None,
+    };
+    text.and_then(read).or_else(|| result.and_then(read))
+}
+
+/// Whether `json` is a CLI's raw result envelope (an object whose `type` is `result`) rather
+/// than an answer.
+#[must_use]
+pub fn is_result_envelope(json: &Value) -> bool {
+    json.get("type").and_then(Value::as_str) == Some("result")
+}
+
+fn answer_json_approval(json: &Value) -> Option<bool> {
+    if is_result_envelope(json) {
+        None
+    } else {
+        json_approval(json)
+    }
+}
+
 fn json_approval(json: &Value) -> Option<bool> {
     match json {
         Value::Bool(b) => Some(*b),
@@ -78,6 +107,40 @@ mod tests {
             (FlowValue::Json(json!({"score": 3})), None),
         ] {
             assert_eq!(verdict_approval(&value), want, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn answer_approval_reads_the_text_first_and_never_an_envelope() {
+        let text = |s: &str| Some(FlowValue::Text(s.to_owned()));
+        let envelope = Some(FlowValue::Json(
+            json!({"type": "result", "result": "approved", "is_error": false}),
+        ));
+        for (text_port, result_port, want) in [
+            (text("approved\nAll 12 tests pass."), None, Some(true)),
+            (text("Approved"), None, Some(true)),
+            (text("rejected: the login test fails"), None, Some(false)),
+            (text("**Approved**"), None, None),
+            (text(""), None, None),
+            (text(r#"{"verdict":"approved"}"#), None, Some(true)),
+            (
+                None,
+                Some(FlowValue::Json(json!({"verdict": "approved"}))),
+                Some(true),
+            ),
+            (text("approved"), envelope.clone(), Some(true)),
+            (None, envelope.clone(), None),
+            (
+                text(&json!({"type": "result", "result": "approved"}).to_string()),
+                None,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                answer_approval(text_port.as_ref(), result_port.as_ref()),
+                want,
+                "{text_port:?} / {result_port:?}"
+            );
         }
     }
 }

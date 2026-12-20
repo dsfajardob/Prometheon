@@ -3,6 +3,10 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  DefinitionUpdate,
+  DefinitionUpdates,
+  EntityVersionDetail,
+  EntityVersionSummary,
   ExportSecretWarning,
   FlowAgentBindingDef,
   FlowConfigFile,
@@ -65,6 +69,7 @@ import {
   parseOutputContract,
   parseToolPermissions,
 } from './spec002ApiClient';
+import { parseEntityVersionDetail, parseEntityVersionSummary } from './versionsApiClient';
 import {
   expectArray,
   expectBoolean,
@@ -139,6 +144,14 @@ export interface HarnessConfigApiClient {
   ) => Promise<FlowConfigFile>;
   readonly importAgentConfig?: (config: AgentConfigFile) => Promise<AgentProfile>;
   readonly exportAgentConfig?: (agentId: AgentId) => Promise<AgentConfigFile>;
+  /** Shipped flow templates and agents newer than the user's copy; an empty list is the normal case. */
+  readonly getDefinitionUpdates?: () => Promise<DefinitionUpdates>;
+  /** Installs the shipped version; the user's copy is kept in the template's history. */
+  readonly installFlowTemplateUpdate?: (templateId: string) => Promise<FlowConfigFileDocument>;
+  readonly installAgentUpdate?: (agentId: string) => Promise<AgentConfigFileDocument>;
+  /** The kept revisions of a flow template, newest first. */
+  readonly listFlowTemplateVersions?: (templateId: string) => Promise<EntityVersionSummary[]>;
+  readonly restoreFlowTemplateVersion?: (templateId: string, revision: number) => Promise<EntityVersionDetail>;
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
@@ -172,6 +185,30 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
   ): Promise<FlowConfigFile>;
   importAgentConfig(config: AgentConfigFile): Promise<AgentProfile>;
   exportAgentConfig(agentId: AgentId): Promise<AgentConfigFile>;
+  getDefinitionUpdates(): Promise<DefinitionUpdates>;
+  installFlowTemplateUpdate(templateId: string): Promise<FlowConfigFileDocument>;
+  installAgentUpdate(agentId: string): Promise<AgentConfigFileDocument>;
+  listFlowTemplateVersions(templateId: string): Promise<EntityVersionSummary[]>;
+  restoreFlowTemplateVersion(templateId: string, revision: number): Promise<EntityVersionDetail>;
+}
+
+function parseDefinitionUpdateList(value: unknown, field: string): DefinitionUpdate[] {
+  return expectArray(value, field).map((item, idx) => {
+    const r = expectRecord(item, `${field}[${String(idx)}]`);
+    return {
+      id: expectString(r['id'], `${field}[${String(idx)}].id`),
+      installed_version: expectNumber(r['installed_version'], `${field}[${String(idx)}].installed_version`),
+      available_version: expectNumber(r['available_version'], `${field}[${String(idx)}].available_version`),
+    };
+  });
+}
+
+export function parseDefinitionUpdates(value: unknown, field: string): DefinitionUpdates {
+  const r = expectRecord(value, field);
+  return {
+    flow_templates: parseDefinitionUpdateList(r['flow_templates'], `${field}.flow_templates`),
+    agents: parseDefinitionUpdateList(r['agents'], `${field}.agents`),
+  };
 }
 
 /** A flow template, with the plugin it comes from while that plugin is on (missing otherwise). */
@@ -1292,6 +1329,47 @@ export function createHarnessConfigApiClient(
           }
           return doc.config;
         },
+      );
+    },
+
+    getDefinitionUpdates(): Promise<DefinitionUpdates> {
+      return fetchJson(`${normalizedBase}/api/definition-updates`, { method: 'GET' }, (raw) =>
+        parseDefinitionUpdates(raw, 'DefinitionUpdates'),
+      );
+    },
+
+    installFlowTemplateUpdate(templateId: string): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/install-update`,
+        { method: 'POST' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    installAgentUpdate(agentId: string): Promise<AgentConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/install-update`,
+        { method: 'POST' },
+        (raw) => parseAgentConfigFileDocument(raw, 'AgentConfigFileDocument'),
+      );
+    },
+
+    listFlowTemplateVersions(templateId: string): Promise<EntityVersionSummary[]> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/versions`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'EntityVersionSummary[]').map((item, idx) =>
+            parseEntityVersionSummary(item, `versions[${String(idx)}]`),
+          ),
+      );
+    },
+
+    restoreFlowTemplateVersion(templateId: string, revision: number): Promise<EntityVersionDetail> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(String(revision))}/restore`,
+        { method: 'POST' },
+        (raw) => parseEntityVersionDetail(raw, 'EntityVersionDetail'),
       );
     },
   };
