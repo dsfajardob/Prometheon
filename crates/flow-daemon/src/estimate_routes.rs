@@ -84,8 +84,7 @@ async fn session_estimate_route(
     let actuals = load_actuals(pool, &session, registry)
         .await
         .map_err(DaemonError::from)?;
-    let snap = session.launch_snapshot.as_ref();
-    let appetite_policy = Some(snap.and_then(|s| s.flow.appetite).unwrap_or_default());
+    let appetite_policy = Some(crate::appetite_planning::policy_of(&session));
     Ok(Json(SessionEstimateResponse {
         estimate,
         actuals,

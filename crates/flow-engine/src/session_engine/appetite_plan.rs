@@ -71,7 +71,9 @@ pub fn held_to(
     resolved.or(chosen.filter(|c| *c != AppetiteChoice::Auto))
 }
 
-const fn label(size: AppetiteChoice) -> &'static str {
+/// The size as people read it: `Small`, `Medium`, `Large` (`Auto` while it is not resolved).
+#[must_use]
+pub const fn size_label(size: AppetiteChoice) -> &'static str {
     match size {
         AppetiteChoice::Auto => "Auto",
         AppetiteChoice::Small => "Small",
@@ -129,7 +131,7 @@ pub fn appetite_part(
     let _ = write!(
         content,
         "This session's appetite is {}: about {appetite} minutes of agent work.",
-        label(held)
+        size_label(held)
     );
     match role {
         PlanRole::Spec => content.push_str(" Keep the specification within it."),

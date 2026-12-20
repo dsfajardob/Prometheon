@@ -43,7 +43,7 @@ use crate::{
         FLOW_TEMPLATES_SEEDED_MARKER, FLOW_TEMPLATES_SUBDIR, ensure_flow_templates_seeded_from,
         flow_template_config_path, format_seeded_marker, load_flow_template_config_document,
         parse_seeded_marker, parse_valid_flow_config_value, seeded_template_body,
-        stored_definition_version, validate_safe_flow_id,
+        stored_definition_version, template_content_hash, validate_safe_flow_id,
     },
     routes::AppState,
 };
@@ -284,7 +284,7 @@ async fn write_seeded_copy(
         .await
         .unwrap_or_default();
     let mut seeded = parse_seeded_marker(&marker).unwrap_or_default();
-    let _ = seeded.insert(id.as_str().to_owned(), Some(content_hash(body)));
+    let _ = seeded.insert(id.as_str().to_owned(), template_content_hash(body));
     if let Err(err) = atomic_write_file(&marker_path, &format_seeded_marker(&seeded)).await {
         rollback_file(&path, previous).await;
         return Err(DaemonError::Io(err).into());
@@ -358,8 +358,11 @@ pub async fn restore_flow_template_version(
     }
     let _ = parse_valid_flow_config_value(target.definition.clone(), Some(true))
         .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
-    let shipped = shipped_template_config(id, custom_definitions_root)
-        .filter(|config| serde_json::to_value(config).ok().as_ref() == Some(&target.definition));
+    let restored = template_content_hash(&target.definition.to_string());
+    let shipped = shipped_template_config(id, custom_definitions_root).filter(|config| {
+        let body = seeded_template_body(config).ok();
+        restored.is_some() && body.and_then(|b| template_content_hash(&b)) == restored
+    });
     let path = flow_template_config_path(data_dir, id);
     if let Some(config) = shipped {
         let previous = tokio::fs::read_to_string(&path).await.ok();

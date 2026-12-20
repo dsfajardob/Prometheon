@@ -98,6 +98,71 @@ impl GitDeliveryDriver {
         commit_tree(repo, &self.identity_env, tree, parents, message).await
     }
 
+    /// Puts `files` (safe relative paths, never into `.git`) on the branch checked out in the
+    /// card worktree `worktree` of `repo`: writes each there (a link on the way is refused,
+    /// never written through) and commits only those paths (`--only`, whatever else the
+    /// checkout holds) with `message`, as the identity this driver reads, under the
+    /// repository's lock; hooks run. `None` when the branch held them already.
+    ///
+    /// # Errors
+    /// An unsafe path or a link on the way, a refused commit, or Git failing.
+    pub async fn commit_files_in_worktree(
+        &self,
+        repo: &Path,
+        worktree: &Path,
+        files: &BTreeMap<String, Vec<u8>>,
+        message: &str,
+    ) -> ContractResult<Option<String>> {
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+        let mut paths = Vec::new();
+        for (path, bytes) in files {
+            let (path, mut at) = (path.trim(), worktree.to_path_buf());
+            let into_git = (Path::new(path).components())
+                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"));
+            if !flow_contracts::is_safe_relative_path(path) || into_git {
+                let msg = format!("'{path}' is not a file inside the worktree");
+                return Err(ContractError::InvalidInput(msg));
+            }
+            for part in Path::new(path).components() {
+                at.push(part);
+                let meta = tokio::fs::symlink_metadata(&at).await;
+                if meta.is_ok_and(|m| m.file_type().is_symlink()) {
+                    let msg = format!("'{path}' goes through a link in the worktree");
+                    return Err(ContractError::InvalidInput(msg));
+                }
+            }
+            if let Some(parent) = at.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&at, bytes).await?;
+            paths.push(path);
+        }
+        let literal = |args: &[&str]| -> Vec<String> {
+            let lead = ["-c", "user.useConfigOnly=true", "--literal-pathspecs"];
+            let all = [&lead[..], args, &["--"], &paths].concat();
+            all.into_iter().map(str::to_owned).collect()
+        };
+        git(worktree, literal(&["add"])).await?;
+        let same = git_raw(worktree, literal(&["diff", "--cached", "--quiet", "HEAD"])).await?;
+        if same.code == Some(0) {
+            return Ok(None);
+        }
+        let message = format!("--message={message}");
+        let commit = literal(&["commit", "-q", "--only", &message]);
+        let out = git_with_hooks(worktree, commit, &self.identity_env.vars()).await?;
+        if out.code != Some(0) {
+            return Err(missing_identity(repo, &out.stderr).unwrap_or_else(|| {
+                ContractError::Git(format!(
+                    "git commit in '{}' failed: {}",
+                    worktree.display(),
+                    out.stderr
+                ))
+            }));
+        }
+        Ok(Some(git(worktree, ["rev-parse", "HEAD"]).await?))
+    }
+
     async fn repo_lock(&self, repo: &Path) -> ContractResult<Arc<Mutex<()>>> {
         let common_dir = common_dir(repo).await?;
         let mut locks = self.repo_locks.lock().await;
@@ -473,6 +538,34 @@ pub async fn read_branch_file(
     ran(git_bytes(repo, ["cat-file", "blob", object.as_str()], &[])
         .await
         .ok()?)
+}
+
+/// The paths a unit changed on its branch `name` of `repo` since `base`, the commit it started
+/// from (`git diff --name-only -z`: paths as they are, never quoted; a rename lists both paths).
+///
+/// # Errors
+/// A base that is not a commit name, or Git failing.
+pub async fn branch_changed_paths(
+    repo: &Path,
+    base: &str,
+    name: &str,
+) -> ContractResult<std::collections::BTreeSet<String>> {
+    if base.starts_with('-') {
+        return Err(ContractError::InvalidInput(format!(
+            "'{base}' is not a commit"
+        )));
+    }
+    let head = format!("refs/heads/{name}");
+    let args = [
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        base,
+        head.as_str(),
+        "--",
+    ];
+    Ok(git_paths(repo, &args).await?.into_iter().collect())
 }
 
 /// [`git_raw_env`] for a git that runs the user's hooks: on Unix it gets a process group of its
@@ -2339,7 +2432,41 @@ async fn take_back_now(
 
 #[cfg(test)]
 mod read_branch_file_tests {
-    use super::read_branch_file;
+    use super::{branch_changed_paths, read_branch_file};
+
+    /// A rename lists both paths, so a renamed file is seen as gone.
+    #[tokio::test]
+    async fn a_renamed_file_lists_both_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        std::fs::write(
+            dir.path().join("spec.md"),
+            "# Spec\nwith enough text to match\n",
+        )?;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        let commit = [&id[..], &["commit", "-q", "-m", "x"]].concat();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &commit,
+            &["mv", "spec.md", "other.md"],
+            &commit,
+        ] {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+        }
+        let changed = branch_changed_paths(dir.path(), "main~1", "main").await?;
+        assert_eq!(
+            changed.into_iter().collect::<Vec<_>>(),
+            ["other.md", "spec.md"]
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_file_comes_back_byte_for_byte_and_a_folder_or_a_larger_file_gives_nothing()

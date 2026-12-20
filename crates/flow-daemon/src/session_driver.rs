@@ -65,7 +65,7 @@ use flow_engine::{
 };
 use flow_git_cas::{
     GitDeliveryDriver,
-    delivery::{CardBranchDeletion, read_branch_file, squashed_card_head},
+    delivery::{CardBranchDeletion, branch_changed_paths, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
 use tokio::{sync::oneshot, task::JoinSet};
@@ -2958,7 +2958,12 @@ impl Driver {
         // A spec or planning step hears the appetite; a planning step of a session held to no
         // size yet takes Medium first (SIZE-02).
         let root = &self.store.paths().workspace_root;
-        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok();
+        let plans = crate::appetite_planning::sizes_or_plans;
+        let agents = if session.as_ref().is_some_and(|s| plans(s, &step)) {
+            Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok()
+        } else {
+            None
+        };
         let (appetite, first_size) = (session.as_ref()).map_or((None, None), |s| {
             let agents = agents.as_ref().map(|(clis, b)| (clis, b.as_slice()));
             let registry = self.runs.harnesses();
@@ -3334,8 +3339,14 @@ impl Driver {
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
         let mut git = None;
-        let step_branch = (branch.as_ref().and_then(Option::as_ref))
-            .map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
+        let unit_branch = branch.as_ref().and_then(Option::as_ref);
+        let step_branch = unit_branch.map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
+        let card_worktree = unit_branch.and_then(|b| b.worktree.clone());
+        // Only a run that committed something put work of its own on the branch.
+        let committed = (result.as_ref().ok()).is_some_and(|d| {
+            let snaps = d.result_branches.iter().flatten();
+            unit_branch.is_some_and(|b| snaps.clone().any(|s| s.commit != b.base))
+        });
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -3414,6 +3425,11 @@ impl Driver {
             evidence,
         };
         let mut found = output_check_for(kind).check(&context);
+        if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
+            let on = (branch, card_worktree.as_deref());
+            let locked = self.locked_on_branch(&key, &step.id, on);
+            found.findings.extend(Box::pin(locked).await);
+        }
         let mut verdict = None;
         if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
@@ -3984,7 +4000,14 @@ impl Driver {
             | FlowValue::Workspace(_)
             | FlowValue::Skip => None,
         };
-        if size.is_none() && (self.session().await).is_ok_and(|s| awaits_size(&s, &step.id)) {
+        let session = match size {
+            None => self.session().await.ok(),
+            Some(_) => None,
+        };
+        if let Some(session) = session.filter(|s| awaits_size(s, &step.id)) {
+            // A plain folder's file counts only if it changed since the step started.
+            let turn = session.turns.iter().find(|t| &t.id == turn_id);
+            let started = turn.and_then(|t| t.started_at_utc_ms);
             let known = async {
                 let declared =
                     documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
@@ -4008,7 +4031,7 @@ impl Driver {
             });
             let root = &self.store.paths().workspace_root;
             let known = (declared.as_slice(), &captured);
-            let read = size_in_documents(step, &self.graph, known, &docs, root, branch);
+            let read = size_in_documents(step, &self.graph, known, &docs, root, branch, started);
             size = Box::pin(read).await;
         }
         let stored = self.try_edit(|s| {
@@ -4717,7 +4740,11 @@ impl Driver {
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),
-            node_kinds: BTreeMap::new(),
+            // As a step run's: each node's prompt follows its own kind, and a check is a verdict.
+            node_kinds: crate::agent_executor::node_kinds(&slice.graph)
+                .into_iter()
+                .chain([(checker.clone(), OutputKind::Verdict)])
+                .collect(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,
@@ -4880,6 +4907,145 @@ impl Driver {
         Ok(())
     }
 
+    /// The locked documents that the unit `key` of a step changed on its `branch` (the paths
+    /// Git lists, [`branch_changed_paths`], whose text there is not the locked one; with the
+    /// document sync on, a document of its folder sits under the documents path,
+    /// [`document_target_path`]) against their locking step's `forbid_protected_doc_edits`,
+    /// whether or not its step declares or captures them. Each such document is put back on the
+    /// branch at once, on every attempt, before the unit's result is taken: committed onto the
+    /// session branch for a whole step, in the card's `worktree` for a card. The findings and
+    /// words are those of [`Self::documents_back`]: returned the first time this round (they
+    /// fail the check, so the unit runs again, told why). A document that cannot be put back
+    /// fails the check every time, and so does a branch whose changes could not be read. The locking step itself (its revise runs; its checker never
+    /// moves a branch) writes its documents freely. A folder that is not a Git repository has no
+    /// unit branch: there, as before, only a document the step declares or captures, or the
+    /// document sync, catches a change ([`Self::guard_protected`], [`Self::documents_back`]).
+    async fn locked_on_branch(
+        &self,
+        key: &UnitKey,
+        step_id: &StepId,
+        ((repo, name, base), worktree): (&crate::appetite_planning::StepBranch, Option<&Path>),
+    ) -> Vec<OutputFinding> {
+        let found = async {
+            let locked = self.session().await.map_err(said)?.protected_documents;
+            let locked = locked.unwrap_or_default();
+            if locked.is_empty() {
+                return Ok((Vec::new(), locked, BTreeMap::new()));
+            }
+            let sync = self.document_sync().await?.map(|(sync, ..)| sync);
+            let synced = sync.as_ref().filter(|s| {
+                let folder = flow_engine::documents_sync::resolve_documents_folder;
+                folder(&s.settings, &s.folders).is_some_and(|f| &f.path == repo)
+            });
+            let place = flow_engine::documents_sync::document_target_path;
+            let changed = branch_changed_paths(repo, base, name).await.map_err(said)?;
+            let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+            let mut hashes = doc_hashes(&storage.read_docs().await?);
+            // Each locked document the branch changed, by its key, and its path there.
+            let mut at = BTreeMap::new();
+            for key in locked.iter().map(|s| &s.path) {
+                let path = synced.map_or_else(|| key.clone(), |s| place(&s.settings, key));
+                if !changed.contains(&path) || at.contains_key(key) {
+                    continue;
+                }
+                match read_branch_file(repo, name, &path, MAX_CAPTURED_DOCUMENT_BYTES).await {
+                    Some(bytes) => hashes.insert(key.clone(), hash_of(&bytes)),
+                    None => hashes.remove(key),
+                };
+                at.insert(key.clone(), path);
+            }
+            let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+            let refused = refused_protected_edits(&steps, &locked, step_id, &hashes).into_iter();
+            let ours = |f: &OutputFinding| f.path.as_ref().is_some_and(|p| at.contains_key(p));
+            Ok::<_, String>((refused.filter(ours).collect::<Vec<_>>(), locked, at))
+        };
+        let (refused, locked, at) = match found.await {
+            Ok((refused, ..)) if refused.is_empty() => return refused,
+            Ok(found) => found,
+            Err(why) => {
+                // A unit whose branch could not be checked does not pass unchecked.
+                let message = format!("The locked documents could not be checked on {name}: {why}");
+                return vec![OutputFinding {
+                    severity: FindingSeverity::Error,
+                    message,
+                    path: None,
+                }];
+            }
+        };
+        let put_back = async {
+            let mut files = BTreeMap::new();
+            for path in refused.iter().filter_map(|f| f.path.as_ref()) {
+                let bytes = self.locked_bytes(&locked, path).await?;
+                files.extend(at.get(path).map(|place| (place.clone(), bytes)));
+            }
+            let names: Vec<&String> = files.keys().collect();
+            let message = format!("Put back locked {names:?}");
+            let delivery = self.runs.delivery_driver();
+            let made = match worktree {
+                Some(wt) => {
+                    delivery
+                        .commit_files_in_worktree(repo, wt, &files, &message)
+                        .await
+                }
+                None => {
+                    let (head_commit, base_branch) = (String::new(), String::new());
+                    let session_branch = SessionBranch {
+                        name: name.clone(),
+                        head_commit,
+                        base_branch,
+                    };
+                    let made = delivery.commit_documents_to_session_branch(
+                        repo,
+                        &session_branch,
+                        &files,
+                        &message,
+                    );
+                    made.await
+                }
+            };
+            made.map(|_| ()).map_err(said)
+        };
+        if let Err(why) = put_back.await {
+            // Never passes with the change in it.
+            let fail = |f: OutputFinding| OutputFinding {
+                message: format!("{} It could not be put back on {name}: {why}", f.message),
+                ..f
+            };
+            return refused.into_iter().map(fail).collect();
+        }
+        let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
+        match self.refuse_once(&key.turn_id, unit, &refused).await {
+            Ok(true) => refused,
+            Ok(false) => Vec::new(),
+            Err(err) => {
+                tracing::warn!(session = %self.sid, error = %err, "a refusal was not kept");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The locked text of `path`: its latest snapshot (`locked`) as the CAS holds it.
+    async fn locked_bytes(
+        &self,
+        locked: &[flow_contracts::ProtectedDocumentSnapshot],
+        path: &str,
+    ) -> Result<Vec<u8>, String> {
+        use flow_contracts::AssetStore as _;
+        use tokio::io::AsyncReadExt as _;
+        let snaps = locked.iter().filter(|s| s.path == path);
+        let snap = snaps.max_by_key(|s| s.locked_at_utc_ms);
+        let snap = snap.ok_or_else(|| format!("'{path}' is not locked"))?;
+        let mut read = self
+            .store
+            .asset_store()
+            .open_read(&snap.content_hash)
+            .await
+            .map_err(said)?;
+        let mut bytes = Vec::new();
+        read.read_to_end(&mut bytes).await.map_err(said)?;
+        Ok(bytes)
+    }
+
     /// Writes the locked documents just put back onto the session's branch in the documents
     /// folder, whatever its checkout holds (see `DocumentSync::put_back_on_session_branch`).
     async fn put_back_on_branch(
@@ -4910,8 +5076,6 @@ impl Driver {
         step_id: &StepId,
         storage: &SessionStorage,
     ) -> Result<Vec<OutputFinding>, String> {
-        use flow_contracts::AssetStore as _;
-        use tokio::io::AsyncReadExt as _;
         let locked = self.session().await.map_err(said)?.protected_documents;
         let locked = locked.unwrap_or_default();
         if locked.is_empty() {
@@ -4921,16 +5085,7 @@ impl Driver {
         let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
         let refused = refused_protected_edits(&steps, &locked, step_id, &hashes);
         for path in refused.iter().filter_map(|f| f.path.as_ref()) {
-            let snaps = locked.iter().filter(|s| &s.path == path);
-            let Some(snap) = snaps.max_by_key(|s| s.locked_at_utc_ms) else {
-                continue;
-            };
-            let read = self.store.asset_store().open_read(&snap.content_hash).await;
-            let mut bytes = Vec::new();
-            read.map_err(said)?
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(said)?;
+            let bytes = self.locked_bytes(&locked, path).await?;
             storage.write_doc(path, &bytes).await?;
         }
         Ok(refused)
@@ -4977,11 +5132,12 @@ fn clip_reason(text: String) -> String {
 /// The content hash of each document, by its path.
 fn doc_hashes(docs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Blake3Hash> {
     (docs.iter())
-        .map(|(path, bytes)| {
-            let hex = blake3::hash(bytes).to_hex().to_string();
-            (path.clone(), Blake3Hash::new(hex))
-        })
+        .map(|(path, bytes)| (path.clone(), hash_of(bytes)))
         .collect()
+}
+
+fn hash_of(bytes: &[u8]) -> Blake3Hash {
+    Blake3Hash::new(blake3::hash(bytes).to_hex().to_string())
 }
 
 /// What the store holds of a turn's step check in the current round: its checks (the
@@ -5234,7 +5390,14 @@ impl Driver {
             let kept = capture_unit_documents(&self.store, &storage, unit, &may);
             let kept = kept.await.map_err(said)?;
             let root = &self.store.paths().workspace_root;
-            let read = capture_protected_files(&storage, files, root, branch).await?;
+            let (read, unheld) = capture_protected_files(&storage, files, root, branch).await?;
+            for path in unheld {
+                let text = format!(
+                    "'{path}' could not be locked: Git does not hold it (the folder ignores it), \
+                     so it was not taken from the step's branch"
+                );
+                self.say(&key.turn_id, text, None).await.map_err(said)?;
+            }
             Ok::<_, String>(kept || read)
         };
         match captured.await {
@@ -5400,19 +5563,24 @@ const MAX_CAPTURED_DOCUMENT_BYTES: u64 = 1024 * 1024;
 /// Puts the files a unit's nodes captured at `paths` (exact safe paths, as
 /// [`protectable_documents`] gives them) into the session's documents, read from the unit's
 /// `branch` (its bytes untouched), else from the workspace folder `root` (never through a link);
-/// only a plain file of at most 1 MiB; `true` when any. A file that is not there is skipped.
+/// only a plain file of at most 1 MiB; `true` when any, then the paths not on the branch as Git
+/// ignores them there (which cannot be locked). A file that is not there is skipped.
 async fn capture_protected_files(
     storage: &SessionStorage,
     paths: Vec<&String>,
     root: &Path,
     branch: Option<&crate::appetite_planning::StepBranch>,
-) -> Result<bool, String> {
-    let mut kept = false;
+) -> Result<(bool, Vec<String>), String> {
+    let (mut kept, mut unheld) = (false, Vec::new());
     for path in paths {
         let bytes = match branch {
             Some((repo, name, _)) => {
-                let read = read_branch_file(repo, name, path, MAX_CAPTURED_DOCUMENT_BYTES);
-                read.await
+                let read = read_branch_file(repo, name, path, MAX_CAPTURED_DOCUMENT_BYTES).await;
+                let ignored = ["check-ignore", "-q", "--no-index", "--", path.as_str()];
+                if read.is_none() && git_text(repo, &ignored).await.is_ok() {
+                    unheld.push(path.clone());
+                }
+                read
             }
             None => match crate::session_storage::checked(root, path).await {
                 Ok(at)
@@ -5431,7 +5599,7 @@ async fn capture_protected_files(
         storage.write_doc(path, &bytes).await?;
         kept = true;
     }
-    Ok(kept)
+    Ok((kept, unheld))
 }
 
 const EDIT_TRIES: usize = 16;
