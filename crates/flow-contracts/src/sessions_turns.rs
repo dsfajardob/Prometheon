@@ -405,6 +405,11 @@ pub struct SessionCard {
     /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_tag: Option<String>,
+    /// When the card entered its current column. Written only by the driver's move path
+    /// (BOARD-02); absent on a card that has not moved since this field exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub column_entered_at_utc_ms: Option<i64>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card

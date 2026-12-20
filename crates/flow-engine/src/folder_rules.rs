@@ -564,6 +564,7 @@ mod tests {
     ) -> SessionCard {
         SessionCard {
             owner_tag: None,
+            column_entered_at_utc_ms: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,

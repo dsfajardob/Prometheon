@@ -15,19 +15,20 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode,
-    ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunId,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
-    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
-    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    BoardColumn, CardExecutionState as Cp, CardId, CardMoveReason, CardSize, CardWorktree,
+    CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome,
+    DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole,
+    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
+    RoundTeamSummary, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
+    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -1704,6 +1705,8 @@ impl Driver {
                     to,
                     by: Actor::System,
                     previous_branch_head: None,
+                    reason: Some(CardMoveReason::Merged),
+                    comment: None,
                 };
                 self.edit(|s| {
                     s.cards
@@ -1998,6 +2001,10 @@ impl Driver {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
             Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
+        } else if let SessionCommand::ReturnCard { .. } = command {
+            Err(DaemonError::BadRequest(
+                "Returning a card to the Backlog is not available yet".to_owned(),
+            ))
         } else if let SessionCommand::DeliveryTimingChanged = command {
             self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
                 .await;
@@ -2752,6 +2759,8 @@ impl Driver {
                 to,
                 by: Actor::User,
                 previous_branch_head,
+                reason: Some(CardMoveReason::Requeued),
+                comment: None,
             };
             self.event(event, None).await?;
         }
@@ -3834,6 +3843,8 @@ impl Driver {
                 to,
                 by: Actor::System,
                 previous_branch_head: None,
+                reason: Some(CardMoveReason::SentBackToFix),
+                comment: None,
             };
             self.event(event, None).await?;
         }
@@ -3877,6 +3888,8 @@ impl Driver {
             to,
             by: Actor::System,
             previous_branch_head: None,
+            reason: Some(CardMoveReason::MergeBlocked),
+            comment: None,
         };
         self.event(event, None).await
     }
@@ -6092,6 +6105,7 @@ async fn add_fix_card(
         code = next_card_code(&s.cards, issued);
         s.cards.push(SessionCard {
             owner_tag: owner_tag.clone(),
+            column_entered_at_utc_ms: None,
             id: card_id.clone(),
             session_id: s.id.clone(),
             code: code.clone(),
