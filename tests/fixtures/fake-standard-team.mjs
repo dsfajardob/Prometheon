@@ -43,6 +43,7 @@ const QA_FINDING = 'The saved note is not shown after a reload.';
 const CANNOT_BUILD = 'The developer cannot build this card.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
 const ASK_ARCHITECT = 'Ask the architect before building.';
+const ADVISER_VERDICT = 'ADVISER_VERDICT:';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -192,6 +193,13 @@ async function play(prompt) {
   const revised = prompt.includes(FINDING);
   if (prompt.includes(QUESTION)) {
     return ANSWER;
+  }
+  const adviserAt = prompt.indexOf(ADVISER_VERDICT);
+  if (adviserAt >= 0) {
+    const line = prompt.slice(adviserAt + ADVISER_VERDICT.length).split('\n')[0].trim();
+    const [word, ...rest] = line.split('|');
+    const note = rest.join('|').trim();
+    return note ? `${word.trim()}\n${note}` : word.trim();
   }
   if (prompt.includes('Check the product specification (docs/product-spec.md)')) {
     const docs = [read('docs/product-spec.md'), read('docs/architecture.md')];

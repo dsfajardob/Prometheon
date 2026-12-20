@@ -952,6 +952,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       overrides, override_patch: { ...overrides, model: 'gpt-5-mini' }, enabled: true,
       turn_tasks: [{ turn_id: 'turn_1', task_prompt: 'Check', output_kind: 'Text', position: { x: 5, y: 6 }, parent_loop_id: 'loop_1' }],
       owned_paths: ['docs/review.md'],
+      stops_yolo: false,
     };
     const turn: Required<FlowTurnDef> = {
       id: 'turn_1', order_index: 0, title: 'Review', description: 'Check the work', output_name: 'verdict', output_kind: 'Verdict',

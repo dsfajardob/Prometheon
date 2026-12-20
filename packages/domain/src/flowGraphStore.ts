@@ -316,6 +316,9 @@ function isValidationErrorForStep(
   if ('InvalidOutputGlob' in error) {
     return error.InvalidOutputGlob.node_id === nodeId;
   }
+  if ('InvalidStopsYolo' in error) {
+    return error.InvalidStopsYolo.node_id === nodeId;
+  }
   return error satisfies never;
 }
 
@@ -486,7 +489,8 @@ function isErrorInvolvingEdge(
     'UnknownAgent' in error ||
     'AgentNotRunnable' in error ||
     'RawCommandNode' in error ||
-    'InvalidOutputGlob' in error
+    'InvalidOutputGlob' in error ||
+    'InvalidStopsYolo' in error
   ) {
     return false;
   }
