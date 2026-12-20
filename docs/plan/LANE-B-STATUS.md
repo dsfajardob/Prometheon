@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 done (9/9). B1 EPC-010: `KNOWUI` (`KNOW-09..11`) in full gate + feature review (closes B1 16/16!).
-- Sub-agent: `KNOWUI` feature reviewer (fresh context).
+- **B0 done (9/9). B1 EPC-010 Knowledge plugin done (16/16, 100%)!** Next: sync `dev`, then start B2 (`ORPHANS-01..03`, `BACKUP-01..04`).
+- Sub-agent: none.
 
 ## Done on lane-b
 - `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
@@ -13,12 +13,14 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `EMBED` (`KNOW-05..06`) — chunking, OpenAI embeddings client, Qdrant/Chroma adapters, RRF fusion, `build_vector_index` (`docs/plan/lane-b/reviews/EMBED.md`, `PASS WITH FOLLOW-UPS`).
 - `STATE` (`STATE-01..05`) — locked `brain-state.v1` store, grant-gated tools/actions, host grants + `SKILL.md` filtering, `BrainPanel`/`TurnBrainWrites`, grant-gated toggles (`docs/plan/lane-b/reviews/STATE.md`, `PASS WITH FOLLOW-UPS`).
 - `NOTES` (`KNOW-07..08`) — grant-gated `brain_write`/`brain_undo_note`, frontmatter, user-edit sibling protection, crash-safe journal, contributed `agt_knowledge_writer` & optional `tpl_knowledge_notes` (`docs/plan/lane-b/reviews/NOTES.md`, `PASS WITH FOLLOW-UPS`).
+- `KNOWUI` (`KNOW-09..11`) — `KnowledgeSection`, lazy 2-hop `KnowledgeGraphView`, `KnowledgePathPanel`, `TurnKnowledgeLine`, `vectors/status.json` isolation, model-free `checks.mjs` & declared table surfaces (`1beae42a`, `docs/plan/lane-b/reviews/KNOWUI.md`, `PASS`).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
 - `B0-04` (`flow-tauri` `on_download` + `DataStorageSection.tsx` deferred blob revoke).
 - `B0-03A` (additive contract + Line A file hooks): `PluginRefusal::PluginUninstalling` (`crates/flow-contracts/src/plugins.rs`, `bindings.ts`), `crates/flow-daemon/src/{agent_configs.rs,projects_routes.rs,flow_configs.rs,plugin_host_routes.rs}`.
 - `STATE-03` (additive contracts + plugin host hooks, `PASS WITH FOLLOW-UPS`): `FlowGraphUiMeta.requested_brain_write_node_ids` (`crates/flow-contracts/src/lib.rs`, `bindings.ts`), `PluginHostApi` / `PluginSurfaceScope` (`packages/contracts/src/{pluginSurfaces,plugins}.ts`), `plugin_enablement.rs`, `library_inject.rs`, `flow_portability.rs`, `flow_configs.rs`, `run_manager.rs`, `plugin_context.rs`, `agent_executor.rs`, `session_driver.rs`.
+- `KNOWUI` (`387e6704`, additive contract): optional `runId?: string | undefined` on `inspector`/`session` `PluginSurfaceScope` (`packages/contracts/src/pluginSurfaces.ts`, `packages/canvas/src/LazyInspectorHost.tsx`).
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
@@ -33,7 +35,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 13 | 81% | in progress | now | 2026-12-20 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | done on lane-b | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
@@ -53,14 +55,10 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| KNOWUI | B | review | running | running | feature/EPC-010-KNOWUI | 2026-12-20 |
+| (none) | — | — | — | — | — | 2026-12-20 |
 
 ## Ledger
-- 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
-- 2026-12-19 19:50 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 97% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
-- 2026-12-19 20:01 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 96% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- 2026-12-19 21:38 -05 (`agy usage`): Gemini Weekly 98% rem, 5h 94% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-19 22:15 -05 (`agy usage`): Gemini Weekly 97% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-20 00:16 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 96% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs (all gate/smoke 0).

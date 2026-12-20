@@ -3163,7 +3163,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - EMBED: [x]KNOW-05 [x]KNOW-06
 - STATE: [x]STATE-01 [x]STATE-02 [x]STATE-03 [x]STATE-04 [x]STATE-05
 - NOTES: [x]KNOW-07 [x]KNOW-08
-- KNOWUI: [ ]KNOW-09 [ ]KNOW-10 [ ]KNOW-11
+- KNOWUI: [x]KNOW-09 [x]KNOW-10 [x]KNOW-11
 
 **EPC-014**
 - LAB: [x]LAB-01 [x]LAB-02 [x]LAB-03 [x]LAB-04 [x]LAB-05 [x]LAB-06
