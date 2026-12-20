@@ -59,8 +59,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 |---|---|---|---|---|---|---|
 | M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba` / `a45cc491`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
 | JOB2-ORPHANS (ORPHANS-03) | B | merged (`b8113de9`) | PASS (`--fast`) | PASS | lane-b | 2026-12-20 |
-| JOB2-PINS (PINS-03) | B | implementing | — | — | task/PINS-03 | 2026-12-20 |
+| JOB2-PINS (PINS-03) | B | fixing | PASS (`--fast`) | FIX | task/PINS-03 | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 15:48 -05 (`agy usage`): Gemini W 88%, 5h 89%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 3.
+- 2026-12-20 16:10 -05 (`agy usage`): Gemini W 88%, 5h 87%; Claude/GPT W 96%, 5h 100%.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 4.
