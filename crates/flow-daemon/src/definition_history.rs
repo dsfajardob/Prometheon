@@ -65,7 +65,7 @@ pub(crate) fn etag_header(rev: u32) -> HeaderMap {
         .unwrap_or_default()
 }
 
-fn summary_at(
+pub(crate) fn summary_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     idx: usize,

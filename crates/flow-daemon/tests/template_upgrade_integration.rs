@@ -34,7 +34,9 @@ use flow_daemon::{
         build_harness_registry, content_hash, load_agent_definition_entries_from,
         load_flow_definition_entries_from,
     },
-    flow_configs::{FLOW_TEMPLATES_SUBDIR, ensure_flow_templates_seeded_from},
+    flow_configs::{
+        FLOW_TEMPLATES_SUBDIR, delete_flow_template_on_disk, ensure_flow_templates_seeded_from,
+    },
     start_daemon_with_detector,
 };
 use flow_harnesses::DefaultHarnessRegistry;
@@ -360,6 +362,14 @@ async fn install_agent(
     Ok(installed.map_err(|e| e.0.status.to_string())?)
 }
 
+/// The restore of a kept template revision; an error is its HTTP status.
+async fn restore_template(data: &Path, id: &str, revision: u32, root: &Path) -> TestResult {
+    let restored =
+        restore_flow_template_version(data, &FlowId::new(id), revision, Some(root)).await;
+    let _ = restored.map_err(|e| e.0.status.to_string())?;
+    Ok(())
+}
+
 /// The HTTP status an install was refused with, if it was.
 fn refused<T>(result: TestResult<T>) -> Option<String> {
     result.err().map(|e| e.to_string())
@@ -422,17 +432,87 @@ async fn installing_a_shipped_template_keeps_the_copy_and_follows_later_versions
     );
 
     // Restoring the user's revision brings the copy back, and the offer with it.
-    let _ = restore_flow_template_version(data.path(), &FlowId::new(ids[0]), 1)
-        .await
-        .map_err(|e| e.0.status.to_string())?;
+    restore_template(data.path(), ids[0], 1, v2.path()).await?;
     assert!(std::fs::read_to_string(&file)?.contains("my own name"));
     let updates = definition_updates(data.path(), Some(v2.path())).await;
     assert_eq!(updates.flow_templates, vec![update(ids[0], 1, 2)?]);
 
-    // Installed again, the copy follows the next shipped version at the next start.
-    let _ = install(ids[0]).await?;
+    // Restoring the installed revision makes the copy unedited again: it follows the next
+    // shipped version at the next start.
+    restore_template(data.path(), ids[0], 2, v2.path()).await?;
+    let marker = std::fs::read_to_string(dir.join(".seeded"))?;
+    let hash = content_hash(&std::fs::read_to_string(&file)?);
+    assert!(marker.contains(&format!("{}\t{hash}", ids[0])), "{marker}");
     ensure_flow_templates_seeded_from(data.path(), Some(v3.path())).await?;
     assert_eq!(version_of(&file)?, json!(3));
+
+    // A deleted template takes its kept revisions with it. (Edited first: the delete seeds from
+    // the daemon's own definitions, which would drop an unedited copy of a made-up id itself.)
+    std::fs::write(&file, edited.to_string())?;
+    delete_flow_template_on_disk(data.path(), &FlowId::new(ids[0])).await?;
+    assert!(
+        !history.exists(),
+        "the history of a deleted template is left"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shipped_definition_holding_a_key_is_refused_and_nothing_changes() -> TestResult {
+    let (data, v1, v2) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (tpl, agt) = ("tpl_inst_keyed", "agt_inst_keyed");
+    // Key-shaped only once joined, so this file holds no key.
+    let key = ["sk-", "inst0123456789abcdefghijk"].concat();
+    for (flows, id, field) in [(true, tpl, "description"), (false, agt, "system_prompt")] {
+        shipped_root(v1.path(), flows, &[id], 1)?;
+        shipped_root(v2.path(), flows, &[id], 2)?;
+        let sub = if flows { "flows" } else { "agents" };
+        let shipped_file = v2.path().join(format!("{sub}/{id}.json"));
+        let mut shipped: Value = serde_json::from_str(&std::fs::read_to_string(&shipped_file)?)?;
+        shipped[field] = json!(format!("use {key}"));
+        std::fs::write(&shipped_file, shipped.to_string())?;
+    }
+    ensure_flow_templates_seeded_from(data.path(), Some(v1.path())).await?;
+    let tpl_file = data
+        .path()
+        .join(FLOW_TEMPLATES_SUBDIR)
+        .join(format!("{tpl}.json"));
+    let mut edited: Value = serde_json::from_str(&std::fs::read_to_string(&tpl_file)?)?;
+    edited["name"] = json!("my keyless template");
+    std::fs::write(&tpl_file, edited.to_string())?;
+    let agt_file = data.path().join(format!("agents/{agt}.json"));
+    std::fs::create_dir_all(data.path().join("agents"))?;
+    let mut user: Value = serde_json::from_str(&std::fs::read_to_string(
+        v1.path().join(format!("agents/{agt}.json")),
+    )?)?;
+    user["name"] = json!("my keyless agent");
+    std::fs::write(&agt_file, user.to_string())?;
+    let db = DaemonDb::connect(data.path()).await?;
+    let registry = build_harness_registry(None);
+    seed_preconfigured_agents_from_dir(&db, data.path(), Some(v2.path()), registry.as_ref())
+        .await?;
+
+    let (tpl_before, agt_before) = (
+        std::fs::read_to_string(&tpl_file)?,
+        std::fs::read_to_string(&agt_file)?,
+    );
+    let tpl_refused = install_template(data.path(), tpl, v2.path()).await;
+    assert_eq!(refused(tpl_refused).as_deref(), Some("422"));
+    let agt_refused = install_agent(&db, data.path(), agt, v2.path()).await;
+    assert_eq!(refused(agt_refused).as_deref(), Some("422"));
+    assert_eq!(std::fs::read_to_string(&tpl_file)?, tpl_before);
+    assert_eq!(std::fs::read_to_string(&agt_file)?, agt_before);
+    let agent = db.get_agent(&AgentId::new(agt)).await?.ok_or(agt)?;
+    assert_eq!(agent.name, "my keyless agent");
+    for history in [
+        data.path()
+            .join(FLOW_TEMPLATES_SUBDIR)
+            .join(".history")
+            .join(tpl),
+        data.path().join("agents/.history").join(agt),
+    ] {
+        assert!(!history.exists(), "{}", history.display());
+    }
     Ok(())
 }
 
@@ -485,6 +565,14 @@ async fn install_update_routes_answer_and_a_restore_brings_the_agent_copy_back()
     let uri = format!("/api/flow-graph-templates/{seeded}/install-update");
     let (status, body) = send(&daemon, Method::POST, &uri, None).await?;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    for (template, expected) in [
+        (seeded, StatusCode::OK),
+        ("tpl_nope_none", StatusCode::NOT_FOUND),
+    ] {
+        let uri = format!("/api/flow-graph-templates/{template}/versions");
+        let (status, body) = send(&daemon, Method::GET, &uri, None).await?;
+        assert_eq!(status, expected, "{body}");
+    }
     let (status, _) = send(
         &daemon,
         Method::POST,

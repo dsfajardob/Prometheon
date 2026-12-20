@@ -1444,12 +1444,24 @@ pub async fn delete_flow_template_on_disk(
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
     let path = flow_template_config_path(data_dir, template_id);
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(DaemonError::NotFound(
-            format!("flow template '{template_id}' not found"),
-        )),
-        Err(err) => Err(DaemonError::Io(err)),
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DaemonError::NotFound(format!(
+                "flow template '{template_id}' not found"
+            )));
+        }
+        Err(err) => return Err(DaemonError::Io(err)),
     }
+    // Its kept revisions go with it: a later template under the same id starts a history of its own.
+    let history = (data_dir.join(FLOW_TEMPLATES_SUBDIR))
+        .join(crate::definition_history::HISTORY_DIR)
+        .join(template_id.as_str());
+    if let Err(err) = tokio::fs::remove_dir_all(&history).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %history.display(), error = %err, "could not remove a deleted template's history");
+    }
+    Ok(())
 }
 
 // ─── REST ROUTER & HANDLERS ─────────────────────────────────────────────────
