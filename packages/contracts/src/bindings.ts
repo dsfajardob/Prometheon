@@ -853,6 +853,25 @@ export type CardExecutionState = "pending" | "running" |
 
 export type CardId = string;
 
+/**  Why a card changed column (`SessionEvent::CardMoved`). */
+export type CardMoveReason = 
+/**
+ *  The card passed its steps and is done. Where a writable Git folder holds its work, that
+ *  work is in the session branch; a plain folder or a card with no commits has no merge.
+ */
+"finished" | 
+/**  A taken-back card was put back on the Backlog. */
+"requeued" | 
+/**
+ *  A blocked card went back to its agent to fix what kept it from being done (a merge
+ *  that failed, a locked document it changed), and the card runs again.
+ */
+"sent_back_to_fix" | 
+/**  What kept the card from being done is the user's to fix: it waits in Blocked. */
+"merge_blocked" | 
+/**  A person returned the card to the Backlog. */
+"returned";
+
 export type CardSize = "S" | "M" | "L";
 
 /**
@@ -4733,6 +4752,14 @@ export type ResolvedAgentSettings = {
 	provenance: { [key in string]: FieldProvenance },
 };
 
+/**
+ *  The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
+ *  an optional comment from the person who returned it.
+ */
+export type ReturnCardRequest = {
+	comment?: string | null,
+};
+
 export type ReviseSessionSpecRequest = {
 	spec_id?: SpecId | null,
 	spec_version?: number | null,
@@ -5154,6 +5181,11 @@ export type SessionCard = {
 	 *  (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
 	 */
 	owner_tag?: string | null,
+	/**
+	 *  When the card entered its current column. Written only by the driver's move path
+	 *  (BOARD-02); absent on a card that has not moved since this field exists.
+	 */
+	column_entered_at_utc_ms?: number | null,
 };
 
 /**
@@ -5212,6 +5244,8 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
+/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
+{ type: "return_card"; card_id: CardId; comment?: string | null } | 
 /**
  *  Take the delivery back with one revert commit on its target and session branch, then
  *  mark its Done cards taken back. Refused, with nothing changed, as
@@ -5352,7 +5386,11 @@ code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: Card
  *  The head of the card's own branch, deleted as the card went back to the Backlog
  *  after a take-back (it starts on a fresh branch from the session's head).
  */
-previous_branch_head?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
+previous_branch_head?: string | null; 
+/**  Why the card moved; absent on a move logged before reasons existed. */
+reason?: CardMoveReason | null; 
+/**  What the person who moved the card wrote about it. */
+comment?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
 { type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */

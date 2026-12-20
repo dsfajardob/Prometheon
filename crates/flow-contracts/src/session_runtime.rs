@@ -244,6 +244,32 @@ pub struct SelectCardsRequest {
     pub card_ids: Vec<CardId>,
 }
 
+/// Why a card changed column (`SessionEvent::CardMoved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CardMoveReason {
+    /// The card passed its steps and is done. Where a writable Git folder holds its work, that
+    /// work is in the session branch; a plain folder or a card with no commits has no merge.
+    Finished,
+    /// A taken-back card was put back on the Backlog.
+    Requeued,
+    /// A blocked card went back to its agent to fix what kept it from being done (a merge
+    /// that failed, a locked document it changed), and the card runs again.
+    SentBackToFix,
+    /// What kept the card from being done is the user's to fix: it waits in Blocked.
+    MergeBlocked,
+    /// A person returned the card to the Backlog.
+    Returned,
+}
+
+/// The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
+/// an optional comment from the person who returned it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReturnCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
 /// One dependency between two cards of a session, by card code: `card_code` waits for
 /// `prerequisite_code` (an entry of the card's `depends_on_codes`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1122,6 +1148,12 @@ pub enum SessionEvent {
         /// after a take-back (it starts on a fresh branch from the session's head).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_branch_head: Option<String>,
+        /// Why the card moved; absent on a move logged before reasons existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<CardMoveReason>,
+        /// What the person who moved the card wrote about it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
     },
     CardRunStarted {
         card_id: CardId,
@@ -1414,6 +1446,12 @@ pub enum SessionCommand {
     DeleteCard {
         card_id: CardId,
         confirm_delete_commits: bool,
+    },
+    /// A person returns the card to the Backlog, with an optional comment kept on its move.
+    ReturnCard {
+        card_id: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
     },
     /// Take the delivery back with one revert commit on its target and session branch, then
     /// mark its Done cards taken back. Refused, with nothing changed, as
@@ -1811,6 +1849,41 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_sessions_and_moves_read_and_a_move_keeps_its_reason_and_comment()
+    -> Result<(), serde_json::Error> {
+        let session = r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T",
+            "brief":"","status":"Paused","yolo_enabled":false,"delivered_round":0,
+            "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[{"id":"crd_1",
+            "session_id":"ses_1","code":"C-1","title":"t","brief":"b","column":"Done",
+            "group_name":null,"tags":[],"depends_on_codes":[],"assigned_agent_name":null,
+            "author_name":"me","round":1,"iteration":0,"max_iterations":3,"size":"M",
+            "branch_name":null,"commits_count":0,"passed_qa_first_try":true,
+            "sent_back_count":0,"total_tokens":0,"updated_at_utc_ms":1}],"timeline":[],
+            "assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#;
+        let session: crate::Session = serde_json::from_str(session)?;
+        let entered = session.cards.iter().map(|c| c.column_entered_at_utc_ms);
+        assert_eq!(entered.collect::<Vec<_>>(), vec![None]);
+        let old = r#"{"type":"card_moved","card_id":"crd_1","from":"InProgress","to":"Done","by":{"kind":"system"}}"#;
+        let parsed: SessionEvent = serde_json::from_str(old)?;
+        assert!(matches!(
+            parsed,
+            SessionEvent::CardMoved {
+                reason: None,
+                comment: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&parsed)?, old);
+        let returned = r#"{"type":"card_moved","card_id":"crd_1","from":"ToTest","to":"Backlog","by":{"kind":"user"},"reason":"returned","comment":"Split it"}"#;
+        let parsed: SessionEvent = serde_json::from_str(returned)?;
+        assert_eq!(serde_json::to_string(&parsed)?, returned);
+        let reason = serde_json::to_string(&CardMoveReason::SentBackToFix)?;
+        assert_eq!(reason, r#""sent_back_to_fix""#);
+        Ok(())
+    }
 
     #[test]
     fn plan_estimated_and_pre_run_estimates_round_trip_with_their_provenance()

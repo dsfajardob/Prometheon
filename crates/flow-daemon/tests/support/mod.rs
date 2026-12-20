@@ -119,3 +119,33 @@ pub fn accepted(config: DaemonConfig) -> DaemonConfig {
     );
     config
 }
+
+/// Puts a session card in `column` straight in the workspace store, as a test's stand-in for
+/// work that moved it (no route moves a card there). A write that met the driver's is read and
+/// made again.
+#[allow(
+    dead_code,
+    reason = "only the tests that need a card in a given column use it"
+)]
+pub async fn set_card_column(
+    store: &flow_daemon::WorkspaceStore,
+    session_id: &flow_contracts::SessionId,
+    card_id: &flow_contracts::CardId,
+    column: flow_contracts::BoardColumn,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..20 {
+        let db = store.db();
+        let mut session = db
+            .get_session(session_id, None)
+            .await?
+            .ok_or("no session")?;
+        let read = session.updated_at_utc_ms;
+        let card = session.cards.iter_mut().find(|c| &c.id == card_id);
+        card.ok_or("no card")?.column = column;
+        match db.update_session(&session, read).await {
+            Err(flow_daemon::DaemonError::Conflict { .. }) => {}
+            written => return written.map(drop).map_err(Into::into),
+        }
+    }
+    Err("the session kept changing".into())
+}
