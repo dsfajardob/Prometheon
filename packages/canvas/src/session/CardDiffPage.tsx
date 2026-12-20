@@ -1,0 +1,211 @@
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
+import { diffRefusal, useSessionStore } from '@prometheon/domain';
+import type { Spec003ApiClient } from '@prometheon/domain';
+import { loadCardDiffViewer } from '@prometheon/inspectors';
+import type { DiffSide } from '@prometheon/inspectors';
+import { Badge, Button, DrawerShell, FIELD_CLASS, isEditableElementFocused } from '@prometheon/ui';
+import { Maximize2, Minimize2 } from 'lucide-react';
+
+const CardDiffViewer = lazy(loadCardDiffViewer);
+
+/** One remembered width for every card's diff drawer, and one Unified/Split choice. */
+export const CARD_DIFF_DRAWER_KEY = 'prometheon.card-diff.drawer-width.v1';
+const CARD_DIFF_LAYOUT_KEY = 'prometheon.card-diff.layout.v1';
+
+export interface CardDiffPageProps {
+  readonly session: Session;
+  readonly card: SessionCard;
+  /** The session's linked folders; the switch shows only with more than one. */
+  readonly folders: readonly LinkedFolder[];
+  readonly client: Spec003ApiClient | null;
+  /** The full page in the session's workspace (true) or the drawer over the Board (false). */
+  readonly expanded: boolean;
+}
+
+/** A card's diff in the drawer or as the full page; the parent keeps it at one place, so a switch keeps the loaded diff. */
+export function CardDiffPage(props: CardDiffPageProps): ReactElement {
+  const { session, card, folders, client, expanded } = props;
+  const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
+  const [since, setSince] = useState(false);
+  const [diff, setDiff] = useState<CardDiffResponse | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // A `diff_changed` loads the diff again once; a second before a read succeeds shows its sentence.
+  const changedInRow = useRef(false);
+  // Only the latest read lands: an older answer (another folder, a closed view) is dropped.
+  const request = useRef(0);
+  const expandCardDiff = useSessionStore((s) => s.expandCardDiff);
+  const closeCardDiff = useSessionStore((s) => s.closeCardDiff);
+  // Per path, the last mark the daemon confirmed (or loaded): a failed change goes back to it.
+  const confirmed = useRef(new Map<string, boolean>());
+
+  const fetchDiff = useCallback((): void => {
+    const get = client?.getCardDiff;
+    if (get === undefined) return;
+    request.current += 1;
+    const asked = request.current;
+    void get(session.id, card.id, { folder, sinceLastReview: since }).then((answer) => {
+      if (asked !== request.current) return;
+      changedInRow.current = false;
+      confirmed.current.clear();
+      setDiff(answer);
+    }).catch((err: unknown) => {
+      if (asked !== request.current) return;
+      setDiff(null);
+      setNotice(diffRefusal(err).sentence);
+    });
+  }, [client, session.id, card.id, folder, since]);
+
+  useEffect(() => {
+    fetchDiff();
+    return (): void => { request.current += 1; };
+  }, [fetchDiff]);
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isEditableElementFocused(event.target)) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      event.preventDefault();
+      expandCardDiff(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return (): void => { window.removeEventListener('keydown', onKey); };
+  }, [expanded, expandCardDiff]);
+
+  /** A `diff_changed` loads the diff again, once until a read succeeds; true when it did. */
+  const reloadOnce = (err: unknown): boolean => {
+    if (diffRefusal(err).code !== 'diff_changed' || changedInRow.current) return false;
+    changedInRow.current = true;
+    setNotice(null);
+    fetchDiff();
+    return true;
+  };
+
+  const shownFolder = folder ?? card.folder_id ?? folders[0]?.id ?? null;
+  const commits = (card.folder_commits ?? []).find((c) => shownFolder === null || c.folder_id === shownFolder);
+  const hasEarlierReview = commits?.reviewed_sha != null && commits.merged_head_sha == null;
+  const switchTo = (next: { readonly folder?: string; readonly since?: boolean }): void => {
+    setDiff(null);
+    setNotice(null);
+    if (next.folder !== undefined) setFolder(next.folder);
+    if (next.since !== undefined) setSince(next.since);
+  };
+
+  const setViewed = (path: string, patchHash: Blake3Hash, viewed: boolean): void => {
+    const mark = (on: boolean): void => {
+      setDiff((d) => (d === null ? d : { ...d, files: d.files.map((f) => (f.path === path ? { ...f, viewed: on } : f)) }));
+    };
+    const put = client?.setCardViewedFiles;
+    if (put === undefined) return;
+    if (!confirmed.current.has(path)) confirmed.current.set(path, !viewed);
+    mark(viewed);
+    setNotice(null);
+    void put(session.id, card.id, folder, [{ path, patch_hash: patchHash, viewed }]).then(() => {
+      confirmed.current.set(path, viewed);
+    }).catch((err: unknown) => {
+      mark(confirmed.current.get(path) ?? !viewed);
+      if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence);
+    });
+  };
+
+  const loadLines = (shown: CardDiffResponse, path: string, start: number, count: number): Promise<DiffLinesResponse> => {
+    const lines = client?.getCardDiffLines;
+    if (lines === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
+    const asked = lines(session.id, card.id, { folder, path, commit: shown.head_sha }, start, count);
+    // The viewer says a refusal on its own line; the page only reloads a changed diff.
+    void asked.catch(reloadOnce);
+    return asked;
+  };
+
+  const loadFileDiff = (shown: CardDiffResponse, path: string): Promise<CardDiffFile> => {
+    const get = client?.getCardDiffFile;
+    if (get === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
+    setNotice(null);
+    const asked = get(session.id, card.id, { folder, sinceLastReview: since, path, commit: shown.head_sha });
+    // The viewer only says it could not load; the daemon's sentence (too large, binary) shows here once.
+    void asked.catch((err: unknown) => { if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence); });
+    return asked;
+  };
+
+  const controls = (
+    <>
+      {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">QA not passed</Badge>
+        : card.qa_passed === true ? <Badge tone="success" testId="card-diff-verdict">QA passed</Badge> : null}
+      {folders.length > 1 ? (
+        <select aria-label="Folder" data-testid="card-diff-folder" value={shownFolder ?? ''} onChange={(e) => { switchTo({ folder: e.target.value }); }} className={FIELD_CLASS}>
+          {folders.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}
+        </select>
+      ) : null}
+    </>
+  );
+
+  const quiet = 'text-xs text-muted-foreground';
+  const body = (
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-2">
+      {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
+      {diff === null ? (notice === null ? <p className={quiet}>Loading the changes…</p> : null) : (
+        <>
+          {diff.since_last_review ? <p className={quiet}>Viewed marks set here belong to the changes since your last review, not to the whole diff.</p> : null}
+          <div className="min-h-0 flex-1">
+            <Suspense fallback={<p className={quiet}>Loading the changes…</p>}>
+              <CardDiffViewer
+                diff={diff}
+                onLoadLines={(path, start, count) => loadLines(diff, path, start, count)}
+                onLoadFileDiff={client?.getCardDiffFile === undefined ? undefined : (path) => loadFileDiff(diff, path)}
+                rawUrl={(path: string, side: DiffSide) => client?.cardDiffRawUrl?.(session.id, card.id, { folder, path, commit: side === 'base' ? diff.base_sha : diff.head_sha }) ?? ''}
+                onViewedChange={setViewed}
+                sinceLastReview={since}
+                onSinceLastReviewChange={(next) => { switchTo({ since: next }); }}
+                hasEarlierReview={hasEarlierReview}
+                storageKey={CARD_DIFF_LAYOUT_KEY}
+              />
+            </Suspense>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  if (expanded) {
+    return (
+      <section data-testid="card-diff-page" aria-label={`Changes of ${card.code}`} className="flex min-h-[32rem] flex-1 flex-col gap-3 px-4 pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">{card.code}</span>
+          <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{card.title}</h2>
+          {controls}
+          <Button variant="ghost" size="sm" testId="card-diff-collapse" className="ml-auto" onClick={() => { expandCardDiff(false); }}>
+            <Minimize2 />
+            Collapse
+          </Button>
+        </div>
+        {body}
+      </section>
+    );
+  }
+  return (
+    <div className="fixed inset-y-0 right-0 z-40 flex">
+      <DrawerShell
+        title={card.title}
+        subtitle={card.code}
+        onClose={closeCardDiff}
+        testId="card-diff-drawer"
+        defaultWidth={720}
+        minWidth={480}
+        maxWidth={960}
+        storageKey={CARD_DIFF_DRAWER_KEY}
+        headerActions={(
+          <>
+            {controls}
+            <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel="Expand" title="Expand" onClick={() => { expandCardDiff(true); }}>
+              <Maximize2 />
+            </Button>
+          </>
+        )}
+      >
+        {body}
+      </DrawerShell>
+    </div>
+  );
+}

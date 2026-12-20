@@ -110,6 +110,27 @@ interface SessionStoreData {
   readonly ownerRouteRefusal: string | null;
   /** Per watched session, the last move of each card its event stream reported. */
   readonly cardMoves: Readonly<Record<SessionId, Readonly<Record<CardId, CardMove>>>>;
+  /**
+   * The card whose diff is open, and whether as the full page. Kept here because the Board, which
+   * opens it, reaches the session's workspace only through the view props of the contracts.
+   */
+  readonly cardDiff: OpenCardDiff | null;
+}
+
+export interface OpenCardDiff {
+  readonly sessionId: SessionId;
+  readonly cardId: CardId;
+  readonly expanded: boolean;
+}
+
+/**
+ * Whether the daemon has a diff to show for the card: a merged diff was recorded, or (before
+ * Done, where a merged branch shows no change) it has a branch. A card that never started
+ * answers 404 (no branch) or 409 `no_session_branch`.
+ */
+export function cardHasDiff(card: SessionCard): boolean {
+  const merged = (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);
+  return merged || (card.column !== 'Done' && card.branch_name != null);
 }
 
 /** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */
@@ -418,6 +439,11 @@ export interface SessionStoreState extends SessionStoreData {
   readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
+  /** Opens the card's diff in the drawer. */
+  readonly openCardDiff: (sessionId: SessionId, cardId: CardId) => void;
+  /** Shows the open diff as the full page (true) or in the drawer (false). */
+  readonly expandCardDiff: (expanded: boolean) => void;
+  readonly closeCardDiff: () => void;
   /**
    * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
    * turns triggers on again; or stops everything at once. Answers the daemon's refusal in its
@@ -552,6 +578,7 @@ function createInitialData(): SessionStoreData {
     ownersChecked: {},
     ownerRouteRefusal: null,
     cardMoves: {},
+    cardDiff: null,
   };
 }
 
@@ -1854,6 +1881,18 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     clearGateNotice(): void {
       set({ gateNotice: null });
+    },
+
+    openCardDiff(sessionId: SessionId, cardId: CardId): void {
+      set({ cardDiff: { sessionId, cardId, expanded: false } });
+    },
+
+    expandCardDiff(expanded: boolean): void {
+      set((state) => (state.cardDiff === null ? {} : { cardDiff: { ...state.cardDiff, expanded } }));
+    },
+
+    closeCardDiff(): void {
+      set({ cardDiff: null });
     },
 
     async recoveryAction(action: RecoveryAction, client?: RecoveryClient): Promise<string | null> {

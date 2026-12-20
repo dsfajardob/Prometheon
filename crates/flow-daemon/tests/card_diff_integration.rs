@@ -461,3 +461,140 @@ async fn a_cards_diff_lines_raw_file_and_viewed_marks_are_served() -> TestResult
     assert!(marks().await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let repo = ws.path();
+    git(repo, &["init", "-q", "-b", "main"])?;
+    std::fs::write(repo.join(".gitattributes"), "gen.txt linguist-generated\n")?;
+    git(repo, &["add", "-A"])?;
+    git(repo, &["commit", "-q", "-m", "start"])?;
+    let config = DaemonConfig {
+        data_dir: data.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let project = json!({"name": "P", "description": "", "root_path": repo});
+    let (_, project) = call(&d, Method::POST, "/api/projects", project).await?;
+    let new_session = json!({"project_id": project["id"], "title": "S", "brief": "B", "yolo_enabled": false, "turns": []});
+    let (_, session) = call(&d, Method::POST, "/api/sessions", new_session).await?;
+    let sid = SessionId::new(session["id"].as_str().ok_or("no session")?);
+    let card = json!({"code": "K-1", "title": "K", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []});
+    let (_, with_card) = call(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        card,
+    )
+    .await?;
+    let card_id = with_card["cards"][0]["id"]
+        .as_str()
+        .ok_or("no card")?
+        .to_owned();
+    git(repo, &["branch", &session_branch_name(&sid)])?;
+    let lines =
+        |n: usize, width: usize| -> String { (0..n).map(|i| format!("{i:0width$}\n")).collect() };
+    let (big, huge) = (lines(1_500, 8), lines(60_000, 80));
+    let files: [(&str, &[u8]); 4] = [
+        ("big.txt", big.as_bytes()),
+        ("gen.txt", b"made\n"),
+        ("huge.txt", huge.as_bytes()),
+        ("i.png", b"\x89PNG\r\n\x1a\n\0\0"),
+    ];
+    let branch = card_branch_name(&sid, "K-1").ok_or("no branch")?;
+    let head = commit_on(repo, &branch, &files)?;
+    let base = format!("/api/sessions/{sid}/cards/{card_id}/diff");
+    let watched = [repo.join(".git"), repo.join(".prometheon")];
+    let before = snapshot(&watched)?;
+    let (st, whole) = call(&d, Method::GET, &base, Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{whole}");
+    let hunks = |d: &Value| {
+        (d["files"].as_array().into_iter().flatten())
+            .map(|f| (f["path"].clone(), f["hunks"].is_array()))
+            .collect::<Vec<_>>()
+    };
+    let none = |p: &str| (json!(p), false);
+    let listed = vec![
+        none("big.txt"),
+        none("gen.txt"),
+        none("huge.txt"),
+        none("i.png"),
+    ];
+    assert_eq!(
+        hunks(&whole),
+        listed,
+        "the whole diff leaves their hunks out"
+    );
+    let one = |path: &str| format!("{base}?path={path}&commit={head}");
+    for path in ["big.txt", "gen.txt"] {
+        let (st, file) = call(&d, Method::GET, &one(path), Value::Null).await?;
+        assert_eq!(
+            (st, hunks(&file)),
+            (StatusCode::OK, vec![(json!(path), true)])
+        );
+        let (mut file, mut rest) = (file, whole.clone());
+        for v in [&mut file, &mut rest] {
+            v.as_object_mut().ok_or("no object")?.remove("files");
+        }
+        assert_eq!(file, rest, "every other field as for the whole diff");
+    }
+    let refusals = [
+        (
+            one("huge.txt"),
+            StatusCode::CONFLICT,
+            "diff_unavailable",
+            "This file's changes are too large to show here.",
+        ),
+        (
+            one("i.png"),
+            StatusCode::CONFLICT,
+            "diff_unavailable",
+            "This is a binary file; its changes cannot be shown as text.",
+        ),
+        (
+            one("nope.txt"),
+            StatusCode::NOT_FOUND,
+            "",
+            "'nope.txt' is not a file of the card's diff.",
+        ),
+        (
+            format!("{base}?path=big.txt"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "commit_required",
+            "",
+        ),
+        (
+            format!("{base}?path=../x&commit={head}"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "path_not_safe",
+            "",
+        ),
+        (
+            format!("{base}?path=big.txt&commit={}", "0".repeat(40)),
+            StatusCode::CONFLICT,
+            "diff_changed",
+            "",
+        ),
+    ];
+    for (uri, status, code, sentence) in refusals {
+        let (st, body) = call(&d, Method::GET, &uri, Value::Null).await?;
+        assert_eq!(st, status, "{uri}: {body}");
+        if !code.is_empty() {
+            assert_eq!(body["fields"][0]["code"], json!(code), "{uri}");
+        }
+        if !sentence.is_empty() {
+            assert_eq!(body["detail"], json!(sentence), "{uri}: {body}");
+        }
+    }
+    let (_, again) = call(&d, Method::GET, &base, Value::Null).await?;
+    assert_eq!(again, whole, "the whole diff is the same answer");
+    assert_eq!(
+        snapshot(&watched)?,
+        before,
+        "a GET wrote to the repository or the store"
+    );
+    Ok(())
+}

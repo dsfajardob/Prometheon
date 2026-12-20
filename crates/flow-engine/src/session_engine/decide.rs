@@ -57,6 +57,8 @@ pub enum EngineCommand {
     CompleteTurn {
         turn_id: TurnId,
     },
+    /// To `Done` once every step that covers the card approved it; to `Blocked` when a
+    /// prerequisite can no longer finish ([`SessionState::prerequisites_lost`]).
     MoveCard {
         card_id: CardId,
         to: BoardColumn,
@@ -146,6 +148,14 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             card_id: card.id.clone(),
             to: BoardColumn::Done,
         });
+    }
+    // Once the round's selection holds (every step before the per-card ones completed), a
+    // chosen card whose prerequisite can no longer finish goes to Blocked.
+    let line = state.turns.iter().position(PlannedTurn::per_card);
+    let chosen = line.is_some_and(|p| (state.turns.iter().take(p)).all(|t| state.is_completed(t)));
+    for (card_id, _) in state.prerequisites_lost().into_iter().filter(|_| chosen) {
+        let to = BoardColumn::Blocked;
+        out.push(EngineCommand::MoveCard { card_id, to });
     }
     let open = open_turns(state);
     for turn in &open {
@@ -266,19 +276,30 @@ fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
     }
 }
 
-/// The round has nothing left to run: the session finishes when no card is left, else the
-/// next round starts, or the session stops at its round limit.
+/// The round has nothing left to run: when a card is left (one returned to the Backlog this
+/// round included) the next round starts, or the session stops at its round limit. A card
+/// Blocked for good ([`SessionState::blocked_out`]) is left for no round; when nothing else is
+/// left the session waits for the person on the last per-card step, naming every such card of
+/// the board (also one Blocked in an earlier round), and never finishes over it.
 fn round_over(state: &SessionState) -> EngineCommand {
-    let per_card = state.turns.iter().any(PlannedTurn::per_card);
-    let left = state.open_cards().any(|c| !state.card_approved(&c.id));
-    match (!per_card || !left, state.round < state.max_rounds.get()) {
-        (true, _) => EngineCommand::FinishSession,
-        (false, true) => EngineCommand::StartRound {
+    let last = state.turns.iter().rev().find(|t| t.per_card());
+    let left = (state.open_cards()).any(|c| !state.blocked_out(c) && !state.card_approved(&c.id))
+        || (state.cards.iter()).any(|c| c.selected && state.returned.contains(&c.id));
+    let blocked: Vec<String> = (state.cards.iter())
+        .filter(|c| state.blocked_out(c) && !state.card_approved(&c.id))
+        .map(|c| c.code.clone())
+        .collect();
+    match (last, left, state.round < state.max_rounds.get()) {
+        (Some(_), true, true) => EngineCommand::StartRound {
             round: state.round.saturating_add(1),
         },
-        (false, false) => EngineCommand::EndSession {
+        (Some(_), true, false) => EngineCommand::EndSession {
             status: SessionStatus::StoppedAtLimit,
         },
+        (Some(turn), false, _) if !blocked.is_empty() => {
+            hold(Some(turn), HoldReason::BlockedCards(blocked))
+        }
+        (Some(_), false, _) | (None, _, _) => EngineCommand::FinishSession,
     }
 }
 
@@ -350,9 +371,14 @@ fn dispatch(
         .iter()
         .filter(|((t, _), u)| t == &turn.turn_id && u.round == state.round && in_flight(&u.phase))
         .count();
+    // A Blocked card starts only when a person asked for its failed unit again this round.
+    let retried = |c: &CardId| {
+        (state.current_unit(&turn.turn_id, Some(c))).is_some_and(|u| u.phase == UnitPhase::Retry)
+    };
     let candidates: Vec<Option<CardId>> = if turn.per_card() {
         state
             .open_cards()
+            .filter(|c| c.column != BoardColumn::Blocked || retried(&c.id))
             .filter(|c| c.depends_on_codes.iter().all(|code| state.code_done(code)))
             .filter(|c| previous.is_none_or(|p| goes_on(state, p, &c.id)))
             .map(|c| Some(c.id.clone()))
@@ -438,11 +464,16 @@ fn dispatch_then_hold(
 
 /// Why nothing runs and nothing can start in `turn`.
 fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
-    // A failed unit holds its own turn, also one the per-card line runs again for a review.
-    let failed = state
-        .units
-        .iter()
-        .find(|((_, _), u)| u.round == state.round && u.phase == UnitPhase::Failed);
+    // A failed unit holds its own turn, also one the per-card line runs again for a review;
+    // one whose card is Blocked holds nothing.
+    let blocked = |c: &Option<CardId>| {
+        let card = c
+            .as_ref()
+            .and_then(|id| state.cards.iter().find(|k| &k.id == id));
+        card.is_some_and(|k| state.blocked_out(k))
+    };
+    let failed = (state.units.iter())
+        .find(|((_, c), u)| u.round == state.round && u.phase == UnitPhase::Failed && !blocked(c));
     if let Some(failed) = failed.and_then(|((t, _), _)| state.turn(t)) {
         return hold(Some(failed), HoldReason::Failed);
     }
@@ -1462,6 +1493,88 @@ pub(super) mod tests {
         let failed = hold(s.turns.get(1), HoldReason::Failed);
         assert_eq!(decide(&s), [failed]);
         assert_eq!(decide(&s), decide(&s));
+        Ok(())
+    }
+
+    /// A card whose unit failed holds its step for a retry until it is Blocked; once Blocked it
+    /// holds nothing: the step completes and the whole review covers the other card only. With
+    /// nothing else left the session never finishes over it: it waits, naming it, on the last
+    /// per-card step (asked the same on every pass) until the person returns it to the Backlog,
+    /// and the next round takes it up. With every card Blocked, the hold names them all.
+    #[test]
+    fn a_blocked_card_leaves_its_step_and_the_session_goes_on() -> Res<()> {
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("qa", 2, json!({ "output_kind": "Verdict" }))?,
+        ];
+        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let cards = [
+            card("C1", &[]),
+            card("C2", &[]),
+            EngineEvent::RoundStarted { round: 1 },
+        ];
+        let s = run(SessionState::new(plan, rounds), &cards)?;
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let s = fail(s, &key("impl", Some("C2"), 1)?)?;
+        assert_eq!(decide(&s), [hold(s.turns.first(), HoldReason::Failed)]);
+        let blocked = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C2"),
+            to: BoardColumn::Blocked,
+        };
+        let s = run(s, &[blocked])?;
+        let impl_id = TurnId::new("trn_impl");
+        // Asked to run again (a retry, a send back at a review node), it holds the step.
+        let retried = EngineEvent::TurnRetried {
+            turn_id: impl_id.clone(),
+        };
+        let again = run(s.clone(), &[retried])?;
+        assert_eq!(
+            started(&decide(&again)),
+            [("trn_impl".into(), Some("crd_C2".into()), 2)]
+        );
+        let complete = |t: &TurnId| EngineCommand::CompleteTurn { turn_id: t.clone() };
+        assert_eq!(decide(&s), [complete(&impl_id)]);
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: impl_id }])?;
+        assert_eq!(started(&decide(&s)), [("trn_qa".into(), None, 1)]);
+        let s = verdict(s, &key("qa", None, 1)?, true)?;
+        assert_eq!(decide(&s), [to_done("C1")]);
+        let c1_done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C1"),
+            to: BoardColumn::Done,
+        };
+        let s = run(s, &[c1_done])?;
+        let qa = TurnId::new("trn_qa");
+        assert_eq!(decide(&s), [complete(&qa)]);
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: qa }])?;
+        let named = |codes: &[&str]| {
+            let codes = codes.iter().map(|c| (*c).to_owned()).collect();
+            hold(s.turns.first(), HoldReason::BlockedCards(codes))
+        };
+        assert_eq!(decide(&s), [named(&["C2"])]);
+        assert_eq!(decide(&s), [named(&["C2"])]);
+        let c2 = CardId::new("crd_C2");
+        let s = run(s, &[EngineEvent::CardReturned { card_id: c2 }])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 2 }])?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_impl".into(), Some("crd_C2".into()), 2)]
+        );
+        // Every card Blocked: the step completes, then the hold names both.
+        let impl_turn = turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?;
+        let s = sess(vec![impl_turn], &[card("C1", &[]), card("C2", &[])])?;
+        let s = fail(s, &key("impl", Some("C1"), 1)?)?;
+        let s = fail(s, &key("impl", Some("C2"), 1)?)?;
+        let to_blocked = |code: &str| EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_{code}")),
+            to: BoardColumn::Blocked,
+        };
+        let s = run(s, &[to_blocked("C1"), to_blocked("C2")])?;
+        let impl_id = TurnId::new("trn_impl");
+        assert_eq!(decide(&s), [complete(&impl_id)]);
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: impl_id }])?;
+        let both = HoldReason::BlockedCards(vec!["C1".into(), "C2".into()]);
+        assert_eq!(decide(&s), [hold(s.turns.first(), both)]);
         Ok(())
     }
 

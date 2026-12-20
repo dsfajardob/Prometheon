@@ -17,6 +17,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   cardDeletable,
+  cardHasDiff,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
@@ -832,14 +833,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <span />
                         )}
 
-                        {card.column === 'Backlog' && !isChosen ? (
+                        {(card.column === 'Backlog' ? !isChosen : card.column !== 'Done' || cardHasDiff(card)) ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
-                            <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem>
-                            {cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
-                          </ActionMenu>
-                        ) : card.column !== 'Backlog' && card.column !== 'Done' ? (
-                          <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
-                            <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem>
+                            {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
+                            {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
+                            {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
+                            {card.column !== 'Backlog' && card.column !== 'Done' ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
                           </ActionMenu>
                         ) : null}
                       </div>

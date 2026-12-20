@@ -9,9 +9,16 @@
 //! a window of a file's lines, a file's raw bytes, and the files the user marked viewed. The
 //! GETs read the store read-only and run only the read-only Git functions of
 //! [`flow_git_cas::diff`]; branch heads are read from the repository's files. Only
-//! `PUT viewed-files` writes, and only the marks.
+//! `PUT viewed-files` writes, and only the marks. The diff route with `path` and `commit`
+//! answers that one file of the diff on screen with its hunks, large or generated (DIFF-05B).
 
-use std::{collections::HashMap, ffi::OsStr, path::PathBuf, process::Stdio, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
@@ -25,7 +32,11 @@ use flow_contracts::{
     DiffSummary, FieldValidationError, SessionId, UpdateViewedFilesRequest, card_branch_name,
     is_safe_relative_path, session_branch_name,
 };
-use flow_git_cas::{CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff, file_lines, file_raw};
+use flow_git_cas::{
+    CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff,
+    diff::{card_diff_of_file, one_file},
+    file_lines, file_raw,
+};
 use serde::Deserialize;
 
 use crate::{
@@ -55,6 +66,8 @@ pub fn diff_router() -> Router<AppState> {
 struct DiffQuery {
     folder: Option<String>,
     since: Option<String>,
+    path: Option<String>,
+    commit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -208,12 +221,28 @@ async fn require_git() -> ApiResult<()> {
     }
 }
 
+/// The diff from `from` to `head`; with `keep`, that file keeps its hunks under its own cap.
+async fn diff_of(
+    repo: &Path,
+    from: DiffFrom<'_>,
+    head: &str,
+    keep: Option<&str>,
+) -> ApiResult<CardDiffFiles> {
+    let files = match keep {
+        Some(path) => card_diff_of_file(repo, from, head, path).await,
+        None => card_diff(repo, from, head).await,
+    };
+    files.map_err(git_err)
+}
+
 /// The card's current diff in its folder, with `since_last_review` and `from_saved_artifact`:
 /// the merged pair when the card was merged, else its branch from the commit its last review saw
-/// (when asked and recorded), else from its merge base with the session branch.
+/// (when asked and recorded), else from its merge base with the session branch. `keep` is the
+/// one file asked for, whose hunks are kept.
 async fn current(
     card: &CardInFolder,
     since_last_review: bool,
+    keep: Option<&str>,
 ) -> ApiResult<(CardDiffFiles, bool, bool)> {
     let commits = card.commits.as_ref();
     let merged = commits.and_then(|c| {
@@ -222,8 +251,8 @@ async fn current(
             .zip(c.merged_head_sha.as_deref())
     });
     if let Some((base, head)) = merged {
-        let files = card_diff(&card.repo, DiffFrom::Commit(base), head).await;
-        return Ok((files.map_err(git_err)?, false, true));
+        let files = diff_of(&card.repo, DiffFrom::Commit(base), head, keep).await?;
+        return Ok((files, false, true));
     }
     let Some(session_head) = branch_head_readonly(&card.repo, &card.session_branch) else {
         if refs_are_reftable(&card.repo) {
@@ -245,21 +274,21 @@ async fn current(
         Some(sha) => DiffFrom::Commit(sha),
         None => DiffFrom::MergeBaseWith(&session_head),
     };
-    let files = card_diff(&card.repo, from, &head).await.map_err(git_err)?;
+    let files = diff_of(&card.repo, from, &head, keep).await?;
     Ok((files, matches!(from, DiffFrom::Commit(_)), false))
 }
 
 /// Every diff a client of the card may hold: the whole one, and the one since the last review
 /// when a review is recorded and the card is not merged.
 async fn current_diffs(card: &CardInFolder) -> ApiResult<Vec<CardDiffFiles>> {
-    let (whole, _, saved) = current(card, false).await?;
+    let (whole, _, saved) = current(card, false, None).await?;
     let mut diffs = vec![whole];
     let reviewed = card
         .commits
         .as_ref()
         .is_some_and(|c| c.reviewed_sha.is_some());
     if reviewed && !saved {
-        diffs.push(current(card, true).await?.0);
+        diffs.push(current(card, true, None).await?.0);
     }
     Ok(diffs)
 }
@@ -281,8 +310,22 @@ async fn get_diff(
             ));
         }
     };
+    // One file of the diff on screen: `commit` is that diff's head, checked once it is computed.
+    let one = match (query.path.as_deref(), query.commit.as_deref()) {
+        (None, _) => None,
+        (Some(_), None) => {
+            let why = "`commit` is needed with `path`: the head commit of the diff on screen.";
+            return Err(bad("commit", "commit_required", why));
+        }
+        (Some(path), Some(commit)) => Some((safe_path(path)?, commit)),
+    };
     let card = find(&state, ids, query.folder, false).await?;
-    let (diff, since_last_review, from_saved_artifact) = current(&card, since_last_review).await?;
+    let keep = one.map(|(path, _)| path);
+    let (diff, since_last_review, from_saved_artifact) =
+        current(&card, since_last_review, keep).await?;
+    if one.is_some_and(|(_, commit)| commit != diff.head_sha) {
+        return Err(diff_changed());
+    }
     let marks: HashMap<String, String> = (card.store.db())
         .card_file_views(&card.card_id, &card.folder_id)
         .await?;
@@ -302,6 +345,12 @@ async fn get_diff(
         insertions: files.iter().fold(0, |n, f| n.saturating_add(f.insertions)),
         deletions: files.iter().fold(0, |n, f| n.saturating_add(f.deletions)),
     };
+    if let Some(path) = keep {
+        let Some(file) = one_file(files, path).map_err(git_err)? else {
+            return Err(not_in_diff(path));
+        };
+        files = vec![file];
+    }
     Ok(Json(CardDiffResponse {
         base_sha: diff.base_sha,
         head_sha: diff.head_sha,
@@ -312,6 +361,31 @@ async fn get_diff(
     }))
 }
 
+/// `path` when it is a relative path inside the folder that names one file exactly, else 422,
+/// before any Git is asked.
+fn safe_path(path: &str) -> ApiResult<&str> {
+    if !is_safe_relative_path(path) {
+        return Err(bad(
+            "path",
+            "path_not_safe",
+            "The path is not a path inside the folder.",
+        ));
+    }
+    // A path Git listed in a form that is not UTF-8 reads back as U+FFFD and could name another file.
+    if path.contains('\u{FFFD}') {
+        return Err(bad(
+            "path",
+            "path_not_exact",
+            "The path's name cannot be read exactly.",
+        ));
+    }
+    Ok(path)
+}
+
+fn not_in_diff(path: &str) -> Spec002ApiError {
+    Spec002ApiError::not_found(format!("'{path}' is not a file of the card's diff."))
+}
+
 /// The card and its folder, once `commit` is one of the two commits of a current diff of the
 /// card and `path` a file of that diff: 422 for an unsafe or inexact path, 409 `diff_changed`
 /// for another commit, 404 for a path not in the diff.
@@ -320,21 +394,7 @@ async fn checked_file(
     ids: (String, String),
     query: &FileQuery,
 ) -> ApiResult<PathBuf> {
-    if !is_safe_relative_path(&query.path) {
-        return Err(bad(
-            "path",
-            "path_not_safe",
-            "The path is not a path inside the folder.",
-        ));
-    }
-    // A path Git listed in a form that is not UTF-8 reads back as U+FFFD and could name another file.
-    if query.path.contains('\u{FFFD}') {
-        return Err(bad(
-            "path",
-            "path_not_exact",
-            "The path's name cannot be read exactly.",
-        ));
-    }
+    safe_path(&query.path)?;
     let card = find(state, ids, query.folder.clone(), false).await?;
     let mut commit_known = false;
     for diff in current_diffs(&card).await? {
@@ -352,10 +412,7 @@ async fn checked_file(
         }
     }
     if commit_known {
-        return Err(Spec002ApiError::not_found(format!(
-            "'{}' is not a file of the card's diff.",
-            query.path
-        )));
+        return Err(not_in_diff(&query.path));
     }
     Err(diff_changed())
 }

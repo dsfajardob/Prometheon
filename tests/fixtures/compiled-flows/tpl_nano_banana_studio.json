@@ -126,7 +126,7 @@
     },
     {
       "source_node": "agent-qa",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "asset-loop",
       "target_port": "feedback",
       "kind": "LoopBack",

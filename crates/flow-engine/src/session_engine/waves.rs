@@ -287,7 +287,10 @@ pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
 }
 
 /// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
-/// the end of YOLO when no other Backlog card remains (cards still at work aside).
+/// the end of YOLO when no other Backlog card remains (cards still at work aside). A card
+/// whose direct prerequisite is on the board, not Done and not picked (Blocked, in Human
+/// review, at work), and each card waiting on such a card, is left out: the choice passes the
+/// check a person's choice passes (`progress::unchosen_prerequisite`).
 #[must_use]
 pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
     let g = Graph::new(cards);
@@ -297,11 +300,26 @@ pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
             .get(i)
             .is_some_and(|c| c.column == BoardColumn::Backlog)
     };
-    let pickable: Vec<usize> = (0..cards.len())
+    let mut pickable: Vec<usize> = (0..cards.len())
         .filter(|&i| backlog(i) && !deferred.contains(&i))
         .collect();
+    let any_pickable = !pickable.is_empty();
+    loop {
+        let picked = pickable.clone();
+        let unpicked = |code: &String| {
+            let mut holders = (0..cards.len())
+                .filter(|&j| cards.get(j).is_some_and(|d| &d.code == code))
+                .peekable();
+            holders.peek().is_some() && holders.all(|j| !g.done(j) && !picked.contains(&j))
+        };
+        let deps = |i: usize| cards.get(i).map(|c| c.depends_on_codes.as_slice());
+        pickable.retain(|&i| !deps(i).unwrap_or_default().iter().any(unpicked));
+        if pickable.len() == picked.len() {
+            break;
+        }
+    }
     let later_backlog = |i: usize| backlog(i) && deferred.contains(&i);
-    if pickable.is_empty() && (0..cards.len()).any(later_backlog) {
+    if !any_pickable && (0..cards.len()).any(later_backlog) {
         let later_codes = g.codes(later_backlog);
         let summary = format!(
             "Only cards put off for later are left to choose ({}); YOLO stops here until you choose them.",
@@ -543,6 +561,44 @@ mod tests {
             (vec![done("A", &[])?], YoloPick::Cards(Vec::new())),
         ] {
             assert_eq!(yolo_pick(&cards), want);
+        }
+        Ok(())
+    }
+
+    /// YOLO leaves out a Backlog card whose direct prerequisite is on the board, not Done and
+    /// not picked, and each card waiting on it; what it picks passes a person's check.
+    #[test]
+    fn yolo_leaves_out_a_card_whose_prerequisite_is_on_the_board_and_not_picked() -> Res<()> {
+        use super::super::progress::unchosen_prerequisite;
+        for prerequisite in [
+            "Blocked",
+            "HumanReview",
+            "InProgress",
+            "ToTest",
+            "Done",
+            "Backlog",
+        ] {
+            let cards = vec![
+                card("P", prerequisite, &[], false)?,
+                backlog("A", &["P"])?,
+                backlog("B", &["A"])?,
+                backlog("C", &[])?,
+            ];
+            let YoloPick::Cards(picked) = yolo_pick(&cards) else {
+                return Err("YOLO picked no cards".into());
+            };
+            let codes: Vec<String> = picked.iter().map(|id| id.0.replace("crd_", "")).collect();
+            let want = match prerequisite {
+                "Done" => strs(&["A", "B", "C"]),
+                "Backlog" => strs(&["P", "A", "B", "C"]),
+                _ => strs(&["C"]),
+            };
+            assert_eq!(codes, want, "{prerequisite}");
+            let ids: Vec<String> = picked.into_iter().map(|id| id.0).collect();
+            assert!(
+                unchosen_prerequisite(&cards, &ids).is_none(),
+                "{prerequisite}"
+            );
         }
         Ok(())
     }
