@@ -3997,6 +3997,11 @@ export type PortSpec = {
  */
 export type PreRunEstimateResponse = {
 	sizes: CardEstimate[],
+	/**
+	 *  The minutes each appetite allows a session of this flow: the flow's own, else the
+	 *  defaults.
+	 */
+	appetite_policy?: FlowAppetitePolicy | null,
 };
 
 /**  Request payload for `POST /api/flows/{id}/disabled-effects`. */
@@ -4940,6 +4945,8 @@ export type SessionEstimateResponse = {
 	estimate: SessionEstimate,
 	/**  What each card with recorded runs took so far, Done or not. */
 	actuals: { [key in CardId]: CardActual },
+	/**  The minutes each appetite allows this session: its flow's own, else the defaults. */
+	appetite_policy?: FlowAppetitePolicy | null,
 };
 
 /**

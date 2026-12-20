@@ -7,7 +7,7 @@ import type { EstimateApiClient } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { PlanView } from './PlanView';
 import { SummaryView } from './SummaryView';
-import { EstimateClientContext } from './EstimateRanges';
+import { CardEstimateLine, EstimateClientContext } from './EstimateRanges';
 import { actualText, selectedTotal } from './estimateFormat';
 
 const S = 'ses_est';
@@ -28,6 +28,7 @@ const ACTUAL: CardActual = {
   active_secs: 420, input_tokens: 30_000, output_tokens: 10_000, cache_read_tokens: 2_000, usd: null,
   usd_missing: { reason: 'usage_missing', run_ids: ['run_a', 'run_b'] }, runs_missing_usage: ['run_a', 'run_b'],
 };
+const NO_PRICE_ACTUAL: CardActual = { ...ACTUAL, usd: null, usd_missing: { reason: 'no_price', model: 'm' }, runs_missing_usage: [] };
 const PLAN: SessionPlanResponse = {
   session_id: S, waves: [{ number: 1, card_codes: ['C-2', 'C-3'] }], edges: [], critical_path_codes: [], max_parallel_cards: 2,
   later_codes: [], waiting_on_blocked_codes: [], preselected_codes: ['C-2'],
@@ -40,9 +41,9 @@ const store = {
   getSessionPlan: vi.fn(async () => PLAN),
   getSessionRoutes: vi.fn(async () => { throw new Error('offline'); }),
 };
-const fake = (fails = false) => ({
+const fake = (fails = false, actual: CardActual = ACTUAL) => ({
   preRun: vi.fn(() => Promise.reject(new Error('unused'))),
-  session: vi.fn(() => (fails ? Promise.reject(new Error('down')) : Promise.resolve({ estimate: forecast(), actuals: { 'crd_C-1': ACTUAL } }))),
+  session: vi.fn(() => (fails ? Promise.reject(new Error('down')) : Promise.resolve({ estimate: forecast(), actuals: { 'crd_C-1': actual } }))),
 }) satisfies EstimateApiClient;
 const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'summary'], onAddTurn: () => {} });
 const view = (client: EstimateApiClient, el: ReactElement): ReactElement => <EstimateClientContext value={client}>{el}</EstimateClientContext>;
@@ -50,6 +51,8 @@ const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
 const TOOK = 'Took 7 min · at least 42k tokens · No USD: 2 runs reported no usage';
 const SOURCE = 'Rough, from the harness defaults';
 const RANGES = `2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · ${SOURCE}`;
+const NOTES = 'Waits at gates are not counted. Tokens here include cache reads.';
+const CACHE_TITLE = '[title="Tokens here include cache reads"]';
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -68,13 +71,40 @@ describe('Plan estimates (1440x900)', () => {
     const ranges = screen.getByTestId('plan-card-C-2').querySelector('[data-testid="estimate-ranges"]');
     expect(ranges?.textContent).toBe('2 to 6 min · 20k to 80k tokens · $0.40 to $1.20');
     expect(ranges?.getAttribute('title')).toBe(SOURCE);
+    expect(ranges?.querySelector(CACHE_TITLE)?.textContent).toBe('20k to 80k tokens');
     expect(text('card-no-estimate-C-3')).toBe('No estimate');
     expect(await screen.findByTestId('card-actual-C-1')).toHaveProperty('textContent', `${TOOK} · first said 2 to 6 min`);
+    expect(screen.getByTestId('card-actual-C-1').querySelector(CACHE_TITLE)?.textContent).toBe('at least 42k tokens');
     // C-2 alone: tokens and USD summed, no time (cards run side by side), partial since C-3 has no estimate.
     await waitFor(() => { expect(text('plan-selected-total')).toBe(' · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial'); });
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
-    // Every card still to do is chosen: the session's own time is shown.
-    expect(text('plan-selected-total')).toBe(' · 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial');
+    // Every card still to do is chosen: the time is said once, beside the appetite, and "1 not estimated" replaces "partial".
+    expect(text('plan-selected-total')).toBe(' · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults');
+  });
+
+  it.each([
+    ['says No estimate on a card when the forecast estimates some card', forecast(), true],
+    ['says nothing on a card when the forecast estimates no card at all', forecast({ cards: {}, unestimated_card_ids: ['crd_C-2', 'crd_C-3'] }), false],
+  ])('%s', async (_name, current, said) => {
+    render(view(fake(), <PlanView {...props({ ...SESSION, current_estimate: current })} />));
+    await screen.findByTestId('plan-lane-wave-1');
+    expect(screen.queryByTestId('card-no-estimate-C-3') !== null).toBe(said);
+  });
+
+  it.each([
+    ['leaves out a USD missing for want of a price and keeps it in the title', 'Backlog' as const,
+      { estimate: est({ usd: null, usd_missing: { reason: 'no_price', model: 'm' } }), actual: undefined }, '2 to 6 min · 20k to 80k tokens', `${SOURCE} · No price`],
+    ['still says why when usage is missing', 'Backlog' as const,
+      { estimate: est({ usd: null, usd_missing: { reason: 'usage_missing', run_ids: ['run_a'] } }), actual: undefined },
+      '2 to 6 min · 20k to 80k tokens · No USD: 1 run reported no usage', SOURCE],
+    ['leaves out an actual\'s missing price', 'Done' as const,
+      { estimate: undefined, actual: NO_PRICE_ACTUAL }, 'Took 7 min · 42k tokens', 'No price'],
+    ['keeps an actual\'s missing usage', 'Done' as const, { estimate: undefined, actual: ACTUAL }, TOOK, null],
+  ])('a card line %s', (_name, column, numbers, want, title) => {
+    const { container } = render(<CardEstimateLine card={card('C-2', column)} numbers={{ first: undefined, ...numbers }} hasForecast priceInTitle />);
+    const line = container.firstElementChild;
+    expect(line?.textContent).toBe(want);
+    expect(line?.getAttribute('title') ?? null).toBe(title);
   });
 
   it.each([
@@ -100,7 +130,14 @@ describe('Plan estimates (1440x900)', () => {
 });
 
 describe('first estimate, forecast and actuals', () => {
-  it('compares them in the drawer and the Summary, names runs with no usage and says gate waits are not counted', async () => {
+  it('keeps saying No price in full on the Summary\'s Done rows', async () => {
+    render(view(fake(false, NO_PRICE_ACTUAL), <SummaryView {...props(SESSION)} />));
+    const row = await screen.findByTestId('card-actual-C-1');
+    expect(row.textContent).toBe('Took 7 min · 42k tokens · No price · first said 2 to 6 min');
+    expect(row.getAttribute('title')).toBeNull();
+  });
+
+  it('compares them in the drawer and the Summary, names runs with no usage and says once what is not counted and what tokens count', async () => {
     const client = fake();
     render(view(client, <PlanView {...props(SESSION)} />));
     await screen.findByTestId('card-actual-C-1');
@@ -108,7 +145,7 @@ describe('first estimate, forecast and actuals', () => {
     expect(text('card-estimate-first')).toBe(`First said ${RANGES}`);
     expect(text('card-estimate-took')).toBe(TOOK);
     expect(screen.getByTestId('card-estimate-missing-usage')).toHaveProperty('title', 'run_a, run_b');
-    expect(text('card-estimate-compare')).toContain('Waits at gates are not counted.');
+    expect(text('card-estimate-compare')).toContain(NOTES);
     fireEvent.click(screen.getByTestId('plan-card-C-2'));
     expect(text('card-estimate-now')).toBe(`Now ${RANGES}`);
     cleanup();
@@ -118,7 +155,7 @@ describe('first estimate, forecast and actuals', () => {
     expect(text('summary-estimate-first')).toBe('First said 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20');
     expect(text('summary-estimate-now')).toBe('Left now 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20 · partial');
     expect(text('summary-estimate-missing-usage')).toBe('2 runs reported no usage');
-    expect(text('summary-estimate')).toContain('Waits at gates are not counted.');
+    expect(text('summary-estimate')).toContain(NOTES);
     // A recomputed forecast reads the actuals again.
     const reads = client.session.mock.calls.length;
     rerender(view(client, <SummaryView {...props({ ...SESSION, current_estimate: forecast({ computed_at_utc_ms: 9 }) })} />));

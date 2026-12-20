@@ -2310,8 +2310,21 @@ mod tests {
             in_state_db, 0,
             "HC8: work intervals belong only in WorkspaceDb"
         );
-        let in_store: i64 = sqlx::query_scalar(count).fetch_one(ws_db.pool()).await?;
-        assert_eq!(in_store, 4, "the table and its three indexes");
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%card_run_intervals%' ORDER BY name",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "card_run_intervals",
+                "idx_card_run_intervals_card",
+                "idx_card_run_intervals_done",
+                "idx_card_run_intervals_run",
+                "idx_card_run_intervals_session",
+            ]
+        );
 
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('card_run_intervals') ORDER BY cid",

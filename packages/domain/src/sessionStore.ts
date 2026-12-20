@@ -69,6 +69,11 @@ interface SessionStoreData {
    * items only the daemon knows, from the same read as the gates.
    */
   readonly daemonAttention: readonly AttentionItem[];
+  /**
+   * Sessions whose work went past their appetite: information from the same read, not a task,
+   * so they are kept apart from `daemonAttention` and never counted with what needs the user.
+   */
+  readonly daemonNotices: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -455,7 +460,7 @@ export function findGateForAttention(
 
 /** The session events after which the open gates are read again. */
 // The events that change what the daemon's attention read reports (gates and held breakpoints).
-const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished']);
+const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished', 'appetite_exceeded']);
 
 let localIdCounter = 0;
 
@@ -511,6 +516,7 @@ function createInitialData(): SessionStoreData {
     artifactsClient: null,
     gates: null,
     daemonAttention: [],
+    daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
@@ -806,6 +812,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         ...(req.spec_version !== undefined ? { spec_version: req.spec_version } : {}),
         ...(req.skip_spec_turn !== undefined ? { skip_spec_turn: req.skip_spec_turn } : {}),
         ...(req.skip_optional_steps !== undefined ? { skip_optional_steps: req.skip_optional_steps } : {}),
+        ...(req.appetite !== undefined ? { appetite: req.appetite } : {}),
         // A target branch chosen at launch wins over the folder's default, as in the daemon.
         ...(req.folder_bindings !== undefined
           ? {
@@ -1748,6 +1755,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         set((state) => ({
           gates,
           daemonAttention: items.filter((item) => item.kind === 'BlockedTrigger' || item.kind === 'BreakpointReached'),
+          daemonNotices: items.filter((item) => item.kind === 'AppetiteExceeded'),
           gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));
