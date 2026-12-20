@@ -26,3 +26,13 @@ When this agent or step runs in **Tools** mode, search and traverse the knowledg
    Every tool reply carries `notes_left` (default `note_limit`: 15) and `tokens_left` (default `token_budget`: 12,000, estimated from characters and marked `tokens_estimated: true`). Stop opening notes immediately when you have corroborated evidence, new hops stop adding facts, or either budget reaches `0` — answer immediately with what you have gathered.
 5. **Synthesize with Citations & Gaps:**
    Synthesize a clear answer grounded strictly in the notes you opened. Cite each traversed note by its `path` (and `title` or section) along your Knowledge Path, note any stale files flagged on opened notes, and explicitly state what was **not found** in the knowledge graph rather than guessing.
+
+<!-- prometheon:grant:brain_write -->
+## Brain State (Write Grant Only)
+
+This section is shown only to agents with the **`brain_write`** grant (`brain_set` enabled).
+
+- **Inspect before writing (`brain_get`, `brain_list`, `brain_history`):** Read existing named values (`brain_list({ prefix })` returns the prefix itself and dotted descendants) and review recent changes (`brain_history({ name, limit })`, newest first) before updating shared project state.
+- **Write compact JSON values (`brain_set`):** Use dot-separated lowercase names with 1 to 5 parts (`[a-z0-9_]+`, e.g. `market.latest` or `release.status`). Keep each value under 256 KB UTF-8 JSON; for larger artifacts, write a workspace file and store its relative path in Brain state.
+- **Provenance and retries:** Every `brain_set` call automatically records your session, turn, node, agent, run, and timestamp in Brain history and the run trace. Retrying the same step replaces your earlier write for that name.
+<!-- /prometheon:grant:brain_write -->
