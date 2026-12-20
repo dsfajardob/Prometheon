@@ -132,10 +132,12 @@ export function CardEstimateCompare(props: Omit<CardEstimateLineProps, 'classNam
 /** The Summary's comparison: the first estimate, the forecast for what is left and the runs with no usage. */
 export function SessionEstimateCompare(props: { readonly session: Session; readonly actuals: CardActuals | null }): ReactElement | null {
   const { session, actuals } = props;
-  const first = session.first_estimate ?? null;
-  const current = session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? session.current_estimate : null;
-  if (first === null && current === null && actuals === null) return null;
+  // An estimate of nothing (no card with an estimate) is a total of 0: it is not shown.
+  const said = (e: SessionEstimate | null | undefined): SessionEstimate | null => (e != null && e.duration_secs.max > 0 ? e : null);
+  const first = said(session.first_estimate);
+  const current = said(session.current_estimate);
   const missingRuns = Object.values(actuals ?? {}).flatMap((a) => a.runs_missing_usage ?? []);
+  if (first === null && current === null && missingRuns.length === 0) return null;
   return (
     <div data-testid="summary-estimate" className="space-y-1">
       {first !== null ? <Labelled label="First said" testId="summary-estimate-first"><EstimateRanges estimate={first} /></Labelled> : null}

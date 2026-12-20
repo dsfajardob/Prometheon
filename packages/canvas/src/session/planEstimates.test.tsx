@@ -111,9 +111,17 @@ describe('first estimate, forecast and actuals', () => {
     cleanup();
 
     // A failed read shows the estimates without actuals.
-    render(view(fake(true), <SummaryView {...props(SESSION)} />));
+    const failing = fake(true);
+    render(view(failing, <SummaryView {...props(SESSION)} />));
     expect(text('summary-estimate-first')).toContain('First said');
+    await waitFor(() => { expect(failing.session).toHaveBeenCalled(); });
     await waitFor(() => { expect(screen.queryByTestId('card-actual-C-1')).toBeNull(); });
+    cleanup();
+
+    // A first estimate of nothing (every card unestimated) is a total of 0: nothing is said, not "0 min" or "$0".
+    const nothing = forecast({ duration_secs: { min: 0, max: 0 }, tokens: { min: 0, max: 0 }, usd: { min: 0, max: 0 }, cards: {} });
+    render(<SummaryView {...props({ ...SESSION, first_estimate: nothing, current_estimate: nothing, cards: [] })} />);
+    expect(screen.queryByTestId('summary-estimate')).toBeNull();
   });
 
   it('uses semantic tokens, tabular numbers and never a made-up 0', async () => {
