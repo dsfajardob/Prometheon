@@ -41,12 +41,14 @@ use crate::{
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
 pub fn diff_router() -> Router<AppState> {
-    let card = "/sessions/{id}/cards/{card_id}";
     Router::new()
-        .route(&format!("{card}/diff"), get(get_diff))
-        .route(&format!("{card}/diff/lines"), get(get_lines))
-        .route(&format!("{card}/diff/raw"), get(get_raw))
-        .route(&format!("{card}/viewed-files"), put(put_viewed_files))
+        .route("/sessions/{id}/cards/{card_id}/diff", get(get_diff))
+        .route("/sessions/{id}/cards/{card_id}/diff/lines", get(get_lines))
+        .route("/sessions/{id}/cards/{card_id}/diff/raw", get(get_raw))
+        .route(
+            "/sessions/{id}/cards/{card_id}/viewed-files",
+            put(put_viewed_files),
+        )
 }
 
 #[derive(Deserialize)]
@@ -133,7 +135,7 @@ async fn find(
             "Card '{card_id}' not found"
         )));
     };
-    let folders = session_folders(&store, &session).await?.into_iter();
+    let folders = session_folders(&store, &session).await?;
     let folder = match folder.or_else(|| card.folder_id.clone()) {
         Some(wanted) => folders.into_iter().find(|f| f.id == wanted),
         None => folders.into_iter().next(),
@@ -172,7 +174,8 @@ async fn require_git() -> ApiResult<()> {
         let git = git
             .arg("--version")
             .stdin(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
         let asked = tokio::time::timeout(std::time::Duration::from_secs(10), git.output()).await;
         let said = match asked {
             Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).into_owned(),
