@@ -6,7 +6,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -42,7 +41,7 @@ use flow_engine::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_move, in_work},
+        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -107,6 +106,9 @@ use crate::{
 
 type RunResult = Result<RunDetailsResponse, String>;
 
+/// Chosen cards taken out of a round before they started (no `CardMoved` logged), per session.
+type Unselected = Mutex<HashMap<SessionId, (u32, BTreeSet<CardId>)>>;
+
 /// The sessions whose driver task is alive. The flag asks a live driver to go over its
 /// session once more before it stops, so a wake-up is never lost.
 #[derive(Clone, Default)]
@@ -119,6 +121,8 @@ pub struct SessionDrivers {
     pub held: Arc<HeldBreakpoints>,
     /// The delivery work routes asked of each session's driver.
     asks: Arc<Mutex<HashMap<SessionId, Arc<AskQueue>>>>,
+    /// Chosen-not-started cards returned out of the active round, kept across driver passes.
+    unselected: Arc<Unselected>,
 }
 
 /// What a session's driver answers a route that asked it for delivery work.
@@ -223,9 +227,10 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
+                    let unselected = &drivers.unselected;
                     match Box::pin(drive(
                         &store,
-                        (&runs, held, asks),
+                        (&runs, held, asks, unselected),
                         &sid,
                         &control,
                         &mut ready,
@@ -542,6 +547,8 @@ struct Driver {
     /// The per-card units whose run just started: their card's move is written by the pass,
     /// on a shallow stack, before any event of their run is read.
     starts: Vec<CardStart>,
+    /// Chosen-not-started cards returned out of the active round, kept across driver passes.
+    unselected: Arc<Unselected>,
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
@@ -613,12 +620,23 @@ const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longe
 /// `true` when YOLO stopped on a plan limit.
 async fn drive(
     store: &Arc<WorkspaceStore>,
-    (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
+    (runs, held, asks, unselected): (
+        &Arc<RunManager>,
+        &Arc<HeldBreakpoints>,
+        &Arc<AskQueue>,
+        &Arc<Unselected>,
+    ),
     sid: &SessionId,
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Box::pin(Driver::rebuild(store, (runs, held, asks), sid, control)).await?
+    let Some(mut d) = Box::pin(Driver::rebuild(
+        store,
+        (runs, held, asks, unselected),
+        sid,
+        control,
+    ))
+    .await?
     else {
         asks.refuse("this session has no flow to drive");
         return Ok(false);
@@ -1312,7 +1330,12 @@ impl Driver {
     /// counts as failed; a `pending` one is a retry asked for.
     async fn rebuild(
         store: &Arc<WorkspaceStore>,
-        (runs, held, asks): (&Arc<RunManager>, &Arc<HeldBreakpoints>, &Arc<AskQueue>),
+        (runs, held, asks, unselected): (
+            &Arc<RunManager>,
+            &Arc<HeldBreakpoints>,
+            &Arc<AskQueue>,
+            &Arc<Unselected>,
+        ),
         sid: &SessionId,
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
@@ -1576,6 +1599,7 @@ impl Driver {
             card_runs: BTreeMap::new(),
             rounds: None,
             starts: Vec::new(),
+            unselected: Arc::clone(unselected),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1622,6 +1646,19 @@ impl Driver {
                 returned.insert(card_id.clone());
             } else if let SessionEvent::RoundStarted { .. } = event {
                 returned.clear();
+            }
+        }
+        {
+            let mut map = driver
+                .unselected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some((round, cards)) = map.get(sid) {
+                if *round == driver.state.round {
+                    returned.extend(cards.iter().cloned());
+                } else if *round < driver.state.round {
+                    map.remove(sid);
+                }
             }
         }
         for card_id in returned {
@@ -2275,10 +2312,12 @@ impl Driver {
         }
     }
 
-    /// A person returns the card to the Backlog ([`check_move`] from [`Self::ruled_column`]):
-    /// each run of it going is cut as a cancel cuts a run, its attempt recorded as stopped by
-    /// the return (never retried, holding nothing), then the card moves with its `CardMoved`
-    /// and the engine lets go of it for this round ([`EngineEvent::CardReturned`]). Its branch,
+    /// A person returns the card to the Backlog ([`check_move`] from its stored column, or out
+    /// of this round's selection if it has not started yet): each run of it going is cut as a
+    /// cancel cuts a run, its attempt recorded as stopped by the return (never retried, holding
+    /// nothing), then the card moves with its `CardMoved` and the engine lets go of it for this
+    /// round ([`EngineEvent::CardReturned`]). A card chosen by this round's selection gate that
+    /// has not started leaves the round with no column change and no `CardMoved`. Its branch,
     /// worktree and commits stay. Refused, with nothing changed, as the rule refuses.
     async fn return_card(
         &mut self,
@@ -2288,9 +2327,27 @@ impl Driver {
         let session = self.session().await?;
         let card = session.cards.iter().find(|c| &c.id == card_id);
         let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
+        let run = (!is_ended(session.status)).then_some(&self.state);
+        if check_edit(card, run) == Err(CardLocked::Chosen) {
+            let card_id = card_id.clone();
+            self.apply(EngineEvent::CardReturned {
+                card_id: card_id.clone(),
+            })?;
+            let mut map = self
+                .unselected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let entry = map
+                .entry(self.sid.clone())
+                .or_insert_with(|| (self.state.round, BTreeSet::new()));
+            if entry.0 != self.state.round {
+                *entry = (self.state.round, BTreeSet::new());
+            }
+            entry.1.insert(card_id);
+            return Ok(Ok(()));
+        }
         let returned = CardMoveReason::Returned;
-        let ruled = self.ruled_column(card_id, card.column);
-        if let Err(refused) = check_move(returned, Mover::Person, ruled) {
+        if let Err(refused) = check_move(returned, Mover::Person, card.column) {
             return Ok(Err(("card_not_returned", refused.to_string())));
         }
         let cut = Box::pin(self.cut_card_runs(card_id, RETURNED_CUT)).await?;
@@ -2354,39 +2411,22 @@ impl Driver {
         Ok(moved == Some(true))
     }
 
-    /// The column the rule decides a person's move of the card from: the stored one, except
-    /// that a card the run works on this round is In progress, wherever the store keeps it
-    /// (the run moves a card only on to Done or Blocked).
-    fn ruled_column(&self, card_id: &CardId, stored: BoardColumn) -> BoardColumn {
-        if stored == BoardColumn::Backlog && in_work(&self.state, card_id) {
-            BoardColumn::InProgress
+    /// A person's change of a card ([`Self::edit_card`], [`Self::retry_merge`]).
+    async fn change_card(&mut self, command: SessionCommand) -> Result<Answer, DaemonError> {
+        let changed = if let SessionCommand::EditCard {
+            card_id,
+            edit,
+            dependency,
+        } = &command
+        {
+            self.edit_card(card_id, edit, dependency.as_ref()).await?
+        } else if let SessionCommand::MergeCard { card_id } = &command {
+            Box::pin(self.retry_merge(card_id)).await?
         } else {
-            stored
-        }
-    }
-
-    /// A person's change of a card ([`Self::edit_card`], [`Self::retry_merge`]), boxed apart so
-    /// that the driver's futures stay as small as before.
-    fn change_card(
-        &mut self,
-        command: SessionCommand,
-    ) -> Pin<Box<dyn Future<Output = Result<Answer, DaemonError>> + Send + '_>> {
-        Box::pin(async move {
-            let changed = if let SessionCommand::EditCard {
-                card_id,
-                edit,
-                dependency,
-            } = &command
-            {
-                self.edit_card(card_id, edit, dependency.as_ref()).await?
-            } else if let SessionCommand::MergeCard { card_id } = &command {
-                Box::pin(self.retry_merge(card_id)).await?
-            } else {
-                let why = format!("{command:?} is not a change of a card");
-                return Err(DaemonError::BadRequest(why));
-            };
-            Ok(Answer::CardChanged(changed))
-        })
+            let why = format!("{command:?} is not a change of a card");
+            return Err(DaemonError::BadRequest(why));
+        };
+        Ok(Answer::CardChanged(changed))
     }
 
     /// A person's edit of the card ([`update_session_card_once`]), decided on this driver's
@@ -5340,7 +5380,6 @@ impl Driver {
             Mover::Person => Actor::User,
         };
         let (sid, mut outcome) = (self.sid.clone(), None);
-        let in_run = self.ruled_column(card_id, BoardColumn::Backlog) == BoardColumn::InProgress;
         let anyway = along.gate.is_some() || !along.events.is_empty();
         let written = edit_session_logged(
             self.store.db(),
@@ -5363,8 +5402,6 @@ impl Driver {
                     reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
                 let moved = if unmarked {
                     Err(MoveRefused::WrongColumn { reason, from })
-                } else if by == Mover::Person && in_run && from == BoardColumn::Backlog {
-                    check_move(reason, by, BoardColumn::InProgress)
                 } else {
                     check_move(reason, by, from)
                 };

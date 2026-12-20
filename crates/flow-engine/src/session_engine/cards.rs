@@ -131,7 +131,7 @@ impl fmt::Display for CardLocked {
                 "The run is working on this card; return it to the Backlog to change it.",
             ),
             Self::Chosen => {
-                f.write_str("The card is chosen for this round; change it once the round is over.")
+                f.write_str("Return the card to the Backlog first; it is planned for this round.")
             }
             Self::DependedOn(codes) => write!(
                 f,
@@ -443,6 +443,11 @@ mod tests {
         assert_eq!(check_delete(&board[0], &twin, Some(&run)), Ok(()));
         let done = CardLocked::NotInBacklog(Done).to_string();
         assert_eq!(done, "The card is Done; it is no longer changed.");
+        let chosen = CardLocked::Chosen.to_string();
+        assert_eq!(
+            chosen,
+            "Return the card to the Backlog first; it is planned for this round."
+        );
         Ok(())
     }
 }
