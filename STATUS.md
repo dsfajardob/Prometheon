@@ -31,7 +31,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   07C is merged. **TEAM-08 (the fake-CLI suite) found the shipped team cannot run a session**:
   a step's run keeps every talk line of the flow and is refused. Row TEAM-07E fixes it, a
   repaired plan on a Git branch, and adds the selection gate to Planning; then TEAM-08's
-  implementer goes on (b, c, d). All 21 TEAM rows are merged. Now: the feature's full gate and review. Then TEAM-10, TEAM-11,
+  implementer goes on (b, c, d). TEAM is merged into the epic (7e52b500; gate green, review SHIP). Now: `dev` into the epic. Then TEAM-10, TEAM-11,
   the full gate, the feature review with screenshots (the fake CLI of TEAM-08 drives them).
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
