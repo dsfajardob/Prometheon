@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 637 | 339 | **53%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 187 | 24 | 13% | A1 EPC-007: ESTIMATE and SIZE on the epic; TEAM-07 (the reshaped team flow) in its fix run, two engine rows from its review (07C, 07D) in work, then TEAM-08, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 637 | 340 | **53%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 187 | 25 | 13% | A1 EPC-007: ESTIMATE and SIZE on the epic; TEAM-07 (the reshaped team flow) merged; in work: TEAM-07C and 07D (engine rows from its review) and TEAM-08 (the fake-CLI suite); then the cleanup rows 09 to 12, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 46 | 38 | 83% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
+| 007 Spec and planning | 46 | 39 | 85% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07D, 07, 08, cleanup 09-12) | 17 | 9 | 53% | in progress | feature/EPC-007-TEAM (392d67ad, holds the whole epic) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07D, 07, 08, cleanup 09-12) | 17 | 10 | 59% | in progress | feature/EPC-007-TEAM (2d5c8af8, holds the whole epic) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -138,7 +138,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
 | TEAM-02B | A | merged | green (fast, second run; the first was red on one owner-routing test that passes alone; +449 non-test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (96bb71b5) | 2026-12-19 |
 | TEAM-05 | A | merged | green (fast; +312 non-test lines, +216 test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM | 2026-12-19 |
-| TEAM-07 | A | fix (run 2 of 2) | green (fast, per the implementer; +0 non-test lines, +492 test lines) | FIX, from a walk of a real session through the flow: Integration as a Verdict step held back every card (the orchestrator's note); nothing told the PM in Spec to write a specification and where; the developers' globs named this repository's folders. No test weakened; layout, talk lines, router, loops and checker passed. Two engine gaps became rows 07C and 07D | task/TEAM-07, .worktrees/TEAM-07 | 2026-12-19 |
+| TEAM-07 | A | merged (2d5c8af8): the shipped team flow is the Standard product team, version 2 | green (fast; +0 non-test lines, +504 test lines) | FIX, three findings fixed in one run and checked by the orchestrator: Integration is an Any step, three nodes are told what to write, the developers capture no folders of this repository | feature/EPC-007-TEAM | 2026-12-19 |
+| TEAM-08 | A | implementing (the fake-CLI suite over the shipped team flow, from a fresh data directory to the selection of cards) | — | — | task/TEAM-08, .worktrees/TEAM-08 | 2026-12-19 |
 | TEAM-07C | A | implementing (a per-card run keeps the order of the connections, so QA's rejection reaches the developer) | — | — | task/TEAM-07C, .worktrees/TEAM-07C | 2026-12-19 |
 | TEAM-07D | A | implementing (the prompt names the output the node asks for; one writer is asked for the Size line) | — | — | task/TEAM-07D, .worktrees/TEAM-07D | 2026-12-19 |
 | TEAM-07A | A | merged | green (fast; +60 non-test lines; engine tests green; no golden file changed) | SHIP | feature/EPC-007-TEAM (03094065) | 2026-12-19 |
