@@ -18,6 +18,7 @@ import type {
 import {
   cardDeletable,
   cardHasDiff,
+  cardKindLabel,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
@@ -645,6 +646,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
+                  const kindLabel = cardKindLabel(card.kind);
                   return (
                     <div
                       key={card.id}
@@ -703,6 +705,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
+                        {kindLabel !== null ? <Badge tone="neutral" testId={`board-card-kind-${card.code}`}>{kindLabel}</Badge> : null}
                         {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
                         {card.sent_back_count > 0 ? (
                           <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>Sent back <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
