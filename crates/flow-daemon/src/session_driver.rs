@@ -15,20 +15,21 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardMoveReason, CardSize,
-    CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId,
-    DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity,
-    FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode,
-    FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder,
-    MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
-    RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked,
-    TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardMoveReason,
+    CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver,
+    DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore,
+    FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
+    HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
+    OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StoredEvent,
+    StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark,
+    TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -2016,7 +2017,12 @@ impl Driver {
         let Some(from) = found.map(|c| c.column) else {
             return Ok(false);
         };
-        let (refused, merges) = self.merge_before_done(card_id).await?;
+        let reviewed = if from == BoardColumn::HumanReview && self.card_approved_at_gate(card_id) {
+            self.card_branch_heads(card_id).await?
+        } else {
+            Vec::new()
+        };
+        let (refused, merges, merged_pairs) = self.merge_before_done(card_id).await?;
         if let Some(refusal) = refused {
             let retry_used = (self.session().await?.cards.iter())
                 .find(|c| &c.id == card_id)
@@ -2024,14 +2030,16 @@ impl Driver {
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
             let may_retry = refusal.agents && (!is_conflict || !retry_used);
-            if may_retry && Box::pin(self.send_card_back(card_id, &refusal, &merges)).await? {
+            if may_retry
+                && Box::pin(self.send_card_back(card_id, &refusal, &merges, &reviewed)).await?
+            {
                 self.replan = true;
                 return Ok(true);
             }
             self.merge_held = true;
             if from != BoardColumn::Blocked {
                 let comment = is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts));
-                Box::pin(self.block_card(card_id, refusal.why, comment, merges)).await?;
+                Box::pin(self.block_card(card_id, refusal.why, comment, merges, &reviewed)).await?;
             } else {
                 for event in self.new_blocked_merge_events(card_id, merges).await? {
                     self.event(event, None).await?;
@@ -2048,7 +2056,18 @@ impl Driver {
             ..Along::default()
         };
         let finished = CardMoveReason::Finished;
-        let moved = self.move_card_with(card_id, finished, Mover::Run, None, |_| {}, along);
+        let moved = self.move_card_with(
+            card_id,
+            finished,
+            Mover::Run,
+            None,
+            |s| {
+                if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                    record_folder_commits(card, &reviewed, &merged_pairs);
+                }
+            },
+            along,
+        );
         if moved.await?.is_ok() {
             let merged = DeliveryTrigger::CardMerged { regression: false };
             Box::pin(self.deliver_when_due(&[merged])).await;
@@ -3273,6 +3292,7 @@ impl Driver {
                     for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
                         (c.taken_back_delivery_id, c.branch_name) = (None, None);
                         (c.commits_count, c.branch_gone) = (0, None);
+                        c.folder_commits = None;
                     }
                 },
             );
@@ -3817,15 +3837,21 @@ impl Driver {
             let refused = match start.reason {
                 Some(reason) => {
                     let comment = start.comment.clone();
-                    // A person's send back counts and clears any spent conflict retry, in the
-                    // write that moves the card back.
+                    // A person's send back counts, clears any spent conflict retry and records the
+                    // reviewed branch head in each folder, in the write that moves the card back.
                     let sent_back = reason == CardMoveReason::SentBack;
+                    let reviewed = if sent_back {
+                        self.card_branch_heads(card_id).await?
+                    } else {
+                        Vec::new()
+                    };
                     let counted = |s: &mut Session| {
                         count(s);
                         let card = s.cards.iter_mut().find(|c| &c.id == card_id);
                         for c in card.into_iter().filter(|_| sent_back) {
                             c.sent_back_count = c.sent_back_count.saturating_add(1);
                             c.conflict_retry_used = None;
+                            record_folder_commits(c, &reviewed, &[]);
                         }
                     };
                     let moved = self.move_card(card_id, reason, Mover::Run, comment, None, counted);
@@ -4514,21 +4540,23 @@ impl Driver {
     }
 
     /// Merges an approved card into its session branches right before it goes Done (nothing to
-    /// merge when it is in already), with the `CardMerged` of each merge tried. `Some(refusal)`
-    /// when it cannot be: `agents` when every refusal is its agent's to fix (forbidden files,
-    /// conflicts), with any conflicting `(session_branch, files)` carried as data.
+    /// merge when it is in already), with the `CardMerged` of each merge tried and the merged
+    /// `(folder_id, merged_base_sha, merged_head_sha)` pairs to record with the move to Done.
+    /// `Some(refusal)` when it cannot be: `agents` when every refusal is its agent's to fix
+    /// (forbidden files, conflicts), with any conflicting `(session_branch, files)` carried as
+    /// data.
     async fn merge_before_done(
         &self,
         card_id: &CardId,
-    ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>), DaemonError> {
+    ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
         let ids = std::slice::from_ref(card_id);
         let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
-            return Ok((None, Vec::new()));
+            return Ok((None, Vec::new(), Vec::new()));
         };
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
         let (refused, notes, commits, outcomes) = merged;
-        let events = self.merge_events(outcomes);
+        let (events, pairs) = self.resolve_merge_outcomes(card_id, outcomes).await?;
         let turn = self.card_turn(card_id, &session);
         let locked = (self.documents_back(turn.as_ref(), card_id.as_str(), &commits)).await;
         let mut why = (refused.iter())
@@ -4564,14 +4592,140 @@ impl Driver {
             agents,
             conflicts,
         });
-        Ok((refusal, events))
+        let pairs = if refusal.is_some() { Vec::new() } else { pairs };
+        Ok((refusal, events, pairs))
+    }
+
+    /// Whether `card_id` has an approved card review gate in the current round.
+    fn card_approved_at_gate(&self, card_id: &CardId) -> bool {
+        self.state.gates.iter().any(|g| {
+            g.round == self.state.round
+                && g.gate.kind == GateKind::ApproveCard
+                && g.gate.card_id.as_ref() == Some(card_id)
+                && g.decision == Some(GateDecision::Approve)
+        })
+    }
+
+    /// The head of `card_id`'s branch in each writable Git folder of the session that has it.
+    async fn card_branch_heads(
+        &self,
+        card_id: &CardId,
+    ) -> Result<Vec<(String, String)>, DaemonError> {
+        let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
+            return Ok(Vec::new());
+        };
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(card_branch) = card_branch_name(&self.sid, &card.code) else {
+            return Ok(Vec::new());
+        };
+        let delivery = self.runs.delivery_driver();
+        let folders = session_folders(&self.store, &session).await?;
+        let mut heads = Vec::new();
+        for folder in folders
+            .into_iter()
+            .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true))
+        {
+            if let Some(head) = delivery.branch_head(&folder.path, &card_branch).await? {
+                heads.push((folder.id, head));
+            }
+        }
+        Ok(heads)
+    }
+
+    /// The commit SHAs of every `CardMerged::Merged` already logged for `card_id` in this session.
+    async fn logged_merge_commits(
+        &self,
+        card_id: &CardId,
+    ) -> Result<BTreeSet<String>, DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?;
+        Ok(log
+            .into_iter()
+            .filter_map(|stored| match stored.payload {
+                EventPayload::Session(SessionEvent::CardMerged {
+                    card_id: id,
+                    outcome: MergeOutcome::Merged { commit },
+                }) if &id == card_id => Some(commit),
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
+            })
+            .collect())
+    }
+
+    /// Turns each merge outcome of `card_id` into the `CardMerged` event to log (if any) and the
+    /// merged `(folder_id, merged_base_sha, merged_head_sha)` pairs. When `NothingToMerge` comes
+    /// back for a card whose branch is already merged on the session branch, recovers the merge
+    /// commit and its parent shas if no `Merged` event for that commit was logged yet; after a
+    /// logged `Merged`, emits no event.
+    async fn resolve_merge_outcomes(
+        &self,
+        card_id: &CardId,
+        outcomes: Outcomes<'_>,
+    ) -> Result<(Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
+        let has_nothing = outcomes
+            .iter()
+            .any(|(_, o, _)| matches!(o, MergeOutcome::NothingToMerge));
+        let logged = if has_nothing {
+            self.logged_merge_commits(card_id).await?
+        } else {
+            BTreeSet::new()
+        };
+        let mut events = Vec::with_capacity(outcomes.len());
+        let mut pairs = Vec::new();
+        for (m, outcome, before) in outcomes {
+            match outcome {
+                MergeOutcome::Merged { commit } => {
+                    if let Some((base, head)) = before {
+                        pairs.push((m.folder_id.clone(), base, head));
+                    }
+                    events.push(SessionEvent::CardMerged {
+                        card_id: card_id.clone(),
+                        outcome: MergeOutcome::Merged { commit },
+                    });
+                }
+                MergeOutcome::NothingToMerge => {
+                    if let Some((commit, base, head)) =
+                        find_card_merge_commit(&m.repo, &m.session_branch, &m.card_branch).await
+                    {
+                        pairs.push((m.folder_id.clone(), base, head));
+                        if !logged.contains(&commit) {
+                            events.push(SessionEvent::CardMerged {
+                                card_id: card_id.clone(),
+                                outcome: MergeOutcome::Merged { commit },
+                            });
+                        }
+                    } else {
+                        events.push(SessionEvent::CardMerged {
+                            card_id: card_id.clone(),
+                            outcome: MergeOutcome::NothingToMerge,
+                        });
+                    }
+                }
+                MergeOutcome::Conflict { files } => {
+                    events.push(SessionEvent::CardMerged {
+                        card_id: card_id.clone(),
+                        outcome: MergeOutcome::Conflict { files },
+                    });
+                }
+            }
+        }
+        Ok((events, pairs))
     }
 
     /// The `CardMerged` of each card merge tried, for a card the engine knows by its code.
     fn merge_events(&self, outcomes: Outcomes<'_>) -> Vec<SessionEvent> {
         let card_of = |code: &str| (self.state.cards.iter()).find(|c| c.code == code);
         (outcomes.into_iter())
-            .filter_map(|(m, outcome)| {
+            .filter_map(|(m, outcome, _)| {
                 let card_id = card_of(&m.code)?.id.clone();
                 Some(SessionEvent::CardMerged { card_id, outcome })
             })
@@ -4589,6 +4743,7 @@ impl Driver {
         card_id: &CardId,
         refusal: &MergeRefusal,
         merges: &[SessionEvent],
+        reviewed: &[(String, String)],
     ) -> Result<bool, DaemonError> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
@@ -4620,8 +4775,11 @@ impl Driver {
         };
         let update = |s: &mut Session| {
             let now = now_utc_ms();
-            if is_conflict && let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
-                card.conflict_retry_used = Some(true);
+            if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                if is_conflict {
+                    card.conflict_retry_used = Some(true);
+                }
+                record_folder_commits(card, reviewed, &[]);
             }
             for turn_id in &reopened {
                 if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
@@ -4678,6 +4836,7 @@ impl Driver {
         why: String,
         comment: Option<String>,
         events: Vec<SessionEvent>,
+        reviewed: &[(String, String)],
     ) -> Result<(), DaemonError> {
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
@@ -4702,6 +4861,9 @@ impl Driver {
             Mover::Run,
             comment,
             |s| {
+                if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                    record_folder_commits(card, reviewed, &[]);
+                }
                 let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
                 if let Some(t) = turn {
                     t.activity
@@ -4819,6 +4981,7 @@ impl Driver {
                     continue;
                 };
                 merges.push(CardMerge {
+                    folder_id: folder.id.clone(),
                     repo: folder.path.clone(),
                     session_branch: (binding.and_then(|b| b.session_branch.clone()))
                         .unwrap_or_else(|| session_branch_name(&self.sid)),
@@ -7672,6 +7835,7 @@ fn reach_sets<'a>(
 
 /// One finished card to merge into the session branch of one repository.
 struct CardMerge {
+    folder_id: String,
     repo: PathBuf,
     session_branch: String,
     code: String,
@@ -7799,8 +7963,99 @@ impl Refusal {
 /// cards' worktrees removed; their branches stay. Returns the refused cards with why, notes on
 /// worktrees kept, the commits made and what each merge tried gave.
 type Commits = Vec<(PathBuf, String)>;
-/// What each merge tried gave: its commit, nothing to merge, or the files of a conflict.
-type Outcomes<'a> = Vec<(&'a CardMerge, MergeOutcome)>;
+/// `(folder_id, merged_base_sha, merged_head_sha)` for one folder a card was merged in.
+type MergedPair = (String, String, String);
+/// What each merge tried gave: its commit, nothing to merge, or the files of a conflict,
+/// and for `Merged` the `(merged_base_sha, merged_head_sha)` read before the Git merge.
+type Outcomes<'a> = Vec<(&'a CardMerge, MergeOutcome, Option<(String, String)>)>;
+
+/// Updates `card.folder_commits` with reviewed heads (`(folder_id, reviewed_sha)`) and merged
+/// pairs (`(folder_id, merged_base_sha, merged_head_sha)`), keeping at most one entry per
+/// folder and leaving untouched fields as they were.
+fn record_folder_commits(
+    card: &mut SessionCard,
+    reviewed: &[(String, String)],
+    merged: &[MergedPair],
+) {
+    if reviewed.is_empty() && merged.is_empty() {
+        return;
+    }
+    let entries = card.folder_commits.get_or_insert_with(Vec::new);
+    for (folder_id, sha) in reviewed {
+        if let Some(entry) = entries.iter_mut().find(|e| &e.folder_id == folder_id) {
+            entry.reviewed_sha = Some(sha.clone());
+        } else {
+            entries.push(CardFolderCommits {
+                folder_id: folder_id.clone(),
+                reviewed_sha: Some(sha.clone()),
+                merged_base_sha: None,
+                merged_head_sha: None,
+            });
+        }
+    }
+    for (folder_id, base, head) in merged {
+        if let Some(entry) = entries.iter_mut().find(|e| &e.folder_id == folder_id) {
+            entry.merged_base_sha = Some(base.clone());
+            entry.merged_head_sha = Some(head.clone());
+        } else {
+            entries.push(CardFolderCommits {
+                folder_id: folder_id.clone(),
+                reviewed_sha: None,
+                merged_base_sha: Some(base.clone()),
+                merged_head_sha: Some(head.clone()),
+            });
+        }
+    }
+}
+
+/// If `card_branch`'s head is an ancestor of `session_branch`, returns the first merge commit
+/// on `session_branch` whose second parent is that head, together with the merge base of its
+/// parents and the card head (`(merge_commit, merged_base_sha, merged_head_sha)`).
+async fn find_card_merge_commit(
+    repo: &Path,
+    session_branch: &str,
+    card_branch: &str,
+) -> Option<(String, String, String)> {
+    let card_ref = format!("refs/heads/{card_branch}^{{commit}}");
+    let session_ref = format!("refs/heads/{session_branch}^{{commit}}");
+    let card_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &card_ref])
+        .await
+        .ok()?;
+    let session_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &session_ref])
+        .await
+        .ok()?;
+    git_text(
+        repo,
+        &["merge-base", "--is-ancestor", &card_head, &session_head],
+    )
+    .await
+    .ok()?;
+    let range = format!("{card_head}..{session_head}");
+    let listed = git_text(
+        repo,
+        &[
+            "rev-list",
+            "--merges",
+            "--ancestry-path",
+            "--reverse",
+            "--parents",
+            &range,
+        ],
+    )
+    .await
+    .ok()?;
+    let (merge_commit, parent1) = listed.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let commit = parts.next()?;
+        let p1 = parts.next()?;
+        let p2 = parts.next()?;
+        (p2 == card_head).then(|| (commit.to_owned(), p1.to_owned()))
+    })?;
+    let base = git_text(repo, &["merge-base", &parent1, &card_head])
+        .await
+        .ok()?;
+    Some((merge_commit, base, card_head))
+}
 
 async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
@@ -7828,6 +8083,7 @@ async fn merge_all_or_none<'a>(
                         MergeOutcome::Conflict {
                             files: files.clone(),
                         },
+                        None,
                     ));
                 }
                 refused.push((m, refusal));
@@ -7845,6 +8101,19 @@ async fn merge_all_or_none<'a>(
             CommitAuthorMode::KeepAgentName => format!("Merge {code}: {title}"),
             CommitAuthorMode::UseGitConfig => format!("{code}: {title}"),
         };
+        let card_ref = format!("refs/heads/{}^{{commit}}", m.card_branch);
+        let before = match (
+            heads.get(&m.repo),
+            git_text(&m.repo, &["rev-parse", "--verify", "--quiet", &card_ref]).await,
+        ) {
+            (Some(session_head), Ok(card_head)) => {
+                git_text(&m.repo, &["merge-base", session_head, &card_head])
+                    .await
+                    .ok()
+                    .map(|base| (base, card_head))
+            }
+            (Some(_), Err(_)) | (None, Ok(_) | Err(_)) => None,
+        };
         let req = MergeCardRequest {
             repo: m.repo.clone(),
             session_branch: m.session_branch.clone(),
@@ -7856,7 +8125,10 @@ async fn merge_all_or_none<'a>(
         };
         let outcome = delivery.merge_card(&req).await;
         if let Ok(outcome) = &outcome {
-            outcomes.push((m, outcome.clone()));
+            let pair = matches!(outcome, MergeOutcome::Merged { .. })
+                .then_some(())
+                .and(before);
+            outcomes.push((m, outcome.clone(), pair));
         }
         let failed = match outcome {
             Ok(MergeOutcome::Merged { commit }) => {
@@ -8603,6 +8875,7 @@ mod merge_tests {
             }
             git(&repo, &["switch", "-q", "main"])?;
             let merge = |code: &str| CardMerge {
+                folder_id: "f1".to_owned(),
                 repo: repo.clone(),
                 session_branch: "prometheon/session-t".to_owned(),
                 code: code.to_owned(),
