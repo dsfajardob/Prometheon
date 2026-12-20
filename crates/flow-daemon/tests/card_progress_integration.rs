@@ -10,7 +10,9 @@
 //! card whose prerequisite is neither Done nor chosen, naming both; while the chosen cards
 //! build, the read shows the build node with its cards and the build turn's progress; after
 //! the work is done every chosen card has moved on. Neither value is ever in the stored
-//! session, after a read or after a write of the driver.
+//! session, after a read or after a write of the driver. On the shipped team over its fake
+//! CLI, a card whose run fails is Blocked with a plain sentence and holds no step, and a card
+//! whose prerequisite is returned to the Backlog is Blocked naming it (WORK-06).
 
 mod support;
 
@@ -22,8 +24,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionId, SessionStatus, TurnCardProgress,
+    Actor, AgentProfile, BoardColumn, CardMoveReason, CliProviderDetector, EventFilter,
+    EventPayload, EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId,
+    LoginState, Session, SessionEvent, SessionId, SessionStatus, TurnCardProgress, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore,
@@ -89,7 +92,7 @@ async fn wait_for(
     sid: &str,
     done: impl Fn(&Session) -> bool,
 ) -> TestResult<Session> {
-    for _ in 0..300 {
+    for _ in 0..900 {
         let s: Session = serde_json::from_value(
             ok(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
         )?;
@@ -252,4 +255,266 @@ async fn the_read_shows_the_cards_at_work_and_the_select_gate_wants_their_prereq
     );
     d.shutdown().await;
     Ok(())
+}
+
+struct FakeTeam(std::path::PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeTeam {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        let found = |(id, binary): (&str, &str)| HarnessDetection {
+            harness_id: HarnessId::new(id),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.join(binary)),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        };
+        [("ClaudeCode", "claude"), ("Codex", "codex")]
+            .into_iter()
+            .map(found)
+            .collect()
+    }
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> TestResult {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    out.status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("git {args:?}: {out:?}").into())
+}
+
+/// The shipped team over its fake CLI (`tests/fixtures/fake-standard-team.mjs`) in a Git
+/// workspace. A (passes), C (its developer cannot build it) and D (waits for A): C ends Blocked
+/// with a plain sentence and holds no step, so Implementation completes and Review runs and
+/// waits for the person at its gate; then A is returned to the Backlog while D waits, and D is
+/// Blocked by the run naming A, and stays so. The next round takes A up; after it the session
+/// waits for the person naming C and D (never Completed), and C returned is tried again.
+#[tokio::test]
+async fn a_blocked_card_holds_no_step_and_a_card_whose_prerequisite_is_returned_is_blocked()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (bin, ws) = (root.join("bin"), root.join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&ws)?;
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+    for binary in ["claude", "codex"] {
+        let script = format!("#!/bin/sh\nexec node '{}' \"$@\"\n", fake.display());
+        std::fs::write(bin.join(binary), script)?;
+        std::fs::set_permissions(bin.join(binary), std::fs::Permissions::from_mode(0o755))?;
+    }
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Notes\n")?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-q", "-m", "init"])?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeTeam(bin));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let outcome = blocked_cards(&d, &ws).await;
+    d.shutdown().await;
+    outcome
+}
+
+async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
+    let project = json!({"name": "Notes", "description": "", "root_path": ws});
+    let project = ok(d, Method::POST, "/api/projects", project).await?;
+    let launch = json!({"project_id": project["id"], "flow_id": "tpl_software_factory", "title": "Notes",
+        "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user", "max_rounds": 3});
+    let s = ok(d, Method::POST, "/api/sessions", launch).await?;
+    let sid = s["id"].as_str().ok_or("no id")?.to_owned();
+    let cards = [
+        ("A", "It works.", vec![]),
+        ("C", "The developer cannot build this card.", vec![]),
+        ("D", "It works.", vec!["A"]),
+    ];
+    for (code, criteria, deps) in cards {
+        let card = json!({"code": code, "title": format!("Card {code}"), "brief": "Written by the person.",
+            "acceptance_criteria": criteria, "column": "Backlog", "tags": ["backend"], "depends_on_codes": deps});
+        ok(d, Method::POST, &format!("/api/sessions/{sid}/cards"), card).await?;
+    }
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace not open".into());
+    };
+    let column =
+        |s: &Session, code: &str| (s.cards.iter()).find(|c| c.code == code).map(|c| c.column);
+    let turn = |s: &Session, title: &str| {
+        (s.turns.iter())
+            .find(|t| t.title == title)
+            .map(|t| t.status)
+    };
+    // C failed and is Blocked; Implementation completed without it and Review waits at its gate.
+    let s = wait_for(d, &store, &sid, |s| {
+        column(s, "C") == Some(BoardColumn::Blocked)
+            && turn(s, "3 Implementation") == Some(TurnStatus::Done)
+            && turn(s, "4 Review") == Some(TurnStatus::WaitingForYou)
+    })
+    .await?;
+    assert_eq!(
+        (column(&s, "A"), column(&s, "D")),
+        (Some(BoardColumn::HumanReview), Some(BoardColumn::Backlog))
+    );
+    assert_eq!(s.status, SessionStatus::NeedsYou);
+    let moves = |log: &[flow_contracts::StoredEvent], code: &str| {
+        let id = (s.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone());
+        let moved = log.iter().filter_map(|e| match &e.payload {
+            EventPayload::Session(SessionEvent::CardMoved {
+                card_id,
+                from,
+                to,
+                by,
+                reason,
+                comment,
+                ..
+            }) if Some(card_id) == id.as_ref() => {
+                Some((*from, *to, by.clone(), *reason, comment.clone()))
+            }
+            EventPayload::Session(_) | EventPayload::Run(_) => None,
+        });
+        moved.collect::<Vec<_>>()
+    };
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let log = store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    let failed = moves(&log, "C").pop().ok_or("C never moved")?;
+    let plain = Some("Its agent's run ended with an error.".to_owned());
+    let want = (
+        BoardColumn::InProgress,
+        BoardColumn::Blocked,
+        Actor::System,
+        Some(CardMoveReason::Failed),
+        plain,
+    );
+    assert_eq!(failed, want);
+    // The engine's own words stay in the failed attempt's error.
+    let c = (s.cards.iter())
+        .find(|c| c.code == "C")
+        .ok_or("no C")?
+        .id
+        .clone();
+    let cps = store.db().list_checkpoints(&s.id).await?;
+    let error =
+        (cps.iter()).find_map(|cp| cp.error.clone().filter(|_| cp.card_id.as_ref() == Some(&c)));
+    assert!(
+        error.is_some_and(|e| e.contains("exited with status 1")),
+        "{cps:?}"
+    );
+    // A is returned while D waits for it: the run moves D to Blocked, naming A.
+    let a = (s.cards.iter())
+        .find(|c| c.code == "A")
+        .ok_or("no A")?
+        .id
+        .clone();
+    ok(
+        d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards/{a}/return"),
+        json!({}),
+    )
+    .await?;
+    let s = wait_for(d, &store, &sid, |s| {
+        column(s, "D") == Some(BoardColumn::Blocked)
+    })
+    .await?;
+    let log = store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    let (from, to, by, reason, comment) = moves(&log, "D").pop().ok_or("D never moved")?;
+    let want = (
+        BoardColumn::Backlog,
+        BoardColumn::Blocked,
+        Actor::System,
+        Some(CardMoveReason::PrerequisiteBlocked),
+    );
+    assert_eq!((from, to, by, reason), want);
+    let comment = comment.unwrap_or_default();
+    assert!(
+        comment.contains("A 'Card A'") && comment.contains("return it to the Backlog"),
+        "{comment}"
+    );
+    assert_eq!(column(&s, "D"), Some(BoardColumn::Blocked));
+    // The next round takes A up; once its review is approved and nothing else is left, the
+    // session waits for the person naming the Blocked cards and never ends Completed over them.
+    let held = |s: &Session| {
+        s.status == SessionStatus::NeedsYou
+            && column(s, "A") == Some(BoardColumn::Done)
+            && (s.turns.iter()).any(|t| {
+                t.title == "3 Implementation"
+                    && t.status == TurnStatus::WaitingForYou
+                    && (t.activity.iter()).any(|i| i.text.contains("cannot go on: C, D"))
+            })
+    };
+    let s = approving(d, &store, &sid, held).await?;
+    assert_ne!(s.status, SessionStatus::Completed);
+    // The person returns C: the next round tries it again.
+    let c = (s.cards.iter())
+        .find(|c| c.code == "C")
+        .ok_or("no C")?
+        .id
+        .clone();
+    let uri = format!("/api/sessions/{sid}/cards/{c}/return");
+    ok(d, Method::POST, &uri, json!({})).await?;
+    let again = |cps: &[flow_contracts::SessionCheckpoint]| {
+        (cps.iter()).any(|cp| cp.card_id.as_ref() == Some(&c) && cp.attempt.get() == 2)
+    };
+    for _ in 0..900 {
+        if again(&store.db().list_checkpoints(&s.id).await?) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("C was never tried again".into())
+}
+
+/// Waits like [`wait_for`], approving each gate that opens on the way.
+async fn approving(
+    d: &RunningDaemon,
+    store: &WorkspaceStore,
+    sid: &str,
+    done: impl Fn(&Session) -> bool,
+) -> TestResult<Session> {
+    let id = flow_contracts::SessionId::new(sid);
+    for _ in 0..900 {
+        let s: Session = serde_json::from_value(
+            ok(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
+        )?;
+        if done(&s) {
+            return Ok(s);
+        }
+        let gates = store.db().list_gates(Some(&id)).await?;
+        if let Some(gate) = gates.into_iter().find_map(|(g, open)| open.then_some(g)) {
+            let uri = format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id);
+            let approve =
+                json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+            send(d, Method::POST, &uri, approve).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session never got there".into())
 }

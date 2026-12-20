@@ -17,6 +17,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   cardDeletable,
+  cardHasDiff,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
@@ -57,22 +58,41 @@ const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus
 const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-[11px] leading-4 tabular-nums';
 
 /** Why a card moved, in the words a person uses; a new reason fails the build until it has words. */
-export const MOVE_REASON_LABEL: Readonly<Record<CardMoveReason, string>> = {
-  finished: 'Done',
-  requeued: 'Back on the Backlog after a take-back',
-  sent_back_to_fix: 'Sent back to fix',
-  merge_blocked: 'Merge needs attention',
-  returned: 'Returned to the Backlog',
-  started: 'Started',
-  checking: 'Being checked',
-  findings_returned: 'QA sent it back',
-  passed_checks: 'Passed its checks',
-  checks_not_passed: 'Did not pass its checks',
-  next_round: 'Runs again next round',
-  failed: 'Its run failed',
-  sent_back: 'Sent back at review',
-  prerequisite_blocked: 'A card it waits for is blocked, gone or not chosen',
-} satisfies Record<CardMoveReason, string>;
+export function moveReasonWords(reason: CardMoveReason): string {
+  switch (reason) {
+    case 'finished': return 'Done';
+    case 'requeued': return 'Back on the Backlog after a take-back';
+    case 'sent_back_to_fix': return 'Sent back to fix';
+    case 'merge_blocked': return 'Could not be merged';
+    case 'returned': return 'Returned to the Backlog';
+    case 'started': return 'Started';
+    case 'checking': return 'Being checked';
+    case 'findings_returned': return 'QA sent it back';
+    case 'passed_checks': return 'Passed its checks';
+    case 'checks_not_passed': return 'QA not passed';
+    case 'next_round': return 'Runs again next round';
+    case 'failed': return 'Its run failed';
+    case 'sent_back': return 'Sent back';
+    case 'prerequisite_blocked': return 'Waits for a card that will not finish this round';
+    default: return reason satisfies never;
+  }
+}
+
+/**
+ * Whether a card's last move earns its own line: always with a comment; without one only when the
+ * reason says why the card is where it is, never when it repeats the column or the QA badge.
+ */
+export function lastMoveAddsSomething(reason: CardMoveReason, comment: string | null): boolean {
+  if (comment !== null) return true;
+  switch (reason) {
+    case 'returned': case 'requeued': case 'sent_back': case 'sent_back_to_fix': case 'findings_returned':
+    case 'next_round': case 'merge_blocked': case 'prerequisite_blocked': case 'failed':
+      return true;
+    case 'started': case 'checking': case 'finished': case 'passed_checks': case 'checks_not_passed':
+      return false;
+    default: return reason satisfies never;
+  }
+}
 
 /** The moves whose reason and comment the card keeps showing: it went back for something. */
 const SENT_BACK_REASONS: ReadonlySet<CardMoveReason> = new Set<CardMoveReason>(['sent_back', 'findings_returned', 'sent_back_to_fix', 'returned']);
@@ -88,9 +108,13 @@ const SESSION_RUNS: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Runnin
 
 /**
  * The status light, from what the card carries (its column, how its last attempt ended, the QA
- * flags) and whether the session runs at all. The one place that picks a card's tone.
+ * flags), whether the session runs at all and the cards the daemon reports as worked on now
+ * (`worked`: the card ids of the session's active nodes; `null` on an answer without them, where
+ * the column decides). The one place that picks a card's tone.
  */
-function cardLight(card: SessionCard, status: SessionStatus): Light {
+function cardLight(card: SessionCard, status: SessionStatus, worked: ReadonlySet<CardId> | null): Light {
+  const runs = SESSION_RUNS.has(status) && card.stopped_by == null;
+  if (runs && worked?.has(card.id) === true) return { tone: 'running', label: card.column === 'ToTest' ? 'Being checked' : 'Working' };
   if (card.qa_not_passed_flag === true && card.column !== 'Done') return { tone: 'warning', label: 'QA not passed' };
   switch (card.column) {
     case 'Done':
@@ -103,6 +127,7 @@ function cardLight(card: SessionCard, status: SessionStatus): Light {
     case 'ToTest':
       if (card.stopped_by != null) return { tone: 'idle', label: 'Stopped part-way' };
       if (!SESSION_RUNS.has(status)) return { tone: 'idle', label: 'Not running' };
+      if (worked !== null) return { tone: 'idle', label: 'Nothing works on it now' };
       return { tone: 'running', label: card.column === 'ToTest' ? 'Being checked' : 'Working' };
     case 'Backlog':
       return { tone: 'idle', label: 'Waiting' };
@@ -300,10 +325,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const selectGate = sessionGates.find((g) => g.kind === 'select_items') ?? null;
   const selectGateId = selectGate?.gate_id ?? null;
   const chosenCardIds = chosen.gateId === selectGateId ? chosen.ids : [];
-  // The chosen cards that wait for a card neither chosen nor Done: the run would hold them up.
+  // The daemon's rule and words: a chosen card waits for a card that is on the board, not Done
+  // and not chosen (also while that card is being worked on).
   const picked = session.cards.filter((c) => chosenCardIds.includes(c.id));
-  const startable = new Set([...picked.map((c) => c.code), ...session.cards.filter((c) => c.column === 'Done').map((c) => c.code)]);
-  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter((code) => !startable.has(code)).map((code) => `${c.code} waits for ${code}, which is not chosen.`));
+  const unchosen = (code: string): boolean => {
+    const holders = session.cards.filter((d) => d.code === code);
+    return holders.length > 0 && !holders.some((d) => d.column === 'Done') && !holders.some((d) => chosenCardIds.includes(d.id));
+  };
+  const unchosenPrereqs = picked.flatMap((c) => c.depends_on_codes.filter(unchosen).map((code) => `Card ${c.code} waits for the card ${code}, which is not done: choose ${code} too`));
+  const workedNow = session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids));
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -535,7 +565,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           >
             Start the chosen cards
           </Button>
-          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.join(' ')}</p> : null}
+          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.map((line, i) => <span key={`${String(i)}-${line}`} className="block">{line}</span>)}</p> : null}
         </div>
       ) : null}
 
@@ -601,7 +631,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
                   const isChosen = chosenCardIds.includes(card.id);
                   const move = moves?.[card.id];
-                  const light = cardLight(card, session.status);
+                  const light = cardLight(card, session.status, workedNow);
                   // The reason and comment of the card's last move stay while it went back for something.
                   const reason = move?.to === card.column ? (move.reason ?? null) : null;
                   const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
@@ -610,7 +640,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const entered = card.column_entered_at_utc_ms ?? null;
                   // The column is the heading already: the line shows the loop and the time alone; the
                   // sentence is its name, and the title adds the tokens, shown nowhere else.
-                  const loop = ran ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
+                  const loop = ran && card.max_iterations > 1 ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
                   const age = entered === null ? null : columnAge(entered, nowMs);
                   const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
@@ -662,10 +692,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
                       {showMove ? (
                         <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
-                          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{MOVE_REASON_LABEL[reason]}</p>
+                          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{moveReasonWords(reason)}</p>
                           {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
                           {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
                         </div>
+                      ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
+                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                          {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
+                        </p>
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">
@@ -799,14 +833,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <span />
                         )}
 
-                        {card.column === 'Backlog' && !isChosen ? (
+                        {(card.column === 'Backlog' ? !isChosen : card.column !== 'Done' || cardHasDiff(card)) ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
-                            <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem>
-                            {cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
-                          </ActionMenu>
-                        ) : card.column !== 'Backlog' && card.column !== 'Done' ? (
-                          <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
-                            <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem>
+                            {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
+                            {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
+                            {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
+                            {card.column !== 'Backlog' && card.column !== 'Done' ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
                           </ActionMenu>
                         ) : null}
                       </div>

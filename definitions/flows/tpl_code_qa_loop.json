@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "definition_version": 2,
   "flow_id": "tpl_code_qa_loop",
   "sort_index": 30,
   "name": "Code Verification Loop",
@@ -140,7 +141,7 @@
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Run cargo test and clippy; emit JSON verdict with /tests_passed."
+        "main_prompt": "Run cargo test and clippy. Start with the bare word approved or rejected on its own line, then give your evidence."
       },
       "turn_id": "turn_2_verify",
       "round_id": null,
@@ -193,14 +194,8 @@
         "max_loop_tokens": 150000,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
-        "until_data": [
-          {
-            "JsonPointerTruthy": {
-              "port": "feedback",
-              "pointer": "/tests_passed"
-            }
-          }
-        ]
+        "until_data": [],
+        "exit_when": "approved == true"
       },
       "position": {
         "x": 824,
@@ -275,7 +270,7 @@
     {
       "id": "edge-cql-qa-loopback",
       "from_node": "agent-qa",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "verify-loop",
       "to_port": "feedback",
       "kind": "LoopBack",

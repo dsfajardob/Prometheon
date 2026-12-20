@@ -45,7 +45,10 @@ import {
   parseStructuredCardsPayload,
   synchronizeSessionTurnCards,
 } from './kanbanRules';
-import { evaluateNodeReplacements } from './nodeReplacement';
+import {
+  describeLoopEndCondition,
+  evaluateNodeReplacements,
+} from './nodeReplacement';
 import { createStarterAgents } from './sessionRules';
 import { useSessionStore } from './sessionStore';
 import { createSpec003ApiClient } from './spec003ApiClient';
@@ -1618,8 +1621,8 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       loopToAgent?.lostConfigWarnings.some(
         (w) =>
           w.field === 'LoopPolicy' &&
-          w.summary.includes('max_iterations: 5') &&
-          w.summary.includes('1 break predicate'),
+          w.summary ===
+            "This loop's settings (at most 5 rounds; ends when the checker approves) will be discarded.",
       ),
     ).toBe(true);
 
@@ -1705,5 +1708,75 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
         main_prompt: LEGACY_BACKEND_PROMPT,
       });
     }
+  });
+
+  it('describes loop end conditions in plain words across exit_when and until_data combinations', () => {
+    const pred = { JsonPointerTruthy: { port: 'result', pointer: '/tests_passed' } };
+    const cases = [
+      { policy: { exit_when: 'approved == true', until_data: [] }, count: 1, text: 'ends when the checker approves' },
+      { policy: { exit_when: '  approved == true  ', until_data: [] }, count: 1, text: 'ends when the checker approves' },
+      { policy: { exit_when: "verdict == 'pass'", until_data: [] }, count: 1, text: "ends when `verdict == 'pass'` holds" },
+      { policy: { exit_when: null, until_data: [pred] }, count: 1, text: '1 data condition' },
+      { policy: { exit_when: '', until_data: [pred, pred] }, count: 2, text: '2 data conditions' },
+      { policy: { exit_when: 'approved == true', until_data: [pred] }, count: 2, text: 'ends when the checker approves, 1 data condition' },
+      { policy: { exit_when: null, until_data: [] }, count: 0, text: 'no end condition: it stops at its round, time, token or quota limit' },
+    ] as const;
+
+    for (const c of cases) {
+      const summary = describeLoopEndCondition({
+        exit_when: c.policy.exit_when,
+        until_data: [...c.policy.until_data],
+      });
+      expect(summary.count).toBe(c.count);
+      expect(summary.text).toBe(c.text);
+    }
+  });
+
+  it('formats loop replacement warnings for exit_when, data conditions, or both and warns on non-Agent checker replacement', () => {
+    const registry = createTestPluginRegistry();
+    const agents = createStarterAgents(1_700_000_000_000);
+    const codeQaGraph = findBuiltInFlowGraphTemplate('tpl_code_qa_loop', '/tmp/repo');
+    const pred = { JsonPointerTruthy: { port: 'result', pointer: '/tests_passed' } };
+
+    const withLoopPolicy = (patch: { exit_when: string | null; until_data: typeof pred[] }): FlowGraph => ({
+      ...codeQaGraph,
+      nodes: codeQaGraph.nodes.map((n) =>
+        n.id === 'verify-loop' && 'LoopController' in n.kind
+          ? { ...n, kind: { LoopController: { policy: { ...n.kind.LoopController.policy, ...patch } } } }
+          : n,
+      ),
+    });
+
+    for (const row of [
+      { patch: { exit_when: null, until_data: [pred] }, expected: "This loop's settings (at most 5 rounds; 1 data condition) will be discarded." },
+      { patch: { exit_when: 'approved == true', until_data: [pred] }, expected: "This loop's settings (at most 5 rounds; ends when the checker approves, 1 data condition) will be discarded." },
+      { patch: { exit_when: null, until_data: [] }, expected: "This loop's settings (at most 5 rounds; no end condition: it stops at its round, time, token or quota limit) will be discarded." },
+    ]) {
+      const ev = evaluateNodeReplacements({
+        graph: withLoopPolicy(row.patch),
+        targetNodeId: 'verify-loop',
+        rosterAgents: agents,
+        registry,
+      });
+      const candidate = ev.incompatible.find((c) => c.candidateId === 'agent:agt_starter_writer');
+      const policyWarn = candidate?.lostConfigWarnings.find((w) => w.field === 'LoopPolicy');
+      expect(policyWarn?.summary).toBe(row.expected);
+      expect(policyWarn?.summary).not.toContain('LoopController');
+      expect(policyWarn?.summary).not.toContain('break predicate');
+    }
+
+    // Shipped exit_when-only loop: any Agent output kind passes, non-Agent gets one answer warning.
+    const qaEval = evaluateNodeReplacements({
+      graph: codeQaGraph,
+      targetNodeId: 'agent-qa',
+      rosterAgents: agents,
+      registry,
+    });
+    expect(qaEval.compatible.some((c) => c.candidateId === 'agent:agt_starter_writer')).toBe(true);
+    const loopCandidate = qaEval.incompatible.find((c) => c.candidateId === 'node:LoopController');
+    const exitWhenReasons = loopCandidate?.incompatibilityReasons.filter((r) =>
+      r.includes("ends on this node's answer") && r.includes('gives none'),
+    );
+    expect(exitWhenReasons).toHaveLength(1);
   });
 });

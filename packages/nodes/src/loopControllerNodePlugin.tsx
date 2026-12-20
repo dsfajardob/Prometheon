@@ -2,7 +2,9 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   CANONICAL_PORTS,
+  CHECKER_APPROVED_EXIT_WHEN,
   createDefaultPortsForKind,
+  describeLoopEndCondition,
 } from '@prometheon/contracts';
 import type {
   DataPredicate,
@@ -16,7 +18,7 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Button } from '@prometheon/ui';
+import { Button, FieldDescription } from '@prometheon/ui';
 import { Plus, X } from 'lucide-react';
 import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
@@ -441,6 +443,7 @@ interface LoopPolicyPatch {
   readonly max_run_tokens?: number | null;
   readonly break_on_quota_warning?: boolean;
   readonly until_data?: DataPredicate[];
+  readonly exit_when?: string | null;
 }
 
 function LoopControllerNodeConfigEditor(
@@ -478,6 +481,7 @@ function LoopControllerNodeConfigEditor(
   }
 
   const currentPolicy = loopKind.policy;
+  const endCondition = describeLoopEndCondition(currentPolicy);
 
   function emitPolicyUpdate(patch: LoopPolicyPatch): void {
     const nextPolicy: LoopPolicy = {
@@ -497,6 +501,10 @@ function LoopControllerNodeConfigEditor(
       break_on_quota_warning:
         patch.break_on_quota_warning ?? currentPolicy.break_on_quota_warning,
       until_data: patch.until_data ?? currentPolicy.until_data,
+      exit_when:
+        'exit_when' in patch
+          ? (patch.exit_when ?? null)
+          : (currentPolicy.exit_when ?? null),
     };
 
     const nextKind: NodeKind = {
@@ -688,9 +696,48 @@ function LoopControllerNodeConfigEditor(
         <span>Break immediately on CLI quota warning</span>
       </label>
 
+      <div className="space-y-1.5 rounded-md border border-border bg-card px-3 py-2">
+        <label
+          htmlFor={`loop-exit-when-approve-${node.id}`}
+          className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
+        >
+          <input
+            id={`loop-exit-when-approve-${node.id}`}
+            data-testid="loop-exit-when-toggle"
+            type="checkbox"
+            role="switch"
+            aria-checked={endCondition.hasExitWhen}
+            checked={endCondition.hasExitWhen}
+            onChange={(event) => {
+              emitPolicyUpdate({
+                exit_when: event.target.checked
+                  ? CHECKER_APPROVED_EXIT_WHEN
+                  : null,
+              });
+            }}
+            className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
+          />
+          <span>
+            {endCondition.hasExitWhen && !endCondition.isCheckerApproval
+              ? 'Ends on its own condition'
+              : 'Ends when the checker approves'}
+          </span>
+        </label>
+        {endCondition.hasExitWhen &&
+        !endCondition.isCheckerApproval &&
+        endCondition.exitWhen !== null ? (
+          <p
+            data-testid="loop-exit-when-custom"
+            className="pl-5.5 font-mono text-[11px] text-muted-foreground"
+          >
+            {`Ends when: ${endCondition.exitWhen}`}
+          </p>
+        ) : null}
+      </div>
+
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <span className="text-[11px] font-medium uppercase tracking-wider tabular-nums text-muted-foreground">
             Data Predicates ({String(currentPolicy.until_data.length)})
           </span>
           <Button
@@ -704,12 +751,19 @@ function LoopControllerNodeConfigEditor(
           </Button>
         </div>
 
-        {currentPolicy.until_data.length === 0 ? (
-          <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-            No data predicates configured. Loop stops on iteration, timeout,
-            token, or quota caps.
+        <FieldDescription>
+          A data condition reads JSON in the value handed back to the loop. A
+          CLI&apos;s plain answer is not JSON.
+        </FieldDescription>
+
+        {endCondition.count === 0 ? (
+          <p
+            data-testid="loop-no-end-condition"
+            className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
+          >
+            {`This loop has ${endCondition.text}.`}
           </p>
-        ) : (
+        ) : currentPolicy.until_data.length > 0 ? (
           <div className="space-y-2">
             {currentPolicy.until_data.map((predicate, idx) => {
               const rowKey = rowIds[idx] ?? `pred-fallback-${String(idx)}`;
@@ -729,7 +783,7 @@ function LoopControllerNodeConfigEditor(
               );
             })}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );
@@ -748,14 +802,8 @@ export const loopControllerNodePlugin: NodePlugin = {
       max_loop_tokens: 50000,
       max_run_tokens: null,
       break_on_quota_warning: false,
-      until_data: [
-        {
-          JsonPointerTruthy: {
-            port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
-            pointer: '/tests_passed',
-          },
-        },
-      ],
+      until_data: [],
+      exit_when: CHECKER_APPROVED_EXIT_WHEN,
     };
     const kind: NodeKind = {
       LoopController: {

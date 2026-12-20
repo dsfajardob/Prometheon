@@ -759,7 +759,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         )}
       </section>
 
-      {/* Agents */}
+      {/* Agents, or for a per-card turn how far its selected cards got */}
+      {turn.card_progress != null ? (
+        <section className="space-y-1">
+          <SectionHeading title="Cards" />
+          <p data-testid="turn-card-progress" className="text-[13px] text-foreground">
+            <span className="tabular-nums">{String(turn.card_progress.moved_on)}</span> of{' '}
+            <span className="tabular-nums">{String(turn.card_progress.selected)}</span>{' '}
+            {turn.card_progress.selected === 1 ? 'card has' : 'cards have'} moved on
+          </p>
+        </section>
+      ) : (
       <section className="space-y-1">
         <SectionHeading title="Agents" count={turn.agents.length} />
         {turn.agents.length === 0 ? (
@@ -808,6 +818,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </ul>
         )}
       </section>
+      )}
 
       {/* Conversation */}
       <section className="space-y-2">

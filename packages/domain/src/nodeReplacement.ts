@@ -1,12 +1,18 @@
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  describeLoopEndCondition,
   describeNodeAgent,
   getFlowNodeAgentId,
   getNodeKindTag,
   getOutputContractKind,
   isPortCompatible,
 } from '@prometheon/contracts';
+export {
+  CHECKER_APPROVED_EXIT_WHEN,
+  describeLoopEndCondition,
+} from '@prometheon/contracts';
+export type { LoopEndConditionSummary } from '@prometheon/contracts';
 import type {
   AgentProfile,
   FlowEdge,
@@ -515,10 +521,11 @@ function computeLostConfigWarnings(
     !('LoopController' in replacementNode.kind)
   ) {
     const policy = targetNode.kind.LoopController.policy;
-    const predicateCount = policy.until_data.length;
+    const endCondition = describeLoopEndCondition(policy);
+    const maxRounds = policy.max_iterations;
     warnings.push({
       field: 'LoopPolicy',
-      summary: `Existing LoopController policy (max_iterations: ${String(policy.max_iterations)}, ${String(predicateCount)} break predicate${predicateCount === 1 ? '' : 's'}) will be discarded.`,
+      summary: `This loop's settings (at most ${String(maxRounds)} ${maxRounds === 1 ? 'round' : 'rounds'}; ${endCondition.text}) will be discarded.`,
     });
   }
 
@@ -572,6 +579,7 @@ function evaluateCandidate(params: {
   } = params;
 
   const reasons: string[] = [];
+  const warnedExitWhenLoopIds = new Set<NodeId>();
   const remappedEdges: FlowEdge[] = [];
   let preservedUpstreamCount = 0;
   let preservedDownstreamCount = 0;
@@ -691,16 +699,29 @@ function evaluateCandidate(params: {
 
       if (
         edge.kind === 'LoopBack' &&
-        'LoopController' in downstreamNode.kind &&
-        downstreamNode.kind.LoopController.policy.until_data.length > 0
+        'LoopController' in downstreamNode.kind
       ) {
-        const supportsJsonPredicate =
-          replacementTag === 'Agent' &&
-          isStructuredVerdictOrDataOutput(outputKind);
-        if (!supportsJsonPredicate) {
-          reasons.push(
-            `${label} (${outputKind ?? replacementTag}) does not emit Verdict, Data, Cards, or Any output required by LoopBack edge "${edge.id}" into loop "${downstreamNode.label}" until_data predicates.`,
-          );
+        const downstreamPolicy = downstreamNode.kind.LoopController.policy;
+        if (downstreamPolicy.until_data.length > 0) {
+          const supportsJsonPredicate =
+            replacementTag === 'Agent' &&
+            isStructuredVerdictOrDataOutput(outputKind);
+          if (!supportsJsonPredicate) {
+            reasons.push(
+              `${label} (${outputKind ?? replacementTag}) does not emit Verdict, Data, Cards, or Any output required by LoopBack edge "${edge.id}" into loop "${downstreamNode.label}" until_data predicates.`,
+            );
+            continue;
+          }
+        } else if (
+          describeLoopEndCondition(downstreamPolicy).hasExitWhen &&
+          replacementTag !== 'Agent'
+        ) {
+          if (!warnedExitWhenLoopIds.has(downstreamNode.id)) {
+            warnedExitWhenLoopIds.add(downstreamNode.id);
+            reasons.push(
+              `Loop "${downstreamNode.label}" ends on this node's answer, and ${label} gives none, so the loop would run to its limit.`,
+            );
+          }
           continue;
         }
       }

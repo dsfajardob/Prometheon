@@ -22,8 +22,8 @@ export interface CardDiffViewerProps {
   readonly diff: CardDiffResponse;
   /** The unchanged lines `startLine..startLine+count` of a file at the head commit. */
   readonly onLoadLines: (path: string, startLine: number, count: number) => Promise<DiffLinesResponse>;
-  /** The same file with its hunks, for a large or generated file. */
-  readonly onLoadFileDiff: (path: string) => Promise<CardDiffFile>;
+  /** The same file with its hunks, for a large or generated file; without it no 'Load diff' is offered. */
+  readonly onLoadFileDiff?: ((path: string) => Promise<CardDiffFile>) | undefined;
   readonly rawUrl: (path: string, side: DiffSide) => string;
   /** The parent owns the marks: `viewed` comes back in `diff.files`. */
   readonly onViewedChange: (path: string, patchHash: Blake3Hash, viewed: boolean) => void;
@@ -245,7 +245,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const loadFile = (file: CardDiffFile): void => {
     const key = keyOf(file);
     setError(key, null);
-    onLoadFileDiff(file.path).then((loaded) => {
+    onLoadFileDiff?.(file.path).then((loaded) => {
       setState((s) => ({ ...s, loaded: { ...s.loaded, [key]: loaded }, errors: withError(s.errors, key, null) }));
     }).catch(() => { setError(key, 'Could not load this diff.'); });
   };
@@ -342,7 +342,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     if (hunks === undefined || hunks === null) {
       return (
         <div className="flex items-center gap-3 p-3 text-xs text-muted-foreground">
-          <Button variant="secondary" size="sm" onClick={(): void => { loadFile(listed); }}>Load diff</Button>
+          {onLoadFileDiff !== undefined ? <Button variant="secondary" size="sm" onClick={(): void => { loadFile(listed); }}>Load diff</Button> : null}
           <span>{error ?? 'Large or generated file'}</span>
         </div>
       );

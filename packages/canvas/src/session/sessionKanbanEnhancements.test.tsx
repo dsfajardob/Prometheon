@@ -32,7 +32,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import { Toaster, clearToasts } from '@prometheon/ui';
-import { BoardView, MOVE_REASON_LABEL } from './BoardView';
+import { BoardView, moveReasonWords } from './BoardView';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { NewSessionModal, SessionWorkspace } from './index';
 
@@ -1117,7 +1117,7 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     show([card('C-4', 'Blocked')]);
     act(() => { useSessionStore.setState({ cardMoves: { [S]: { 'crd_C-4': { cardId: 'crd_C-4', from: 'InProgress', to: 'Blocked', reason: 'merge_blocked', comment: 'Conflict in a.ts', atUtcMs: 1 } } } }); });
     const note = screen.getByTestId('board-card-move-C-4').textContent;
-    expect(note).toContain('Merge needs attention');
+    expect(note).toContain('Could not be merged');
     expect(note).toContain('Conflict in a.ts');
     expect(note).toContain('tried again when the session goes on');
     fireEvent.click(screen.getByTestId('board-retry-merge-C-4'));
@@ -1155,8 +1155,8 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     fireEvent.change(screen.getByPlaceholderText('Search by title or ID'), { target: { value: '' } });
     act(() => { useSessionStore.setState({ gates: [{ gate_id: 'g_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 }] }); });
     fireEvent.click(screen.getByTestId('board-choose-K-2'));
-    expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('K-2 waits for K-1, which is not chosen.');
-    for (const label of Object.values(MOVE_REASON_LABEL)) expect(label).toMatch(/^[A-Z][A-Za-z ,-]+$/);
-    expect(Object.keys(MOVE_REASON_LABEL)).toHaveLength(14);
+    expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('Card K-2 waits for the card K-1, which is not done: choose K-1 too');
+    // Every reason's words: sessionGraph.test.tsx (WORK-04).
+    expect(moveReasonWords('merge_blocked')).toBe('Could not be merged');
   });
 });
