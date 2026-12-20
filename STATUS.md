@@ -29,9 +29,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   `card_file_views` and `review_comments` become tables. The rows of BOARD, WORK, QA, REVIEW and
   DIFF are rewritten to it (the order is in FTR-WORK's paragraph); COMMENT, ADVICE and
   INTEGRATION still name old ids and files: rewrite them when they open.
-- **Feature branches** (each from the epic branch): BOARD has 01 and 02; after 02B its daemon
-  part goes into the epic behind a full gate (`--rust`) and a review, so that WORK-01 and
-  DIFF-03 can start (they need the move path); then 02C and 03. DIFF has 01, 02, 04 (schema
+- **Feature branches** (each from the epic branch): BOARD has 01, 02, 02B; its daemon part
+  goes into the epic behind a full gate (`--rust`, worktree BOARD-GATE) and a review, so that
+  WORK-01 and DIFF-03 can start (they need the move path); then 02C and 03. DIFF has 01, 02, 04 (schema
   32). QA has 03. WORK has 07, 08, 09. A branch merges the epic in before a task that needs BOARD.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
@@ -77,6 +77,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-360 of 647 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+361 of 647 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
