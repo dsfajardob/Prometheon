@@ -2,7 +2,10 @@
 //! launch graph: the Step's own nodes and inner edges, the session's node overrides, and one
 //! entry `Input` node per upstream output that feeds the Step.
 
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use flow_contracts::{
     AgentOverride, CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
@@ -148,6 +151,7 @@ pub fn compile_turn_slice(
             (t.requires, t.prerequisite_outputs) = (None, None);
         }
     }
+    keep_usable_talk_lines(&mut slice);
     if let Err(mut errors) = validate_conditions(&slice) {
         let (at, error) = errors.remove(0);
         return Err(SliceError::InvalidCondition { at, error });
@@ -159,6 +163,28 @@ pub fn compile_turn_slice(
         step_mode: step.step_mode.unwrap_or_default(),
         max_parallel_cards: cards_at_once(step.max_parallel_cards, default_max_parallel_cards),
     })
+}
+
+/// Keeps the talk lines of `graph` its run can use: both ends are agent nodes of `graph`, and
+/// the line names no step or a step `graph` has. A step's run, a card's run or a check run is
+/// checked as a flow of its own, where any other line would refuse the run; its agents could
+/// not use one anyway (a line grants only planned peers). A whole flow is never trimmed.
+pub fn keep_usable_talk_lines(graph: &mut FlowGraph) {
+    let agents: BTreeSet<&NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .map(|n| &n.id)
+        .collect();
+    let Some(meta) = graph.ui_meta.as_mut() else {
+        return;
+    };
+    let steps: BTreeSet<&StepId> = meta.turns.iter().map(|t| &t.id).collect();
+    if let Some(lines) = meta.talk_lines.as_mut() {
+        lines.retain(|l| {
+            agents.contains(&l.from_node)
+                && agents.contains(&l.to_node)
+                && l.turn_id.as_ref().is_none_or(|s| steps.contains(s))
+        });
+    }
 }
 
 /// How many rounds each card of a turn has used, from its checkpoints (`None` is the whole
@@ -203,7 +229,10 @@ fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOve
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{CardExecutionState, FlowId, FlowNodeUiMeta, NodePosition, SessionId};
+    use flow_contracts::{
+        CardExecutionState, FlowGraphUiMeta, FlowId, FlowNodeUiMeta, FlowTalkLineDef, NodePosition,
+        SessionId,
+    };
     use serde_json::json;
 
     use super::*;
@@ -403,6 +432,53 @@ mod tests {
             compile_turn_slice(&bad, &step("s_build", None)?, &[], &entry, None),
             Err(SliceError::InvalidCondition { at, .. }) if at == "e5"
         ));
+        Ok(())
+    }
+
+    /// Each step's slice keeps only the lines between its own agents, scoped to no step or to
+    /// it; a check run (its own step, not in the flow) keeps none.
+    #[test]
+    fn a_slice_keeps_only_the_talk_lines_it_can_use() -> Result<(), serde_json::Error> {
+        let line = |id: &str, from: &str, to: &str, step: Option<&str>| -> FlowTalkLineDef {
+            let line = json!({"id": id, "from_node": from, "to_node": to, "turn_id": step});
+            serde_json::from_value(line).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let mut graph = flow();
+        graph.ui_meta = Some(FlowGraphUiMeta {
+            turns: vec![step("s_plan", None)?, step("s_build", None)?],
+            talk_lines: Some(vec![
+                line("in_step", "build_a", "build_b", Some("s_build")),
+                line("unscoped", "build_b", "build_a", None),
+                line("cross", "plan", "build_a", None),
+                line("other_step", "build_a", "build_b", Some("s_plan")),
+                line("gone_step", "build_a", "build_b", Some("s_old")),
+            ]),
+            ..FlowGraphUiMeta::default()
+        });
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let check = step("s_build__check", None)?;
+        for (step, want) in [
+            (step("s_build", None)?, &["in_step", "unscoped"][..]),
+            (step("s_plan", None)?, &[]),
+            (check, &[]),
+        ] {
+            let mut g = graph.clone();
+            for n in &mut g.nodes {
+                let meta = n.ui_meta.get_or_insert_with(FlowNodeUiMeta::default);
+                if step.id.as_str().ends_with("__check") && n.id.as_str() == "review" {
+                    meta.turn_id = Some(step.id.clone());
+                }
+            }
+            let slice = compile_turn_slice(&g, &step, &[], &entry, None);
+            let lines = slice.map(|s| {
+                let meta = s.graph.ui_meta.unwrap_or_default();
+                ids(&meta.talk_lines.unwrap_or_default(), |l| l.id.clone())
+            });
+            assert_eq!(lines, Ok(want.iter().map(|s| (*s).to_owned()).collect()));
+        }
         Ok(())
     }
 
