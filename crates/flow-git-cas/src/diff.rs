@@ -7,22 +7,28 @@
 //! drivers, text conversion and colour off. Both sides of a diff are commits, so the working
 //! tree is never read. What one git may print is capped while it is read.
 
-use std::{borrow::Cow, collections::BTreeSet, ffi::OsStr, path::Path};
+use std::{collections::BTreeSet, ffi::OsStr, path::Path, process::Stdio, time::Duration};
 
 use flow_contracts::{
     Blake3Hash, CardDiffFile, ContractError, ContractResult, DiffFileStatus, DiffHunk,
     DiffLinesResponse, SpecDiffLine, SpecDiffLineKind, is_safe_relative_path,
 };
+use tokio::{io::AsyncReadExt, process::Command};
 
-use crate::delivery::{GitBytes, git_bytes_capped};
+use crate::{
+    delivery::{GitBytes, git_bytes, git_bytes_capped},
+    worktree::ISOLATED_GIT_ENV_KEYS,
+};
 
 /// A file with more changed lines than this is large: its hunks are left out.
 pub const LARGE_FILE_CHANGED_LINES: u32 = 1_000;
 /// A file whose patch text is longer than this (bytes) is large: its hunks are left out.
 pub const LARGE_PATCH_BYTES: usize = 256 * 1024;
-/// The most bytes one git of [`card_diff`] may print (the whole patch above all); past it the
-/// diff is refused as too large to show.
+/// Kept for compatibility; [`card_diff`] streams the patch and never refuses a whole diff for size.
 pub const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
+/// The most hunk lines one [`card_diff`] or [`card_diff_of_file`] answer carries in total; files
+/// are filled in order while this budget lasts and the rest are left to load one by one.
+pub const MAX_DIFF_LINES: usize = 20_000;
 /// The longest patch (bytes) of the one file [`card_diff_of_file`] answers with its hunks; a
 /// larger one is refused as too large to show here. It is the patch text in memory, so the hunks
 /// sent stay a few times this size at most.
@@ -31,8 +37,32 @@ pub const MAX_FILE_PATCH_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_WINDOW_LINES: u32 = 500;
 /// The largest file (bytes) [`file_raw`] and [`file_lines`] read.
 pub const MAX_RAW_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Suffix of the [`ContractError::InvalidInput`] sentence when a path does not exist at a commit.
+pub const MISSING_AT_COMMIT_SUFFIX: &str = "does not exist at that commit.";
+/// The longest a streamed diff git process may run; matches [`crate::delivery`].
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Extensions (lowercase) that make a binary file an image.
 const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif"];
+/// Exact prefix of each file section printed by `git diff --patch`.
+const SECTION_HEADER: &[u8; 11] = b"diff --git ";
+
+/// Caps that bound what one [`card_diff_within`] call keeps in memory and returns.
+#[derive(Clone, Copy, Debug)]
+pub struct DiffLimits {
+    pub large_file_changed_lines: u32,
+    pub large_patch_bytes: usize,
+    pub max_diff_lines: usize,
+    pub max_file_patch_bytes: usize,
+}
+
+impl DiffLimits {
+    pub const DEFAULT: Self = Self {
+        large_file_changed_lines: LARGE_FILE_CHANGED_LINES,
+        large_patch_bytes: LARGE_PATCH_BYTES,
+        max_diff_lines: MAX_DIFF_LINES,
+        max_file_patch_bytes: MAX_FILE_PATCH_BYTES,
+    };
+}
 
 /// The start of every diff: no external diff driver, no text conversion, no colour, paths from
 /// the top of the repository, submodules as one line, full blob ids in the patch (so its text,
@@ -108,10 +138,28 @@ async fn run(repo: &Path, args: &[&str], cap: usize) -> ContractResult<Vec<u8>> 
     )))
 }
 
+/// Runs git with `core.fsmonitor` off and [`quiet_env`] without a stdout byte cap (still bounded
+/// by the process time limit), for metadata listings that must never fail for size.
+async fn run_uncapped(repo: &Path, args: &[&str]) -> ContractResult<Vec<u8>> {
+    let args = [&["-c", "core.fsmonitor=false"][..], args].concat();
+    let out = git_bytes(repo, &args, &quiet_env()).await?;
+    if out.code == Some(0) {
+        return Ok(out.stdout);
+    }
+    Err(ContractError::Git(format!(
+        "git {} in '{}' failed (status {:?}): {}",
+        args.join(" "),
+        repo.display(),
+        out.code,
+        out.stderr
+    )))
+}
+
 /// `id` when it is a full hexadecimal id (40 or 64 characters) of a commit of `repo`; a tree,
 /// blob or tag id is refused like a malformed one, and a malformed one before Git starts.
 async fn commit_id<'a>(repo: &Path, id: &'a str) -> ContractResult<&'a str> {
-    let refused = || ContractError::InvalidInput(format!("'{id}' is not a full commit id"));
+    let refused =
+        || ContractError::InvalidInput("That commit id is not a full commit id.".to_owned());
     if !(matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(refused());
     }
@@ -126,27 +174,29 @@ fn check_path(path: &str) -> ContractResult<&str> {
     if is_safe_relative_path(path) {
         return Ok(path);
     }
-    Err(ContractError::InvalidInput(format!(
-        "'{path}' is not a path inside the repository"
-    )))
+    Err(ContractError::InvalidInput(
+        "The path is not a path inside the repository.".to_owned(),
+    ))
 }
 
 /// The files of a card's diff from `from` to `head`, each with its status, counts, flags, patch
-/// hash and (unless binary, large or generated) hunks. `viewed` is always false here.
+/// hash and (unless binary, large, generated or past [`MAX_DIFF_LINES`]) hunks. `viewed` is
+/// always false here.
 ///
 /// # Errors
-/// A commit that is not a full commit id, two commits with no shared history, a diff over
-/// [`MAX_PATCH_BYTES`], or Git failing.
+/// A commit that is not a full commit id, two commits with no shared history, or Git failing or
+/// timing out.
 pub async fn card_diff(
     repo: &Path,
     from: DiffFrom<'_>,
     head: &str,
 ) -> ContractResult<CardDiffFiles> {
-    card_diff_within(repo, from, head, MAX_PATCH_BYTES, None).await
+    card_diff_within(repo, from, head, DiffLimits::DEFAULT, None).await
 }
 
-/// [`card_diff`] in which the file `path`, when its patch is at most [`MAX_FILE_PATCH_BYTES`],
-/// keeps its hunks even when it is large or generated; pick it with [`one_file`].
+/// [`card_diff`] in which the file `path`, when its patch is at most [`MAX_FILE_PATCH_BYTES`] and
+/// [`MAX_DIFF_LINES`], keeps its hunks even when it is large or generated; pick it with
+/// [`one_file`].
 ///
 /// # Errors
 /// As [`card_diff`], and a `path` that is not a path inside the repository.
@@ -157,14 +207,14 @@ pub async fn card_diff_of_file(
     path: &str,
 ) -> ContractResult<CardDiffFiles> {
     let path = check_path(path)?;
-    card_diff_within(repo, from, head, MAX_PATCH_BYTES, Some(path)).await
+    card_diff_within(repo, from, head, DiffLimits::DEFAULT, Some(path)).await
 }
 
 /// The file `path` of `files` with its hunks; `None` when the diff has no such file.
 ///
 /// # Errors
-/// A binary file, or a file whose patch is over [`MAX_FILE_PATCH_BYTES`] (no hunks kept), as
-/// [`ContractError::InvalidInput`] with a sentence for a person.
+/// A binary file, or a file whose patch is over [`MAX_FILE_PATCH_BYTES`] or [`MAX_DIFF_LINES`]
+/// (no hunks kept), as [`ContractError::InvalidInput`] with a sentence for a person.
 pub fn one_file(files: Vec<CardDiffFile>, path: &str) -> ContractResult<Option<CardDiffFile>> {
     let Some(file) = files.into_iter().find(|f| f.path == path) else {
         return Ok(None);
@@ -179,11 +229,16 @@ pub fn one_file(files: Vec<CardDiffFile>, path: &str) -> ContractResult<Option<C
     Ok(Some(file))
 }
 
-async fn card_diff_within(
+/// [`card_diff`] / [`card_diff_of_file`] with caller-chosen [`DiffLimits`], used by tests to
+/// exercise large-file and line-budget behaviour without large fixtures.
+///
+/// # Errors
+/// As [`card_diff`].
+pub async fn card_diff_within(
     repo: &Path,
     from: DiffFrom<'_>,
     head: &str,
-    cap: usize,
+    limits: DiffLimits,
     keep: Option<&str>,
 ) -> ContractResult<CardDiffFiles> {
     let head = commit_id(repo, head).await?;
@@ -195,7 +250,7 @@ async fn card_diff_within(
                 Some(0) => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
                 Some(1) => {
                     return Err(ContractError::InvalidInput(
-                        "the two commits share no history".to_owned(),
+                        "The two commits share no history.".to_owned(),
                     ));
                 }
                 code => {
@@ -210,67 +265,114 @@ async fn card_diff_within(
     };
     let range = [base.as_str(), head, "--"];
     let listing = [&DIFF[..], &["--raw", "--numstat", "-z"], &range].concat();
-    let listed = run(repo, &listing, cap).await?;
+    let listed = run_uncapped(repo, &listing).await?;
     let entries = parse_listing(&String::from_utf8_lossy(&listed))?;
-    let patch = run(
-        repo,
-        &[&DIFF[..], &["--patch", "-U3"], &range].concat(),
-        cap,
-    )
-    .await?;
-    let sections = split_sections(&patch);
-    let wanted: usize = entries
-        .iter()
-        .map(|e| if e.typechange { 2 } else { 1 })
-        .sum();
-    if sections.len() != wanted {
-        return Err(ContractError::Git(format!(
-            "git printed {} patches for {wanted} file changes",
-            sections.len()
-        )));
-    }
-    let generated = generated_paths(repo, head, &entries, cap).await?;
-    let mut sections = sections.into_iter();
-    let mut files = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let first = sections.next().unwrap_or_default();
-        let text: Cow<'_, [u8]> = if entry.typechange {
-            Cow::Owned([first, sections.next().unwrap_or_default()].concat())
-        } else {
-            Cow::Borrowed(first)
-        };
-        let is_binary = entry.counts.is_none();
-        let (insertions, deletions) = entry.counts.unwrap_or((0, 0));
-        let is_large_or_generated = generated.contains(&entry.path)
-            || insertions.saturating_add(deletions) > LARGE_FILE_CHANGED_LINES
-            || text.len() > LARGE_PATCH_BYTES;
-        let is_image = is_binary
-            && Path::new(&entry.path)
-                .extension()
-                .and_then(OsStr::to_str)
-                .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
-        let kept = keep == Some(entry.path.as_str()) && text.len() <= MAX_FILE_PATCH_BYTES;
-        files.push(CardDiffFile {
-            hunks: (!is_binary && (!is_large_or_generated || kept))
-                .then(|| parse_hunks(&String::from_utf8_lossy(&text))),
-            // The section holds the full blob ids and any mode lines, binary files included.
-            patch_hash: Blake3Hash::new(blake3::hash(&text).to_hex().to_string()),
-            path: entry.path,
-            old_path: entry.old_path,
-            status: entry.status,
-            insertions,
-            deletions,
-            is_binary,
-            is_image,
-            is_large_or_generated,
-            viewed: false,
+    if entries.is_empty() {
+        return Ok(CardDiffFiles {
+            base_sha: base,
+            head_sha: head.to_owned(),
+            files: Vec::new(),
         });
     }
+    let generated = generated_paths(repo, head, &entries).await?;
+    let patch_args = [&DIFF[..], &["--patch", "-U3"], &range].concat();
+    let mut collector = PatchCollector::new(entries, generated, limits, keep);
+    stream_patch(repo, &patch_args, &mut collector).await?;
+    let files = collector.finish()?;
     Ok(CardDiffFiles {
         base_sha: base,
         head_sha: head.to_owned(),
         files,
     })
+}
+
+/// Runs `git diff --patch` with the same isolation and time limit as [`exec`], feeding stdout
+/// straight into `collector` in fixed-size chunks so the whole patch is never held in memory.
+async fn stream_patch(
+    repo: &Path,
+    args: &[&str],
+    collector: &mut PatchCollector<'_>,
+) -> ContractResult<()> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    for key in ISOLATED_GIT_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    for (key, value) in quiet_env() {
+        match value {
+            Some(value) => cmd.env(key, value),
+            None => cmd.env_remove(key),
+        };
+    }
+    let mut child = cmd.spawn().map_err(|err| {
+        ContractError::Git(format!(
+            "failed to spawn git in '{}': {err}",
+            repo.display()
+        ))
+    })?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let read_stdout = async {
+        let Some(mut out) = stdout else {
+            return Ok::<(), std::io::Error>(());
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = out.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            collector.feed(&buf[..n]);
+        }
+        Ok(())
+    };
+    let read_stderr = async {
+        let mut kept = Vec::new();
+        if let Some(mut err) = stderr {
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = err.read(&mut chunk).await?;
+                if n == 0 {
+                    break;
+                }
+                let room = (64 * 1024_usize).saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+            }
+        }
+        Ok::<Vec<u8>, std::io::Error>(kept)
+    };
+    let finished = async {
+        let ((), err_bytes) = tokio::try_join!(read_stdout, read_stderr)?;
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, err_bytes))
+    };
+    let Ok(finished) = tokio::time::timeout(GIT_TIMEOUT, finished).await else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Err(ContractError::Git(format!(
+            "git in '{}' took longer than {} s and was stopped",
+            repo.display(),
+            GIT_TIMEOUT.as_secs()
+        )));
+    };
+    let (status, err_bytes) = finished?;
+    if status.code() == Some(0) {
+        return Ok(());
+    }
+    Err(ContractError::Git(format!(
+        "git {} in '{}' failed (status {:?}): {}",
+        args.join(" "),
+        repo.display(),
+        status.code(),
+        String::from_utf8_lossy(&err_bytes).trim()
+    )))
 }
 
 /// A bounded window of the lines of `path` at `commit`: from `start_line` (1-based), at most
@@ -324,19 +426,68 @@ pub async fn file_raw(repo: &Path, commit: &str, path: &str) -> ContractResult<V
 
 async fn blob_within(repo: &Path, commit: &str, path: &str, max: u64) -> ContractResult<Vec<u8>> {
     let path = check_path(path)?;
-    let object = format!("{}:{path}", commit_id(repo, commit).await?);
-    let size = run(repo, &["cat-file", "-s", object.as_str()], 64).await?;
-    let size: u64 = String::from_utf8_lossy(&size)
-        .trim()
-        .parse()
-        .map_err(|_| ContractError::Git(format!("no size for '{path}'")))?;
-    if size > max {
+    let commit = commit_id(repo, commit).await?;
+    let listed = run(
+        repo,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-l",
+            "-z",
+            commit,
+            "--",
+            path,
+        ],
+        4096,
+    )
+    .await?;
+    let record = listed.split(|&b| b == 0).next().unwrap_or_default();
+    if record.is_empty() {
         return Err(ContractError::InvalidInput(format!(
-            "'{path}' is {size} bytes, more than the {max} bytes shown"
+            "'{path}' {MISSING_AT_COMMIT_SUFFIX}"
         )));
     }
-    let cap = usize::try_from(max).unwrap_or(usize::MAX);
-    run(repo, &["cat-file", "blob", object.as_str()], cap).await
+    let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+        return Err(ContractError::Git(
+            "unreadable `git ls-tree` output".to_owned(),
+        ));
+    };
+    let (meta, entry_path) = (&record[..tab], &record[tab + 1..]);
+    if entry_path != path.as_bytes() {
+        return Err(ContractError::InvalidInput(format!(
+            "'{path}' {MISSING_AT_COMMIT_SUFFIX}"
+        )));
+    }
+    let meta = String::from_utf8_lossy(meta);
+    let fields: Vec<&str> = meta.split_whitespace().collect();
+    let [_mode, kind, oid, size] = fields[..] else {
+        return Err(ContractError::Git(
+            "unreadable `git ls-tree` output".to_owned(),
+        ));
+    };
+    match kind {
+        "blob" => {
+            let size: u64 = size
+                .parse()
+                .map_err(|_| ContractError::Git(format!("no size for '{path}'")))?;
+            if size > max {
+                return Err(ContractError::InvalidInput(format!(
+                    "'{path}' is {size} bytes, more than the {max} bytes shown."
+                )));
+            }
+            let cap = usize::try_from(max).unwrap_or(usize::MAX);
+            run(repo, &["cat-file", "blob", oid], cap).await
+        }
+        "commit" => Err(ContractError::InvalidInput(format!(
+            "'{path}' is a submodule; its contents cannot be shown here."
+        ))),
+        "tree" => Err(ContractError::InvalidInput(format!(
+            "'{path}' is a folder, not a file."
+        ))),
+        _ => Err(ContractError::InvalidInput(format!(
+            "'{path}' is not a file at that commit."
+        ))),
+    }
 }
 
 /// The paths among `entries` that Git's `linguist-generated` attribute marks, read from the
@@ -345,7 +496,6 @@ async fn generated_paths(
     repo: &Path,
     head: &str,
     entries: &[Entry],
-    cap: usize,
 ) -> ContractResult<BTreeSet<String>> {
     let source = format!("--source={head}");
     let mut generated = BTreeSet::new();
@@ -358,7 +508,7 @@ async fn generated_paths(
             "--",
         ];
         args.extend(chunk.iter().map(|e| e.path.as_str()));
-        let out = String::from_utf8_lossy(&run(repo, &args, cap).await?).into_owned();
+        let out = String::from_utf8_lossy(&run_uncapped(repo, &args).await?).into_owned();
         let fields: Vec<&str> = out.split('\0').collect();
         for triple in fields.as_chunks::<3>().0 {
             if let [path, _, "set" | "true"] = triple {
@@ -430,24 +580,223 @@ fn parse_listing(out: &str) -> ContractResult<Vec<Entry>> {
     Ok(entries)
 }
 
-/// The patch split at each `diff --git ` line, exactly as Git printed it.
-fn split_sections(patch: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut at = 0;
-    for line in patch.split_inclusive(|b| *b == b'\n') {
-        if line.starts_with(b"diff --git ") {
-            starts.push(at);
+struct ActiveFile {
+    entry: Entry,
+    sections_left: u8,
+    hasher: blake3::Hasher,
+    patch_bytes: usize,
+    buf: Option<Vec<u8>>,
+    byte_cap: usize,
+}
+
+/// Pure streaming consumer of `git diff --patch` bytes: hashes every file's section(s)
+/// incrementally, keeps text only for files that may hold hunks under their byte cap, and
+/// enforces the answer-wide `max_diff_lines` budget.
+struct PatchCollector<'a> {
+    entries: std::vec::IntoIter<Entry>,
+    generated: BTreeSet<String>,
+    limits: DiffLimits,
+    keep: Option<&'a str>,
+    wanted_sections: usize,
+    seen_sections: usize,
+    used_lines: usize,
+    budget_exhausted: bool,
+    files: Vec<CardDiffFile>,
+    current: Option<ActiveFile>,
+    at_line_start: bool,
+    head_buf: [u8; 11],
+    head_len: usize,
+}
+
+impl<'a> PatchCollector<'a> {
+    fn new(
+        entries: Vec<Entry>,
+        generated: BTreeSet<String>,
+        limits: DiffLimits,
+        keep: Option<&'a str>,
+    ) -> Self {
+        let wanted_sections = entries
+            .iter()
+            .map(|e| if e.typechange { 2 } else { 1 })
+            .sum();
+        let cap = entries.len();
+        Self {
+            entries: entries.into_iter(),
+            generated,
+            limits,
+            keep,
+            wanted_sections,
+            seen_sections: 0,
+            used_lines: 0,
+            budget_exhausted: false,
+            files: Vec::with_capacity(cap),
+            current: None,
+            at_line_start: true,
+            head_buf: [0; 11],
+            head_len: 0,
         }
-        at += line.len();
     }
-    starts
-        .iter()
-        .enumerate()
-        .map(|(i, &start)| {
-            let end = starts.get(i + 1).copied().unwrap_or(patch.len());
-            patch.get(start..end).unwrap_or_default()
-        })
-        .collect()
+
+    fn feed(&mut self, mut chunk: &[u8]) {
+        while !chunk.is_empty() {
+            if self.at_line_start {
+                let need = SECTION_HEADER.len() - self.head_len;
+                let take = match chunk.iter().position(|&b| b == b'\n') {
+                    Some(pos) => (pos + 1).min(need),
+                    None => chunk.len().min(need),
+                };
+                self.head_buf[self.head_len..self.head_len + take].copy_from_slice(&chunk[..take]);
+                self.head_len += take;
+                chunk = &chunk[take..];
+
+                let ended_line = self.head_buf.get(self.head_len - 1) == Some(&b'\n');
+                if ended_line || self.head_len == SECTION_HEADER.len() {
+                    if self.head_len == SECTION_HEADER.len() && &self.head_buf == SECTION_HEADER {
+                        self.on_section_start();
+                    }
+                    let (head, len) = (self.head_buf, self.head_len);
+                    self.head_len = 0;
+                    self.at_line_start = ended_line;
+                    self.push_bytes(&head[..len]);
+                }
+            } else if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let (line_rest, after) = chunk.split_at(pos + 1);
+                self.push_bytes(line_rest);
+                self.at_line_start = true;
+                chunk = after;
+            } else {
+                self.push_bytes(chunk);
+                break;
+            }
+        }
+    }
+
+    fn on_section_start(&mut self) {
+        self.seen_sections += 1;
+        if let Some(active) = &mut self.current
+            && active.sections_left > 0
+        {
+            active.sections_left -= 1;
+            return;
+        }
+        self.finish_current();
+        if let Some(entry) = self.entries.next() {
+            let is_binary = entry.counts.is_none();
+            let (ins, del) = entry.counts.unwrap_or((0, 0));
+            let is_keep = self.keep == Some(entry.path.as_str());
+            let want_buf = if is_binary {
+                false
+            } else if self.keep.is_some() {
+                is_keep
+            } else {
+                !self.budget_exhausted
+                    && !self.generated.contains(&entry.path)
+                    && ins.saturating_add(del) <= self.limits.large_file_changed_lines
+            };
+            let byte_cap = if is_keep {
+                self.limits.max_file_patch_bytes
+            } else {
+                self.limits.large_patch_bytes
+            };
+            self.current = Some(ActiveFile {
+                sections_left: u8::from(entry.typechange),
+                entry,
+                hasher: blake3::Hasher::new(),
+                patch_bytes: 0,
+                buf: want_buf.then(Vec::new),
+                byte_cap,
+            });
+        }
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        let Some(active) = &mut self.current else {
+            return;
+        };
+        active.hasher.update(bytes);
+        active.patch_bytes = active.patch_bytes.saturating_add(bytes.len());
+        if let Some(buf) = &mut active.buf {
+            if active.patch_bytes <= active.byte_cap {
+                buf.extend_from_slice(bytes);
+            } else {
+                active.buf = None;
+            }
+        }
+    }
+
+    fn finish_current(&mut self) {
+        let Some(active) = self.current.take() else {
+            return;
+        };
+        let entry = active.entry;
+        let is_binary = entry.counts.is_none();
+        let (insertions, deletions) = entry.counts.unwrap_or((0, 0));
+        let intrinsically_large = self.generated.contains(&entry.path)
+            || insertions.saturating_add(deletions) > self.limits.large_file_changed_lines
+            || active.patch_bytes > self.limits.large_patch_bytes;
+        let is_image = is_binary
+            && Path::new(&entry.path)
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+        let (hunks, is_large_or_generated) = if is_binary {
+            (None, intrinsically_large)
+        } else if let Some(wanted) = self.keep {
+            let hunks = if entry.path == wanted {
+                active.buf.and_then(|bytes| {
+                    let parsed = parse_hunks(&String::from_utf8_lossy(&bytes));
+                    let lines: usize = parsed.iter().map(|h| h.lines.len()).sum();
+                    (lines <= self.limits.max_diff_lines).then_some(parsed)
+                })
+            } else {
+                None
+            };
+            (hunks, intrinsically_large)
+        } else if intrinsically_large || self.budget_exhausted {
+            (None, true)
+        } else {
+            let bytes = active.buf.unwrap_or_default();
+            let parsed = parse_hunks(&String::from_utf8_lossy(&bytes));
+            let lines: usize = parsed.iter().map(|h| h.lines.len()).sum();
+            if self.used_lines.saturating_add(lines) <= self.limits.max_diff_lines {
+                self.used_lines = self.used_lines.saturating_add(lines);
+                (Some(parsed), false)
+            } else {
+                self.budget_exhausted = true;
+                (None, true)
+            }
+        };
+        self.files.push(CardDiffFile {
+            hunks,
+            // The section holds the full blob ids and any mode lines, binary files included.
+            patch_hash: Blake3Hash::new(active.hasher.finalize().to_hex().to_string()),
+            path: entry.path,
+            old_path: entry.old_path,
+            status: entry.status,
+            insertions,
+            deletions,
+            is_binary,
+            is_image,
+            is_large_or_generated,
+            viewed: false,
+        });
+    }
+
+    fn finish(mut self) -> ContractResult<Vec<CardDiffFile>> {
+        if self.head_len > 0 {
+            let (head, len) = (self.head_buf, self.head_len);
+            self.head_len = 0;
+            self.push_bytes(&head[..len]);
+        }
+        self.finish_current();
+        if self.seen_sections != self.wanted_sections {
+            return Err(ContractError::Git(format!(
+                "git printed {} patches for {} file changes",
+                self.seen_sections, self.wanted_sections
+            )));
+        }
+        Ok(self.files)
+    }
 }
 
 /// The hunks of one file's patch. A hunk takes exactly the lines its header counts, so header
@@ -524,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn hunks_are_parsed_from_unified_patch_text() {
+    fn hunks_are_parsed_from_unified_patch_text() -> ContractResult<()> {
         use SpecDiffLineKind::{Added, Context, Removed};
         let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,2 +3,2 @@ fn main()\n a\r\n-b\n+c\n\\ No newline at end of file\n@@ -9 +9,0 @@\n-z\n";
         let hunks = parse_hunks(patch);
@@ -556,12 +905,32 @@ mod tests {
                 .is_empty()
         );
         assert!(parse_hunks("diff --git a/i b/i\nBinary files a/i and b/i differ\n").is_empty());
-        // The second patch of a type change: its header lines are not changes of the first hunk.
+        // The second patch of a type change: its header lines are not changes of the first hunk,
+        // and streaming across arbitrary chunk boundaries yields the exact same hash and hunks.
         let typechange = "diff --git a/l b/l\n@@ -1 +0,0 @@\n-x\ndiff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+t\n";
         let hunks = parse_hunks(typechange);
         assert_eq!(kinds(&hunks[0]), vec![(Removed, "x", Some(1), None)]);
         assert_eq!(kinds(&hunks[1]), vec![(Added, "t", None, Some(1))]);
-        assert_eq!(split_sections(typechange.as_bytes()).len(), 2);
+        let entry = Entry {
+            path: "l".to_owned(),
+            old_path: None,
+            status: DiffFileStatus::Modified,
+            typechange: true,
+            counts: Some((1, 1)),
+        };
+        let mut collector =
+            PatchCollector::new(vec![entry], BTreeSet::new(), DiffLimits::DEFAULT, None);
+        for chunk in typechange.as_bytes().chunks(3) {
+            collector.feed(chunk);
+        }
+        let files = collector.finish()?;
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].patch_hash.as_str(),
+            blake3::hash(typechange.as_bytes()).to_hex().as_str()
+        );
+        assert_eq!(files[0].hunks.as_ref().map(Vec::len), Some(2));
+        Ok(())
     }
 
     /// Runs git in `repo` for the test's own setup and answers its trimmed stdout.
@@ -590,7 +959,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_patch_or_a_file_over_its_cap_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_large_patch_is_listed_and_a_file_over_its_cap_is_refused()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::TempDir::new()?;
         let repo = dir.path();
         git(repo, &["init", "-q", "-b", "main"])?;
@@ -606,13 +976,25 @@ mod tests {
         std::fs::write(repo.join("a.txt"), lines("new"))?;
         git(repo, &["commit", "-q", "-am", "2"])?;
         let head = git(repo, &["rev-parse", "HEAD"])?;
-        let too_large = |r: ContractResult<_>| matches!(r, Err(ContractError::InvalidInput(m)) if m.contains("too large to show"));
-        assert!(too_large(
-            card_diff_within(repo, DiffFrom::Commit(&base), &head, 200, None).await
-        ));
-        let whole =
-            card_diff_within(repo, DiffFrom::Commit(&base), &head, MAX_PATCH_BYTES, None).await?;
+        let tight = DiffLimits {
+            large_file_changed_lines: 50,
+            large_patch_bytes: 200,
+            max_diff_lines: 50,
+            max_file_patch_bytes: 200,
+        };
+        let listed = card_diff_within(repo, DiffFrom::Commit(&base), &head, tight, None).await?;
+        assert_eq!(listed.files.len(), 1);
+        assert!(listed.files[0].is_large_or_generated && listed.files[0].hunks.is_none());
+        let whole = card_diff_within(
+            repo,
+            DiffFrom::Commit(&base),
+            &head,
+            DiffLimits::DEFAULT,
+            None,
+        )
+        .await?;
         assert_eq!(whole.files.len(), 1);
+        assert_eq!(listed.files[0].patch_hash, whole.files[0].patch_hash);
         let refused = blob_within(repo, &head, "a.txt", 100).await;
         assert!(
             matches!(refused, Err(ContractError::InvalidInput(m)) if m.contains("bytes shown"))
