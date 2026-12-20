@@ -19,7 +19,7 @@ use flow_engine::dashboard_pins::{
     pin_metric_with_backfill, prune_unpinned_points,
 };
 use serde_json::Value;
-use sqlx::{Row, Sqlite, SqliteExecutor, Transaction, sqlite::SqliteRow};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteExecutor, Transaction, sqlite::SqliteRow};
 
 use crate::{db::WorkspaceDb, error::DaemonError};
 
@@ -321,23 +321,35 @@ impl WorkspaceDb {
         .fetch_all(self.pool())
         .await?;
 
-        let tc_rows = sqlx::query(
-            "SELECT tc.args_json
-             FROM tool_calls tc
-             LEFT JOIN invocations i ON i.id = tc.invocation_id
-             WHERE tc.tool = 'report_kpi' AND tc.is_error = 0
-               AND (i.id IS NULL OR i.session_id = ?1)",
-        )
-        .bind(sid.as_str())
-        .fetch_all(self.pool())
-        .await?;
-        let mut tool_reported_names: HashSet<String> = HashSet::new();
-        for row in tc_rows {
-            let raw: String = row.try_get("args_json")?;
-            if let Ok(args) = serde_json::from_str::<ReportKpiToolArgs>(&raw) {
-                let trimmed = args.name.trim();
-                if !trimmed.is_empty() {
-                    tool_reported_names.insert(trimmed.to_owned());
+        let round_run_ids = crate::dashboard_recorder::list_round_run_ids(self, sid, round).await?;
+        let mut tool_reported: Vec<ReportKpiToolArgs> = Vec::new();
+        if !round_run_ids.is_empty() {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT tc.args_json
+                 FROM tool_calls tc
+                 INNER JOIN invocations i ON i.id = tc.invocation_id
+                 WHERE tc.tool = 'report_kpi' AND tc.is_error = 0
+                   AND i.session_id = ",
+            );
+            qb.push_bind(sid.as_str());
+            qb.push(" AND i.run_id IN (");
+            let mut sep = qb.separated(", ");
+            for run_id in &round_run_ids {
+                sep.push_bind(run_id.as_str());
+            }
+            qb.push(") ORDER BY tc.started_at_utc_ms ASC, tc.seq ASC");
+            let tc_rows = qb.build().fetch_all(self.pool()).await?;
+            for row in tc_rows {
+                let raw: String = row.try_get("args_json")?;
+                if let Ok(args) = serde_json::from_str::<ReportKpiToolArgs>(&raw) {
+                    let name = args.name.trim();
+                    if !name.is_empty() && !args.value.is_null() {
+                        tool_reported.push(ReportKpiToolArgs {
+                            name: name.to_owned(),
+                            value: args.value,
+                            unit: trim_opt(args.unit.as_deref()),
+                        });
+                    }
                 }
             }
         }
@@ -354,17 +366,19 @@ impl WorkspaceDb {
             parsed.push((name, raw, unit));
         }
 
+        if synthesis_ran {
+            return Ok(tool_reported);
+        }
+
+        let tool_reported_names: HashSet<&str> =
+            tool_reported.iter().map(|k| k.name.as_str()).collect();
         let mut out = Vec::with_capacity(parsed.len());
         for (name, raw, unit) in parsed {
             let trimmed = name.trim();
-            let reported_by_tool = tool_reported_names.contains(trimmed);
-            let keep = if synthesis_ran {
-                reported_by_tool
-            } else {
-                let is_builtin = trimmed == ROUND_TOKENS_PIN || trimmed == ROUND_SECONDS_PIN;
-                !is_builtin || reported_by_tool
-            };
-            if keep && let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            let is_builtin = trimmed == ROUND_TOKENS_PIN || trimmed == ROUND_SECONDS_PIN;
+            if (!is_builtin || tool_reported_names.contains(trimmed))
+                && let Ok(value) = serde_json::from_str::<Value>(&raw)
+            {
                 out.push(ReportKpiToolArgs { name, value, unit });
             }
         }

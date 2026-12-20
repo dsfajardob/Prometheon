@@ -673,7 +673,7 @@ async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_
     )
     .await?;
 
-    // Implicit round 1 (no RoundStarted{round:1}), then RoundStarted{round:2} + run2.
+    // Round 1 has StepRunStarted before RoundStarted{round:1}; Round 2 has duplicate RoundStarted{round:2}.
     ws_db
         .event_store()
         .append(NewEvent::session(
@@ -683,6 +683,22 @@ async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_
                 turn_id: TurnId::new("trn_work"),
                 run_id: run1.clone(),
             },
+        ))
+        .await?;
+    ws_db
+        .event_store()
+        .append(NewEvent::session(
+            session.id.clone(),
+            None,
+            SessionEvent::RoundStarted { round: 1 },
+        ))
+        .await?;
+    ws_db
+        .event_store()
+        .append(NewEvent::session(
+            session.id.clone(),
+            None,
+            SessionEvent::RoundStarted { round: 2 },
         ))
         .await?;
     ws_db
@@ -718,11 +734,21 @@ async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_
         vec!["custom_kpi"]
     );
 
-    // Log one valid report_kpi tool_call and one failed report_kpi tool_call.
+    // Round 1 reports custom_kpi and score via report_kpi; also seed a failed call, an orphan
+    // tool_calls row, and an other-session invocation on run_r2 to verify strict round+session scoping.
+    sqlx::query(
+        "INSERT INTO invocations (id, run_id, node_id, agent_id, iteration, started_at_utc_ms, kind, session_id)
+         VALUES ('inv_other_sess', 'run_r2', 'a1', 'agt_pins', 1, 1000, 'work', 'ses_other')",
+    )
+    .execute(ws_db.pool())
+    .await?;
     sqlx::query(
         "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview, is_error, started_at_utc_ms, duration_ms)
          VALUES ('tc_ok', 'inv_run_r1', 1, 'report_kpi', '{\"name\":\"custom_kpi\",\"value\":42}', '{}', 0, 1000, 5),
-                ('tc_err', 'inv_run_r1', 2, 'report_kpi', '{\"name\":\"score\",\"value\":1}', '{}', 1, 1001, 5)",
+                ('tc_r1_score', 'inv_run_r1', 2, 'report_kpi', '{\"name\":\" score \",\"value\":88,\"unit\":\"  \"}', '{}', 0, 1001, 5),
+                ('tc_err', 'inv_run_r1', 3, 'report_kpi', '{\"name\":\"bad_kpi\",\"value\":1}', '{}', 1, 1002, 5),
+                ('tc_orphan', 'inv_orphan_missing', 1, 'report_kpi', '{\"name\":\"score\",\"value\":7}', '{}', 0, 1003, 5),
+                ('tc_other_sess', 'inv_other_sess', 1, 'report_kpi', '{\"name\":\"score\",\"value\":9}', '{}', 0, 1004, 5)",
     )
     .execute(ws_db.pool())
     .await?;
@@ -762,11 +788,20 @@ async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_
         (r#"["fast","clean"]"#.to_owned(), "list".to_owned())
     );
 
-    // After synthesis ran (round.tokens exists), list_round_reported_kpis returns only tool_calls (is_error=0) KPIs.
-    let post = ws_db.list_round_reported_kpis(&session.id, 1).await?;
+    // After synthesis ran: Round 1 returns only its own successful tool_calls (trimmed), and Round 2
+    // (which produced 'score' only via OutputContract::Data) returns empty with zero cross-round/session leaks.
+    let post_r1 = ws_db.list_round_reported_kpis(&session.id, 1).await?;
     assert_eq!(
-        post.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
-        vec!["custom_kpi"]
+        post_r1
+            .iter()
+            .map(|k| (k.name.as_str(), k.unit.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![("custom_kpi", None), ("score", None)]
+    );
+    let post_r2 = ws_db.list_round_reported_kpis(&session.id, 2).await?;
+    assert!(
+        post_r2.is_empty(),
+        "round 2 must not leak round 1, Data, orphan, or other-session KPIs: {post_r2:?}"
     );
 
     d.shutdown().await;

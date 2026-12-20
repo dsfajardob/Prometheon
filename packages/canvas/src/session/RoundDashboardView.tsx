@@ -148,7 +148,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
   const canMutate = resolvedClient?.updateSessionPins !== undefined;
 
   const [loadState, setLoadState] = useState<{ readonly sessionId: SessionId; readonly data: SessionDashboardResponse | null; readonly error: string | null } | null>(null);
-  const [busyState, setBusyState] = useState<{ readonly sessionId: SessionId; readonly pin: string } | null>(null);
+  const [busyState, setBusyState] = useState<{ readonly sessionId: SessionId; readonly pin: string; readonly reqSeq: number } | null>(null);
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [custom, setCustom] = useState<{ readonly name: string; readonly label: string; readonly unit: string }>({ name: '', label: '', unit: '' });
   const activeSessionRef = useRef<SessionId>(sessionId);
@@ -190,7 +190,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
     if (updater === undefined) return false;
     reqSeqRef.current += 1;
     const reqSeq = reqSeqRef.current;
-    setBusyState({ sessionId, pin: key });
+    setBusyState({ sessionId, pin: key, reqSeq });
     try {
       const updated = await updater(sessionId, body);
       if (activeSessionRef.current !== sessionId || reqSeqRef.current !== reqSeq) return false;
@@ -202,11 +202,7 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
       }
       return false;
     } finally {
-      setBusyState((prev) =>
-        prev?.sessionId === sessionId && (reqSeqRef.current === reqSeq || activeSessionRef.current !== sessionId)
-          ? null
-          : prev,
-      );
+      setBusyState((prev) => (prev?.reqSeq === reqSeq ? null : prev));
     }
   }, [initialDashboard, resolvedClient, sessionId]);
 

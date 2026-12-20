@@ -253,6 +253,24 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
       expect(screen.queryByTestId('dashboard-pin-card-latency_ms')).toBeNull();
     });
 
+    // Also verify ses_a -> ses_b -> ses_a while PUT is in-flight never deadlocks busyState.
+    let resolveMutBounce!: (val: SessionDashboardResponse) => void;
+    const bounceClient = {
+      getSessionDashboard: vi.fn((sid: string) => Promise.resolve(sid === 'ses_b' ? dashB : dashA)),
+      updateSessionPins: vi.fn(() => new Promise<SessionDashboardResponse>((r) => { resolveMutBounce = r; })),
+    };
+    rerender(<RoundDashboardView sessionId="ses_a" client={bounceClient} initialDashboard={dashA} />);
+    fireEvent.click(await screen.findByTestId('dashboard-pin-kpi-latency_ms'));
+    expect(screen.getByTestId('dashboard-pin-kpi-latency_ms').hasAttribute('disabled')).toBe(true);
+    rerender(<RoundDashboardView sessionId="ses_b" client={bounceClient} />);
+    expect(await screen.findByTestId('dashboard-pin-card-other_pin')).toBeTruthy();
+    rerender(<RoundDashboardView sessionId="ses_a" client={bounceClient} initialDashboard={dashA} />);
+    expect(await screen.findByTestId('dashboard-pin-kpi-latency_ms')).toBeTruthy();
+    resolveMutBounce(dashAMutated);
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-pin-kpi-latency_ms').hasAttribute('disabled')).toBe(false);
+    });
+
     // Also verify monotonic reqSeqRef: on a single session, a slower GET settling after a faster mutation does not clobber it.
     let resolveSlowGet2!: (val: SessionDashboardResponse) => void;
     const singleClient = {

@@ -10,8 +10,8 @@
 use std::collections::HashMap;
 
 use flow_contracts::{
-    EventPayload, FlowGraph, FlowValue, NodeId, OutputContract, OutputKind, RunId, Session,
-    SessionEvent, SessionId, TokenUsage, TurnId, now_utc_ms,
+    EventPayload, FlowGraph, FlowValue, NodeId, NodeKind, OutputContract, OutputKind, RunId,
+    Session, SessionEvent, SessionId, TokenUsage, TurnId, now_utc_ms,
 };
 use flow_engine::{
     dashboard_pins::{RoundExtractionInput, RoundOutputSample, extract_round_dashboard_points},
@@ -32,28 +32,30 @@ struct AgentSnapshot {
     output_contract: OutputContract,
 }
 
-struct RoundBounds {
-    start_seq: i64,
-    end_seq: Option<i64>,
+struct RoundSpan {
+    intervals: Vec<(i64, Option<i64>)>,
     round_start_ms: Option<i64>,
 }
 
-async fn find_round_bounds(
+async fn find_round_span(
     db: &WorkspaceDb,
     sid: &SessionId,
     round: u32,
-) -> Result<Option<RoundBounds>, DaemonError> {
+) -> Result<RoundSpan, DaemonError> {
     let rows = sqlx::query(
         "SELECT seq, ts_utc_ms, payload_json FROM events
          WHERE session_id = ?1 AND kind = 'session.round_started'
-         ORDER BY seq DESC",
+         ORDER BY seq ASC",
     )
     .bind(sid.as_str())
     .fetch_all(db.pool())
     .await?;
 
-    let mut next_seq: Option<i64> = None;
-    let mut min_gt_one_seq: Option<i64> = None;
+    let mut current_round: u32 = 1;
+    let mut seg_start: i64 = 0;
+    let mut round_start_ms: Option<i64> = None;
+    let mut intervals: Vec<(i64, Option<i64>)> = Vec::new();
+
     for row in rows {
         let seq: i64 = row.try_get("seq")?;
         let ts_utc_ms: i64 = row.try_get("ts_utc_ms")?;
@@ -64,57 +66,66 @@ async fn find_round_bounds(
             continue;
         };
         if r == round {
-            return Ok(Some(RoundBounds {
-                start_seq: seq,
-                end_seq: next_seq,
-                round_start_ms: Some(ts_utc_ms),
-            }));
+            round_start_ms = Some(ts_utc_ms);
         }
-        if r > 1 {
-            min_gt_one_seq = Some(min_gt_one_seq.map_or(seq, |m| m.min(seq)));
+        if r != current_round {
+            if current_round == round {
+                intervals.push((seg_start, Some(seq)));
+            }
+            current_round = r;
+            seg_start = seq;
         }
-        next_seq = Some(seq);
+    }
+    if current_round == round {
+        intervals.push((seg_start, None));
     }
 
-    if round == 1 {
-        Ok(Some(RoundBounds {
-            start_seq: 0,
-            end_seq: min_gt_one_seq,
-            round_start_ms: None,
-        }))
-    } else {
-        Ok(None)
-    }
+    Ok(RoundSpan {
+        intervals,
+        round_start_ms,
+    })
 }
 
-async fn list_round_step_runs(
+async fn list_step_runs_for_span(
     db: &WorkspaceDb,
     sid: &SessionId,
-    start_seq: i64,
-    end_seq: Option<i64>,
+    span: &RoundSpan,
 ) -> Result<Vec<(TurnId, RunId)>, DaemonError> {
-    let rows = sqlx::query(
-        "SELECT payload_json FROM events
-         WHERE session_id = ?1 AND kind = 'session.step_run_started'
-           AND seq >= ?2 AND (?3 IS NULL OR seq < ?3)
-         ORDER BY seq ASC",
-    )
-    .bind(sid.as_str())
-    .bind(start_seq)
-    .bind(end_seq)
-    .fetch_all(db.pool())
-    .await?;
+    let mut runs = Vec::new();
+    for &(start_seq, end_seq) in &span.intervals {
+        let rows = sqlx::query(
+            "SELECT payload_json FROM events
+             WHERE session_id = ?1 AND kind = 'session.step_run_started'
+               AND seq >= ?2 AND (?3 IS NULL OR seq < ?3)
+             ORDER BY seq ASC",
+        )
+        .bind(sid.as_str())
+        .bind(start_seq)
+        .bind(end_seq)
+        .fetch_all(db.pool())
+        .await?;
 
-    let mut runs = Vec::with_capacity(rows.len());
-    for row in rows {
-        let payload_json: String = row.try_get("payload_json")?;
-        if let Ok(EventPayload::Session(SessionEvent::StepRunStarted { turn_id, run_id })) =
-            serde_json::from_str::<EventPayload>(&payload_json)
-        {
-            runs.push((turn_id, run_id));
+        for row in rows {
+            let payload_json: String = row.try_get("payload_json")?;
+            if let Ok(EventPayload::Session(SessionEvent::StepRunStarted { turn_id, run_id })) =
+                serde_json::from_str::<EventPayload>(&payload_json)
+            {
+                runs.push((turn_id, run_id));
+            }
         }
     }
     Ok(runs)
+}
+
+/// Lists the distinct `RunId`s started during `(sid, round)` from `events`.
+pub(crate) async fn list_round_run_ids(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    round: u32,
+) -> Result<Vec<RunId>, DaemonError> {
+    let span = find_round_span(db, sid, round).await?;
+    let step_runs = list_step_runs_for_span(db, sid, &span).await?;
+    Ok(step_runs.into_iter().map(|(_, run_id)| run_id).collect())
 }
 
 async fn load_work_contracts(
@@ -124,7 +135,7 @@ async fn load_work_contracts(
     let rows = sqlx::query(
         "SELECT node_id, agent_snapshot_json FROM invocations
          WHERE run_id = ?1 AND kind = 'work'
-         ORDER BY iteration ASC, started_at_utc_ms ASC",
+         ORDER BY iteration ASC, started_at_utc_ms ASC, id ASC",
     )
     .bind(run_id.as_str())
     .fetch_all(db.pool())
@@ -166,15 +177,9 @@ pub async fn record_completed_round_dashboard(
         .map(|v| format!("v{v}"));
     let recorded_at_utc_ms = now_utc_ms();
 
-    let bounds = find_round_bounds(db, &session.id, round).await?;
-    let (round_start_ms, round_runs) = match bounds {
-        Some(b) => (
-            b.round_start_ms,
-            list_round_step_runs(db, &session.id, b.start_seq, b.end_seq).await?,
-        ),
-        None => (None, Vec::new()),
-    };
-    let started_ms = round_start_ms.unwrap_or(session.created_at_utc_ms);
+    let span = find_round_span(db, &session.id, round).await?;
+    let round_runs = list_step_runs_for_span(db, &session.id, &span).await?;
+    let started_ms = span.round_start_ms.unwrap_or(session.created_at_utc_ms);
     let round_duration_ms =
         u64::try_from(recorded_at_utc_ms.saturating_sub(started_ms).max(0)).unwrap_or(0);
 
@@ -191,10 +196,8 @@ pub async fn record_completed_round_dashboard(
             if node.outputs.is_empty() {
                 continue;
             }
-            let step_id = graph
-                .nodes
-                .iter()
-                .find(|n| n.id == node.node_id)
+            let graph_node = graph.nodes.iter().find(|n| n.id == node.node_id);
+            let step_id = graph_node
                 .and_then(|n| n.ui_meta.as_ref())
                 .and_then(|m| m.turn_id.clone())
                 .or_else(|| turn_step.map(|s| s.id.clone()));
@@ -204,13 +207,33 @@ pub async fn record_completed_round_dashboard(
                 .map(|t| &t.step)
                 .or(turn_step)
                 .and_then(|s| s.output_kind);
-            let contract = work_contracts
-                .get(&node.node_id)
-                .map(|agent_contract| node_output_contract(agent_contract, output_kind, &[]))
-                .or_else(|| output_kind.map(contract_for));
+            let (node_required_output, node_globs): (Option<OutputKind>, &[String]) =
+                if let Some(NodeKind::Agent {
+                    required_output,
+                    output_globs,
+                    ..
+                }) = graph_node.map(|n| &n.kind)
+                {
+                    (*required_output, output_globs.as_slice())
+                } else {
+                    (None, &[])
+                };
+            let contract = match work_contracts.get(&node.node_id) {
+                Some(agent_contract) => {
+                    let composed =
+                        node_output_contract(agent_contract, node_required_output, node_globs);
+                    if composed.kind() == OutputKind::Any {
+                        output_kind.map(contract_for).or(Some(composed))
+                    } else {
+                        Some(composed)
+                    }
+                }
+                None => output_kind.map(contract_for),
+            };
             let kind = contract
                 .as_ref()
                 .map(OutputContract::kind)
+                .filter(|k| *k != OutputKind::Any)
                 .or(output_kind)
                 .unwrap_or(OutputKind::Any);
             let value = match step_value(kind, &node.outputs) {
