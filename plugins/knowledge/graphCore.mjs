@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { chunkMarkdown } from './chunking.mjs';
+import { DEFAULT_EMBEDDINGS_ENV, readEnvValue, resolveEnvVarName } from './embeddingsClient.mjs';
 import { indexFilePath, loadIndex, refreshEntries, signatureOf, writeJsonAtomic, INDEX_SCHEMA_VERSION } from './indexStore.mjs';
 import { estimateTokens, findShortestPaths, rankNeighbors, rankSearch, readNoteSection } from './ranking.mjs';
+import { collectionName, DEFAULT_VECTOR_URL_ENV, loadVectorManifest, vectorManifestPath } from './vectorStore.mjs';
 
 export const MAX_NOTES = 5_000;
 export const MAX_FILE_BYTES = 200 * 1024;
@@ -276,11 +279,21 @@ function deriveNotes(entries, byNote) {
     if (stale.length) Object.assign(note, { stale: true, stale_since_utc_ms: Math.min(...stale.map((p) => p.mtimeMs)), stale_files: stale.map((p) => ({ path: p.path, changed_at_utc_ms: p.mtimeMs })) });
     return { ...note, outgoing_links: [], backlinks: [] };
   }).sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
+  const unresolvedLinks = [];
   for (const src of notes) {
     const seen = new Set();
+    const seenUnresolved = new Set();
+    const pointerPaths = new Set((byNote.get(src.path) ?? []).map((p) => p.path));
     for (const link of src.raw_links) {
       const dst = resolveNote(notes, link.target);
-      if (!dst || dst.id === src.id || seen.has(dst.id)) continue;
+      if (!dst) {
+        if (!pointerPaths.has(link.target) && !seenUnresolved.has(link.target)) {
+          seenUnresolved.add(link.target);
+          unresolvedLinks.push({ from_path: src.path, target: link.target });
+        }
+        continue;
+      }
+      if (dst.id === src.id || seen.has(dst.id)) continue;
       seen.add(dst.id);
       src.outgoing_links.push({ target_id: dst.id, target_title: dst.title, target_path: dst.path, ...(link.section ? { target_section: link.section } : {}), label: link.label, line: link.line });
       dst.backlinks.push({ source_id: src.id, source_title: src.title, source_path: src.path, label: link.label, line: link.line });
@@ -293,7 +306,60 @@ function deriveNotes(entries, byNote) {
     }
     delete src.raw_links;
   }
-  return notes.sort((a, b) => a.path.localeCompare(b.path));
+  unresolvedLinks.sort((a, b) => a.from_path.localeCompare(b.from_path) || a.target.localeCompare(b.target));
+  return { notes: notes.sort((a, b) => a.path.localeCompare(b.path)), unresolvedLinks };
+}
+
+function computeVectorStatus(workspaceRootReal, dataDir, rawSettings, entries, env) {
+  const raw = typeof rawSettings === 'string' && rawSettings.trim() ? (() => { try { return JSON.parse(rawSettings); } catch { return {}; } })() : (rawSettings && typeof rawSettings === 'object' ? rawSettings : {});
+  const vectorConfigured = raw.vector_store === 'qdrant' || raw.vector_store === 'chroma';
+  if (!vectorConfigured) return { mode: 'graph', vector_configured: false, vector_status: { ok: true } };
+  const urlVar = resolveEnvVarName(raw.embeddings_url_env, DEFAULT_EMBEDDINGS_ENV.url);
+  if (!urlVar || !readEnvValue(env, urlVar)) return { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Environment variable ${urlVar || 'embeddings_url_env'} is not set.` } };
+  const modelVar = resolveEnvVarName(raw.embeddings_model_env, DEFAULT_EMBEDDINGS_ENV.model);
+  const model = modelVar ? readEnvValue(env, modelVar) : '';
+  if (!modelVar || !model) return { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Environment variable ${modelVar || 'embeddings_model_env'} is not set.` } };
+  const vecVar = resolveEnvVarName(raw.vector_url_env, DEFAULT_VECTOR_URL_ENV);
+  if (!vecVar || !readEnvValue(env, vecVar)) return { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Environment variable ${vecVar || 'vector_url_env'} is not set.` } };
+  const manifest = loadVectorManifest(vectorManifestPath(dataDir, workspaceRootReal), workspaceRootReal);
+  const col = collectionName(workspaceRootReal, model);
+  const baseChunks = !manifest || manifest.model !== model || manifest.collection !== col ? {} : manifest.chunks;
+  let behindBy = 0;
+  for (const relPath of Object.keys(entries)) {
+    const note = entries[relPath]?.note;
+    if (!note) continue;
+    for (const c of chunkMarkdown(relPath, note.content ?? note.body ?? '')) {
+      if (baseChunks[c.chunk_id]?.content_hash !== c.content_hash) behindBy += 1;
+    }
+  }
+  return behindBy > 0
+    ? { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Vector index is behind by ${behindBy} ${behindBy === 1 ? 'chunk' : 'chunks'}.`, behind_by: behindBy } }
+    : { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: true, behind_by: 0 } };
+}
+
+function buildStatusSummary(index, indexedAt, vectorInfo) {
+  const tags = new Set();
+  let linksCount = 0;
+  for (const n of index.notes) {
+    linksCount += n.outgoing_links.length;
+    for (const t of n.tags) tags.add(t);
+  }
+  return {
+    schema_version: 1,
+    indexed_at_utc_ms: indexedAt,
+    notes_count: index.notes.length,
+    links_count: linksCount,
+    tags_count: tags.size,
+    ...vectorInfo,
+    unresolved_links: index.unresolved_links,
+    orphan_notes: index.notes.filter((n) => !n.is_document && !n.is_index && n.backlinks.length === 0).map((n) => ({ id: n.id, title: n.title, path: n.path })),
+    stale_notes: index.notes.filter((n) => n.stale).map((n) => ({ id: n.id, title: n.title, path: n.path, stale_files: n.stale_files ?? [] })),
+    notes: index.notes.map((n) => ({
+      id: n.id, title: n.title, path: n.path, tags: n.tags,
+      outgoing_links: n.outgoing_links.map((l) => ({ target_id: l.target_id, target_title: l.target_title, target_path: l.target_path, ...(l.kind ? { kind: l.kind } : {}), label: l.label })),
+      backlinks: n.backlinks.map((l) => ({ source_id: l.source_id, source_title: l.source_title, source_path: l.source_path, label: l.label })),
+    })),
+  };
 }
 
 export function splitNoteAndSection(noteQuery, explicitSection) {
@@ -315,14 +381,14 @@ const describeEdge = (a, b) => {
 
 const unavailable = (message) => Object.assign(new Error(message), { unavailable: true });
 
-export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = 'default', settings = {} }) {
+export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = 'default', settings = {}, env = process.env }) {
   if (!workspaceRoot) throw new Error('PROMETHEON_WORKSPACE_ROOT is required.');
   let workspaceRootReal;
   try { workspaceRootReal = fs.realpathSync(workspaceRoot); } catch { throw unavailable('The workspace folder is missing or unreadable.'); }
   const resolvedDataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
   const { noteLimit, tokenBudget, notesSubdir, ...limits } = parseSettings(settings);
   const safeRunId = sanitizeRunId(runId);
-  const [indexFile, pathFile] = [indexFilePath(resolvedDataDir, workspaceRootReal), path.join(resolvedDataDir, 'paths', `${safeRunId}.json`)];
+  const [indexFile, statusFile, pathFile] = [indexFilePath(resolvedDataDir, workspaceRootReal), path.join(resolvedDataDir, 'status.json'), path.join(resolvedDataDir, 'paths', `${safeRunId}.json`)];
   let [state, savedSignature, rebuildCount, parsedCount, tokensUsed] = [null, null, 0, 0, 0];
   const [openedSet, knowledgePath, queries, entryPointsOffered, offeredLinks, fallbacks, recordedLimits] = [new Set(), [], [], [], new Map(), [], new Set()];
 
@@ -353,15 +419,20 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
     const signature = signatureOf(scan.normalizedSubdir, scan.files, pointers);
     parsedCount += parsed;
     if (state && state.signature === signature && !fresh) return state.index;
+    const { notes, unresolvedLinks } = deriveNotes(entries, byNote);
     const index = {
-      notes: deriveNotes(entries, byNote), pointers: pointers.length, limits_hit: scan.limitsHit, rejected_symlinks: scan.rejectedSymlinks,
+      notes, unresolved_links: unresolvedLinks, pointers: pointers.length, limits_hit: scan.limitsHit, rejected_symlinks: scan.rejectedSymlinks,
       stats: { files: scan.files.length, parsed, removed },
     };
     state = { entries, signature, index };
+    const builtAt = Date.now();
     if (signature !== savedSignature || fresh) {
       rebuildCount += 1;
       savedSignature = signature;
-      writeJsonAtomic(indexFile, { schema_version: INDEX_SCHEMA_VERSION, workspace_root: workspaceRootReal, notes_subdir: scan.normalizedSubdir, signature, built_at_utc_ms: Date.now(), entries });
+      writeJsonAtomic(indexFile, { schema_version: INDEX_SCHEMA_VERSION, workspace_root: workspaceRootReal, notes_subdir: scan.normalizedSubdir, signature, built_at_utc_ms: builtAt, entries });
+      writeJsonAtomic(statusFile, buildStatusSummary(index, builtAt, computeVectorStatus(workspaceRootReal, resolvedDataDir, settings, entries, env)));
+    } else if (!fs.existsSync(statusFile)) {
+      writeJsonAtomic(statusFile, buildStatusSummary(index, builtAt, computeVectorStatus(workspaceRootReal, resolvedDataDir, settings, entries, env)));
     }
     return index;
   };

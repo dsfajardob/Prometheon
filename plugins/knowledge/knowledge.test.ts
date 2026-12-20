@@ -133,7 +133,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
       contributes: {
-        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json'],
+        data_globs: ['status.json', 'paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json'],
         actions: [
           { id: 'reindex', tool: 'knowledge_reindex' },
           { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
@@ -451,5 +451,34 @@ describe('knowledge plugin contributed Brain writer agent and optional closing-s
       expect(content, `${file} must not hardcode agt_knowledge_writer`).not.toContain('agt_knowledge_writer');
       expect(content, `${file} must not hardcode tpl_knowledge_notes`).not.toContain('tpl_knowledge_notes');
     }
+  });
+
+  it('writes status.json with counts, gaps, notes and vector status on reindex', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheon-know-status-'));
+    tempDirs.push(tmp);
+    const ws = path.join(tmp, 'ws');
+    const dataDir = path.join(tmp, 'data');
+    writeNote(ws, 'index.md', '# Index\n#hub\nSee [[linked]] and [[missing-note]].');
+    writeNote(ws, 'linked.md', '# Linked\n#design\nMentions `src/app.ts`.');
+    writeNote(ws, 'orphan.md', '# Orphan\nStandalone note.');
+    const srcFile = path.join(ws, 'src', 'app.ts');
+    fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+    fs.writeFileSync(srcFile, 'export const v = 1;\n', 'utf8');
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(srcFile, future, future);
+
+    const session = createKnowledgeSession({ workspaceRoot: ws, pluginDataDir: dataDir, settings: { vector_store: 'qdrant' }, env: {} });
+    session.reindex();
+    const status = asRecord(JSON.parse(fs.readFileSync(path.join(dataDir, 'status.json'), 'utf8')));
+    expect(status['notes_count']).toBe(3);
+    expect(status['tags_count']).toBe(2);
+    expect(status['mode']).toBe('graph_and_vectors');
+    expect(status['vector_configured']).toBe(true);
+    expect(asRecord(status['vector_status'])['ok']).toBe(false);
+    expect(String(asRecord(status['vector_status'])['reason'])).toContain('KNOWLEDGE_EMBEDDINGS_URL');
+    expect(status['unresolved_links']).toEqual([{ from_path: 'index.md', target: 'missing-note' }]);
+    expect(status['orphan_notes']).toEqual([{ id: 'orphan', title: 'Orphan', path: 'orphan.md' }]);
+    expect(Array.isArray(status['stale_notes']) ? status['stale_notes'] : []).toHaveLength(1);
+    expect(Array.isArray(status['notes']) ? status['notes'] : []).toHaveLength(3);
   });
 });
