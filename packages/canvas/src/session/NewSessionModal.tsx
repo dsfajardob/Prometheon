@@ -6,6 +6,7 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  AppetiteChoice,
   AssetKind,
   CardsBy,
   CommitAuthorMode,
@@ -23,6 +24,7 @@ import type {
   NodeId,
   OutputKind,
   OverrideLayer,
+  PreRunEstimateResponse,
   Project,
   ProjectId,
   ProjectSpecSummary,
@@ -54,7 +56,7 @@ import {
   useSessionStore,
   withYoloSwitch,
 } from '@prometheon/domain';
-import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   Alert,
@@ -67,6 +69,8 @@ import {
   PopoverContent,
   PopoverTrigger,
   SectionHeading,
+  ToggleGroup,
+  ToggleGroupItem,
 } from '@prometheon/ui';
 import { formatOverrideLayerLabel } from '@prometheon/nodes';
 import {
@@ -79,6 +83,8 @@ import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from 
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { EstimateRanges } from './EstimateRanges';
+import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -127,6 +133,8 @@ export interface NewSessionModalProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git merges as per folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  /** Reads the pre-run estimate of the chosen flow; without one nothing is read. */
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
     | undefined;
@@ -287,6 +295,7 @@ function NewSessionModalBody(
     spec002Client,
     spec003Client,
     identityClient,
+    estimateClient,
     listFolderBranches,
     onClose,
     onCreated,
@@ -381,6 +390,8 @@ function NewSessionModalBody(
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   // "Where the work goes": the launch's own timing (none keeps the project's) and whether the block is open.
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
+  // Auto (the team sizes it) is sent as nothing.
+  const [appetite, setAppetite] = useState<AppetiteChoice>('auto');
   const [workOpen, setWorkOpen] = useState<boolean>(false);
   const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
@@ -655,10 +666,16 @@ function NewSessionModalBody(
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  // The pre-run estimate is of the chosen flow, or of the flow the chosen template names.
+  const estimateFlowId = flowLaunch ? selectedFlowId : selectedTemplateDoc?.config.flow_id;
   // A session template a plugin contributes says so, quietly; the name falls back to the plugin id.
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
+  // Only a flow that plans cards or works card by card can be held to a size.
+  const sizesTheFlow = flowSteps.some((s) => s.output_kind === 'Cards' || s.step_mode === 'per_card_loop');
+  // One pre-run read per flow and project, for the estimate lines and the appetite minutes alike.
+  const preRun = usePreRunEstimate(estimateClient, sizesTheFlow ? estimateFlowId ?? null : null, chosenProject?.id ?? null);
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
   const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
   // The daemon's own set (flow < project < session) arrives as `node_turned_off` checks; it also
@@ -761,6 +778,7 @@ function NewSessionModalBody(
       ...(resolvedCommitAuthorMode !== null
         ? { commit_author_mode: resolvedCommitAuthorMode }
         : {}),
+      ...(sizesTheFlow && appetite !== 'auto' ? { appetite } : {}),
     };
   };
 
@@ -1065,6 +1083,9 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
+              {sizesTheFlow ? <AppetiteChoiceField value={appetite} onChange={setAppetite} preRun={preRun} /> : null}
+              {/* Only a flow with a per-card step has cards to estimate: no reserved space for the others. */}
+              {preRun !== null && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? <PreRunEstimate answer={preRun} /> : null}
             </div>
 
             {flowLaunch ? (
@@ -1687,6 +1708,83 @@ function NewSessionModalBody(
         }}
         onCancel={() => setImpactOpen(false)}
       />
+    </div>
+  );
+}
+
+/** Four `text-xs` lines (1rem each) with their 0.125rem gaps. */
+const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
+
+type PreRunRead = PreRunEstimateResponse | 'loading' | 'failed';
+
+/**
+ * The pre-run estimate of `flowId` for `projectId`, read once per pair; null when there is
+ * nothing to read (no client, no flow or no project).
+ */
+function usePreRunEstimate(client: EstimateApiClient | undefined, flowId: string | null, projectId: string | null): PreRunRead | null {
+  const key = client !== undefined && flowId !== null && projectId !== null ? `${flowId}:${projectId}` : null;
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly read: PreRunEstimateResponse | 'failed' } | null>(null);
+  useEffect(() => {
+    if (key === null || client === undefined || flowId === null || projectId === null) return undefined;
+    let live = true;
+    void client.preRun(flowId, projectId).then((res) => { if (live) setLoaded({ key, read: res }); }, () => { if (live) setLoaded({ key, read: 'failed' }); });
+    return () => { live = false; };
+  }, [key, client, flowId, projectId]);
+  if (key === null) return null;
+  return loaded?.key === key ? loaded.read : 'loading';
+}
+
+/**
+ * The size a session is held to: Auto first and chosen by default, then Small, Medium and Large
+ * with the minutes of the flow's own policy from the pre-run read. Their width is held while the
+ * read is out, so nothing moves when the minutes arrive.
+ */
+function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly onChange: (next: AppetiteChoice) => void; readonly preRun: PreRunRead | null }): ReactElement {
+  const { value, onChange, preRun } = props;
+  const policy = typeof preRun === 'object' && preRun !== null ? preRun.appetite_policy ?? null : null;
+  return (
+    <div>
+      <span className={`block ${LABEL_CLASS}`}>Appetite</span>
+      <ToggleGroup
+        value={value}
+        onValueChange={(next) => { onChange(next === 'small' || next === 'medium' || next === 'large' ? next : 'auto'); }}
+        ariaLabel="Appetite"
+        testId="new-session-appetite"
+        className="mt-1 flex w-fit"
+      >
+        <ToggleGroupItem value="auto" testId="new-session-appetite-auto">Let the team size it</ToggleGroupItem>
+        {APPETITE_SIZES.map((size) => (
+          <ToggleGroupItem key={size} value={size} testId={`new-session-appetite-${size}`}>
+            {appetiteLabel(size)}
+            <span className="ml-1.5 inline-block min-w-12 text-left tabular-nums text-muted-foreground">
+              {policy !== null ? formatAppetiteMinutes(appetiteMinutes(policy, size)) : ''}
+            </span>
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
+  );
+}
+
+/**
+ * The S, M and L ranges of the chosen flow before a session starts, and that its cards are known
+ * after Planning. Their lines' height is held while the read is out, so the dialog does not
+ * shift; a failed read, and a flow with no sizes (it never has cards), show nothing.
+ */
+function PreRunEstimate(props: { readonly answer: PreRunRead }): ReactElement | null {
+  const { answer } = props;
+  if (answer === 'failed') return null;
+  if (answer === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
+  if (answer.sizes.length === 0) return null;
+  return (
+    <div data-testid="new-session-estimate" className={ESTIMATE_BLOCK_CLASS}>
+      {answer.sizes.map((e) => (
+        <p key={e.size} className="text-xs">
+          <span className="mr-2 font-medium text-muted-foreground">{e.size}</span>
+          <EstimateRanges estimate={e} />
+        </p>
+      ))}
+      <p className="text-xs text-muted-foreground">The cards are known after Planning</p>
     </div>
   );
 }

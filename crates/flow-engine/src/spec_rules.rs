@@ -834,6 +834,8 @@ mod tests {
             activity: Vec::new(),
             step_id: None,
             stopped_by: None,
+            spec_checks: None,
+            spec_unchecked: None,
         }
     }
 
@@ -844,8 +846,11 @@ mod tests {
         author_name: &str,
     ) -> SessionCard {
         SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -887,6 +892,12 @@ mod tests {
         updated_at_utc_ms: i64,
     ) -> Session {
         Session {
+            round_team: None,
+            first_estimate: None,
+            current_estimate: None,
+            appetite: None,
+            resolved_appetite: None,
+            appetite_warned_at_utc_ms: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,
@@ -926,6 +937,8 @@ mod tests {
             assets: Vec::new(),
             created_at_utc_ms: 1_000,
             updated_at_utc_ms,
+            protected_documents: None,
+            spec_unchecked: None,
         }
     }
 
@@ -1226,6 +1239,7 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::new("step_1"),
                         order_index: 1,
                         title: "Phase Alpha".to_owned(),
@@ -1246,8 +1260,13 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::new("step_2"),
                         order_index: 2,
                         title: "Phase Beta".to_owned(),
@@ -1265,6 +1284,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                 ],
                 ..Default::default()

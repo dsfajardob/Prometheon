@@ -351,6 +351,7 @@ mod tests {
             ui_meta: Some(FlowGraphUiMeta {
                 turns: vec![
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::from("turn_2"),
                         order_index: 2,
                         title: "Verify".to_owned(),
@@ -371,8 +372,13 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                     FlowTurnDef {
+                        allow_off_round_consults: None,
                         id: StepId::from("turn_1"),
                         order_index: 1,
                         title: "Plan".to_owned(),
@@ -390,6 +396,10 @@ mod tests {
                         step_mode: None,
                         prerequisite_outputs: None,
                         max_parallel_cards: None,
+                        check_by: None,
+                        max_check_retries: None,
+                        protected_documents: None,
+                        forbid_protected_doc_edits: None,
                     },
                 ],
                 talk_lines: Some(vec![FlowTalkLineDef {

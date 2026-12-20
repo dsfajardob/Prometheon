@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -19,16 +20,20 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, FLOW_FILE_SCHEMA_VERSION, FieldValidationError,
-    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId,
-    FlowNode, FlowRoundDef, FlowSettings, FlowTemplateListEntry, FlowTurnDef, FlowValue,
-    HarnessDescriptor, HarnessId, ImportFlowResponse, ImportQuarantineReport,
-    InstantiateTemplateRequest, InstantiateTemplateResponse, NodeId, NodeKind, NodePosition,
-    PluginId, ProjectSettingsFile, StepId, ValidateFlowResponse, ValidationError, WorkspacePaths,
-    YoloConfig, default_ports_for_kind, generate_prefixed_ulid, now_utc_ms,
+    FlowAppetitePolicy, FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph,
+    FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowSettings, FlowTemplateListEntry,
+    FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
+    MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PluginId,
+    ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse, ValidationError,
+    WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
+    conditions::{ConditionError, parse_condition},
     plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
+    session_engine::spec_check::protectable_documents,
     validate_authored_flow, validate_flow_diagnostics,
 };
 use serde::Deserialize;
@@ -54,7 +59,7 @@ use crate::{
 
 pub const FLOWS_SUBDIR: &str = "flows";
 pub const FLOW_TEMPLATES_SUBDIR: &str = "flow-templates";
-const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
+pub(crate) const FLOW_TEMPLATES_SEEDED_MARKER: &str = ".seeded";
 const FLOW_TEMPLATES_SEEDED_V2_HEADER: &str = "seeded-v2";
 const FLOW_TEMPLATES_SEEDED_V3_HEADER: &str = "seeded-v3";
 const FLOW_TEMPLATES_LAYOUT_V5_MARKER: &str = ".layout-v5";
@@ -132,7 +137,171 @@ fn map_safe_id_err(err: std::io::Error) -> DaemonError {
 pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonError> {
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    validate_authored_flow(graph).map_err(DaemonError::Validation)
+    validate_authored_flow(graph).map_err(DaemonError::Validation)?;
+    check_router_routes(graph.nodes.iter().filter_map(|node| match &node.kind {
+        NodeKind::Router { routes, .. } => Some((&node.id, routes.as_slice())),
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::Agent { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::LoopController { .. } => None,
+    }))?;
+    let checked = graph.ui_meta.as_ref().is_some_and(|meta| {
+        meta.turns.iter().any(|turn| {
+            turn.check_by.is_some()
+                || turn.max_check_retries.is_some()
+                || turn.protected_documents.is_some()
+                || turn.forbid_protected_doc_edits.is_some()
+        })
+    });
+    if checked {
+        validate_step_checks(&TurnRoundFlowEngine.extract_config_file(graph, false)?)?;
+    }
+    Ok(())
+}
+
+/// Refuses step check fields that point nowhere: a `check_by` that is not an agent node of the
+/// flow answering with a verdict, a retry cap above [`MAX_CHECK_RETRIES`], the other check
+/// fields without a checker, and a protected document that is not one concrete file inside the
+/// documents folder (the rule of [`documents_of_record_paths`]). The error names the field.
+fn validate_step_checks(config: &FlowConfigFile) -> Result<(), DaemonError> {
+    for turn in &config.turns {
+        let tid = turn.id.as_str();
+        if let Some(checker) = &turn.check_by {
+            let Some(agent) = config.agents.iter().find(|a| &a.node_id == checker) else {
+                return refuse_step(
+                    tid,
+                    "check_by",
+                    &format!("names unknown agent node '{checker}'"),
+                );
+            };
+            let step_kind = || {
+                let step = config
+                    .turns
+                    .iter()
+                    .find(|t| agent.turn_id.as_ref() == Some(&t.id));
+                step.and_then(|t| t.output_kind)
+            };
+            if agent.output_kind.or_else(step_kind) != Some(OutputKind::Verdict) {
+                return refuse_step(
+                    tid,
+                    "check_by",
+                    &format!("names '{checker}', which outputs no Verdict"),
+                );
+            }
+        }
+        let needs_checker = [
+            ("max_check_retries", turn.max_check_retries.is_some()),
+            ("protected_documents", turn.protected_documents.is_some()),
+            (
+                "forbid_protected_doc_edits",
+                turn.forbid_protected_doc_edits.is_some(),
+            ),
+        ];
+        if let Some((field, _)) = needs_checker
+            .iter()
+            .find(|(_, set)| *set && turn.check_by.is_none())
+        {
+            return refuse_step(tid, field, "needs check_by");
+        }
+        if turn
+            .max_check_retries
+            .is_some_and(|cap| cap.get() > MAX_CHECK_RETRIES)
+        {
+            return refuse_step(
+                tid,
+                "max_check_retries",
+                &format!("must be at most {MAX_CHECK_RETRIES}"),
+            );
+        }
+        for path in turn.protected_documents.iter().flatten() {
+            let one = OutputContract::Text {
+                expected_files: vec![path.clone()],
+            };
+            if documents_of_record_paths([&one]).is_empty() {
+                return refuse_step(
+                    tid,
+                    "protected_documents",
+                    &format!(
+                        "path '{path}' must name one file inside the documents folder, not a pattern"
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a protected document that its own step may not protect
+/// ([`protectable_documents`]): neither a document of record its agents declare (`agents` are
+/// the known agents; one not found declares none) nor an exact path its agent nodes capture.
+fn validate_protected_documents_declared(
+    config: &FlowConfigFile,
+    agents: &[AgentProfile],
+) -> Result<(), DaemonError> {
+    for turn in &config.turns {
+        let Some(protected) = &turn.protected_documents else {
+            continue;
+        };
+        let declared =
+            flow_engine::project_rules::step_documents_of_record(&config.agents, &turn.id, agents);
+        let nodes = (config.agents.iter()).filter(|a| a.turn_id.as_ref() == Some(&turn.id));
+        let captured = nodes.flat_map(|a| a.output_globs.iter().flatten());
+        let may = protectable_documents(&declared, captured);
+        if let Some(path) = protected.iter().find(|path| !may.contains(path)) {
+            return refuse_step(
+                turn.id.as_str(),
+                "protected_documents",
+                &format!(
+                    "path '{path}' is not a document of record this step declares or captures by an exact path"
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a router route condition that is off the condition whitelist or does not parse
+/// ([`parse_condition`]). The same prefix and whitelist text as the router check of
+/// `packages/domain/src/definitionRegistry.ts` and `scripts/sync-definitions.mjs`. A blank
+/// condition means "always" and passes. An owner route reads a card as the router reads an
+/// output: `tag` is the card's tag and `card.folder_id` its folder.
+fn check_router_routes<'a>(
+    routers: impl IntoIterator<Item = (&'a NodeId, &'a [RouterBranchRule])>,
+) -> Result<(), DaemonError> {
+    for (node_id, routes) in routers {
+        for route in routes {
+            let Some(raw) = route.when.as_deref().filter(|w| !w.trim().is_empty()) else {
+                continue;
+            };
+            let problem = match parse_condition(raw) {
+                Err(ConditionError::TooLong { len, max }) => {
+                    format!("is {len} characters long; at most {max}")
+                }
+                Err(ConditionError::UnknownIdentifier { name }) => {
+                    format!("uses unknown name '{name}'")
+                }
+                Err(ConditionError::UnknownOperator { op }) => {
+                    format!("uses unknown operator '{op}'")
+                }
+                Err(ConditionError::Syntax { message }) => format!("is not valid: {message}"),
+                Err(ConditionError::Empty) | Ok(_) => continue,
+            };
+            return Err(DaemonError::Unprocessable(format!(
+                "Router '{node_id}' route '{}' condition {problem}",
+                route.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn refuse_step(tid: &str, field: &str, why: &str) -> Result<(), DaemonError> {
+    Err(DaemonError::Unprocessable(format!(
+        "Turn '{tid}' {field} {why}"
+    )))
 }
 
 /// Reads `<workspace>/.prometheon/settings.json` strictly read-only and returns node IDs
@@ -269,6 +438,58 @@ pub(crate) fn stored_flow_settings(stored_file: Option<&str>) -> Option<FlowSett
         .and_then(|value| serde_json::from_value::<FlowSettings>(value).ok())
 }
 
+/// The appetite policy of a stored flow file (its current text, if any); None when it has none.
+/// It travels with the file like its settings: the graph does not carry it.
+pub(crate) fn stored_flow_appetite(stored_file: Option<&str>) -> Option<FlowAppetitePolicy> {
+    stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| value.get_mut("appetite").map(serde_json::Value::take))
+        .and_then(|value| serde_json::from_value::<FlowAppetitePolicy>(value).ok())
+}
+
+/// The `definition_version` of a stored flow or agent file (its current text, if any); None when
+/// it has none. A write whose config carries no version keeps this one.
+pub(crate) fn stored_definition_version(stored_file: Option<&str>) -> Option<NonZeroU32> {
+    stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| {
+            value
+                .get_mut("definition_version")
+                .map(serde_json::Value::take)
+        })
+        .and_then(|value| flow_contracts::deserialize_definition_version(value).ok())
+        .flatten()
+}
+
+/// What a flow file carries that its graph does not: the settings beyond the YOLO part, the
+/// appetite policy and the definition version. Taken from the file a flow is made from (import,
+/// duplicate, template, restored version), or else from the stored file being written over.
+pub(crate) struct FlowFileSource {
+    pub(crate) settings: Option<FlowSettings>,
+    pub(crate) appetite: Option<FlowAppetitePolicy>,
+    pub(crate) definition_version: Option<NonZeroU32>,
+}
+
+impl FlowFileSource {
+    /// The settings (whole), the appetite policy and the definition version of `config`.
+    pub(crate) fn of(config: &FlowConfigFile) -> Self {
+        Self {
+            settings: Some(config.settings.clone().unwrap_or_default()),
+            appetite: config.appetite,
+            definition_version: config.definition_version,
+        }
+    }
+
+    /// The settings, the appetite policy and the definition version of a stored flow file's text.
+    pub(crate) fn stored(stored_file: Option<&str>) -> Self {
+        Self {
+            settings: stored_flow_settings(stored_file),
+            appetite: stored_flow_appetite(stored_file),
+            definition_version: stored_definition_version(stored_file),
+        }
+    }
+}
+
 /// Raise when what the `flows` index keeps of a flow file changes (`2`: the graph carries the
 /// flow's default YOLO switches). It is mixed into the hash stored with each row, so a row indexed
 /// before the change no longer matches its file and is brought up to date once at start.
@@ -304,13 +525,16 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
 /// The flow file to write for `graph`. A graph carries only the YOLO part of the flow's
 /// settings, so the other settings (rounds cap, delivery, commit author) come from `base`: the
 /// stored file being written over, or the file a flow is imported or duplicated from. The YOLO
-/// switches are the graph's.
+/// switches are the graph's. The appetite policy and the definition version come from the same
+/// place as `base`.
 pub(crate) fn flow_config_for_save(
     graph: &FlowGraph,
-    base: Option<FlowSettings>,
+    source: FlowFileSource,
 ) -> Result<FlowConfigFile, DaemonError> {
     let mut config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-    if let Some(base) = base {
+    config.appetite = source.appetite;
+    config.definition_version = source.definition_version;
+    if let Some(base) = source.settings {
         let from_graph = config.settings.take().unwrap_or_default();
         let merged = FlowSettings {
             auto_resolve_gates: from_graph.auto_resolve_gates,
@@ -325,9 +549,13 @@ pub(crate) fn flow_config_for_save(
 /// The flow file a builder draft saves for `graph`. Settings the draft writes (`written`) are
 /// taken as written: its graph carries the same YOLO part. A draft without settings keeps the
 /// stored file's settings (`stored_file`) whole, YOLO included, and `graph` gets that YOLO part.
+/// The appetite policy and the definition version likewise: the draft's (`written_appetite`,
+/// `written_version`), or else the stored file's.
 pub(crate) fn builder_flow_config_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
+    written_appetite: Option<FlowAppetitePolicy>,
+    written_version: Option<NonZeroU32>,
     stored_file: Option<&str>,
 ) -> Result<FlowConfigFile, DaemonError> {
     let settings = match written {
@@ -338,7 +566,12 @@ pub(crate) fn builder_flow_config_for_save(
             kept
         }
     };
-    flow_config_for_save(graph, Some(settings))
+    let source = FlowFileSource {
+        settings: Some(settings),
+        appetite: written_appetite.or_else(|| stored_flow_appetite(stored_file)),
+        definition_version: written_version.or_else(|| stored_definition_version(stored_file)),
+    };
+    flow_config_for_save(graph, source)
 }
 
 /// [`builder_flow_config_for_save`] and the text to write over the stored file `stored_file`
@@ -346,9 +579,17 @@ pub(crate) fn builder_flow_config_for_save(
 pub(crate) fn builder_flow_file_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
+    written_appetite: Option<FlowAppetitePolicy>,
+    written_version: Option<NonZeroU32>,
     stored_file: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
-    let config = builder_flow_config_for_save(graph, written, stored_file)?;
+    let config = builder_flow_config_for_save(
+        graph,
+        written,
+        written_appetite,
+        written_version,
+        stored_file,
+    )?;
     let body = flow_file_body(&config, stored_file)?;
     Ok((config, body))
 }
@@ -371,24 +612,29 @@ pub(crate) fn flow_file_body(
 /// `stored` is the text of the file being written over (see [`flow_file_body`]).
 fn build_flow_config(
     graph: &FlowGraph,
-    base: Option<FlowSettings>,
+    source: FlowFileSource,
     stored: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = flow_config_for_save(graph, base)?;
+    let config = flow_config_for_save(graph, source)?;
     let body = flow_file_body(&config, stored)?;
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph, None, None)?.1)
+    let source = FlowFileSource {
+        settings: None,
+        appetite: None,
+        definition_version: None,
+    };
+    Ok(build_flow_config(graph, source, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
 /// DB failure), and records an immutable version in `{data_dir}/flows/.history/{flow_id}/`.
-/// The settings the graph does not carry stay as the stored file has them.
+/// The settings and the appetite policy the graph does not carry stay as the stored file has them.
 pub async fn persist_flow_file_first(
     db: &DaemonDb,
     data_dir: &Path,
@@ -399,32 +645,44 @@ pub async fn persist_flow_file_first(
 }
 
 /// [`persist_flow_file_first`] for a flow made from another file (import, duplicate, template,
-/// restored version): the settings the graph does not carry come from `source` instead of the
-/// stored file.
+/// restored version): the settings and the appetite policy the graph does not carry come from
+/// `source` instead of the stored file.
 pub(crate) async fn persist_flow_file_with_settings(
     db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
     restored_from: Option<u32>,
-    source: Option<FlowSettings>,
+    source: Option<FlowFileSource>,
     origin: Option<flow_contracts::VersionOrigin>,
 ) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let history = crate::definition_history::flow_history_dir(data_dir, &graph.id);
     // A flow changed for the first time (shipped, or from a plugin) keeps how it was as its
-    // original version.
+    // original version: its graph, with what its stored file carries beyond the graph.
     let original = if crate::definition_history::history_is_empty(&history) {
         db.get_flow(&graph.id).await?.map(|old| {
-            flow_config_for_save(&old, stored_flow_settings(previous.as_deref()))
+            flow_config_for_save(&old, FlowFileSource::stored(previous.as_deref()))
                 .map_err(|err| serde::ser::Error::custom(err.to_string()))
                 .and_then(|config| serde_json::to_value(&config))
         })
     } else {
         None
     };
-    let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
-    let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
+    let mut source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
+    // A restore writes the restored version's own definition version, none included. Otherwise a
+    // source without one keeps the stored file's (none included), and only a first copy of a
+    // shipped flow takes the shipped one.
+    if restored_from.is_none() {
+        source.definition_version = crate::definition_updates::version_to_write(
+            crate::definition_updates::ShippedKind::FlowTemplates,
+            graph.id.as_str(),
+            source.definition_version,
+            previous.as_deref(),
+            None,
+        );
+    }
+    let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
@@ -476,6 +734,7 @@ fn sanitize_flow_document(
         raw_json,
         secret_warnings: Some(warnings),
         source_plugin_id: None,
+        update_available_version: None,
     })
 }
 
@@ -506,7 +765,7 @@ pub async fn load_flow_config_document(
     )
 }
 
-fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>> {
+pub(crate) fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>> {
     let mut lines = contents.lines().map(str::trim).filter(|l| !l.is_empty());
     match lines.next()? {
         FLOW_TEMPLATES_SEEDED_V2_HEADER => Some(lines.map(|id| (id.to_owned(), None)).collect()),
@@ -524,7 +783,7 @@ fn parse_seeded_marker(contents: &str) -> Option<HashMap<String, Option<String>>
     }
 }
 
-fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
+pub(crate) fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
     let mut sorted: Vec<(&str, Option<&str>)> = seeded
         .iter()
         .map(|(id, hash)| (id.as_str(), hash.as_deref()))
@@ -541,6 +800,23 @@ fn format_seeded_marker(seeded: &HashMap<String, Option<String>>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The text the seeding writes for the shipped template `config` (its hash is the one `.seeded`
+/// keeps for an unedited copy). Split out of [`ensure_flow_templates_seeded_from`].
+pub(crate) fn seeded_template_body(config: &FlowConfigFile) -> Result<String, serde_json::Error> {
+    Ok(format!("{}\n", serde_json::to_string_pretty(config)?))
+}
+
+/// The one rule that tells an unedited copy of a shipped template: the hash of its parsed
+/// config as the seeding writes it ([`seeded_template_body`]), so any serialisation of the same
+/// config (key order, spacing, as a re-import writes it) has the hash `.seeded` keeps. `None`
+/// for a text that is not a flow config (an edited copy).
+pub(crate) fn template_content_hash(text: &str) -> Option<String> {
+    let config: FlowConfigFile = serde_json::from_str(text).ok()?;
+    seeded_template_body(&config)
+        .ok()
+        .map(|body| content_hash(&body))
 }
 
 /// Reconciles `{data_dir}/flow-templates/*.json` from `custom_definitions_root` (or the resolved
@@ -596,7 +872,7 @@ pub async fn ensure_flow_templates_seeded_from(
             let path = flow_template_config_path(data_dir, &FlowId::new(id.clone()));
             if let Some(last_hash) = last_hash_opt {
                 if let Ok(disk_text) = tokio::fs::read_to_string(&path).await
-                    && content_hash(&disk_text) == last_hash
+                    && template_content_hash(&disk_text) == Some(last_hash)
                 {
                     let _ = tokio::fs::remove_file(&path).await;
                     seeded.remove(&id);
@@ -612,8 +888,8 @@ pub async fn ensure_flow_templates_seeded_from(
     for (config, _graph) in &templates {
         let id_str = config.flow_id.as_str();
         let path = flow_template_config_path(data_dir, &config.flow_id);
-        let body = format!("{}\n", serde_json::to_string_pretty(config)?);
-        let shipped_hash = content_hash(&body);
+        let body = seeded_template_body(config)?;
+        let shipped_hash = template_content_hash(&body).unwrap_or_else(|| content_hash(&body));
 
         match seeded.get(id_str).cloned() {
             None => {
@@ -632,14 +908,17 @@ pub async fn ensure_flow_templates_seeded_from(
                     seeded.insert(id_str.to_owned(), Some(shipped_hash));
                     marker_dirty = true;
                 } else if let Ok(disk_text) = tokio::fs::read_to_string(&path).await {
-                    let disk_hash = content_hash(&disk_text);
-                    if last_seeded_hash.as_deref() == Some(disk_hash.as_str())
-                        && disk_hash != shipped_hash
+                    let disk_hash = template_content_hash(&disk_text);
+                    if disk_hash.is_some()
+                        && last_seeded_hash == disk_hash
+                        && disk_hash.as_ref() != Some(&shipped_hash)
                     {
                         atomic_write_file(&path, &body).await?;
                         seeded.insert(id_str.to_owned(), Some(shipped_hash));
                         marker_dirty = true;
-                    } else if last_seeded_hash.is_none() && disk_hash == shipped_hash {
+                    } else if last_seeded_hash.is_none()
+                        && disk_hash.as_ref() == Some(&shipped_hash)
+                    {
                         seeded.insert(id_str.to_owned(), Some(shipped_hash));
                         marker_dirty = true;
                     }
@@ -858,6 +1137,10 @@ fn validate_flow_config_structure(
         }
     }
 
+    check_router_routes(
+        (config.routers.iter().flatten()).map(|r| (&r.node_id, r.routes.as_slice())),
+    )?;
+    validate_step_checks(config)?;
     ensure_flow_config_cli_ids(config)?;
     Ok(())
 }
@@ -1146,9 +1429,19 @@ pub async fn load_flow_template_config_document(
     let (file_path, raw_json) = read_flow_template(data_dir, template_id).await?;
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
     let source_plugin_id = plugin_definitions::source_plugin_id(&file_path);
+    // A template a plugin contributes follows that plugin, not the shipped definitions.
+    let update_available_version = source_plugin_id.is_none().then(|| {
+        let kind = crate::definition_updates::ShippedKind::FlowTemplates;
+        crate::definition_updates::offered_version(
+            kind,
+            template_id.as_str(),
+            config.definition_version,
+        )
+    });
     let doc = sanitize_flow_document(template_id.clone(), true, file_path, config)?;
     Ok(FlowConfigFileDocument {
         source_plugin_id,
+        update_available_version: update_available_version.flatten(),
         ..doc
     })
 }
@@ -1187,16 +1480,27 @@ pub async fn delete_flow_template_on_disk(
     data_dir: &Path,
     template_id: &FlowId,
 ) -> Result<(), DaemonError> {
-    ensure_flow_templates_seeded(data_dir).await?;
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
     let path = flow_template_config_path(data_dir, template_id);
     match tokio::fs::remove_file(&path).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(DaemonError::NotFound(
-            format!("flow template '{template_id}' not found"),
-        )),
-        Err(err) => Err(DaemonError::Io(err)),
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(DaemonError::NotFound(format!(
+                "flow template '{template_id}' not found"
+            )));
+        }
+        Err(err) => return Err(DaemonError::Io(err)),
     }
+    // Its kept revisions go with it: a later template under the same id starts a history of its own.
+    let history = (data_dir.join(FLOW_TEMPLATES_SUBDIR))
+        .join(crate::definition_history::HISTORY_DIR)
+        .join(template_id.as_str());
+    if let Err(err) = tokio::fs::remove_dir_all(&history).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %history.display(), error = %err, "could not remove a deleted template's history");
+    }
+    Ok(())
 }
 
 // ─── REST ROUTER & HANDLERS ─────────────────────────────────────────────────
@@ -1391,6 +1695,7 @@ async fn prepare_imported_flow(
 
     let local_agents = collect_local_agents_for_flow_inputs(state, &config).await?;
     let unresolved = resolve_imported_agent_refs(&mut config, &raw_agent_names, &local_agents);
+    validate_protected_documents_declared(&config, &local_agents)?;
     let (mut quarantined, mut report) = quarantine_imported_flow(&config);
     if !unresolved.is_empty() {
         report.unresolved_agent_names = Some(unresolved);
@@ -1447,7 +1752,7 @@ async fn import_flow(
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
-    let source = config.settings.unwrap_or_default();
+    let source = FlowFileSource::of(&config);
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
         .await?;
     Ok(import_flow_http_response(
@@ -1482,9 +1787,12 @@ async fn import_flow_template(
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     ensure_flow_templates_seeded(&state.data_dir).await?;
-    let (config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
+    let (mut config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
     let path = flow_template_config_path(&state.data_dir, &config.flow_id);
     let stored = tokio::fs::read_to_string(&path).await.ok();
+    config.definition_version = config
+        .definition_version
+        .or_else(|| stored_definition_version(stored.as_deref()));
     atomic_write_file(&path, &flow_file_body(&config, stored.as_deref())?).await?;
     Ok(import_flow_http_response(
         graph,
@@ -1586,6 +1894,7 @@ pub(crate) fn parse_create_flow_payload(
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: step_id.clone(),
                     order_index: 1,
                     title: "Step 1".to_owned(),
@@ -1603,6 +1912,10 @@ pub(crate) fn parse_create_flow_payload(
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 }],
                 is_template: false,
                 template_badge: None,
@@ -1761,7 +2074,11 @@ async fn duplicate_flow(
             .await
             .ok(),
     };
-    let source = stored_flow_settings(source_file.as_deref()).unwrap_or_default();
+    let source = FlowFileSource::stored(source_file.as_deref());
+    let source = FlowFileSource {
+        settings: Some(source.settings.unwrap_or_default()),
+        ..source
+    };
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source), None)
         .await?;
 
@@ -1895,14 +2212,14 @@ async fn instantiate_flow_template(
         created_profiles.push(saved);
     }
 
-    // The template's settings come along whole, not only the YOLO part its graph carries.
-    let template_settings = template_config.settings.clone().unwrap_or_default();
+    // The template's settings come along whole, not only the YOLO part its graph carries, and
+    // so does its appetite policy.
     persist_flow_file_with_settings(
         &state.db,
         &state.data_dir,
         &plan.flow,
         None,
-        Some(template_settings),
+        Some(FlowFileSource::of(&template_config)),
         None,
     )
     .await
@@ -1935,12 +2252,226 @@ mod tests {
 
     use super::*;
 
+    /// A small flow of its own for the step check and router cases: one step whose nodes are
+    /// a writer declaring `docs/architecture.md` (Text), a planner (Cards) capturing
+    /// `docs/product-spec.md` by an exact path and `notes/*.md` by a pattern, and a checker.
+    fn checked_flow() -> serde_json::Value {
+        let link = |id: &str, from: &str, port: &str, to: &str| {
+            serde_json::json!({ "id": id, "from_node": from, "from_port": port, "to_node": to,
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" })
+        };
+        let node = |id: &str, agent: &str, y: f64| {
+            serde_json::json!({ "node_id": id, "label": id, "agent_id": agent, "turn_id": "spec",
+                "position": { "x": 300.0, "y": y } })
+        };
+        let mut pm = node("agent-pm", "agt_pm", 200.0);
+        pm["output_globs"] = serde_json::json!(["docs/product-spec.md", "notes/*.md"]);
+        let mut qa = node("agent-qa", "agt_qa", 400.0);
+        qa["output_kind"] = serde_json::json!("Verdict");
+        serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_checked", "name": "Checked", "description": "",
+            "is_template": true, "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "end", "label": "End", "position": { "x": 900.0, "y": 0.0 } },
+            "turns": [{ "id": "spec", "order_index": 1, "title": "Spec", "description": "",
+                "output_kind": "Text" }],
+            "agents": [node("agent-architect", "agt_architect", 0.0), pm, qa],
+            "connections": [link("e1", "start", "out", "agent-architect"),
+                link("e2", "agent-architect", "text", "agent-pm"),
+                link("e3", "agent-pm", "text", "agent-qa")],
+            "inputs": [], "loops": [],
+        })
+    }
+
+    /// The agents of [`checked_flow`]: only the writer's contract is Text.
+    fn checked_flow_agents() -> Result<Vec<AgentProfile>, Box<dyn std::error::Error>> {
+        let base = (crate::agent_configs::preconfigured_agent_profiles()
+            .into_iter()
+            .next())
+        .ok_or("no agent")?;
+        let text = OutputContract::Text {
+            expected_files: vec!["docs/architecture.md".to_owned()],
+        };
+        let agent = |id: &str, output_contract: OutputContract| AgentProfile {
+            id: AgentId::new(id),
+            output_contract,
+            ..base.clone()
+        };
+        Ok(vec![
+            agent("agt_architect", text),
+            agent(
+                "agt_pm",
+                OutputContract::Cards {
+                    placeholder_note: None,
+                },
+            ),
+            agent("agt_qa", OutputContract::Verdict),
+        ])
+    }
+
+    #[test]
+    fn step_check_fields_are_optional_and_refused_when_they_point_nowhere()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = checked_flow();
+        // A flow without the fields loads as before and writes none of them back.
+        let (config, _) = validate_and_compile_imported_flow(shipped.clone(), true, true)?;
+        let written = serde_json::to_string(&config.turns)?;
+        assert!(!written.contains("check_by") && !written.contains("protected_documents"));
+        // (step fields of the first step, the refusal it gets; `None` is accepted).
+        let cases: [(serde_json::Value, Option<&str>); 14] = [
+            (
+                serde_json::json!({ "check_by": "agent-qa", "max_check_retries": 5,
+                    "protected_documents": [" docs/architecture.md "],
+                    "forbid_protected_doc_edits": true }),
+                None,
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-ghost" }),
+                Some("check_by names unknown agent node 'agent-ghost'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-pm" }),
+                Some("check_by names 'agent-pm', which outputs no Verdict"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "max_check_retries": 6 }),
+                Some("max_check_retries must be at most 5"),
+            ),
+            (
+                serde_json::json!({ "max_check_retries": 2 }),
+                Some("max_check_retries needs check_by"),
+            ),
+            (
+                serde_json::json!({ "protected_documents": ["docs/architecture.md"] }),
+                Some("protected_documents needs check_by"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["../outside.md"] }),
+                Some("protected_documents path '../outside.md'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["/etc/passwd"] }),
+                Some("protected_documents path '/etc/passwd'"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/*.md"] }),
+                Some("protected_documents path 'docs/*.md' must name one file"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/spec.md"] }),
+                Some("protected_documents path 'docs/spec.md' is not a document of record"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": "docs/architecture.md" }),
+                Some("Invalid FlowConfigFile schema"),
+            ),
+            // A path a node of the step captures: exactly, by a pattern only, by nobody.
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/product-spec.md"] }),
+                None,
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["notes/a.md"] }),
+                Some("protected_documents path 'notes/a.md' is not a document of record"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/other.md"] }),
+                Some("protected_documents path 'docs/other.md' is not a document of record"),
+            ),
+        ];
+        let agents = checked_flow_agents()?;
+        let import = |raw: serde_json::Value| {
+            let (config, graph) = validate_and_compile_imported_flow(raw, true, true)?;
+            validate_protected_documents_declared(&config, &agents)?;
+            Ok::<_, DaemonError>((config, graph))
+        };
+        for (fields, refusal) in cases {
+            let mut raw = shipped.clone();
+            for (key, value) in fields.as_object().ok_or("fields")? {
+                raw["turns"][0][key] = value.clone();
+            }
+            match (refusal, import(raw.clone())) {
+                (None, Ok((config, graph))) => {
+                    let first = config.turns.first().ok_or("no step")?;
+                    let path = fields["protected_documents"][0].as_str().ok_or("no path")?;
+                    let kept = Some(vec![path.trim().to_owned()]);
+                    assert_eq!(first.protected_documents, kept);
+                    validate_flow_for_write(&graph)?;
+                    let saved = TurnRoundFlowEngine.extract_config_file(&graph, true)?;
+                    assert_eq!(saved.turns.first(), Some(first));
+                }
+                (Some(expected), Err(DaemonError::Unprocessable(message))) => {
+                    assert!(message.contains(expected), "{message}");
+                    // A shape refusal holds for a flow saved from the editor as well.
+                    let Ok(config) = serde_json::from_value::<FlowConfigFile>(raw) else {
+                        continue;
+                    };
+                    let graph = TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+                    let saved = validate_flow_for_write(&graph);
+                    let declared = expected.contains("document of record");
+                    assert!(
+                        declared
+                            || matches!(&saved, Err(DaemonError::Unprocessable(m)) if m.contains(expected)),
+                        "{saved:?}"
+                    );
+                }
+                (expected, other) => return Err(format!("{expected:?}: {other:?}").into()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn router_route_conditions_are_whitelisted_on_import_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let shipped = checked_flow();
+        // (route condition, the refusal it gets; `None` is accepted).
+        let cases: [(&str, Option<&str>); 6] = [
+            ("tag == 'a' && card.folder_id in ['web', 'api']", None),
+            ("verdict == 'approved' && iteration < 3", None),
+            ("tag == 'needs_fix' && iteration < 3", None),
+            ("card.folder_id == 'web' && card.title == 'x'", None),
+            (
+                "folder == 'web'",
+                Some("condition uses unknown name 'folder'"),
+            ),
+            ("tag ~= 'a'", Some("condition uses unknown operator '~'")),
+        ];
+        for (when, refusal) in cases {
+            let mut raw = shipped.clone();
+            raw["routers"] = serde_json::json!([{ "node_id": "router-owner", "label": "Owner",
+                "turn_id": raw["turns"][0]["id"].clone(), "position": { "x": 0.0, "y": 0.0 },
+                "routes": [{ "id": "r1", "when": when, "is_default": false },
+                    { "id": "rest", "is_default": true }] }]);
+            let imported = validate_and_compile_imported_flow(raw.clone(), true, true);
+            let config: FlowConfigFile = serde_json::from_value(raw)?;
+            let saved =
+                validate_flow_for_write(&TurnRoundFlowEngine.compile_config_to_graph(&config)?);
+            match refusal {
+                None => assert!(
+                    imported.is_ok() && saved.is_ok(),
+                    "{when}: {imported:?} {saved:?}"
+                ),
+                Some(expected) => {
+                    let text = "Router 'router-owner' route 'r1' condition ";
+                    for result in [imported.map(|_| ()), saved] {
+                        assert!(
+                            matches!(&result, Err(DaemonError::Unprocessable(m)) if m.starts_with(text) && m.contains(expected)),
+                            "{when}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn builder_save_keeps_future_keys_drops_cleared_ones_and_refuses_newer_files()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut graph =
             (preconfigured_flow_graph_templates().into_iter().next()).ok_or("no template")?;
-        let (config, body) = builder_flow_file_for_save(&mut graph, None, None)?;
+        let (config, body) = builder_flow_file_for_save(&mut graph, None, None, None, None)?;
         let mut stored: serde_json::Value = serde_json::from_str(&body)?;
         let future = serde_json::json!({ "nested": [1, "two"] });
         stored["future_key"] = future.clone();
@@ -1960,8 +2491,13 @@ mod tests {
         stored[cleared] = old;
         stored["description"] = serde_json::json!("old");
         for written in [None, Some(FlowSettings::default())] {
-            let (_, saved) =
-                builder_flow_file_for_save(&mut graph.clone(), written, Some(&stored.to_string()))?;
+            let (_, saved) = builder_flow_file_for_save(
+                &mut graph.clone(),
+                written,
+                None,
+                None,
+                Some(&stored.to_string()),
+            )?;
             let saved: serde_json::Value = serde_json::from_str(&saved)?;
             assert_eq!(saved.get("future_key"), Some(&future));
             assert_eq!(saved.get(cleared), None);
@@ -1971,14 +2507,20 @@ mod tests {
         let mut with_secret = stored.clone();
         with_secret["future_key"] =
             serde_json::json!({ "token": format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6") });
-        let leaked =
-            builder_flow_file_for_save(&mut graph.clone(), None, Some(&with_secret.to_string()));
+        let leaked = builder_flow_file_for_save(
+            &mut graph.clone(),
+            None,
+            None,
+            None,
+            Some(&with_secret.to_string()),
+        );
         assert!(
             leaked.is_err(),
             "a kept secret was written back: {leaked:?}"
         );
         stored["schema_version"] = serde_json::json!(2);
-        let refused = builder_flow_file_for_save(&mut graph, None, Some(&stored.to_string()));
+        let refused =
+            builder_flow_file_for_save(&mut graph, None, None, None, Some(&stored.to_string()));
         assert!(matches!(refused, Err(DaemonError::NewerStore(_))));
         Ok(())
     }
@@ -2030,20 +2572,57 @@ mod tests {
 
         let draft = file(serde_json::to_value(&written)?)?;
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
-        let saved =
-            builder_flow_config_for_save(&mut graph, draft.settings.clone(), Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(
+            &mut graph,
+            draft.settings.clone(),
+            None,
+            None,
+            Some(&stored_text),
+        )?;
         assert_eq!(saved.settings, Some(written));
 
         let mut draft = file(serde_json::Value::Null)?;
         draft.settings = None;
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
-        let saved = builder_flow_config_for_save(&mut graph, None, Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
         assert_eq!(saved.settings, Some(stored));
-        let yolo = graph.ui_meta.and_then(|m| m.default_yolo);
+        let yolo = graph.ui_meta.clone().and_then(|m| m.default_yolo);
         assert_eq!(
             yolo.and_then(|y| y.auto_resolve_gates),
             Some(vec![flow_contracts::GateKind::ApproveCard])
         );
+
+        // The appetite policy likewise: the draft's when it has one, else the stored file's.
+        let kept = FlowAppetitePolicy {
+            large_minutes: 480,
+            ..FlowAppetitePolicy::default()
+        };
+        let mut with_policy = file(serde_json::Value::Null)?;
+        with_policy.appetite = Some(kept);
+        let stored_text = serde_json::to_string(&with_policy)?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
+        assert_eq!(saved.appetite, Some(kept));
+        let drafted = FlowAppetitePolicy {
+            overflow_ratio: 2.0,
+            ..kept
+        };
+        let saved = builder_flow_config_for_save(
+            &mut graph,
+            None,
+            Some(drafted),
+            None,
+            Some(&stored_text),
+        )?;
+        assert_eq!(saved.appetite, Some(drafted));
+
+        // The definition version likewise.
+        let (v2, v3) = (NonZeroU32::new(2), NonZeroU32::new(3));
+        with_policy.definition_version = v2;
+        let stored_text = serde_json::to_string(&with_policy)?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
+        assert_eq!(saved.definition_version, v2);
+        let saved = builder_flow_config_for_save(&mut graph, None, None, v3, Some(&stored_text))?;
+        assert_eq!(saved.definition_version, v3);
         Ok(())
     }
 

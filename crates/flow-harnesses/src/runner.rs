@@ -475,10 +475,22 @@ async fn stage_scratch_files(scratch_dir: &Path, files: &[ScratchFile]) -> Contr
     Ok(())
 }
 
-fn collect_output_globs(workdir: &Path, patterns: &[String]) -> ContractResult<Vec<PathBuf>> {
+/// The files under `workdir` that `patterns` match (a pattern that leaves it is skipped), at
+/// most `limit` of them: the walk stops at the `limit`-th distinct file.
+///
+/// # Errors
+/// A pattern that is not a valid glob.
+pub fn collect_output_globs(
+    workdir: &Path,
+    patterns: &[String],
+    limit: usize,
+) -> ContractResult<Vec<PathBuf>> {
     let mut matched = BTreeSet::new();
 
     for pattern in patterns {
+        if matched.len() >= limit {
+            break;
+        }
         if !is_safe_relative_path(pattern) {
             tracing::warn!(
                 pattern = %pattern,
@@ -498,6 +510,9 @@ fn collect_output_globs(workdir: &Path, patterns: &[String]) -> ContractResult<V
             match entry {
                 Ok(path) if path.is_file() => {
                     matched.insert(path);
+                    if matched.len() >= limit {
+                        break;
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -1017,7 +1032,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             .await;
             return Err(err.into());
         }
-        let captured_files = collect_output_globs(&req.workdir, &req.output_globs)?;
+        let captured_files = collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)?;
 
         // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
         let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
@@ -1117,7 +1132,14 @@ mod tests {
             outside.to_string_lossy().into_owned(),
             "*.txt".to_owned(),
         ];
-        assert_eq!(collect_output_globs(&workdir, &patterns)?, vec![inside]);
+        assert_eq!(
+            collect_output_globs(&workdir, &patterns, usize::MAX)?,
+            vec![inside]
+        );
+        // With a limit the walk stops at that many distinct files.
+        std::fs::write(workdir.join("more.txt"), "ok")?;
+        assert_eq!(collect_output_globs(&workdir, &patterns, 1)?.len(), 1);
+        assert_eq!(collect_output_globs(&workdir, &patterns, 3)?.len(), 2);
         Ok(())
     }
 

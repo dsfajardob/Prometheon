@@ -100,6 +100,8 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         activity: Vec::new(),
         step_id: None,
         stopped_by: None,
+        spec_checks: None,
+        spec_unchecked: None,
     };
     Session {
         id: sid.clone(),
@@ -140,6 +142,14 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         after_restart: None,
         yolo: None,
         launch_yolo: None,
+        protected_documents: None,
+        spec_unchecked: None,
+        round_team: None,
+        first_estimate: None,
+        current_estimate: None,
+        appetite: None,
+        resolved_appetite: None,
+        appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
     }
 }

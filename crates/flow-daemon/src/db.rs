@@ -74,11 +74,13 @@ const MIGRATION_EPC009_CARD_CODE_HIGH: &str =
     include_str!("../migrations/epc009_card_code_high.sql");
 const MIGRATION_EPC009_GIT_DELIVERY: &str = include_str!("../migrations/epc009_git_delivery.sql");
 const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_first_version.sql");
+const MIGRATION_EPC007_CARD_RUN_INTERVALS: &str =
+    include_str!("../migrations/epc007_card_run_intervals.sql");
 const MIGRATION_EPC018_PROCESSES: &str = include_str!("../migrations/epc018_processes.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 31;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 32;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1417,8 +1419,13 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC009_CARD_CODE_HIGH).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_GIT_DELIVERY).await?;
     apply_additive_migration(pool, MIGRATION_EPC009_FIRST_VERSION).await?;
-    // The Prompt Lab cell a trial ran for (`TrialRunSummary::lab`), as JSON.
+    // The Prompt Lab cell a trial ran for (`TrialRunSummary::lab`), as JSON (step 30).
     apply_additive_migration(pool, "ALTER TABLE trial_runs ADD COLUMN lab_json TEXT").await?;
+    // When each card's runs started and ended (step 31; it was written as 30 on the EPC-007
+    // branch while `dev` took 30 for the Prompt Lab column: both are additive and run on every
+    // store older than 32).
+    apply_additive_migration(pool, MIGRATION_EPC007_CARD_RUN_INTERVALS).await?;
+    // Tracked work processes for orphan cleanup (step 32; bumped above EPC-007's 31 on merge).
     apply_additive_migration(pool, MIGRATION_EPC018_PROCESSES).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2492,6 +2499,69 @@ mod tests {
                 "is_error",
                 "started_at_utc_ms",
                 "duration_ms",
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn card_run_intervals_live_only_in_the_workspace_store_with_their_indexes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let db = DaemonDb::connect(data_tmp.path()).await?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws_tmp.path()).store_db).await?;
+        run_workspace_migrations(ws_db.pool()).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(ws_db.pool()).await?;
+
+        let count = "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%card_run_intervals%'";
+        let in_state_db: i64 = sqlx::query_scalar(count).fetch_one(db.pool()).await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: work intervals belong only in WorkspaceDb"
+        );
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%card_run_intervals%' ORDER BY name",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "card_run_intervals",
+                "idx_card_run_intervals_card",
+                "idx_card_run_intervals_done",
+                "idx_card_run_intervals_run",
+                "idx_card_run_intervals_session",
+            ]
+        );
+
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('card_run_intervals') ORDER BY cid",
+        )
+        .fetch_all(ws_db.pool())
+        .await?;
+        assert_eq!(
+            columns,
+            [
+                "id",
+                "session_id",
+                "card_id",
+                "run_id",
+                "card_size",
+                "harness_id",
+                "model",
+                "started_at_utc_ms",
+                "ended_at_utc_ms",
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "usage_missing",
+                "project_id",
+                "flow_id",
+                "agent_id",
+                "card_done",
             ]
         );
         Ok(())

@@ -262,6 +262,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             default_yolo: None,
             requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 0,
                 title: turn_title.to_owned(),
@@ -279,6 +280,10 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             is_template: false,
             template_badge: None,
@@ -623,6 +628,88 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
     );
     assert_eq!(flow_versions[3].summary, "First kept version.");
     assert_eq!(flow_versions[0].restored_from, Some(1));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+/// The system prompt and model of a CLI agent.
+fn cli_prompt_and_model(agent: &AgentProfile) -> TestResult<(String, String)> {
+    match &agent.runtime {
+        AgentRuntimeConfig::CliHarness {
+            system_prompt,
+            model,
+            ..
+        } => Ok((system_prompt.clone(), model.clone())),
+        AgentRuntimeConfig::CustomProgram { .. } => Err("unexpected runtime".into()),
+    }
+}
+
+/// Undo of the first edit of a shipped agent writes back the shipped definition version too, so
+/// no update to the version it already is gets offered.
+#[tokio::test]
+async fn undo_of_the_first_edit_of_a_shipped_agent_offers_no_update() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = boot_daemon(data_dir.path()).await?;
+    let id = "agt_starter_pm";
+    let agent_url = format!("/api/agents/{id}");
+
+    let (st, _, agents): (_, _, Vec<AgentProfile>) =
+        send_json(&daemon, Method::GET, "/api/agents", None, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let shipped = agents
+        .into_iter()
+        .find(|a| a.id.as_str() == id)
+        .ok_or("shipped agent missing")?;
+    let (shipped_prompt, shipped_model) = cli_prompt_and_model(&shipped)?;
+    // The daemon's index carries no definition version: read it from the shipped file.
+    let shipped_file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../definitions/agents")
+        .join(format!("{id}.json"));
+    let shipped_json: Value = serde_json::from_str(&std::fs::read_to_string(shipped_file)?)?;
+    let shipped_version = shipped_json["definition_version"].clone();
+    assert!(shipped_version.as_u64().is_some(), "{shipped_version}");
+
+    let no_agent_updates = |updates: &Value| updates["agents"] == Value::Array(Vec::new());
+    let (st, _, updates): (_, _, Value) =
+        send_json(&daemon, Method::GET, "/api/definition-updates", None, None).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(no_agent_updates(&updates), "{updates}");
+
+    let (st, _, _): (_, _, AgentProfile) = send_json(
+        &daemon,
+        Method::PUT,
+        &agent_url,
+        None,
+        Some(serde_json::to_value(agent_update_req(
+            "Edited PM",
+            "edited prompt",
+            &shipped_model,
+        ))?),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = send(
+        &daemon,
+        Method::POST,
+        &format!("{agent_url}/versions/1/restore"),
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, _, updates): (_, _, Value) =
+        send_json(&daemon, Method::GET, "/api/definition-updates", None, None).await?;
+    assert!(no_agent_updates(&updates), "{updates}");
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(
+        data_dir.path().join("agents").join(format!("{id}.json")),
+    )?)?;
+    assert_eq!(stored["definition_version"], shipped_version);
+    let (_, _, restored): (_, _, AgentProfile) =
+        send_json(&daemon, Method::GET, &agent_url, None, None).await?;
+    assert_eq!(restored.name, shipped.name);
+    assert_eq!(cli_prompt_and_model(&restored)?.0, shipped_prompt);
 
     daemon.shutdown().await;
     Ok(())

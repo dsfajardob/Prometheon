@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { Spec002ApiError, useSessionStore } from '@prometheon/domain';
-import { Copy, Download, FileText, Share2 } from 'lucide-react';
+import { AlertTriangle, Copy, Download, FileText, Share2 } from 'lucide-react';
 import {
   ActionMenu,
   AlertDialog,
@@ -24,6 +24,7 @@ import {
   isSessionEnded,
 } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
+import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
@@ -173,6 +174,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
+  const actuals = useSessionActuals(session);
 
   const ended = isSessionEnded(session.status);
   const milestone = formatFirstVersionMilestone(session);
@@ -226,6 +228,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
     );
   };
 
+  const uncheckedTurns = session.turns.filter((t) => t.spec_unchecked === true).map((t) => t.title);
   return (
     <div
       data-testid="session-view-summary"
@@ -238,6 +241,12 @@ export function SummaryView(props: SessionViewProps): ReactElement {
               {milestone}
             </p>
           ) : null}
+          {uncheckedTurns.length > 0 || session.spec_unchecked === true ? (
+            <p data-testid="summary-spec-unchecked" className="flex items-center gap-1.5 text-[13px] text-status-warning">
+              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+              {`Went on without a passing spec check${uncheckedTurns.length > 0 ? `: ${uncheckedTurns.join(', ')}` : ''}.`}
+            </p>
+          ) : null}
           <p>
             Made by the app from what was stored, the same each time. Nothing in it was written by an agent.
           </p>
@@ -245,6 +254,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
             From {formatDateTimeStamp(session.created_at_utc_ms)} to{' '}
             {formatDateTimeStamp(session.updated_at_utc_ms)}.
           </p>
+          <SessionEstimateCompare session={session} actuals={actuals} />
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button
@@ -347,6 +357,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
                   </span>{' '}
                   {card.title} &middot;{' '}
                   <span className="text-muted-foreground">Done</span>
+                  <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={false} className="mt-0.5" />
                 </span>
               </li>
             ))}

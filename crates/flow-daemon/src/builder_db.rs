@@ -721,6 +721,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            definition_version: None,
             extra: Default::default(),
             plugins: None,
             schema_version: 1,

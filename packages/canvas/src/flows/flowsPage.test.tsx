@@ -30,6 +30,8 @@ import {
   FlowApiError,
   Spec002ApiError,
   createHarnessConfigApiClient,
+  createSpec002ApiClient,
+  instantiateFlowFromTemplate,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -73,6 +75,37 @@ import {
   isHandleCompatibleWithDragSource,
   toReactFlowEdge,
 } from '../FlowCanvas';
+
+/**
+ * The shipped team flow with the talk the canvas chips read and the flow itself no longer has
+ * (it declares talk lines): Conversation edges Architect-PM in Spec and Backend-Frontend in
+ * Implementation, and consult names on both developers and on Integration's Backend Dev.
+ */
+function withConversationsAndConsults(graph: FlowGraph): FlowGraph {
+  const consulting = new Set(['agent-backend-dev', 'agent-frontend-dev', 'agent-backend-int']);
+  const talk = (id: string, source: string, target: string): FlowGraph['edges'][number] => ({
+    id,
+    source_node: source,
+    source_port: 'text',
+    target_node: target,
+    target_port: 'feedback',
+    kind: 'Forward',
+    interaction: 'Conversation',
+  });
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) =>
+      consulting.has(n.id)
+        ? { ...n, ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] } }
+        : n,
+    ),
+    edges: [
+      ...graph.edges,
+      talk('edge-sf-arch-pm-spec-talk', 'agent-architect', 'agent-pm-spec'),
+      talk('edge-sf-dev-talk', 'agent-backend-dev', 'agent-frontend-dev'),
+    ],
+  };
+}
 
 function makeCreatedParallelFlow(): FlowGraph {
   const tpl = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
@@ -384,7 +417,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(templatesSection).getByTestId(
         'flow-template-card-tpl_software_factory',
       ).textContent,
-    ).toContain('Software Factory');
+    ).toContain('Standard product team');
     expect(
       within(templatesSection).getByTestId(
         'flow-template-card-tpl_nano_banana_studio',
@@ -537,7 +570,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(graphView).toBeTruthy();
 
     const activeState = useFlowGraphStore.getState();
-    expect(activeState.name).toBe('Software Factory');
+    expect(activeState.name).toBe('Standard product team');
     expect(activeState.validationErrors).toHaveLength(0);
     expect(screen.getByTestId('toolbar-validation-status').textContent).toBe(
       'Valid',
@@ -560,7 +593,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toContain('review_verdict · Verdict');
     expect(
       within(upperTimeline).getByTestId('timeline-turn-turn_5_ship').textContent,
-    ).toContain('release_docs · Text');
+    ).toContain('integration · Any');
     expect(
       within(upperTimeline).queryByTestId('timeline-add-round'),
     ).toBeNull();
@@ -589,6 +622,15 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('turn-group-container-turn_1_spec'),
     ).toBeTruthy();
+    // Spec runs PM then Architect once each; a step that declares conversation turns shows them.
+    expect(
+      within(canvas).queryByTestId('step-conversation-badge-turn_1_spec'),
+    ).toBeNull();
+    act(() => {
+      useFlowGraphStore
+        .getState()
+        .updateFlowStep('turn_1_spec', { conversation_turns: 4 });
+    });
     expect(
       within(canvas).getByTestId('step-conversation-badge-turn_1_spec')
         .textContent,
@@ -610,10 +652,14 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           edge.interaction === null ||
           edge.interaction === 'OutputHandoff'),
     );
-    const conversationEdge = activeState.edges.find(
-      (edge) =>
-        edge.kind === 'Forward' && edge.interaction === 'Conversation',
-    );
+    // The flow talks along talk lines only; a Conversation edge is drawn from a copy of a handoff.
+    expect(
+      activeState.edges.some((edge) => edge.interaction === 'Conversation'),
+    ).toBe(false);
+    const conversationEdge =
+      handoffEdge === undefined
+        ? undefined
+        : { ...handoffEdge, id: 'inline-talk', interaction: 'Conversation' as const };
     const loopBackEdge = activeState.edges.find(
       (edge) => edge.kind === 'LoopBack',
     );
@@ -938,10 +984,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Verify enhanced toReactFlowEdge routing, interactionWidth, and selected state
     const activeEdges = useFlowGraphStore.getState().edges;
-    const talkEdge = activeEdges.find(
-      (edge) =>
-        edge.kind === 'Forward' && edge.interaction === 'Conversation',
-    );
     const handoffEdge = activeEdges.find(
       (edge) =>
         edge.kind === 'Forward' &&
@@ -949,6 +991,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           edge.interaction === null ||
           edge.interaction === 'OutputHandoff'),
     );
+    // The flow talks along talk lines only; a Conversation edge is drawn from a copy of a handoff.
+    const talkEdge =
+      handoffEdge === undefined
+        ? undefined
+        : { ...handoffEdge, id: 'inline-talk', interaction: 'Conversation' as const };
     expect(talkEdge).toBeDefined();
     expect(handoffEdge).toBeDefined();
     if (talkEdge !== undefined && handoffEdge !== undefined) {
@@ -1688,6 +1735,70 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 
+  /** The workbench on the production path: the harness client imports with a report. */
+  function renderImportingWorkbench(quarantine: ImportFlowResult['quarantine']) {
+    const mockHarness = createMockHarnessClient(createStarterAgents(1_765_000_000_000));
+    const importWithReport = vi.fn((config: FlowConfigFile, asTemplate?: boolean): Promise<ImportFlowResult> =>
+      Promise.resolve({ flow: turnRoundFlowEngine.compileConfigToGraph({ ...config, is_template: asTemplate ?? config.is_template }), quarantine }));
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} harnessClient={{ ...mockHarness.client, importFlowConfigWithReport: importWithReport }} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    return { importWithReport, importFlowConfig: mockHarness.importFlowConfigMock };
+  }
+  const submitImport = (config: FlowConfigFile): void => {
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const importModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(importModal).getByTestId('flow-import-json-textarea'), { target: { value: JSON.stringify(config) } });
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+  };
+
+  it('8b) a flow imported on the Flows page reaches the daemon once', async () => {
+    const mocks = renderImportingWorkbench(undefined);
+    submitImport(turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_imported_once' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+    expect(mocks.importWithReport.mock.calls.length + mocks.importFlowConfig.mock.calls.length).toBe(1);
+    // The page's own import with a report, the one that also lists code nodes for review.
+    expect(mocks.importWithReport).toHaveBeenCalledTimes(1);
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_imported_once');
+  });
+
+  it('8c) a flow held for review is in Created flows at once, opened or not', async () => {
+    const config = turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_held_for_review' });
+    const quarantine = { unreviewed_code_node_ids: [config.agents[0]?.node_id ?? 'agent-1'], requested_brain_write_node_ids: [], required_env_names: [], unresolved_agent_names: [] };
+    renderImportingWorkbench(quarantine);
+    submitImport(config);
+    await screen.findByTestId('flow-import-quarantine-checklist');
+    expect(screen.getByTestId('created-flow-card-flw_held_for_review')).toBeTruthy();
+    // Closing the review keeps it listed; "Review in Flow" opens it.
+    fireEvent.click(screen.getByTestId('quarantine-review-in-flow'));
+    await waitFor(() => { expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy(); });
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_held_for_review');
+  });
+
+  it('8d) agents a template makes on the daemon join the roster at once', async () => {
+    const starters = createStarterAgents(1_765_000_000_000);
+    const first = starters[0];
+    if (first === undefined) throw new Error('no starter agent');
+    const made: AgentProfile = { ...first, id: 'agt_made_by_template', name: 'Made by template' };
+    let roster: AgentProfile[] = [...starters];
+    const listAgents = vi.fn((): Promise<AgentProfile[]> => Promise.resolve(roster));
+    const mockHarness = createMockHarnessClient(starters);
+    const instantiateFlowTemplate = vi.fn((id: string) => {
+      roster = [...starters, made];
+      const source = findBuiltInFlowGraphTemplate(id);
+      return Promise.resolve({ flow: instantiateFlowFromTemplate(source), created_agents: [made], reused_agent_ids: [] });
+    });
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} spec002Client={{ ...createSpec002ApiClient('http://127.0.0.1:1'), listAgents }}
+      harnessClient={{ ...mockHarness.client, instantiateFlowTemplate }} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => { expect(useAgentRosterStore.getState().agents.length).toBeGreaterThan(0); });
+    fireEvent.click(screen.getByTestId('flows-open-new-flow-modal'));
+    fireEvent.click(within(screen.getByTestId('new-flow-modal')).getByTestId('new-flow-template-use-tpl_small_fix'));
+    await waitFor(() => { expect(useAgentRosterStore.getState().agents.map((a) => a.id)).toContain('agt_made_by_template'); });
+    expect(instantiateFlowTemplate).toHaveBeenCalledTimes(1);
+  });
+
   it('9) renders connected Consult Agent Chips, Same-agent multi-turn identity badges & highlights, Palette In-N-turns pills, Visual Loop Router, and Data wires toggle with Macro Spine', async () => {
     const starterAgents = createStarterAgents(1_765_000_000_000);
     const mockFlow = createMockFlowClient();
@@ -1710,6 +1821,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       screen.getByTestId('use-flow-template-tpl_software_factory'),
     );
     expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy();
+    act(() => {
+      const store = useFlowGraphStore.getState();
+      store.loadFlow(withConversationsAndConsults(store.toFlowGraph()));
+    });
 
     const canvas = screen.getByTestId('flow-canvas');
 
@@ -1739,7 +1854,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         .textContent,
     ).toBe('Talks to 3');
     expect(
-      within(canvas).getByTestId('node-can-talk-trigger-agent-writer')
+      within(canvas).getByTestId('node-can-talk-trigger-agent-backend-int')
         .textContent,
     ).toBe('Talks to 2');
 
@@ -1758,14 +1873,18 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe('Same agent · 4 turns');
 
     // 4. On a card with consult partners and no data inputs (non-compact), clicking a partner pill highlights same-agent pills and sets flowCheckNotice without mutating graph
+    // Integration's Backend Dev takes the review's data directly and through its loop: both go.
     act(() => {
       useFlowGraphStore.getState().selectNode(null);
       useFlowGraphStore
         .getState()
-        .toggleWirelessDataLink('agent-review-gate', 'agent-writer');
+        .toggleWirelessDataLink('agent-review-gate', 'agent-backend-int');
+      useFlowGraphStore
+        .getState()
+        .toggleWirelessDataLink('agent-review-gate', 'int-loop');
     });
     const chipWriterPm = within(canvas).getByTestId(
-      'node-can-talk-partner-agent-writer-pm',
+      'node-can-talk-partner-agent-backend-int-pm',
     );
     const nodeCountBeforeChipClick = useFlowGraphStore.getState().nodes.length;
     const edgeCountBeforeChipClick = useFlowGraphStore.getState().edges.length;
@@ -1780,7 +1899,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(checkChip.textContent).toContain('Same agent: PM');
     expect(checkChip.textContent).toContain('4 turns');
     expect(chipWriterPm.getAttribute('data-same-agent-highlight')).toBe('true');
-    // Restore Technical Writer's data link before remaining assertions
+    // Restore Integration Backend Dev's data links before remaining assertions
+    fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
 
     // 1-click On-Card "Can talk" Popover checklist edits consult_agent_names and supports Undo
@@ -1823,15 +1943,21 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'node-data-feeds-bar-input-workspace',
     );
     expect(workspaceFeedsBar.textContent).toContain('Feeds 1');
-    expect(workspaceFeedsBar.textContent).toContain('Architect');
+    // The workspace goes to the PM, who writes the specification first.
+    expect(workspaceFeedsBar.textContent).toContain('PM');
     expect(
       within(canvas).getByTestId('node-data-feeds-trigger-input-workspace'),
     ).toBeTruthy();
 
     expect(
-      within(canvas).getByTestId('node-data-in-trigger-agent-architect')
+      within(canvas).getByTestId('node-data-in-trigger-agent-pm-spec')
         .textContent,
     ).toBe('⇥ 2');
+    // The Architect takes only the brief from outside Spec; the PM's text reaches it within Spec.
+    expect(
+      within(canvas).getByTestId('node-data-in-trigger-agent-architect')
+        .textContent,
+    ).toBe('⇥ 1');
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-backend-dev')
         .textContent,
@@ -1841,7 +1967,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         .textContent,
     ).toBe('⇥ 1');
     expect(
-      within(canvas).getByTestId('node-data-in-trigger-agent-writer')
+      within(canvas).getByTestId('node-data-in-trigger-agent-backend-int')
         .textContent,
     ).toBe('⇥ 1');
 
@@ -1964,14 +2090,14 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Cross-step OutputHandoff & Entry-Input->Step edges are represented wirelessly in readable mode
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-arch'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-input-pm-spec'),
     ).toBe(false);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-spec-to-pm'),
     ).toBe(false);
     // Inner-loop edges remain visible inside dev-loop
     expect(
-      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-ws-frontend'),
+      readableTopology.rfEdges.some((e) => e.id === 'edge-sf-backend-qa'),
     ).toBe(true);
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-frontend-qa'),
@@ -2059,7 +2185,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       registry: createDefaultPluginRegistry(),
     });
     const wsEdge = executingTopology.rfEdges.find(
-      (e) => e.id === 'edge-sf-ws-frontend',
+      (e) => e.id === 'edge-sf-backend-qa',
     );
     expect(wsEdge?.className).toContain('prometheon-edge-executing');
   });
@@ -2290,6 +2416,14 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(canvas).getByTestId('step-output-trigger-turn_1_spec').textContent,
     ).toContain('product_spec · Text');
 
+    // Spec runs each agent once: switching it to a conversation starts at four turns.
+    expect(
+      within(stepDrawer).queryByTestId('step-inspector-conversation-turns'),
+    ).toBeNull();
+    fireEvent.click(within(stepDrawer).getByTestId('step-inspector-mode-conversation'));
+    expect(
+      useFlowGraphStore.getState().flowUiMeta?.turns[0]?.conversation_turns,
+    ).toBe(4);
     const convTurnsInput = within(stepDrawer).getByTestId(
       'step-inspector-conversation-turns',
     );

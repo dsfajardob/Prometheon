@@ -20,16 +20,19 @@ import type {
 } from '@prometheon/contracts';
 import { gateGoOnLabel } from '@prometheon/contracts';
 import {
+  buildRunPriceLookup,
   computeAttentionItems,
   computeContinueSessions,
   computeLast30DaysOverview,
   createBuilderApiClient,
   describeSessionStand,
   differingFolders,
+  specCheckWaits,
   findGateForAttention,
   instantiateTemplateWithFallback,
   listBuiltInFlowGraphTemplates,
   sortFlowTemplates,
+  useAgentRosterStore,
   useBuilderStore,
   useFlowGraphStore,
   useNavigationStore,
@@ -55,6 +58,7 @@ import {
   SectionHeading,
   StatTile,
 } from '@prometheon/ui';
+import { SpecCheckActions } from '../session/SpecChecksPanel';
 import {
   Folder,
   FolderOpen,
@@ -66,6 +70,7 @@ import {
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
+import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import {
@@ -117,6 +122,8 @@ export interface HomeOverviewPageProps {
     | undefined;
   readonly templates?: readonly FlowGraph[] | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  /** Reads the offers of newer shipped templates; without it none are read. */
+  readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
   /** Reads the commit identity; without one nothing is read and no chip shows. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
@@ -173,6 +180,7 @@ function getAttentionDecision(
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return null;
     default:
       return kind satisfies never;
@@ -193,6 +201,7 @@ function getAttentionDotClass(kind: AttentionKind): string {
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return 'bg-status-warning';
     default:
       return kind satisfies never;
@@ -287,6 +296,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onCreateDirectory,
     templates,
     harnessClient,
+    definitionUpdatesClient,
     builderClient,
     identityClient,
     onOpenBuilder,
@@ -298,6 +308,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const identity = useIdentityOverviews(identityClient, identityProjectIds);
 
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
+  const definitionUpdates = useDefinitionUpdates(definitionUpdatesClient);
   const [builderPrompt, setBuilderPrompt] = useState<string>('');
   const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
   const [showNewProjectForm, setShowNewProjectForm] = useState<boolean>(false);
@@ -323,10 +334,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
   const gates = useSessionStore((state) => state.gates);
   const gateNotice = useSessionStore((state) => state.gateNotice);
+  // On a cold start the workbench hands the daemon client to the store after this page's own
+  // effects ran: the gates are read when the client is there, not only when the page mounts.
+  const sessionClient = useSessionStore((state) => state.client);
   useEffect(() => {
-    void useSessionStore.getState().loadGates();
-    return (): void => { useSessionStore.getState().clearGateNotice(); };
-  }, []);
+    if (sessionClient !== null) void useSessionStore.getState().loadGates(sessionClient);
+  }, [sessionClient]);
+  useEffect(() => (): void => { useSessionStore.getState().clearGateNotice(); }, []);
 
   const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
     () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),
@@ -359,6 +373,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
     [sessions, agents, daemonAttention],
   );
+  // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
+  const daemonNotices = useSessionStore((state) => state.daemonNotices);
+  const listedItems = useMemo(() => [...attentionItems, ...daemonNotices], [attentionItems, daemonNotices]);
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   const resumableSessions = useMemo<readonly Session[]>(
@@ -380,9 +397,15 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
       .slice(0, 3);
   }, [continueSessions, resumableSessions]);
 
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
   const overview = useMemo(
-    () => computeLast30DaysOverview(sessions),
-    [sessions],
+    () =>
+      computeLast30DaysOverview(
+        sessions,
+        undefined,
+        buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
+      ),
+    [sessions, harnesses, agents],
   );
 
   const sortedProjects = useMemo<readonly Project[]>(
@@ -905,7 +928,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
           ) : null}
 
-          {attentionItems.length === 0 ? (
+          {listedItems.length === 0 ? (
             <p
               data-testid="home-needs-you-empty"
               className="text-[13px] text-muted-foreground"
@@ -914,14 +937,18 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             </p>
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-              {attentionItems.map((item) => {
-                const gate = findGateForAttention(item, gates ?? [], sessions);
+              {listedItems.map((item) => {
+                const notice = item.kind === 'AppetiteExceeded';
+                const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
                 const resolution =
                   gate === null
                     ? getAttentionDecision(item.kind)
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
+                // A turn held by its spec check (failed, or could not run) is answered here, whichever list found it.
+                const checkTurn = sessions.find((x) => x.id === item.session_id)?.turns.find((t) => t.id === item.turn_id);
+                const checkFailed = !notice && specCheckWaits(checkTurn);
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
@@ -940,7 +967,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       className={`size-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13px] font-medium text-card-foreground">
+                      <p className={`truncate text-[13px] text-card-foreground ${notice ? '' : 'font-medium'}`}>
                         {item.sentence}
                       </p>
                       <p className="truncate text-xs text-muted-foreground">
@@ -966,7 +993,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         </Button>
                       ) : hasSessionTarget ? (
                         <Button
-                          variant="ghost"
+                          variant={notice ? 'link' : 'ghost'}
                           size="sm"
                           testId={`attention-open-session-${item.id}`}
                           onClick={(): void => {
@@ -997,7 +1024,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         </Button>
                       ) : null}
 
-                      {resolution !== null && onResolveAttention !== undefined ? (
+                      {checkFailed && checkTurn !== undefined ? (
+                        <SpecCheckActions sessionId={item.session_id} turnId={checkTurn.id} testId={`attention-check-${item.id}`} variant="secondary" />
+                      ) : resolution !== null && onResolveAttention !== undefined ? (
                         <Button
                           variant="secondary"
                           size="sm"
@@ -1183,7 +1212,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       </span>
                     </>
                   }
-                  hint={`$${overview.apiEquivalentUsd.toFixed(2)} API-eq`}
+                  hint={
+                    overview.apiEquivalentUsd === null
+                      ? 'No model price for API-eq'
+                      : `$${overview.apiEquivalentUsd.toFixed(2)} API-eq`
+                  }
                 />
               </div>
 
@@ -1425,6 +1458,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             compact
             pendingTemplateId={pendingTemplateId}
             onUseTemplate={handleUseStarterTemplate}
+            updates={definitionUpdates.updates?.flow_templates}
+            onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
           />
         </section>
       </PageContainer>

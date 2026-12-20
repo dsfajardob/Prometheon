@@ -536,6 +536,58 @@ async fn agent_and_settings_files_keep_unknown_keys_and_refuse_newer_files() -> 
     Ok(())
 }
 
+/// An agent file's `definition_version` survives an update through the API (the profile does not
+/// carry it), an import that carries one stores it, and the export shows it.
+/// `update_available_version` in a file is ignored and never written back.
+#[tokio::test]
+async fn the_agent_definition_version_survives_every_agent_write() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let daemon = boot(&data_dir).await?;
+    let (status, agents) = send(&daemon, Method::GET, "/api/agents", None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let agent = (agents.as_array().ok_or("agents is not a list")?.iter())
+        .find(|a| a["project_id"].is_null() && a["runtime"]["runtime_kind"] == "cli_harness")
+        .ok_or("no global CLI agent")?
+        .clone();
+    let id = agent["id"].as_str().ok_or("agent has no id")?.to_owned();
+    let uri = format!("/api/agents/{id}");
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(agent.clone())).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let file = agent_config_path(&data_dir, &flow_contracts::AgentId::new(id.as_str()));
+    let mut raw = read_json(&file)?;
+    raw["definition_version"] = json!(2);
+    raw["update_available_version"] = json!(9);
+    plant(&file, &raw)?;
+
+    let mut renamed = agent;
+    renamed["name"] = json!("Renamed");
+    let (status, body) = send(&daemon, Method::PUT, &uri, Some(renamed)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let saved = read_json(&file)?;
+    let fields = |v: &Value| (v["name"].clone(), v["definition_version"].clone());
+    assert_eq!(fields(&saved), (json!("Renamed"), json!(2)));
+    assert_eq!(saved.get("update_available_version"), None, "{saved}");
+
+    let mut imported = saved;
+    imported["definition_version"] = json!(3);
+    let (status, body) = send(&daemon, Method::POST, "/api/agents/import", Some(imported)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(read_json(&file)?["definition_version"], json!(3));
+    let (status, exported) = send(&daemon, Method::GET, &format!("{uri}/export"), None).await?;
+    assert_eq!(
+        (status, exported["definition_version"].clone()),
+        (StatusCode::OK, json!(3))
+    );
+
+    let mut bad = exported;
+    bad["definition_version"] = json!(0);
+    let (status, body) = send(&daemon, Method::POST, "/api/agents/import", Some(bad)).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("definition_version"), "{body}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> TestResult {
     let tmp = TempDir::new()?;

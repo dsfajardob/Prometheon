@@ -15,27 +15,29 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode, header},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 use flow_contracts::session_runtime::{
-    Actor, GateConflict, GateConflictReason, LimitHoldReason, LimitHoldSummary, PauseReason,
-    SessionCommand,
+    Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
+    LimitHoldSummary, PauseReason, SessionCommand,
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetHandle,
-    AssetKind, AssetStore, AttemptEnd, AttentionItem, Blake3Hash, BoardColumn, CardExecutionState,
-    CardId, CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
+    APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
+    AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
+    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
     FolderLinkStatus, FolderPreflightStatus, HarnessDescriptor, HarnessId, LinkedFolder,
     LocalServerProbe, NewEvent, NodeId, NodeKind, OutputContract, OutputKind, ProjectId,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecVersion, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session, SessionAttachment,
-    SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionLaunchSnapshot, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTurn, SpecDocument,
-    SyncTurnCardsRequest, TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord,
-    TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
+    ReviseSessionSpecResponse, RouteTarget, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, Session,
+    SessionAttachment, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionPlanResponse, SessionPreflightReport,
+    SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTurn, SpecDocument, StepId, StepMode, SyncTurnCardsRequest, ToolGrantSet,
+    TriggerAttribution, TurnConversationItem, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
     UpdateSessionYoloRequest, WorkspacePaths, YoloConfig, generate_prefixed_ulid,
     is_safe_relative_path, now_utc_ms,
 };
@@ -49,7 +51,13 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
+        routing::{
+            available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
+        },
+        run_graph::{session_run_graph, turn_steps},
+        spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
+        waves::{compute_waves, remove_card, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -78,12 +86,16 @@ use crate::{
         default_workspace_record, list_agents_for_scope, open_project_store_for_write,
     },
     routes::AppState,
-    session_driver::{Answer, RUN_GONE, remove_session_card_worktrees},
+    session_driver::{
+        Answer, RUN_GONE, StoredCheck, edit_session, findings_note, remove_session_card_worktrees,
+    },
+    session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
-        apply_turn_status_transition, attach_open_gates, build_session_turn,
-        compute_session_status, derive_attention_items, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item, next_card_code,
+        RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
+        build_session_turn, check_answer_gate, compute_session_status, derive_attention_items,
+        find_next_active_turn_id, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     settings::read_local_model_server_url,
     settings_routes::probe_local_server,
@@ -96,6 +108,11 @@ const SESSION_TEMPLATES_SUBDIR: &str = "session-templates";
 #[derive(Debug, Deserialize)]
 struct ListSessionsQuery {
     project_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RoutesQuery {
+    folder: Option<String>,
 }
 
 /// Builds the sub-router for SPEC-003 sessions, personalized turns, board cards, and home
@@ -133,6 +150,18 @@ pub fn sessions_router() -> Router<AppState> {
             post(retry_session_turn),
         )
         .route(
+            "/sessions/{id}/turns/{turn_id}/go-on-anyway",
+            post(go_on_anyway),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/retry-with-comment",
+            post(retry_with_comment),
+        )
+        .route(
+            "/sessions/{id}/turns/{turn_id}/revise",
+            post(revise_checked_step),
+        )
+        .route(
             "/sessions/{id}/turns/{turn_id}/sync-cards",
             post(sync_turn_cards),
         )
@@ -144,6 +173,16 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route("/sessions/{id}/plan", get(get_session_plan))
+        .route("/sessions/{id}/routes", get(get_session_routes))
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies",
+            post(add_card_dependency),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/dependencies/{depends_on_code}",
+            delete(remove_card_dependency),
         )
         .route(
             "/sessions/{id}/copy-to-project",
@@ -491,6 +530,70 @@ pub(crate) async fn find_session_store_for_write(
     let project = Some((&entry.id, entry.name.as_str()));
     let reread = store.db().get_session(session_id, project).await?;
     Ok((store, reread.unwrap_or(session)))
+}
+
+/// How many times in all a request tries its session write when each one meets another write:
+/// enough for a few dozen writers of one session at once (each round lands one of them).
+const SESSION_WRITE_TRIES: usize = 32;
+
+/// Writes `session` over the version `read`: `Ok(None)` when another write came first since
+/// (the caller reads the session again and redoes its change), 404 when it is gone.
+async fn write_session(
+    store: &WorkspaceStore,
+    session: &Session,
+    read: i64,
+) -> Result<Option<Session>, Spec002ApiError> {
+    match store.db().update_session(session, read).await {
+        Err(DaemonError::Conflict { .. }) => Ok(None),
+        written => written?.map(Some).ok_or_else(|| {
+            Spec002ApiError::not_found(format!("Session '{}' not found", session.id))
+        }),
+    }
+}
+
+/// The sessions a request's change is tried on: the one it read first, then, each time its own
+/// write met another write ([`write_session`] answered `Ok(None)`), the session read again, at
+/// most [`SESSION_WRITE_TRIES`] in all. Past that, 409: the session kept changing. Every other
+/// answer of a try, a refusal too, ends the request as it is.
+struct SessionTries<'a> {
+    store: &'a WorkspaceStore,
+    first: Option<Session>,
+    id: SessionId,
+    /// The project it was read in, as `find_session_store_for_write` names it.
+    project: Option<(ProjectId, String)>,
+    left: usize,
+}
+
+impl<'a> SessionTries<'a> {
+    fn new(store: &'a WorkspaceStore, first: Session) -> Self {
+        let project = (first.project_id.clone()).map(|id| (id, first.project_name.clone()));
+        Self {
+            store,
+            id: first.id.clone(),
+            first: Some(first),
+            project,
+            left: SESSION_WRITE_TRIES,
+        }
+    }
+
+    async fn next(&mut self) -> Result<Session, Spec002ApiError> {
+        let Some(left) = self.left.checked_sub(1) else {
+            let why = "The session kept changing; try again";
+            let field = field_err("updated_at_utc_ms", "session_kept_changing", why);
+            return Err(Spec002ApiError::conflict(why, vec![field]));
+        };
+        self.left = left;
+        if let Some(first) = self.first.take() {
+            return Ok(first);
+        }
+        // A random wait, longer after each lost round, so writers that met do not meet again.
+        let tried = u64::try_from(SESSION_WRITE_TRIES - left).unwrap_or(1);
+        let wait = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), tried);
+        tokio::time::sleep(std::time::Duration::from_millis(wait % (tried * 2))).await;
+        let named = (self.project.as_ref()).map(|(id, name)| (id, name.as_str()));
+        let again = self.store.db().get_session(&self.id, named).await?;
+        again.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{}' not found", self.id)))
+    }
 }
 
 async fn probe_linked_folders(mut folders: Vec<LinkedFolder>) -> Vec<LinkedFolder> {
@@ -1653,7 +1756,38 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
+    // specification step skipped, Auto takes the size the specification names (Medium when it
+    // names none): a pinned one's first document, else a brief that is the specification.
+    // Otherwise it waits for the specification step.
+    use flow_contracts::AppetiteChoice;
+    let appetite = req.appetite.unwrap_or_default();
+    let pinned_spec_text = (docs_to_materialize.as_ref())
+        .filter(|_| effective_skip_spec_turn == Some(true))
+        .map(|docs| docs.first().map_or("", |d| d.content.as_str()));
+    // The flow's specification step itself was skipped, not merely some step.
+    let skipped = launch.as_ref().is_some_and(|l| {
+        let spec = flow_engine::session_engine::appetite_plan::spec_step(&l.flow.turns);
+        spec.is_some_and(|s| l.report.skipped_step_ids.contains(&s.id))
+    });
+    let brief_spec = (skipped && req.input_is_spec == Some(true)).then_some(req.brief.as_str());
+    let resolved_appetite = match (appetite, pinned_spec_text.or(brief_spec)) {
+        (AppetiteChoice::Auto, Some(spec)) => Some(
+            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(spec))
+                .unwrap_or(AppetiteChoice::Medium),
+        ),
+        (AppetiteChoice::Auto, None) => None,
+        (AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large, _) => {
+            Some(appetite)
+        }
+    };
     let mut session = Session {
+        round_team: None,
+        first_estimate: None,
+        current_estimate: None,
+        appetite: Some(appetite),
+        resolved_appetite,
+        appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -1694,6 +1828,8 @@ pub(crate) async fn create_session_as(
         assets: Vec::new(),
         created_at_utc_ms: now,
         updated_at_utc_ms: now,
+        protected_documents: None,
+        spec_unchecked: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -1841,10 +1977,60 @@ async fn update_session(
     Json(req): Json<UpdateSessionRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     // `If-Match` names the version (`updated_at_utc_ms`) the client read; a stale one is a 409.
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
     let if_match = if_match.and_then(|v| v.trim().trim_matches('"').parse().ok());
+    let mut tries = SessionTries::new(&store, session);
+    let (saved, yolo_changed, timing_changed) = loop {
+        let session = tries.next().await?;
+        let req = req.clone();
+        if let Some(done) = update_session_once(&state, &store, session, req, if_match).await? {
+            break done;
+        }
+    };
+    if yolo_changed {
+        wake_driver(&state, &store, &session_id).await;
+    }
+    // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
+    // still does. One without a flow has no driver to ask.
+    let ended_otherwise = matches!(
+        saved.status,
+        SessionStatus::Cancelled
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Failed
+    );
+    if timing_changed && saved.launch_snapshot.is_some() && !ended_otherwise {
+        // Cards the new timing makes due are delivered by the session's driver, which owns the
+        // Git writes; the answer does not wait for that delivery (the status bar follows it).
+        let (state, store, sid) = (state.clone(), Arc::clone(&store), session_id.clone());
+        tokio::spawn(async move {
+            let runs = Arc::clone(&state.run_manager);
+            let command = vec![SessionCommand::DeliveryTimingChanged];
+            let asked = state
+                .session_drivers
+                .ask(store, runs, sid.clone(), command)
+                .await;
+            if let Err(err) = asked {
+                tracing::warn!(session = %sid, error = ?err, "the new delivery timing was not applied");
+            }
+        });
+    }
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// One try of [`update_session`] on `session` as read: the saved session and whether YOLO and
+/// the delivery timing changed. Without `If-Match`, `Ok(None)` when its write met another write.
+/// A retry logs no second YOLO change: it reads the switches the first try logged.
+async fn update_session_once(
+    state: &AppState,
+    store: &WorkspaceStore,
+    mut session: Session,
+    req: UpdateSessionRequest,
+    if_match: Option<i64>,
+) -> Result<Option<(Session, bool, bool)>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = if_match.unwrap_or(session.updated_at_utc_ms);
 
     let mut errors = Vec::new();
@@ -1917,7 +2103,7 @@ async fn update_session(
                         let flow_id = session.flow_id.as_ref();
                         let chosen = snap.and_then(|s| s.yolo.as_ref());
                         let flow = snap.map(|s| &s.flow);
-                        launch_yolo(&state, chosen, project.as_ref(), flow_id, flow, None).await
+                        launch_yolo(state, chosen, project.as_ref(), flow_id, flow, None).await
                     }
                 };
                 let yolo = yolo_in_force(&yolo);
@@ -1955,40 +2141,20 @@ async fn update_session(
 
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
+    let written = match if_match {
+        // The client's own version: a stale one stays its 409 (`stale_version`), never retried.
+        Some(_) => Some(
+            store
+                .db()
+                .update_session(&session, read)
+                .await?
+                .ok_or_else(|| {
+                    Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
+                })?,
+        ),
+        None => write_session(store, &session, read).await?,
     };
-    if yolo_changed {
-        wake_driver(&state, &store, &session_id).await;
-    }
-    // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
-    // still does. One without a flow has no driver to ask.
-    let ended_otherwise = matches!(
-        saved.status,
-        SessionStatus::Cancelled
-            | SessionStatus::Stopped
-            | SessionStatus::StoppedAtLimit
-            | SessionStatus::Failed
-    );
-    if timing_changed && saved.launch_snapshot.is_some() && !ended_otherwise {
-        // Cards the new timing makes due are delivered by the session's driver, which owns the
-        // Git writes; the answer does not wait for that delivery (the status bar follows it).
-        let (state, store, sid) = (state.clone(), Arc::clone(&store), session_id.clone());
-        tokio::spawn(async move {
-            let runs = Arc::clone(&state.run_manager);
-            let command = vec![SessionCommand::DeliveryTimingChanged];
-            let asked = state
-                .session_drivers
-                .ask(store, runs, sid.clone(), command)
-                .await;
-            if let Err(err) = asked {
-                tracing::warn!(session = %sid, error = ?err, "the new delivery timing was not applied");
-            }
-        });
-    }
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(written.map(|saved| (saved, yolo_changed, timing_changed)))
 }
 
 /// Replaces the YOLO switches of a session in force from its next pass on (decisions already
@@ -1999,33 +2165,32 @@ async fn update_session_yolo(
     Json(req): Json<UpdateSessionYoloRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     // YOLO is on exactly while one of its switches is.
     let yolo = yolo_in_force(&req.yolo);
     // The log first: a pass that finds YOLO on already reads these switches, and one that
     // still finds it on after it is turned off decides with none.
     log_yolo(store.db().event_store(), &session, yolo.as_ref()).await?;
     // Then the flag, read again whenever a driver wrote the session meanwhile, until it
-    // lands: the log and the session never disagree for longer than that.
+    // lands (bounded): the log and the session never disagree for longer than that.
+    let mut tries = SessionTries::new(&store, session);
     let saved = loop {
+        let mut session = match tries.next().await {
+            Ok(session) => session,
+            Err(err) => break Err(err),
+        };
         let read = session.updated_at_utc_ms;
         session.yolo_enabled = yolo.is_some();
         session.yolo.clone_from(&yolo);
         session.updated_at_utc_ms = now_utc_ms();
-        match store.db().update_session(&session, read).await {
-            Err(DaemonError::Conflict { .. }) => {}
-            written => break written,
-        }
-        tokio::task::yield_now().await;
-        match store.db().get_session(&session_id, None).await? {
-            Some(again) => session = again,
-            None => break Ok(None),
+        match write_session(&store, &session, read).await {
+            Ok(None) => {}
+            Ok(Some(saved)) => break Ok(saved),
+            Err(err) => break Err(err),
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    let missing = || Spec002ApiError::not_found(format!("Session '{session_id}' not found"));
-    let saved = saved?.ok_or_else(missing)?;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(with_stopped_by(&store, saved?).await?))
 }
 
 async fn delete_session(
@@ -2053,7 +2218,31 @@ async fn create_session_turn(
     Json(input): Json<CreateSessionTurnInput>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        if let Some(saved) =
+            create_session_turn_once(&state, &store, session, input.clone()).await?
+        {
+            break saved;
+        }
+    };
+    wake_driver(&state, &store, &session_id).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
+}
+
+/// One try of [`create_session_turn`]; `Ok(None)` when its write met another write.
+async fn create_session_turn_once(
+    state: &AppState,
+    store: &WorkspaceStore,
+    mut session: Session,
+    input: CreateSessionTurnInput,
+) -> Result<Option<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
     if input.title.trim().is_empty() {
@@ -2067,7 +2256,7 @@ async fn create_session_turn(
         ));
     }
 
-    let agents_map = load_agents_by_name_lower(&state, session.project_id.as_ref()).await?;
+    let agents_map = load_agents_by_name_lower(state, session.project_id.as_ref()).await?;
     let order_index = u32::try_from(session.turns.len()).unwrap_or(u32::MAX);
     let new_turn = build_session_turn(&session_id, order_index, input, &agents_map);
     let new_turn_id = new_turn.id.clone();
@@ -2080,16 +2269,7 @@ async fn create_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
-    wake_driver(&state, &store, &session_id).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
-    ))
+    write_session(store, &session, read).await
 }
 
 async fn update_session_turn(
@@ -2100,10 +2280,32 @@ async fn update_session_turn(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        if let Some(saved) =
+            update_session_turn_once(&store, session, &turn_id, req.clone()).await?
+        {
+            break saved;
+        }
+    };
+    wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// One try of [`update_session_turn`], its open-gate check included; `Ok(None)` when its write
+/// met another write.
+async fn update_session_turn_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    turn_id: &TurnId,
+    req: UpdateSessionTurnRequest,
+) -> Result<Option<Session>, GateRouteError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
-    let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == turn_id) else {
+    let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == *turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Turn '{turn_id}' not found in session '{session_id}'"
         ))
@@ -2130,7 +2332,7 @@ async fn update_session_turn(
     if req.status.is_some() || gate_toggled {
         let gates = store.db().list_gates(Some(&session_id)).await?;
         let open = gates.into_iter().find(|(g, open)| {
-            *open && g.turn_id.as_ref() == Some(&turn_id) && gate_closed_by(&session, g).is_none()
+            *open && g.turn_id.as_ref() == Some(turn_id) && gate_closed_by(&session, g).is_none()
         });
         if let Some((gate, _)) = open {
             return Err(GateRouteError::Conflict(GateConflict {
@@ -2202,11 +2404,7 @@ async fn update_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, turn_status_changed);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!("Session '{session_id}' not found")).into());
-    };
-    wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(write_session(store, &session, read).await?)
 }
 
 /// The turn as the store has it: its outputs, agents' work, conversation and activity.
@@ -2236,17 +2434,39 @@ async fn retry_session_turn(
 ) -> Result<(StatusCode, Json<Vec<SessionCheckpoint>>), Spec002ApiError> {
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let retries = loop {
+        let session = tries.next().await?;
+        if let Some(retries) = retry_session_turn_once(&store, session, &turn_id).await? {
+            break retries;
+        }
+    };
+    for cp in &retries {
+        store.db().save_checkpoint(cp).await?;
+    }
+    wake_driver(&state, &store, &session_id).await;
+    Ok((StatusCode::ACCEPTED, Json(retries)))
+}
+
+/// One try of [`retry_session_turn`]: the next attempts to open once the session is written;
+/// `Ok(None)` when its write met another write. A session gone answers 404 (no checkpoint).
+async fn retry_session_turn_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    turn_id: &TurnId,
+) -> Result<Option<Vec<SessionCheckpoint>>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
     let now = now_utc_ms();
-    let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+    let Some(turn) = session.turns.iter_mut().find(|t| t.id == *turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Turn '{turn_id}' not found"
         )));
     };
     let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
     for cp in store.db().list_checkpoints(&session_id).await? {
-        if cp.turn_id == turn_id {
+        if cp.turn_id == *turn_id {
             latest.insert(cp.card_id.clone(), cp);
         }
     }
@@ -2276,12 +2496,201 @@ async fn retry_session_turn(
         .push(make_turn_activity_item("Retry asked for".to_owned(), now));
     session.status = compute_session_status(&session.turns, &session.cards);
     session.updated_at_utc_ms = now;
-    store.db().update_session(&session, read).await?;
-    for cp in &retries {
-        store.db().save_checkpoint(cp).await?;
+    let written = write_session(store, &session, read).await?;
+    Ok(written.map(|_| retries))
+}
+
+/// The comment a person sends with an answer to a failed step check.
+#[derive(Debug, Default, Deserialize)]
+struct CheckAnswerBody {
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+impl CheckAnswerBody {
+    fn comment(self) -> Option<String> {
+        let comment = self.comment.map(|c| c.trim().to_owned());
+        comment.filter(|c| !c.is_empty())
     }
-    wake_driver(&state, &store, &session_id).await;
-    Ok((StatusCode::ACCEPTED, Json(retries)))
+}
+
+type CheckAnswered = Result<(StatusCode, Json<Session>), Spec002ApiError>;
+
+/// Lets the turn's output through without a passing check (`spec_unchecked`).
+async fn go_on_anyway(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+) -> CheckAnswered {
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    answer_check(&state, &sid, &turn_id, None).await
+}
+
+/// Revises the step with the person's comment, which may not be empty.
+async fn retry_with_comment(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+    Json(body): Json<CheckAnswerBody>,
+) -> CheckAnswered {
+    let comment = body.comment().ok_or_else(|| {
+        Spec002ApiError::unprocessable("Say what the step should change", Vec::new())
+    })?;
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    answer_check(&state, &sid, &turn_id, Some(comment)).await
+}
+
+/// Revises the step with a fresh set of retries; without a comment its writers get the last
+/// check's findings, unless the check could not run: then only the checker runs again.
+async fn revise_checked_step(
+    State(state): State<AppState>,
+    AxumPath((id, turn_id)): AxumPath<(String, String)>,
+    body: Option<Json<Option<CheckAnswerBody>>>,
+) -> CheckAnswered {
+    let (sid, turn_id) = (SessionId::new(id), TurnId::new(turn_id));
+    let comment = body.and_then(|Json(b)| b?.comment());
+    let (_, session) = find_session_store_for_write(&state, &sid).await?;
+    let bare = comment.is_none();
+    let comment = match comment {
+        Some(comment) => comment,
+        None => {
+            let turn = session.turns.iter().find(|t| t.id == turn_id);
+            let last = turn.and_then(|t| t.spec_checks.as_ref()?.last());
+            last.map(findings_note).unwrap_or_default()
+        }
+    };
+    answer_check_as(&state, &sid, &turn_id, Some(comment), bare).await
+}
+
+/// Answers the escalation of a turn whose step check failed with no retry left: "go on anyway"
+/// (`revise` `None`) or "revise the step" with that comment. The pure check rules decide; the
+/// answer is stored with its time (with the next attempts a revise asks for), then the turn
+/// moves on and the driver is woken. 409 unless the turn waits in Needs you for a failed check
+/// or when someone answered first.
+async fn answer_check(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+) -> CheckAnswered {
+    answer_check_as(state, sid, turn_id, revise, false).await
+}
+
+/// [`answer_check`]; `bare` is a revise without the person's comment, which after a check that
+/// could not run retries the check alone: the answer is stored with no next attempt, so no
+/// writer runs again and the driver runs the checker once more.
+async fn answer_check_as(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+    bare: bool,
+) -> CheckAnswered {
+    let (store, session) = find_session_store_for_write(state, sid).await?;
+    let db = store.db();
+    let turn = session.turns.iter().find(|t| &t.id == turn_id);
+    let turn =
+        turn.ok_or_else(|| Spec002ApiError::not_found(format!("Turn '{turn_id}' not found")))?;
+    let waits =
+        || Spec002ApiError::conflict("The turn does not wait for a failed check", Vec::new());
+    let snapshot = session.launch_snapshot.as_ref();
+    let steps = snapshot.map_or(&[][..], |s| s.flow.turns.as_slice());
+    let step = steps.iter().find(|s| Some(&s.id) == turn.step_id.as_ref());
+    let step = step
+        .filter(|_| turn.status == TurnStatus::WaitingForYou)
+        .ok_or_else(waits)?;
+    let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
+    let retry_check = bare && revise.is_some() && stored.not_run_waits();
+    let event = match revise {
+        Some(comment) => CheckEvent::ReviseStep { comment },
+        None => CheckEvent::GoOnAnyway,
+    };
+    let ctx = CheckContext {
+        step,
+        checker_grants: &ToolGrantSet::default(),
+        declared_documents: &[],
+        document_hashes: &BTreeMap::new(),
+        yolo_enabled: session.yolo_enabled,
+    };
+    let next = step_check(&stored.phase(step), event, &ctx).map_err(|_| waits())?;
+    let (decision, pending, text) = match next.effect {
+        CheckEffect::GoOnUnchecked => (
+            GateDecision::Approve,
+            Vec::new(),
+            WENT_ON_UNCHECKED.to_owned(),
+        ),
+        CheckEffect::Revise { .. } if retry_check => (
+            GateDecision::SendBack {
+                note: RETRY_THE_CHECK.to_owned(),
+            },
+            Vec::new(),
+            RETRY_THE_CHECK.to_owned(),
+        ),
+        CheckEffect::Revise { comment } => {
+            let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
+            for cp in db.list_checkpoints(sid).await? {
+                if &cp.turn_id == turn_id {
+                    latest.insert(cp.card_id.clone(), cp);
+                }
+            }
+            let pending = (latest.into_values())
+                .map(|cp| SessionCheckpoint {
+                    attempt: cp.attempt.saturating_add(1),
+                    state: CardExecutionState::Pending,
+                    run_id: None,
+                    output_validation: Vec::new(),
+                    error: None,
+                    verdict_approved: None,
+                    ended_by: None,
+                    updated_at_utc_ms: now_utc_ms(),
+                    ..cp
+                })
+                .collect();
+            let text = format!("Revise asked for: {comment}");
+            (GateDecision::SendBack { note: comment }, pending, text)
+        }
+        CheckEffect::NoCheck
+        | CheckEffect::RunChecker { .. }
+        | CheckEffect::Lock { .. }
+        | CheckEffect::NeedsYou { .. } => return Err(waits()),
+    };
+    let answered = db.check_answers(sid, turn_id).await?.len();
+    let record = GateDecisionRecord {
+        gate_id: check_answer_gate(turn_id),
+        session_id: sid.clone(),
+        version: std::num::NonZeroU32::MIN
+            .saturating_add(u32::try_from(answered).unwrap_or(u32::MAX)),
+        decision: decision.clone(),
+        by: Actor::User,
+        decided_at_utc_ms: now_utc_ms(),
+    };
+    if !db.record_check_answer(&record, &pending).await? {
+        return Err(Spec002ApiError::conflict(
+            "Someone answered this check first",
+            Vec::new(),
+        ));
+    }
+    let go_on = decision == GateDecision::Approve;
+    let edited = edit_session(db, sid, None, |s| {
+        if go_on {
+            *s = record_unchecked(s.clone(), turn_id);
+        }
+        let now = now_utc_ms();
+        if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+            let to = if go_on || retry_check {
+                TurnStatus::Running
+            } else {
+                TurnStatus::Pending
+            };
+            apply_turn_status_transition(t, to, now);
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        }
+        Ok(true)
+    });
+    edited.await?;
+    wake_driver(state, &store, sid).await;
+    let saved = db.get_session(sid, None).await?;
+    let saved =
+        saved.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))?;
+    Ok((StatusCode::ACCEPTED, Json(saved)))
 }
 
 /// Wakes the session's driver after a change to its cards, turns or gates, so a session
@@ -2593,10 +3002,28 @@ async fn delete_session_turn(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        if let Some(saved) = delete_session_turn_once(&store, session, &turn_id).await? {
+            break saved;
+        }
+    };
+    wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// One try of [`delete_session_turn`]; `Ok(None)` when its write met another write.
+async fn delete_session_turn_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    turn_id: &TurnId,
+) -> Result<Option<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
-    let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == turn_id) else {
+    let Some(turn_idx) = session.turns.iter().position(|turn| turn.id == *turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Turn '{turn_id}' not found in session '{session_id}'"
         )));
@@ -2625,13 +3052,7 @@ async fn delete_session_turn(
     recompute_status_preserving_explicit_pause(&mut session, reopens);
     session.updated_at_utc_ms = now_utc_ms();
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
-    wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    write_session(store, &session, read).await
 }
 
 // ─── BOARD CARDS ────────────────────────────────────────────────────────────
@@ -2642,7 +3063,30 @@ async fn create_session_card(
     Json(req): Json<CreateSessionCardRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        if let Some(saved) = create_session_card_once(&store, session, req.clone()).await? {
+            break saved;
+        }
+    };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    wake_driver(&state, &store, &session_id).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(with_stopped_by(&store, saved).await?),
+    ))
+}
+
+/// One try of [`create_session_card`]: its code, dependency check, folder and owner route are
+/// worked out on `session` as read; `Ok(None)` when its write met another write.
+async fn create_session_card_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    req: CreateSessionCardRequest,
+) -> Result<Option<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
     let trimmed_title = req.title.trim();
@@ -2690,9 +3134,13 @@ async fn create_session_card(
     }
 
     let now = now_utc_ms();
+    let new_deps = req.depends_on_codes.clone();
     let card = SessionCard {
+        owner_tag: None,
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
+        later: None,
+        preselected: None,
         auto_approved: None,
         qa_passed: None,
         qa_not_passed_flag: None,
@@ -2739,28 +3187,25 @@ async fn create_session_card(
         stopped_by: None,
     };
 
+    let code = card.code.clone();
     session.cards.push(card);
     let linked_folders =
-        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+        load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
         &mut session.cards,
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    route_cards(&mut session, &[&code])?;
+    // A cycle inside a linked group keeps its own answer (group_dependency_cycle).
+    if !new_deps.is_empty() {
+        check_card_dependencies(&session.cards, &new_deps)?;
+    }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
-    wake_driver(&state, &store, &session_id).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
-    ))
+    write_session(store, &session, read).await
 }
 
 async fn update_session_card(
@@ -2771,10 +3216,34 @@ async fn update_session_card(
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
 
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        if let Some(saved) =
+            update_session_card_once(&store, session, &card_id, req.clone()).await?
+        {
+            break saved;
+        }
+    };
+    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// One try of [`update_session_card`]: its dependency and folder checks and the owner route are
+/// worked out on `session` as read; `Ok(None)` when its write met another write.
+async fn update_session_card_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    card_id: &CardId,
+    req: UpdateSessionCardRequest,
+) -> Result<Option<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
-    let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
+    let Some(card_idx) = session.cards.iter().position(|card| card.id == *card_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
@@ -2798,6 +3267,13 @@ async fn update_session_card(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
     };
+
+    let deps_changed =
+        (req.depends_on_codes.as_ref()).is_some_and(|d| *d != card_snapshot.depends_on_codes);
+    let added: Vec<String> = (req.depends_on_codes.iter().flatten())
+        .filter(|c| !card_snapshot.depends_on_codes.contains(c))
+        .cloned()
+        .collect();
 
     if req.column == Some(BoardColumn::InProgress) {
         let effective_deps = req
@@ -2899,26 +3375,360 @@ async fn update_session_card(
         if let Some(keep) = req.keep_unfinished_branch {
             card.keep_unfinished_branch = keep.then_some(true);
         }
+        if let Some(later) = req.later {
+            card.later = later.then_some(true);
+        }
+        if let Some(preselected) = req.preselected {
+            card.preselected = Some(preselected);
+        }
         card.updated_at_utc_ms = now;
     }
+    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
+        (&c.tags, &c.assigned_agent_name, &c.folder_id)
+            != (
+                &card_snapshot.tags,
+                &card_snapshot.assigned_agent_name,
+                &card_snapshot.folder_id,
+            )
+    });
 
     let linked_folders =
-        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+        load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
     validate_and_resolve_cards(
         &mut session.cards,
         session.folder_bindings.as_deref(),
         &linked_folders,
     )?;
+    if owner_input_changed {
+        route_cards(&mut session, &[&card_snapshot.code])?;
+    }
+    if deps_changed {
+        check_card_dependencies(&session.cards, &added)?;
+    }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
+    write_session(store, &session, read).await
+}
+
+/// Refuses (422 on `depends_on_codes`) a dependency among `added` on a code no card of the
+/// session has (`unknown_card`), and cards that would wait for each other (`dependency_cycle`,
+/// the cycle named).
+fn check_card_dependencies(cards: &[SessionCard], added: &[String]) -> Result<(), Spec002ApiError> {
+    let known = |code: &&str| cards.iter().any(|c| c.code == *code);
+    let unknown: Vec<&str> = added
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !known(c))
+        .collect();
+    if !unknown.is_empty() {
+        let why = format!(
+            "No card of this session has the code {}",
+            unknown.join(", ")
+        );
+        return Err(unprocessable_field("depends_on_codes", "unknown_card", why));
+    }
+    validate_card_dependency_graph(cards).map_err(|cycle| {
+        let why = format!(
+            "These cards would wait for each other: {}",
+            cycle.codes.join(" -> ")
+        );
+        unprocessable_field("depends_on_codes", "dependency_cycle", why)
+    })
+}
+
+/// The session's plan, computed from its cards on each read. A pure read: the store is opened
+/// read-only, and nothing is written or started.
+async fn get_session_plan(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<SessionPlanResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| async move {
+            Ok(store.db().get_session(sid, None).await?)
+        })
+        .await?;
+    let WorkspaceSearch::Found(session) = found else {
         return Err(Spec002ApiError::not_found(format!(
             "Session '{session_id}' not found"
         )));
     };
-    wake_driver(&state, &store, &session_id).await;
+    let snap = session.launch_snapshot.as_ref();
+    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
+    let default = snap.and_then(|s| s.default_max_parallel_cards);
+    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    Ok(Json(plan))
+}
+
+/// The graph a session runs and the per-card steps whose owners take its cards.
+pub(crate) struct CardRouting {
+    /// The session's run graph, the one its driver runs ([`session_run_graph`]).
+    pub(crate) graph: FlowGraph,
+    /// The per-card steps its turns run whose owners are checked ([`checks_owners`]: an entry
+    /// router leads into them), in order: the steps a card's runs start owners at.
+    pub(crate) steps: Vec<StepId>,
+    titles: BTreeMap<StepId, String>,
+}
+
+/// The session's run graph and the per-card steps whose owners take its cards. `None` when it
+/// has no flow or no such step; its cards then have no owner routes and are not checked.
+pub(crate) fn card_routing(session: &Session) -> Option<CardRouting> {
+    let snap = session.launch_snapshot.as_ref()?;
+    let graph = session_run_graph(snap).ok()?;
+    let mut defs: Vec<&flow_contracts::FlowTurnDef> = turn_steps(&session.turns, &snap.flow.turns)
+        .into_iter()
+        .filter(|(turn, _)| turn.status != TurnStatus::Skipped)
+        .filter_map(|(_, step)| step)
+        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop) && checks_owners(&graph, &s.id))
+        .collect();
+    defs.sort_by_key(|s| s.order_index);
+    defs.dedup_by(|a, b| a.id == b.id);
+    if defs.is_empty() {
+        return None;
+    }
+    let titles = (defs.iter()).map(|s| (s.id.clone(), s.title.clone()));
+    Some(CardRouting {
+        steps: defs.iter().map(|s| s.id.clone()).collect(),
+        titles: titles.collect(),
+        graph,
+    })
+}
+
+/// The folder a card with no folder of its own is put in, resolved as
+/// `validate_card_folder_scope` resolves it (the session's single writable bound folder);
+/// `folder` itself when it names one.
+fn card_folder(
+    session: &Session,
+    folder: Option<String>,
+    linked: &[LinkedFolder],
+) -> Option<String> {
+    if folder.is_some() {
+        return folder;
+    }
+    let probe = route_probe_card(&session.id)?;
+    let bindings = session.folder_bindings.as_deref().unwrap_or_default();
+    let resolved = validate_card_folder_scope(std::slice::from_ref(&probe), bindings, linked);
+    resolved.ok()?.remove(&probe.id)
+}
+
+/// A folderless card used only to ask the folder rule which folder such a card lands in; a test
+/// keeps it parsing, so a new required card field cannot silently turn routes folderless.
+fn route_probe_card(session_id: &SessionId) -> Option<SessionCard> {
+    let probe = serde_json::json!({"id": "crd_route_probe", "session_id": session_id, "code": "",
+        "title": "", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [],
+        "author_name": "", "round": 1, "iteration": 1, "max_iterations": 1, "size": "M",
+        "commits_count": 0, "passed_qa_first_try": false, "sent_back_count": 0,
+        "total_tokens": 0, "updated_at_utc_ms": 0});
+    serde_json::from_value(probe).ok()
+}
+
+/// The owner routes of each folder a card of the session may be in (no folder, its bound
+/// folders and its cards' folders), a missing folder resolved as a card's is; `None` when its
+/// cards have no owner routes.
+pub(crate) fn owner_routes(
+    session: &Session,
+    linked: &[LinkedFolder],
+) -> Option<Vec<AvailableRoutesResponse>> {
+    let routing = card_routing(session)?;
+    let bound = session
+        .folder_bindings
+        .iter()
+        .flatten()
+        .map(|b| Some(b.folder_id.clone()));
+    let folders: BTreeSet<Option<String>> = std::iter::once(None)
+        .chain(bound)
+        .chain(session.cards.iter().map(|c| c.folder_id.clone()))
+        .collect();
+    let routes = folders
+        .into_iter()
+        .map(|folder_id| AvailableRoutesResponse {
+            session_id: session.id.clone(),
+            routes: available_routes(
+                &routing.graph,
+                &routing.steps,
+                card_folder(session, folder_id.clone(), linked).as_deref(),
+            ),
+            folder_id,
+            owners_checked: Some(true),
+        });
+    Some(routes.collect())
+}
+
+/// Gives each card of `codes` its owner route ([`draft_owner`] over its folder's routes through
+/// every checked card step): its `owner_tag` is that route's tag. A card no route of its folder
+/// takes is refused (422, the card named with what would give it an owner). Cards of a session
+/// with no owner routes pass.
+pub(crate) fn route_cards(session: &mut Session, codes: &[&str]) -> Result<(), Spec002ApiError> {
+    let Some(routing) = card_routing(session) else {
+        return Ok(());
+    };
+    let mut errors = Vec::new();
+    for card in (session.cards.iter_mut()).filter(|c| codes.contains(&c.code.as_str())) {
+        let routes = available_routes(&routing.graph, &routing.steps, card.folder_id.as_deref());
+        match draft_owner(&card.tags, card.assigned_agent_name.as_deref(), &routes) {
+            Some(route) => card.owner_tag.clone_from(&route.tag),
+            None => errors.push(field_err(
+                format!("cards.{}", card.code),
+                "no_owner_route",
+                no_owner_message(&routing, card, &routes),
+            )),
+        }
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let detail = (errors.iter().map(|e| e.message.as_str())).collect::<Vec<_>>();
+    Err(Spec002ApiError::unprocessable(detail.join("; "), errors))
+}
+
+/// Why no agent takes `card` (its folder's `routes` through every checked step), in plain
+/// words, with what would give it one ([`owner_hint`]): "No agent takes card C-3 in this
+/// folder. Tag it with one of: `web` → Web Dev." With several card steps, a step the card's
+/// tags reach no owner at is named, with that step's routes.
+fn no_owner_message(routing: &CardRouting, card: &SessionCard, routes: &[RouteTarget]) -> String {
+    let (code, named) = (&card.code, card.assigned_agent_name.as_deref());
+    let name_fits = named
+        .filter(|n| !n.trim().is_empty())
+        .is_none_or(|n| routes.iter().any(|r| same_owner(&r.agent_name, n)));
+    let folder = card.folder_id.as_deref();
+    let blocked = (routing.steps.len() > 1 && (name_fits || routes.is_empty()))
+        .then(|| blocking_step(&routing.graph, &routing.steps, &card.tags, folder))
+        .flatten();
+    let (at, routes, named) = match blocked {
+        Some(step) => {
+            let title = routing
+                .titles
+                .get(step)
+                .map_or(step.as_str(), String::as_str);
+            let step_routes = available_routes(&routing.graph, std::slice::from_ref(step), folder);
+            (format!(" of step '{title}'"), step_routes, None)
+        }
+        None => (String::new(), routes.to_vec(), named),
+    };
+    match owner_hint(named, &routes) {
+        Some(hint) => format!("No agent{at} takes card {code} in this folder. {hint}"),
+        None => format!("No agent{at} takes card {code} in this folder, whatever its tags."),
+    }
+}
+
+/// The owners a card in `folder` may get (`GET /api/sessions/{id}/routes?folder=`), from the
+/// flow's router edges; a pure read. `owners_checked` is set when the session's cards have
+/// owner routes at all.
+async fn get_session_routes(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<RoutesQuery>,
+) -> Result<Json<AvailableRoutesResponse>, Spec002ApiError> {
+    let session_id = SessionId::new(id);
+    let sid = &session_id;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| async move {
+            let Some(session) = store.db().get_session(sid, None).await? else {
+                return Ok(None);
+            };
+            let folders = load_probed_project_folders(&store, session.project_id.as_ref(), 0);
+            let folders = folders
+                .await
+                .map_err(|e| DaemonError::Internal(e.0.detail))?;
+            Ok(Some((session, folders)))
+        })
+        .await?;
+    let WorkspaceSearch::Found((session, folders)) = found else {
+        return Err(Spec002ApiError::not_found(format!(
+            "Session '{session_id}' not found"
+        )));
+    };
+    let folder_id = card_folder(&session, trim_opt(query.folder), &folders);
+    let routing = card_routing(&session);
+    let owners_checked = routing.is_some().then_some(true);
+    let routes = routing.map_or_else(Vec::new, |r| {
+        available_routes(&r.graph, &r.steps, folder_id.as_deref())
+    });
+    Ok(Json(AvailableRoutesResponse {
+        session_id,
+        folder_id,
+        routes,
+        owners_checked,
+    }))
+}
+
+/// Makes the card wait for the card `prerequisite_code` (nothing changes when it already does).
+async fn add_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id)): AxumPath<(String, String)>,
+    Json(req): Json<AddCardDependencyRequest>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let code = req.prerequisite_code.trim().to_owned();
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        if !deps.contains(&code) {
+            deps.push(code.clone());
+        }
+        Ok(vec![code.clone()])
+    })
+    .await
+}
+
+/// The card no longer waits for the card `depends_on_code`.
+async fn remove_card_dependency(
+    State(state): State<AppState>,
+    AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    edit_card_dependencies(&state, id, card_id, |deps| {
+        let before = deps.len();
+        deps.retain(|d| *d != code);
+        if deps.len() == before {
+            let why = format!("The card does not wait for '{code}'");
+            return Err(Spec002ApiError::not_found(why));
+        }
+        Ok(Vec::new())
+    })
+    .await
+}
+
+/// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
+/// an unknown code or a cycle (422, checked before the linked groups so that a cycle inside a
+/// group is named) before the session is saved. Each try edits the session as read: a write
+/// that met another write is redone on the session read again ([`SessionTries`]).
+async fn edit_card_dependencies(
+    state: &AppState,
+    id: String,
+    card_id: String,
+    edit: impl Fn(&mut Vec<String>) -> Result<Vec<String>, Spec002ApiError>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
+    let (store, session) = find_session_store_for_write(state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        let read = session.updated_at_utc_ms;
+        let now = now_utc_ms();
+        let Some(card) = session.cards.iter_mut().find(|c| c.id == card_id) else {
+            return Err(Spec002ApiError::not_found(format!(
+                "Card '{card_id}' not found in session '{session_id}'"
+            )));
+        };
+        let added = edit(&mut card.depends_on_codes)?;
+        card.updated_at_utc_ms = now;
+        // The cycle first: inside a linked group it is named, not answered as a group error.
+        check_card_dependencies(&session.cards, &added)?;
+        let linked_folders =
+            load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+        validate_and_resolve_cards(
+            &mut session.cards,
+            session.folder_bindings.as_deref(),
+            &linked_folders,
+        )?;
+        session.updated_at_utc_ms = now;
+        if let Some(saved) = write_session(&store, &session, read).await? {
+            break saved;
+        }
+    };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    wake_driver(state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
@@ -2941,14 +3751,13 @@ async fn delete_session_card(
     let session_id = SessionId::new(id);
     let card_id = CardId::new(card_id_raw);
 
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
-    let read = session.updated_at_utc_ms;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
 
-    let Some(card_idx) = session.cards.iter().position(|card| card.id == card_id) else {
+    if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found in session '{session_id}'"
         )));
-    };
+    }
 
     // A session without a flow has no driver and its cards no branches: only the board changes.
     if session.launch_snapshot.is_some() {
@@ -2966,6 +3775,7 @@ async fn delete_session_card(
                 let saved = saved.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
+                let saved = refreshed_session(&store, &state.run_manager, saved).await;
                 Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
@@ -2984,15 +3794,25 @@ async fn delete_session_card(
             | None => Err(crate::delivery_routes::unexpected()),
         };
     }
-    session.cards.remove(card_idx);
-    recompute_status_preserving_explicit_pause(&mut session, false);
-    session.updated_at_utc_ms = now_utc_ms();
-
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
+    // Only the board changes, on the session as each try reads it.
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let mut session = tries.next().await?;
+        let read = session.updated_at_utc_ms;
+        if !session.cards.iter().any(|card| card.id == card_id) {
+            return Err(Spec002ApiError::not_found(format!(
+                "Card '{card_id}' not found in session '{session_id}'"
+            )));
+        }
+        // No card is left waiting for the card that is gone.
+        remove_card(&mut session.cards, &card_id);
+        recompute_status_preserving_explicit_pause(&mut session, false);
+        session.updated_at_utc_ms = now_utc_ms();
+        if let Some(saved) = write_session(&store, &session, read).await? {
+            break saved;
+        }
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3060,132 +3880,6 @@ fn find_unfinished_dependencies(
         }
     }
     unfinished
-}
-
-fn validate_acyclic_card_dependencies(
-    existing_cards: &[SessionCard],
-    drafts: &[flow_contracts::StructuredCardDraft],
-) -> Result<(), Vec<FieldValidationError>> {
-    let mut dep_map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut known_codes: HashSet<String> = HashSet::new();
-    let mut max_c_num: u32 = 0;
-
-    for card in existing_cards {
-        known_codes.insert(card.code.clone());
-        if let Some(num) = card
-            .code
-            .strip_prefix("C-")
-            .and_then(|s| s.parse::<u32>().ok())
-        {
-            max_c_num = max_c_num.max(num);
-        }
-        let cleaned_deps = card
-            .depends_on_codes
-            .iter()
-            .map(|d| d.trim().to_owned())
-            .filter(|d| !d.is_empty())
-            .collect();
-        dep_map.insert(card.code.clone(), cleaned_deps);
-    }
-
-    for (idx, draft) in drafts.iter().enumerate() {
-        let target_code = match draft
-            .code
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            Some(explicit) => {
-                if let Some(num) = explicit
-                    .strip_prefix("C-")
-                    .and_then(|s| s.parse::<u32>().ok())
-                {
-                    max_c_num = max_c_num.max(num);
-                }
-                known_codes.insert(explicit.to_owned());
-                explicit.to_owned()
-            }
-            None => {
-                let mut candidate_num = max_c_num.saturating_add(1).max(1);
-                loop {
-                    let candidate = format!("C-{candidate_num}");
-                    if known_codes.insert(candidate.clone()) {
-                        max_c_num = candidate_num;
-                        break candidate;
-                    }
-                    candidate_num = candidate_num.saturating_add(1);
-                }
-            }
-        };
-
-        let mut cleaned_deps = Vec::new();
-        for raw_dep in &draft.depends_on_codes {
-            let dep = raw_dep.trim();
-            if dep.is_empty() {
-                continue;
-            }
-            if dep == target_code {
-                return Err(vec![FieldValidationError {
-                    field: format!("cards.{idx}.depends_on_codes"),
-                    code: "dependency_cycle".to_owned(),
-                    message: format!("Card '{target_code}' cannot depend on itself"),
-                }]);
-            }
-            cleaned_deps.push(dep.to_owned());
-        }
-        dep_map.insert(target_code, cleaned_deps);
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum VisitState {
-        Visiting,
-        Visited,
-    }
-
-    fn dfs(
-        node: &str,
-        dep_map: &HashMap<String, Vec<String>>,
-        states: &mut HashMap<String, VisitState>,
-    ) -> Option<(String, String)> {
-        states.insert(node.to_owned(), VisitState::Visiting);
-        if let Some(deps) = dep_map.get(node) {
-            for dep in deps {
-                match states.get(dep.as_str()).copied() {
-                    Some(VisitState::Visiting) => {
-                        return Some((node.to_owned(), dep.clone()));
-                    }
-                    Some(VisitState::Visited) => {}
-                    None => {
-                        if dep_map.contains_key(dep.as_str())
-                            && let Some(cycle) = dfs(dep, dep_map, states)
-                        {
-                            return Some(cycle);
-                        }
-                    }
-                }
-            }
-        }
-        states.insert(node.to_owned(), VisitState::Visited);
-        None
-    }
-
-    let mut keys: Vec<String> = dep_map.keys().cloned().collect();
-    keys.sort();
-    let mut states: HashMap<String, VisitState> = HashMap::with_capacity(keys.len());
-
-    for key in keys {
-        if !states.contains_key(&key)
-            && let Some((from, to)) = dfs(&key, &dep_map, &mut states)
-        {
-            return Err(vec![FieldValidationError {
-                field: "cards".to_owned(),
-                code: "dependency_cycle".to_owned(),
-                message: format!("Card dependency cycle detected involving '{from}' -> '{to}'"),
-            }]);
-        }
-    }
-
-    Ok(())
 }
 
 async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Option<FlowGraph> {
@@ -3302,13 +3996,6 @@ pub(crate) fn apply_card_drafts(
     now: i64,
     issued: u32,
 ) -> Result<(), Spec002ApiError> {
-    if let Err(cycle_errors) = validate_acyclic_card_dependencies(&session.cards, &drafts) {
-        return Err(Spec002ApiError::unprocessable(
-            "Card dependencies contain a cycle",
-            cycle_errors,
-        ));
-    }
-
     let session_id = session.id.clone();
     let author_name = {
         let trimmed = author_name.trim();
@@ -3320,6 +4007,7 @@ pub(crate) fn apply_card_drafts(
     };
 
     let mut synced_summaries: Vec<String> = Vec::with_capacity(drafts.len());
+    let mut synced_codes: Vec<String> = Vec::with_capacity(drafts.len());
     let turn_round = session.turns.get(turn_idx).map_or(1, |t| t.round);
 
     for draft in drafts {
@@ -3388,18 +4076,29 @@ pub(crate) fn apply_card_drafts(
             if cleaned_group_id.is_some() {
                 existing.group_id = cleaned_group_id;
             }
-            existing.size = draft.size;
+            if let Some(size) = draft.size {
+                existing.size = size;
+            }
+            // An agent may put an existing card off, never bring back one a person put off.
+            if draft.later == Some(true) {
+                existing.later = Some(true);
+            }
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
+            synced_codes.push(target_code.clone());
             continue;
         }
 
         let code = explicit_code.unwrap_or_else(|| next_card_code(&session.cards, issued));
         synced_summaries.push(format!("{code}: {trimmed_title}"));
+        synced_codes.push(code.clone());
 
         session.cards.push(SessionCard {
+            owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: draft.later,
+            preselected: None,
             auto_approved: None,
             qa_passed: None,
             qa_not_passed_flag: None,
@@ -3420,7 +4119,7 @@ pub(crate) fn apply_card_drafts(
             round: turn_round,
             iteration: 1,
             max_iterations: 3,
-            size: draft.size,
+            size: draft.size.unwrap_or_default(),
             branch_name: None,
             commits_count: 0,
             branch_gone: None,
@@ -3437,6 +4136,11 @@ pub(crate) fn apply_card_drafts(
         session.folder_bindings.as_deref(),
         linked_folders,
     )?;
+    route_cards(
+        session,
+        &synced_codes.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    check_card_dependencies(&session.cards, &[])?;
 
     let synced_count = synced_summaries.len();
     let label = format!("{synced_count} Kanban cards synchronized");
@@ -3476,17 +4180,40 @@ async fn sync_turn_cards(
     let session_id = SessionId::new(id);
     let turn_id = TurnId::new(turn_id_raw);
 
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let mut tries = SessionTries::new(&store, session);
+    let saved = loop {
+        let session = tries.next().await?;
+        let req = req.clone();
+        if let Some(saved) = sync_turn_cards_once(&state, &store, session, &turn_id, req).await? {
+            break saved;
+        }
+    };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    wake_driver(&state, &store, &session_id).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
+/// One try of [`sync_turn_cards`]: the drafts are applied to `session` as read; `Ok(None)` when
+/// its write met another write.
+async fn sync_turn_cards_once(
+    state: &AppState,
+    store: &WorkspaceStore,
+    mut session: Session,
+    turn_id: &TurnId,
+    req: SyncTurnCardsRequest,
+) -> Result<Option<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
-    let Some(turn_idx) = session.turns.iter().position(|t| t.id == turn_id) else {
+    let Some(turn_idx) = session.turns.iter().position(|t| t.id == *turn_id) else {
         return Err(Spec002ApiError::not_found(format!(
             "Turn '{turn_id}' not found in session '{session_id}'"
         )));
     };
 
     let turn_snapshot = session.turns[turn_idx].clone();
-    if !turn_declares_cards_contract(&state, &session, &turn_snapshot).await? {
+    if !turn_declares_cards_contract(state, &session, &turn_snapshot).await? {
         return Err(Spec002ApiError::unprocessable(
             "Turn does not declare a Cards output contract",
             vec![FieldValidationError {
@@ -3516,7 +4243,7 @@ async fn sync_turn_cards(
 
     let now = now_utc_ms();
     let linked_folders =
-        load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
+        load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
     let issued = store.db().card_code_high(&session_id).await?;
     apply_card_drafts(
         &mut session,
@@ -3531,13 +4258,7 @@ async fn sync_turn_cards(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    let Some(saved) = store.db().update_session(&session, read).await? else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
-    wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    write_session(store, &session, read).await
 }
 
 // ─── DECLARATIVE SESSION TEMPLATES ──────────────────────────────────────────
@@ -3957,6 +4678,7 @@ async fn list_attention_items(
     attach_open_gates(&mut items, &sessions, gates);
     let held = &state.session_drivers.held;
     items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
+    items.extend(crate::appetite_overrun::appetite_attention_items(&sessions));
     items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {
@@ -4275,14 +4997,20 @@ async fn apply_spec_revision_version(
     Ok((next_ver, rewritten))
 }
 
+/// Revises the session's specification: the new specification version (and its documents) is
+/// written once, then the session part ([`revise_session_once`]) is tried on the session as read
+/// and, after a write by a card or a turn change, on the session read again. When the session
+/// part does not land (another revision moved the session's specification version meanwhile,
+/// 409 `spec_revised_meanwhile`; the target turn is gone, 422; the tries run out), the stored
+/// specification version is left behind with no session pointing to it, as it always was when
+/// the session write failed.
 async fn revise_session_spec(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ReviseSessionSpecRequest>,
 ) -> Result<Json<ReviseSessionSpecResponse>, Spec002ApiError> {
     let session_id = SessionId::new(id);
-    let (store, mut session) = find_session_store_for_write(&state, &session_id).await?;
-    let read = session.updated_at_utc_ms;
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
     let linked_spec_id = session.spec_id.clone().ok_or_else(|| {
         unprocessable_field(
             "spec_id",
@@ -4330,17 +5058,89 @@ async fn revise_session_spec(
     let now = now_utc_ms();
     let (next_spec_version, rewritten) =
         apply_spec_revision_version(&store, &session, &detail, &req, now).await?;
-    session.spec_version = Some(next_spec_version);
-
     let flow_graph = match session.flow_id {
         Some(ref fid) => resolve_flow_graph_for_lookup(&state, fid).await,
         None => None,
     };
     let agents = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
+    // Only the session part is tried again: the new specification version is written once.
+    let read_spec_version = session.spec_version;
+    let mut tries = SessionTries::new(&store, session);
+    let (saved, plan, comment_turn_id) = loop {
+        let session = tries.next().await?;
+        // Another revision that landed meanwhile is never set back to this one's version.
+        if session.spec_version != read_spec_version {
+            let now_at = session
+                .spec_version
+                .map_or_else(String::new, |v| format!(" (now v{v})"));
+            let why =
+                format!("The specification was revised meanwhile{now_at}; read the session again");
+            let field = field_err("spec_version", "spec_revised_meanwhile", why.clone());
+            return Err(Spec002ApiError::conflict(why, vec![field]));
+        }
+        if let Some(ref target_tid) = req.target_turn_id
+            && !session.turns.iter().any(|t| &t.id == target_tid)
+        {
+            return Err(unprocessable_field(
+                "target_turn_id",
+                "turn_not_found",
+                format!("Turn '{target_tid}' does not exist in session '{session_id}'"),
+            ));
+        }
+        let note = trimmed_note.clone();
+        let (graph, revision) = (flow_graph.as_ref(), next_spec_version);
+        let tried = revise_session_once(&store, session, revision, graph, &agents, &req, note);
+        if let Some(done) = tried.await? {
+            break done;
+        }
+    };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    // With the project's sync on, the driver commits the new documents onto the session's own
+    // branch; a failure is said on the turn and never refuses the revision.
+    if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
+        let title = format!("Spec v{next_spec_version}");
+        let command = SessionCommand::CommitDocuments { turn_id, title };
+        let runs = Arc::clone(&state.run_manager);
+        let asked = (state.session_drivers).ask(
+            Arc::clone(&store),
+            runs,
+            session_id.clone(),
+            vec![command],
+        );
+        let _ = asked.await;
+    }
+    wake_driver(&state, &store, &session_id).await;
+
+    Ok(Json(ReviseSessionSpecResponse {
+        session: with_stopped_by(&store, saved).await?,
+        spec_version: Some(next_spec_version),
+        reset_turn_id: plan.reset_turn_id,
+        reopened_turn_ids: plan.reopened_turn_ids,
+        preserved_card_ids: plan.preserved_card_ids,
+        replaced_card_ids: plan.replaceable_card_ids,
+    }))
+}
+
+/// The session part of one try of [`revise_session_spec`] on `session` as read, at the spec
+/// version `next_spec_version` already written: the turns it reopens, its note, the cards it
+/// replaces. The saved session, the plan and the turn the note went on; `Ok(None)` when its write
+/// met another write.
+async fn revise_session_once(
+    store: &WorkspaceStore,
+    mut session: Session,
+    next_spec_version: u32,
+    flow_graph: Option<&FlowGraph>,
+    agents: &[AgentProfile],
+    req: &ReviseSessionSpecRequest,
+    trimmed_note: Option<String>,
+) -> Result<Option<(Session, flow_engine::SpecRevisionPlan, Option<TurnId>)>, Spec002ApiError> {
+    let read = session.updated_at_utc_ms;
+    let now = now_utc_ms();
+    session.spec_version = Some(next_spec_version);
     let plan = plan_spec_revision(
         &session,
-        flow_graph.as_ref(),
-        &agents,
+        flow_graph,
+        agents,
         req.target_turn_id.as_ref(),
         req.reset_cards.unwrap_or(false),
     );
@@ -4393,39 +5193,17 @@ async fn revise_session_spec(
 
     recompute_status_preserving_explicit_pause(&mut session, !plan.reopened_turn_ids.is_empty());
     session.updated_at_utc_ms = now;
-    let saved = store
-        .db()
-        .update_session(&session, read)
-        .await?
-        .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
-    // With the project's sync on, the driver commits the new documents onto the session's own
-    // branch; a failure is said on the turn and never refuses the revision.
-    if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
-        let title = format!("Spec v{next_spec_version}");
-        let command = SessionCommand::CommitDocuments { turn_id, title };
-        let runs = Arc::clone(&state.run_manager);
-        let asked = (state.session_drivers).ask(
-            Arc::clone(&store),
-            runs,
-            session_id.clone(),
-            vec![command],
-        );
-        let _ = asked.await;
-    }
-    wake_driver(&state, &store, &session_id).await;
-
-    Ok(Json(ReviseSessionSpecResponse {
-        session: with_stopped_by(&store, saved).await?,
-        spec_version: Some(next_spec_version),
-        reset_turn_id: plan.reset_turn_id,
-        reopened_turn_ids: plan.reopened_turn_ids,
-        preserved_card_ids: plan.preserved_card_ids,
-        replaced_card_ids: plan.replaceable_card_ids,
-    }))
+    let written = write_session(store, &session, read).await?;
+    Ok(written.map(|saved| (saved, plan, comment_turn_id)))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_route_probe_card_still_parses() {
+        assert!(super::route_probe_card(&flow_contracts::SessionId::from("ses_1")).is_some());
+    }
+
     use super::*;
     use serde_json::json;
 

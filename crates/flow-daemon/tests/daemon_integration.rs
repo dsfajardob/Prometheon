@@ -2030,6 +2030,7 @@ async fn run_places_worktrees_scratch_and_logs_in_workspace_and_writes_nothing_t
 #[tokio::test]
 async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult {
     use flow_contracts::{CreateProjectRequest, Project, WorkspacePaths};
+    use flow_daemon::{DaemonDb, workspace_stores::WorkspaceStores};
     use flow_git_cas::FsAssetStore;
 
     let tmp = TempDir::new()?;
@@ -2097,17 +2098,24 @@ async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult
         .await?;
     daemon.shutdown().await;
 
-    // Restart so no workspace store is cached in memory; GET /api/assets/{hash} resolves lazily.
+    // The lazy path, on stores with no background task: a running daemon's own boot tasks
+    // (the trigger tick, among others) read every known workspace and cache its store.
+    // Resolving a blob opens only the store of the workspace that holds it.
+    {
+        let db = DaemonDb::connect(&data_dir).await?;
+        let stores = WorkspaceStores::new();
+        assert!(stores.open_stores_snapshot().await.is_empty());
+        let (path, _) = stores.resolve_asset(&db, &blob_a.hash).await?;
+        assert_eq!(tokio::fs::read(&path).await?, b"blob-from-a");
+        let open: Vec<PathBuf> = (stores.open_stores_snapshot().await.iter())
+            .map(|s| std::fs::canonicalize(&s.paths().workspace_root))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(open, [std::fs::canonicalize(&ws_a)?]);
+        stores.close_all().await;
+    }
+
+    // Through the routes on a restarted daemon.
     let restarted = start_test_daemon(&data_dir, None).await?;
-    assert_eq!(
-        restarted
-            .state()
-            .workspaces
-            .open_stores_snapshot()
-            .await
-            .len(),
-        0
-    );
 
     let cases: [(&str, String, StatusCode, Option<&[u8]>); 3] = [
         (

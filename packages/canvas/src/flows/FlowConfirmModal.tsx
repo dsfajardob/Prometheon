@@ -3,8 +3,8 @@ import type { ReactElement } from 'react';
 import { Button } from '@prometheon/ui';
 import { X } from 'lucide-react';
 
-export type FlowConfirmAction = 'duplicate' | 'delete';
-export type FlowConfirmTargetKind = 'flow' | 'template';
+export type FlowConfirmAction = 'duplicate' | 'delete' | 'install_update';
+export type FlowConfirmTargetKind = 'flow' | 'template' | 'agent';
 
 export interface FlowConfirmModalProps {
   readonly isOpen: boolean;
@@ -13,6 +13,8 @@ export interface FlowConfirmModalProps {
   readonly targetName: string;
   readonly targetId: string;
   readonly isPending?: boolean | undefined;
+  /** The shipped version an `install_update` puts in place of the user's copy. */
+  readonly installVersion?: number | undefined;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }
@@ -28,6 +30,8 @@ function getConfirmHeading(
         : 'Duplicate flow?';
     case 'delete':
       return targetKind === 'template' ? 'Delete template?' : 'Delete flow?';
+    case 'install_update':
+      return 'Install updated version?';
     default:
       return action satisfies never;
   }
@@ -43,6 +47,7 @@ export function FlowConfirmModal(
     targetName,
     targetId,
     isPending = false,
+    installVersion,
     onCancel,
     onConfirm,
   } = props;
@@ -69,6 +74,7 @@ export function FlowConfirmModal(
   }
 
   const isDelete = action === 'delete';
+  const isInstall = action === 'install_update';
   const heading = getConfirmHeading(action, targetKind);
   const configFilePath =
     targetKind === 'template'
@@ -108,7 +114,11 @@ export function FlowConfirmModal(
         </div>
 
         <p className="mt-4 text-[13px] leading-relaxed text-muted-foreground">
-          {isDelete ? (
+          {isInstall ? (
+            <>
+              Install version <span className="tabular-nums">{String(installVersion ?? '')}</span> of {targetName}? It replaces your copy. Your copy is kept and you can bring it back.
+            </>
+          ) : isDelete ? (
             <>
               This permanently removes the{' '}
               {targetKind === 'template' ? 'template' : 'flow'} definition{' '}
@@ -146,7 +156,9 @@ export function FlowConfirmModal(
             testId="flow-confirm-accept"
           >
             <span>
-              {isPending
+              {isInstall
+                ? isPending ? 'Installing...' : 'Install'
+                : isPending
                 ? isDelete
                   ? 'Deleting...'
                   : 'Duplicating...'

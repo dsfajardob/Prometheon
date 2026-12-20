@@ -6,17 +6,18 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind, EffortId, FallbackList,
-    FieldValidationError, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot,
-    FlowSlotEdge, FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode,
-    HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId,
-    NodeKind, OutputContract, OutputKind, OverrideLayer, Project, ProjectFlowBinding,
-    ProjectSettings, PromptPartOrigin, RagStrategyInfo, SlotReadiness, ValidationError, ports,
+    AvailableRoutesResponse, ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind,
+    EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef, FlowConfigFile,
+    FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
+    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection, HarnessId,
+    HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
+    OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin,
+    RagStrategyInfo, SlotReadiness, StepId, ValidationError, documents_of_record_paths, ports,
 };
 
 use crate::{
     TurnRoundFlowEngine, agent_binding::bind_agent_nodes, custom_program::is_valid_env_var_name,
-    flow_portability::collect_secret_pattern_hits,
+    flow_portability::collect_secret_pattern_hits, session_engine::routing::describe_routes,
 };
 
 /// Character count threshold above which the Project Core System Instruction
@@ -179,6 +180,40 @@ pub fn compose_system_prompt_for_output(
         composed.rendered.push_str(CLEAN_REPO_FOOTER);
     }
     composed
+}
+
+/// The owner routes a Cards or Verdict agent is told, one line per folder, so each card or
+/// finding it hands in carries a tag that reaches an owner of its folder
+/// ([`PromptPartOrigin::RuntimeFooter`]). `None` for other outputs or when there are no routes.
+#[must_use]
+pub fn owner_routes_part(
+    output_kind: OutputKind,
+    routes: &[AvailableRoutesResponse],
+) -> Option<ComposedPromptPart> {
+    match output_kind {
+        OutputKind::Cards | OutputKind::Verdict => {}
+        OutputKind::Any
+        | OutputKind::Text
+        | OutputKind::Code
+        | OutputKind::Data
+        | OutputKind::Asset => return None,
+    }
+    let mut content = String::from(
+        "## Card owners\nTag each card with a route of its folder; a card no route takes is \
+         refused.",
+    );
+    for folder in routes.iter().filter(|f| !f.routes.is_empty()) {
+        let name = folder
+            .folder_id
+            .as_deref()
+            .map_or_else(|| "No folder".to_owned(), |id| format!("Folder `{id}`"));
+        let _ = write!(content, "\n- {name}: {}", describe_routes(&folder.routes));
+    }
+    content.contains("\n- ").then(|| ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some("owner routes".to_owned()),
+        content,
+    })
 }
 
 /// Deterministically assembles a worker's system prompt without attached
@@ -905,6 +940,25 @@ fn compose_run_project_system_prompt(project: &Project) -> String {
     compose_system_prompt("", &run_project).rendered
 }
 
+/// Puts on each agent node of `graph` the agent its project's binding for `graph`'s flow (the
+/// one of `bindings` whose template id is the graph's id) assigns to it, and returns that
+/// binding. The node keeps its own overrides. A run start and every estimate of the cards a run
+/// will work apply it, so both name the agent that really starts.
+pub fn apply_slot_assignments<'a>(
+    graph: &mut FlowGraph,
+    bindings: &'a [ProjectFlowBinding],
+) -> Option<&'a ProjectFlowBinding> {
+    let binding = (bindings.iter()).find(|b| b.flow_template_id.as_str() == graph.id.as_str())?;
+    for node in &mut graph.nodes {
+        if let NodeKind::Agent { agent_id, .. } = &mut node.kind
+            && let Some(assigned_id) = binding.slot_assignments.get(node.id.as_str())
+        {
+            *agent_id = Some(assigned_id.clone());
+        }
+    }
+    Some(binding)
+}
+
 /// Shared pure binder applying optional project slot assignments, project system prompt (naming the
 /// node's runtime working directory rather than the user's checkout), static variables, and cached
 /// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes`] pass.
@@ -1306,6 +1360,25 @@ pub fn flow_outputs_code(
             | NodeKind::LoopController { .. }
             | NodeKind::Router { .. } => false,
         })
+}
+
+/// The documents of record a step's own agents declare now (`OutputContract::Text` files),
+/// which a passing step check may lock. `agents` are the known agents; one not found declares
+/// none.
+#[must_use]
+pub fn step_documents_of_record(
+    bindings: &[FlowAgentBindingDef],
+    step_id: &StepId,
+    agents: &[AgentProfile],
+) -> Vec<String> {
+    documents_of_record_paths(
+        bindings
+            .iter()
+            .filter(|binding| binding.turn_id.as_ref() == Some(step_id))
+            .filter_map(|binding| binding.agent_id.as_ref())
+            .filter_map(|id| agents.iter().find(|agent| &agent.id == id))
+            .map(|agent| &agent.output_contract),
+    )
 }
 
 /// Validates whether a session may run without scoped project folders.
@@ -1720,6 +1793,39 @@ mod tests {
         }
         for forbidden in ["agent instructions", "prompts", "plans", "task lists"] {
             assert!(CLEAN_REPO_FOOTER.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn owner_routes_reach_cards_and_verdict_prompts_only() {
+        let route = |tag: &str| flow_contracts::RouteTarget {
+            tag: (!tag.is_empty()).then(|| tag.to_owned()),
+            node_id: NodeId::from("dev"),
+            agent_name: "Web Dev".to_owned(),
+            step_id: None,
+        };
+        let folder = |id: Option<&str>, routes| AvailableRoutesResponse {
+            session_id: flow_contracts::SessionId::new("ses_1"),
+            folder_id: id.map(str::to_owned),
+            routes,
+            owners_checked: Some(true),
+        };
+        let routes = [
+            folder(Some("web"), vec![route("ui"), route("")]),
+            folder(None, Vec::new()),
+        ];
+        let text = "## Card owners\nTag each card with a route of its folder; a card no route \
+                    takes is refused.\n- Folder `web`: `ui` → Web Dev, any tag → Web Dev";
+        // (output kind, routes, prompt part)
+        let cases = [
+            (OutputKind::Cards, &routes[..], Some(text)),
+            (OutputKind::Verdict, &routes[..], Some(text)),
+            (OutputKind::Code, &routes[..], None),
+            (OutputKind::Cards, &routes[1..], None),
+        ];
+        for (kind, routes, want) in cases {
+            let part = owner_routes_part(kind, routes);
+            assert_eq!(part.as_ref().map(|p| p.content.as_str()), want, "{kind:?}");
         }
     }
 
@@ -2818,6 +2924,7 @@ mod tests {
                 None,
             )],
             vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("step_1"),
                 order_index: 1,
                 title: "Build".to_owned(),
@@ -2835,6 +2942,10 @@ mod tests {
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
         );
         assert!(flow_outputs_code(&step_code, &agents, &empty_disabled));
@@ -2986,5 +3097,136 @@ mod tests {
                 .iter()
                 .all(|s| s.available && s.unavailable_reason.is_none())
         );
+    }
+
+    #[test]
+    fn step_documents_of_record_reads_only_the_steps_own_agents() -> Result<(), serde_json::Error> {
+        let text = |files: &[&str]| OutputContract::Text {
+            expected_files: files.iter().map(|f| (*f).to_owned()).collect(),
+        };
+        let agents = [
+            sample_agent(
+                "agt_spec",
+                "Spec",
+                "ClaudeCode",
+                "m",
+                None,
+                text(&["docs/spec.md"]),
+            ),
+            sample_agent(
+                "agt_notes",
+                "Notes",
+                "ClaudeCode",
+                "m",
+                None,
+                text(&["notes.md"]),
+            ),
+        ];
+        let binding = |agent: &str, step: &str| {
+            serde_json::from_value::<FlowAgentBindingDef>(serde_json::json!({"node_id": agent,
+                "label": agent, "agent_id": agent, "turn_id": step,
+                "position": {"x": 0.0, "y": 0.0}}))
+        };
+        let bindings = [
+            binding("agt_spec", "spec")?,
+            binding("agt_notes", "build")?,
+            binding("agt_missing", "spec")?,
+        ];
+        assert_eq!(
+            step_documents_of_record(&bindings, &StepId::from("spec"), &agents),
+            vec!["docs/spec.md".to_owned()]
+        );
+        Ok(())
+    }
+
+    /// The project's binding for the graph's flow puts its agent on each assigned node, keeping
+    /// the node's overrides; an unassigned node keeps its agent; an assignment naming an agent
+    /// that does not exist is put as it is (the binder reports it); another flow's binding and
+    /// no binding change nothing.
+    #[test]
+    fn apply_slot_assignments_puts_the_assigned_agent_on_each_assigned_node() {
+        use flow_contracts::{AgentOverride, FlowId, FlowNode, NodePosition};
+        let overrides = Some(AgentOverride {
+            model: Some("own-model".to_owned()),
+            ..AgentOverride::default()
+        });
+        let node = |id: &str, agent: &str| FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            kind: NodeKind::Agent {
+                agent_id: Some(AgentId::from(agent)),
+                overrides: overrides.clone(),
+                output_globs: Vec::new(),
+                required_output: None,
+            },
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            ui_meta: None,
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("flw_bound"),
+            name: "Bound".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                node("assigned", "agt_authored"),
+                node("unassigned", "agt_authored"),
+                node("ghost", "agt_authored"),
+            ],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let binding = |flow: &str| ProjectFlowBinding {
+            project_id: ProjectId::from("prj_01TESTPROJECT00000000000000"),
+            flow_template_id: FlowTemplateId::new(flow),
+            slot_assignments: HashMap::from([
+                ("assigned".to_owned(), AgentId::from("agt_project")),
+                ("ghost".to_owned(), AgentId::from("agt_does_not_exist")),
+            ]),
+            updated_at_utc_ms: 1,
+        };
+        let agents_of = |g: &FlowGraph| {
+            (g.nodes.iter())
+                .filter_map(|n| {
+                    let NodeKind::Agent {
+                        agent_id,
+                        overrides,
+                        ..
+                    } = &n.kind
+                    else {
+                        return None;
+                    };
+                    Some((
+                        n.id.as_str().to_owned(),
+                        agent_id.clone(),
+                        overrides.clone(),
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        let authored = agents_of(&graph);
+        let with =
+            |id: &str, agent: &str| (id.to_owned(), Some(AgentId::from(agent)), overrides.clone());
+        // (bindings, the binding applied, each node's agent after)
+        let bound = [binding("flw_other"), binding("flw_bound")];
+        let cases: [(&[ProjectFlowBinding], Option<&str>, Vec<_>); 3] = [
+            (
+                &bound,
+                Some("flw_bound"),
+                vec![
+                    with("assigned", "agt_project"),
+                    with("unassigned", "agt_authored"),
+                    with("ghost", "agt_does_not_exist"),
+                ],
+            ),
+            (&bound[..1], None, authored.clone()),
+            (&[], None, authored),
+        ];
+        for (bindings, applied, want) in cases {
+            let mut g = graph.clone();
+            let got = apply_slot_assignments(&mut g, bindings);
+            let got = got.map(|b| b.flow_template_id.as_str());
+            assert_eq!((got, agents_of(&g)), (applied, want), "{bindings:?}");
+        }
     }
 }

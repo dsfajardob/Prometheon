@@ -13,6 +13,7 @@ import type {
   FlowSummary,
   FlowTemplateId,
   HarnessOverview,
+  InstantiateTemplateResponse,
   PluginRegistry,
   Project,
   ProjectId,
@@ -24,9 +25,9 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
-  Spec002ApiError,
   createBlankTurnAwareFlow,
   createDisclaimerApiClient,
+  createEstimateApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
   createTakeBackApiClient,
@@ -196,6 +197,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => identityClient ?? createGitDeliveryApiClient(resolvedApiBaseUrl),
     [identityClient, resolvedApiBaseUrl],
   );
+
+  const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
 
   const resolvedArtifactsClient = artifactsClient ?? null;
 
@@ -744,6 +747,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
+  const handleReloadTemplates = useCallback(async (): Promise<void> => {
+    setFlowTemplates((await resolvedHarnessClient.listFlowGraphTemplates()).map(normalizeLoadedFlowLayout));
+  }, [resolvedHarnessClient]);
+
+  // A flow made from a template on the daemon may come with new agents: the roster reads them.
+  const handleTemplateInstantiated = useCallback(async (result: InstantiateTemplateResponse): Promise<void> => {
+    if (result.created_agents.length > 0) await useAgentRosterStore.getState().loadAgents(resolvedSpec002Client);
+  }, [resolvedSpec002Client]);
+
   const handleDeleteTemplate = useCallback(
     async (templateId: FlowId): Promise<void> => {
       if (resolvedHarnessClient.deleteFlowTemplate !== undefined) {
@@ -760,27 +772,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
+  // The Flows page has already imported the file through the harness client: this only lists it,
+  // and opens it unless `open` is false (a flow held for review is listed before it is opened).
   const handleImportFlow = useCallback(
-    async (
-      config: FlowConfigFile,
-      compiledGraph: FlowGraph,
+    (
+      _config: FlowConfigFile,
+      persistedGraph: FlowGraph,
       asTemplate: boolean,
-    ): Promise<void> => {
-      let persistedGraph = compiledGraph;
-      if (resolvedHarnessClient.importFlowConfig !== undefined) {
-        try {
-          persistedGraph = await resolvedHarnessClient.importFlowConfig(
-            config,
-            asTemplate,
-          );
-        } catch (err: unknown) {
-          if (err instanceof FlowApiError || err instanceof Spec002ApiError) {
-            throw err;
-          }
-          // Ignore offline network errors and proceed with locally validated graph.
-        }
-      }
-
+      open: boolean = true,
+    ): void => {
       const normalizedGraph =
         (persistedGraph.ui_meta?.turns.length ?? 0) > 0
           ? turnRoundFlowEngine.ensureStartAndEndNodes(persistedGraph)
@@ -794,9 +794,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         return;
       }
 
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
       setDeletedFlowIds((prev) => {
         if (!prev.has(normalizedGraph.id)) {
           return prev;
@@ -809,11 +806,17 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         normalizedGraph,
         ...prev.filter((flow) => flow.id !== normalizedGraph.id),
       ]);
+      if (!open) {
+        return;
+      }
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
       setActiveTurnFilter(null);
       loadFlow(normalizedGraph);
       setFlowsSubView('graph');
     },
-    [disconnectRunStream, loadFlow, resolvedHarnessClient],
+    [disconnectRunStream, loadFlow],
   );
 
   const handleApplyProjectRepo = useCallback(
@@ -1164,11 +1167,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
         documentsClient={resolvedIdentityClient}
+        estimateClient={estimateClient}
       />
     ),
     [
       activeSessionTab,
       closeSession,
+      estimateClient,
       knownFlows,
       resolvedIdentityClient,
       resolvedRegistry,
@@ -1228,6 +1233,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   onDeletedItemRestored={handleDeletedItemRestored}
+                  harnessClient={resolvedHarnessClient}
+                  onTemplateInstantiated={handleTemplateInstantiated}
+                  onTemplatesChanged={handleReloadTemplates}
                 />
               ) : (
                 <DedicatedFlowGraphView
@@ -1279,6 +1287,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 identityClient={resolvedIdentityClient}
+                estimateClient={estimateClient}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
                 workerClient={workerClient ?? undefined}
@@ -1306,6 +1315,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
             identityClient={resolvedIdentityClient}
+            estimateClient={estimateClient}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);
             }}

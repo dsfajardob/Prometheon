@@ -1,6 +1,6 @@
 # STATUS
 
-Updated 2026-12-19. Live status of **Line A** (Claude Code). Line B's is `docs/plan/LANE-B-STATUS.md`
+Updated 2026-12-20. Live status of **Line A** (Claude Code). Line B's is `docs/plan/LANE-B-STATUS.md`
 on branch `lane-b`. Read `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. **Progress board for both
 lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, gate, verdict and merge). History up to
 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
@@ -14,35 +14,37 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 
 ## Line A now
-- **EPC-007** (epic/EPC-007-specification-and-planning, 8e3459a9): CHECKED, PLAN, OWNER,
-  ESTIMATE and SIZE are on the epic. One feature is open: TEAM. Tasks in flight, gates and
-  verdicts: `docs/plan/PROGRESS.md` §6.
-- **SIZE (done):** both estimate reads carry `appetite_policy`, the one source of the minutes
-  for the screens. Rulings: warn at 1.0 times the appetite; Auto with no `Size:` line is
-  Medium; a stale `Size:` line never decides on a step's branch. SIZE-05: a step's value
-  follows its output kind (it was the first output port in name order; the same fault is on
-  `dev` until this epic merges).
-- **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. It holds the whole epic
-  (392d67ad). TEAM-07 (the flow: version 2, "Standard product team") is
-  merged (2d5c8af8); rulings: one node per role per step, a QA checker node inside Spec, no
-  architect route in Implementation, loops end on `approved == true`, Integration is an Any
-  step (a Verdict step after the per-card step reviews the whole round). Its review added
-  07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
-  07C is merged. **TEAM-08 (the fake-CLI suite) found the shipped team cannot run a session**:
-  a step's run keeps every talk line of the flow and is refused. Row TEAM-07E fixes it, a
-  repaired plan on a Git branch, and adds the selection gate to Planning; then TEAM-08's
-  implementer goes on (b, c, d). 07D, 07E, 08, 09, 11, 12 and 12B are merged. In work: 10 (review), 12C. Then TEAM-10, TEAM-11,
-  the full gate, the feature review with screenshots (the fake CLI of TEAM-08 drives them).
-- **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
-  from the rows and this file if it is gone.
-- **Left over from the reviews:** nothing lives only in the scratchpad now. In the epic:
-  rows TEAM-09 (one reading of an answer), TEAM-10 (locked documents, templates), TEAM-11 (UI
-  import and size wording), TEAM-12 and 12B (tests that fail under load: the cause of two is a
-  daemon race, card routes answering 409 with no version sent). Later: the "Carried over"
-  lines of EPC-008 (QA loop, Integration, whole-flow runs), EPC-013 (prices), EPC-016 (Home).
-- **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
-  step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
-- **Next after EPC-007:** EPC-008 (A2).
+- **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
+  Full gate green with `dev` merged in (aa69522a); epic audit: one finding, caused by that
+  merge, fixed with a test (3ce969c0). **Workspace schema 31.** Its branches are removed.
+- **Rulings later work relies on:** warn at 1.0 times the appetite; Auto with no `Size:` line is
+  Medium; a step's value follows its output kind. The team: one node per role per step, a QA
+  checker node inside Spec, loops end on `approved == true`, Integration is an Any step (a
+  Verdict step again is carried to EPC-008). A locked document is put back on every finding,
+  and a check that cannot be made fails the unit.
+- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`). **Its data
+  model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a card's state stays in the
+  session record; one driver method moves a card and writes the card and `CardMoved` in one
+  transaction; the event log is the move history; only `card_file_views` and `review_comments`
+  become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
+  paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
+  they open.
+- **Feature branches** (each from the epic): in the epic (7f778487, full gates green) are
+  BOARD 01, 02, 02B, 02C; WORK 01, 02, 03, 07 to 10; QA 01, 03, 04; DIFF 01 to 04 (schema 32);
+  REVIEW 01, 01B. Merged on their branches: BOARD-03 (UI; the epic merged in, screens seen),
+  REVIEW-01C, REVIEW-03, QA-05. In flight: QA-02 (fix run), BOARD-04 (review), QA-06.
+- **Found on the way, each with its row:** a card gate does not hold a card out of Done with
+  YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
+  (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
+  build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail beside a full gate (carried row of the trigger tick):
+  no full gate while a task's fast gate tests the daemon; read the next failure's two values.
+- Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
+  (`task-open.sh <id> --note`) are in the session scratchpad only.
+- **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
+  (`tests/fixtures/fake-standard-team.mjs`) plays every role once the driver points the
+  `claude` and `codex` shims at it. The scratch workspace keeps its sessions between runs.
+- **A feature's full gate reads files no fast gate reads** (the TypeScript lint of
+  `tests/fixtures/*.mjs` when a task changes no UI package): expect a line or two there.
 
 ## Handoffs to Line B
 - **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
@@ -52,6 +54,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 2. The commit identity fallback when no Git identity is set (IDENTITY-FALLBACK).
 3. Whether to close the Emergency Stop window gap (flow and trial runs started in the 5 s before a
    stop takes hold escape it).
+4. The word for a session's size: "Appetite" (kept) or "Size".
+5. Estimates from history: cards "on the same model" as a preference (kept) or as a rule.
 
 ## Line A backlog (small, not in the plan rows)
 - `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
@@ -62,7 +66,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   (see the archive for details).
 
 ## Known flaky tests (rerun once; a second failure is real)
-`queued_launches_survive_a_restart…` (fixed on `dev` by POOL-01; older branches still show it),
 `steps_progress_in_order_and_prerequisites_hold`, `turn_transitions_integration::a_stopped_daemons…`,
 `provider_detect::timeout_guard_aborts_hanging_probe…` (Line B's B0-02 takes them).
 
@@ -74,6 +77,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-348 of 640 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
-In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
+375 of 655 plan rows done (57%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

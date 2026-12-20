@@ -1141,6 +1141,12 @@ mod tests {
                 expected_version,
                 "{id} unexpected checked_versions"
             );
+            // Size defaults are our own rough heuristics, labelled as such, so every harness
+            // ships them; prices are claims about a provider and are never shipped (below).
+            assert!(
+                entry.definition.estimate_defaults.is_some(),
+                "{id} must ship estimate_defaults"
+            );
             for model in &entry.definition.models {
                 let expected_default_effort: Option<&str> = None;
                 assert_eq!(

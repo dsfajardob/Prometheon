@@ -343,6 +343,10 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
         let graph_ui = graph.ui_meta.as_ref();
 
         Ok(FlowConfigFile {
+            // The graph carries neither the appetite policy nor the definition version; whoever
+            // writes the file keeps them.
+            appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
             flow_id: graph.id.clone(),
@@ -958,6 +962,7 @@ mod tests {
                 default_yolo: None,
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 0,
                     title: "Turn 1".to_owned(),
@@ -975,6 +980,10 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 }],
                 is_template: true,
                 template_badge: Some("Loop".to_owned()),
@@ -1086,6 +1095,8 @@ mod tests {
         let engine = default_flow_engine();
 
         let config = FlowConfigFile {
+            appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_start_agent_end"),
@@ -1113,6 +1124,7 @@ mod tests {
                 auto_advance: false,
             }],
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -1130,6 +1142,10 @@ mod tests {
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             inputs: Vec::new(),
             agents: vec![FlowAgentBindingDef {
@@ -1350,6 +1366,8 @@ mod tests {
 
         let engine = default_flow_engine();
         let config = FlowConfigFile {
+            appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_v2_roundtrip"),
@@ -1371,6 +1389,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
                     order_index: 1,
                     title: "Draft".to_owned(),
@@ -1388,8 +1407,13 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_2"),
                     order_index: 2,
                     title: "Review".to_owned(),
@@ -1407,6 +1431,10 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
             ],
             inputs: Vec::new(),

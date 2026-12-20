@@ -499,7 +499,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     expect(onOpenRun).toHaveBeenCalledWith('run_01J_SINGLE');
   });
 
-  it('switches to Software Team Flow showing all 4 role slots, SPEC-003 disabled Run notice, Review Loop edge, and 422 ErrorBanner on incompatible slot assignment', async () => {
+  it('switches to a team flow showing its 4 step slots from the definition, Run disabled while a slot is unassigned, the Review Loop edge, and a 422 ErrorBanner on an incompatible slot assignment', async () => {
     const project = makeProject();
     const harnesses = makeHarnesses();
     const specWriterAgent = makeAgent({
@@ -549,7 +549,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
       />,
     );
 
-    // Switch to Software Team Flow
+    // Switch to the team flow
     fireEvent.click(
       screen.getByTestId(`flow-selector-card-${TEST_TEAM_FLOW_ID}`),
     );

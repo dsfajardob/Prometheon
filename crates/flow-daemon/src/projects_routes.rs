@@ -2004,6 +2004,32 @@ fn agent_history_value(
         )
 }
 
+/// A global agent's original version with the definition version it really had: the stored
+/// file's, else the shipped one (`version_to_write`). The profile export carries none, so a
+/// restore of it would otherwise drop the version and offer an update to what it already is.
+async fn with_global_definition_version(
+    state: &AppState,
+    id: &AgentId,
+    original: Result<serde_json::Value, serde_json::Error>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let path = crate::agent_configs::agent_config_path(&state.data_dir, id);
+    let stored = tokio::fs::read_to_string(&path).await.ok();
+    let kind = crate::definition_updates::ShippedKind::Agents;
+    let version = crate::definition_updates::version_to_write(
+        kind,
+        id.as_str(),
+        None,
+        stored.as_deref(),
+        None,
+    );
+    original.map(|mut value| {
+        if let (Some(version), Some(object)) = (version, value.as_object_mut()) {
+            object.insert("definition_version".to_owned(), version.get().into());
+        }
+        value
+    })
+}
+
 pub(crate) async fn save_agent(
     state: &AppState,
     entry_opt: Option<&WorkspaceListEntry>,
@@ -2095,11 +2121,13 @@ pub(crate) async fn save_agent(
         None => {
             // The global save records the original baseline only after the write succeeds.
             let original_before = if first_change {
-                state
-                    .db
-                    .get_agent(&profile.id)
-                    .await?
-                    .map(|before| agent_history_value(&before, registry))
+                match state.db.get_agent(&profile.id).await? {
+                    Some(before) => {
+                        let original = agent_history_value(&before, registry);
+                        Some(with_global_definition_version(state, &profile.id, original).await)
+                    }
+                    None => None,
+                }
             } else {
                 None
             };

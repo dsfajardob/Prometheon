@@ -107,7 +107,7 @@ function makeDefaultTemplates(): readonly FlowTemplate[] {
     },
     {
       id: TEST_TEAM_FLOW_ID,
-      name: 'Software Team Flow',
+      name: 'Team Flow',
       summary:
         'Four-role engineering pipeline with a bounded Developer <-> QA Reviewer verification loop.',
       role_slots: [
@@ -1354,7 +1354,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     assertZeroCredentialInputs(container);
   });
 
-  it('3) enforces Software Team Flow 422 output check & SPEC-003 Run disable, and runs Single Agent Flow with live WebSocket telemetry streaming into Watch', async () => {
+  it('3) enforces a team flow\'s 422 output check and Run disabled while a slot is unassigned, and runs Single Agent Flow with live WebSocket telemetry streaming into Watch', async () => {
     const project = makeProjectFixture();
     const textAgent = makeAgentFixture({
       id: 'agt_spec_writer',

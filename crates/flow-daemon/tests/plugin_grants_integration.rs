@@ -680,6 +680,10 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         no_send_back: std::collections::BTreeSet::new(),
         resume: None,
         breakpoints: None,
+        owner_routes: Vec::new(),
+        appetite: None,
+        no_appetite: std::collections::BTreeSet::new(),
+        node_kinds: std::collections::BTreeMap::new(),
         node_overrides: std::collections::BTreeMap::from([(
             NodeId::from("sess_node"),
             flow_contracts::AgentOverride {

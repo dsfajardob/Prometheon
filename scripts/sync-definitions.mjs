@@ -34,12 +34,32 @@ function validateOptionalSortIndex(fileName, data, errors) {
   }
 }
 
+// `definition_version` of an agent or flow file (not `schema_version`): missing or null means
+// version 1, anything else must be an integer of 1 or more, as in the daemon and the UI.
+function validateOptionalDefinitionVersion(fileName, data, errors) {
+  const version = data.definition_version;
+  if (version === undefined || version === null) {
+    return;
+  }
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_U32) {
+    errors.push(
+      `${fileName}: definition_version must be an integer of 1 or more when present (got ${JSON.stringify(version)})`,
+    );
+  }
+}
+
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
     return { width: 96, height: 38 };
   }
   if (role === 'input') {
     return { width: 204, height: 84 };
+  }
+  if (role === 'router') {
+    return { width: 180, height: 88 };
+  }
+  if (role === 'code') {
+    return { width: 212, height: 96 };
   }
   const gateRole = node.gate_role ?? null;
   if (gateRole === 'AutoDecision' || gateRole === 'LoopRouter') {
@@ -108,6 +128,7 @@ function validateAgents(agentEntries, errors) {
       );
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
   }
   return knownAgentIds;
 }
@@ -128,7 +149,7 @@ function hasValidPosition(node) {
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
-const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null']);
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
 
@@ -184,6 +205,92 @@ function findConditionProblem(raw) {
   return null;
 }
 
+// The most revisions a step check may ask for; the same cap as Rust `MAX_CHECK_RETRIES`.
+const MAX_CHECK_RETRIES = 5;
+
+function isSafeRelativePath(raw) {
+  if (typeof raw !== 'string' || raw.includes('\0')) return false;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /^[/\\]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed)) return false;
+  const segments = trimmed.split(/[/\\]/);
+  return !segments.includes('..') && segments.some((s) => s.length > 0 && s !== '.');
+}
+
+// One concrete file inside the documents folder: the rule of Rust `documents_of_record_paths`.
+function isDocumentOfRecordPath(path) {
+  return !/[*?[{]/.test(path) && isSafeRelativePath(path);
+}
+
+// A protected document is a safe relative file path that an agent bound to the step declares
+// in its Text contract's expected files, or that an agent node of the step lists in its
+// `output_globs` as an exact path (no `*`, `?`, `[` or `{`).
+//
+// The documents a step may protect; the rule of Rust `protectable_documents`.
+function stepProtectableDocuments(stepId, agents, agentContracts) {
+  const may = new Set();
+  for (const binding of agents.filter((a) => isNonNullObject(a) && a.turn_id === stepId)) {
+    const contract = agentContracts.get(binding.agent_id);
+    const declared = contract?.kind === 'text' && Array.isArray(contract.expected_files) ? contract.expected_files : [];
+    const captured = Array.isArray(binding.output_globs) ? binding.output_globs.filter((g) => typeof g === 'string') : [];
+    for (const file of [...declared, ...captured].map((f) => String(f).trim())) {
+      if (isDocumentOfRecordPath(file)) may.add(file);
+    }
+  }
+  return may;
+}
+
+function validateStepCheckFields(fileName, turns, agents, agentContracts, errors) {
+  const steps = turns.filter(isNonNullObject);
+  for (const turn of steps) {
+    const id = String(turn.id);
+    if (turn.check_by != null) {
+      const agent = agents.find((a) => isNonNullObject(a) && a.node_id === turn.check_by);
+      const kind = agent?.output_kind ?? steps.find((s) => agent && s.id === agent.turn_id)?.output_kind;
+      if (!agent) errors.push(`${fileName}: turn '${id}' check_by names unknown agent node '${String(turn.check_by)}'`);
+      else if (kind !== 'Verdict') errors.push(`${fileName}: turn '${id}' check_by names '${String(turn.check_by)}', which outputs no Verdict`);
+    }
+    for (const field of ['max_check_retries', 'protected_documents', 'forbid_protected_doc_edits']) {
+      if (turn[field] != null && turn.check_by == null) errors.push(`${fileName}: turn '${id}' ${field} needs check_by`);
+    }
+    const cap = turn.max_check_retries;
+    if (cap != null && (!Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES)) {
+      errors.push(`${fileName}: turn '${id}' max_check_retries must be an integer from 1 to ${MAX_CHECK_RETRIES}`);
+    }
+    const docs = turn.protected_documents;
+    if (docs != null && !Array.isArray(docs)) {
+      errors.push(`${fileName}: turn '${id}' protected_documents must be a list of paths`);
+    } else if (Array.isArray(docs)) {
+      const declared = stepProtectableDocuments(turn.id, agents, agentContracts);
+      for (const doc of docs) {
+        const path = typeof doc === 'string' ? doc.trim() : null;
+        if (path === null || !isDocumentOfRecordPath(path)) {
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${String(doc)}' must name one file inside the documents folder, not a pattern`);
+        } else if (!declared.has(path)) {
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${path}' is not a document of record this step declares or captures by an exact path`);
+        }
+      }
+    }
+    if (turn.forbid_protected_doc_edits != null && typeof turn.forbid_protected_doc_edits !== 'boolean') {
+      errors.push(`${fileName}: turn '${id}' forbid_protected_doc_edits must be true or false`);
+    }
+  }
+}
+
+// Router route conditions: the prefix and whitelist text of Rust `check_router_routes` and of
+// `DefinitionRegistry` (packages/domain). An owner route reads a card as the router reads an
+// output: `tag` is the card's tag and `card.folder_id` its folder.
+function validateRouterRoutes(fileName, routers, errors) {
+  for (const router of (Array.isArray(routers) ? routers : []).filter(isNonNullObject)) {
+    for (const route of (Array.isArray(router.routes) ? router.routes : []).filter(isNonNullObject)) {
+      if (route.when == null) continue;
+      const problem = typeof route.when === 'string' ? findConditionProblem(route.when) : 'must be a string';
+      if (problem !== null) {
+        errors.push(`${fileName}: Router '${String(router.node_id)}' route '${String(route.id)}' condition ${problem}`);
+      }
+    }
+  }
+}
+
 function validateStepTransitionFields(fileName, turns, connections, errors) {
   const steps = turns.filter(isNonNullObject);
   for (const turn of steps) {
@@ -219,7 +326,7 @@ function validateStepTransitionFields(fileName, turns, connections, errors) {
   }
 }
 
-function validateFlows(flowEntries, knownAgentIds, errors) {
+function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
   const knownFlowById = new Map();
 
   for (const { fileName, data } of flowEntries) {
@@ -234,12 +341,15 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
       knownFlowById.set(data.flow_id, data);
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
 
     const rounds = Array.isArray(data.rounds) ? data.rounds : [];
     const turns = Array.isArray(data.turns) ? data.turns : [];
     const inputs = Array.isArray(data.inputs) ? data.inputs : [];
     const agents = Array.isArray(data.agents) ? data.agents : [];
     const loops = Array.isArray(data.loops) ? data.loops : [];
+    const routers = Array.isArray(data.routers) ? data.routers : [];
+    const codeNodes = Array.isArray(data.code_nodes) ? data.code_nodes : [];
     const connections = Array.isArray(data.connections) ? data.connections : [];
 
     if (!Array.isArray(data.rounds)) errors.push(`${fileName}: rounds must be an array`);
@@ -334,7 +444,7 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
       allNodeIds.add(endNode.node_id);
     }
 
-    for (const groupNode of [...inputs, ...agents, ...loops]) {
+    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes]) {
       if (isNonNullObject(groupNode) && typeof groupNode.node_id === 'string') {
         if (allNodeIds.has(groupNode.node_id)) {
           errors.push(`${fileName}: duplicate node_id '${groupNode.node_id}'`);
@@ -427,6 +537,8 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
     }
 
     validateStepTransitionFields(fileName, turns, connections, errors);
+    validateRouterRoutes(fileName, data.routers, errors);
+    validateStepCheckFields(fileName, turns, agents, agentContracts, errors);
 
     const endNodeId = endNode && typeof endNode.node_id === 'string' ? endNode.node_id : null;
     for (const conn of connections) {
@@ -449,6 +561,8 @@ function validateFlows(flowEntries, knownAgentIds, errors) {
       ...(hasValidPosition(endNode) ? [{ node: endNode, role: 'endpoint' }] : []),
       ...inputs.filter(hasValidPosition).map((node) => ({ node, role: 'input' })),
       ...agents.filter(hasValidPosition).map((node) => ({ node, role: 'agent' })),
+      ...routers.filter(hasValidPosition).map((node) => ({ node, role: 'router' })),
+      ...codeNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
     ];
     for (let i = 0; i < nonLoopNodes.length; i += 1) {
       const entryA = nonLoopNodes[i];
@@ -681,6 +795,32 @@ function validateCleanCodePatterns(entry, secretPatterns, errors) {
   }
 }
 
+// Mirrors HarnessEstimateDefaults::validate (crates/flow-contracts/src/catalog.rs). Unknown
+// keys are allowed so a newer key never drops the harness.
+function validateEstimateDefaults(fileName, defaults, errors) {
+  if (defaults === undefined || defaults === null) return;
+  if (!isNonNullObject(defaults)) {
+    errors.push(`${fileName}: estimate_defaults must be an object`);
+    return;
+  }
+  for (const size of ['s', 'm', 'l', 'integration']) {
+    for (const field of ['duration_secs', 'tokens']) {
+      const range = isNonNullObject(defaults[size]) ? defaults[size][field] : undefined;
+      const tag = `estimate_defaults.${size}.${field}`;
+      const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+      if (!isNonNullObject(range) || !isCount(range.min) || !isCount(range.max)) {
+        errors.push(`${fileName}: ${tag} needs min and max as whole numbers of 0 or more`);
+      } else if (range.min > range.max) {
+        errors.push(`${fileName}: ${tag}: min ${String(range.min)} is above max ${String(range.max)}`);
+      }
+    }
+  }
+  const ratio = defaults.cache_read_ratio;
+  if (typeof ratio !== 'number' || !(ratio >= 0 && ratio <= 1)) {
+    errors.push(`${fileName}: estimate_defaults.cache_read_ratio must be a number between 0 and 1`);
+  }
+}
+
 function validateHarnesses(harnessEntries, errors) {
   const seenHarnesses = new Set();
   const validNum = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
@@ -706,6 +846,7 @@ function validateHarnesses(harnessEntries, errors) {
     if (data.polling_tools !== undefined && (!Array.isArray(data.polling_tools) || !data.polling_tools.every((t) => typeof t === 'string' && t.length > 0 && !/\s/.test(t)))) {
       errors.push(`${fileName}: polling_tools must be an array of tool names without spaces`);
     }
+    validateEstimateDefaults(fileName, data.estimate_defaults, errors);
 
     const seenCmds = new Set();
     if (!Array.isArray(data.commands)) {
@@ -794,7 +935,8 @@ const disclaimerEntry = readJsonFileEntry('disclaimer.json', errors);
 
 validateHarnesses(harnessEntries, errors);
 const knownAgentIds = validateAgents(agentEntries, errors);
-const knownFlowById = validateFlows(flowEntries, knownAgentIds, errors);
+const agentContracts = new Map(agentEntries.map(({ data }) => [data?.agent_id, data?.output_contract]));
+const knownFlowById = validateFlows(flowEntries, knownAgentIds, agentContracts, errors);
 validateSessions(sessionEntries, knownAgentIds, knownFlowById, errors);
 validateSecretPatterns(secretPatternsEntry, errors);
 validateCleanCodePatterns(cleanCodePatternsEntry, secretPatternsEntry?.data, errors);

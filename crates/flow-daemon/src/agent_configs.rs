@@ -6,7 +6,7 @@
 )]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -32,6 +32,7 @@ use flow_harnesses::{
 
 use crate::{
     db::DaemonDb,
+    definition_updates::{ShippedKind, offered_version, version_to_write},
     definitions::{
         agent_cli_id_errors, agent_runtime_cli_id_errors, atomic_write_file,
         build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
@@ -178,6 +179,8 @@ pub fn export_agent_config_file(
         declared_inputs: None,
         declared_outputs: None,
         loop_guard: profile.loop_guard,
+        // The profile does not carry it: a write keeps the stored file's.
+        definition_version: None,
     })
 }
 
@@ -252,6 +255,8 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         declared_inputs: declared_inputs.clone(),
         declared_outputs: declared_outputs.clone(),
         loop_guard: profile.loop_guard,
+        // The profile does not carry it: a write keeps the stored file's.
+        definition_version: None,
     })
 }
 
@@ -512,6 +517,18 @@ pub(crate) async fn persist_global_agent_config_file_first(
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    // A restore writes the restored revision's own version, none included. Otherwise a config
+    // without one (one built from a profile) keeps the stored file's, and only a first copy of a
+    // shipped agent takes the shipped one.
+    let mut config = config.clone();
+    config.definition_version = match restored_from {
+        Some(rev) => crate::definition_history::restored_agent_version(data_dir, &profile.id, rev),
+        None => {
+            let (id, incoming) = (profile.id.as_str(), config.definition_version);
+            version_to_write(ShippedKind::Agents, id, incoming, previous.as_deref(), None)
+        }
+    };
+    let config = &config;
     let (_, hash) = write_agent_config_struct(data_dir, config)
         .await
         .map_err(|err| {
@@ -770,6 +787,7 @@ pub async fn load_agent_config_document(
                     file_path: None,
                     config: None,
                     raw_json,
+                    update_available_version: None,
                 });
             }
 
@@ -792,6 +810,17 @@ pub async fn load_agent_config_document(
             };
 
             let config: Option<AgentConfigFile> = serde_json::from_str(&raw_json).ok();
+            // Only a user file is offered a newer shipped version: without one the agent follows
+            // the shipped definition already.
+            let update_available_version = (config.as_ref())
+                .filter(|_| file_path.is_some())
+                .and_then(|cfg| {
+                    offered_version(
+                        ShippedKind::Agents,
+                        profile.id.as_str(),
+                        cfg.definition_version,
+                    )
+                });
 
             Ok(AgentConfigFileDocument {
                 agent_id: profile.id.clone(),
@@ -800,6 +829,7 @@ pub async fn load_agent_config_document(
                 file_path,
                 config,
                 raw_json,
+                update_available_version,
             })
         }
         AgentRuntimeConfig::CustomProgram { .. } => {
@@ -824,6 +854,7 @@ pub async fn load_agent_config_document(
                 file_path,
                 config,
                 raw_json,
+                update_available_version: None,
             })
         }
     }
@@ -1014,51 +1045,69 @@ pub async fn seed_preconfigured_agents_from_dir(
         if existing.get(&stem).and_then(Option::as_deref) == Some(hash.as_str()) {
             continue;
         }
-        let Some((mut profile, file_brain_write)) = validate_definition_source(
-            &stem,
-            &label,
-            &raw_json,
-            |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
-            |cfg| {
-                let file_brain_write = cfg.brain_write;
-                agent_profile_from_config_file(&cfg, registry, ts_ms)
-                    .map(|profile| (profile, file_brain_write))
-            },
-        ) else {
-            continue;
-        };
-        if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
-            profile = preserve_agent_app_state(&prev, profile, file_brain_write);
-        }
-        let plugin = plugin_definitions::source_plugin_id(&label);
-        if let Some(meta) = profile.ui_meta.as_mut() {
-            meta.source_plugin_id.clone_from(&plugin);
-        }
-        let mut res = db.upsert_indexed_agent(&profile, &hash).await;
-        // A contributed agent an earlier index holds under the name gives it up to this file.
-        if matches!(res, Err(ProjectsDbError::DuplicateAgentName)) && plugin.is_none() {
-            let key = profile.name.to_lowercase();
-            let contributed = |a: &AgentProfile| {
-                a.name.to_lowercase() == key
-                    && existing.contains_key(a.id.as_str())
-                    && (a.ui_meta.as_ref()).is_some_and(|m| m.source_plugin_id.is_some())
-            };
-            let agents = db.list_agents().await.map_err(db_err)?;
-            if let Some(holder) = agents.into_iter().find(contributed) {
-                db.delete_agent(&holder.id).await.map_err(db_err)?;
-                res = db.upsert_indexed_agent(&profile, &hash).await;
-            }
-        }
-        match res {
-            Ok(()) => {}
-            Err(ProjectsDbError::DuplicateAgentName) => {
-                tracing::warn!(file = %label, agent_id = %profile.id, name = %profile.name, "skipping agent definition with duplicate global agent name");
-            }
-            Err(err) => return Err(db_err(err)),
-        }
+        let source = (stem.as_str(), label.as_str(), raw_json.as_str());
+        let _ = index_agent_source(db, &existing, source, &hash, registry, ts_ms).await?;
     }
 
     Ok(())
+}
+
+/// Indexes one agent definition source `(stem, label, raw_json)` under the content hash `hash`,
+/// keeping the app state of the row it replaces; `existing` is the index (id to hash) before this
+/// write. False when the source does not validate or its name is taken (each logged). Split out
+/// of [`seed_preconfigured_agents_from_dir`]; installing a shipped agent indexes it the same way.
+pub(crate) async fn index_agent_source(
+    db: &DaemonDb,
+    existing: &BTreeMap<String, Option<String>>,
+    (stem, label, raw_json): (&str, &str, &str),
+    hash: &str,
+    registry: &dyn HarnessRegistry,
+    ts_ms: i64,
+) -> Result<bool, DaemonError> {
+    let db_err = |err: ProjectsDbError| DaemonError::Database(err.to_string());
+    let Some((mut profile, file_brain_write)) = validate_definition_source(
+        stem,
+        label,
+        raw_json,
+        |cfg: &AgentConfigFile| cfg.agent_id.as_str(),
+        |cfg| {
+            let file_brain_write = cfg.brain_write;
+            agent_profile_from_config_file(&cfg, registry, ts_ms)
+                .map(|profile| (profile, file_brain_write))
+        },
+    ) else {
+        return Ok(false);
+    };
+    if let Some(prev) = db.get_agent(&profile.id).await.map_err(db_err)? {
+        profile = preserve_agent_app_state(&prev, profile, file_brain_write);
+    }
+    let plugin = plugin_definitions::source_plugin_id(label);
+    if let Some(meta) = profile.ui_meta.as_mut() {
+        meta.source_plugin_id.clone_from(&plugin);
+    }
+    let mut res = db.upsert_indexed_agent(&profile, hash).await;
+    // A contributed agent an earlier index holds under the name gives it up to this file.
+    if matches!(res, Err(ProjectsDbError::DuplicateAgentName)) && plugin.is_none() {
+        let key = profile.name.to_lowercase();
+        let contributed = |a: &AgentProfile| {
+            a.name.to_lowercase() == key
+                && existing.contains_key(a.id.as_str())
+                && (a.ui_meta.as_ref()).is_some_and(|m| m.source_plugin_id.is_some())
+        };
+        let agents = db.list_agents().await.map_err(db_err)?;
+        if let Some(holder) = agents.into_iter().find(contributed) {
+            db.delete_agent(&holder.id).await.map_err(db_err)?;
+            res = db.upsert_indexed_agent(&profile, hash).await;
+        }
+    }
+    match res {
+        Ok(()) => Ok(true),
+        Err(ProjectsDbError::DuplicateAgentName) => {
+            tracing::warn!(file = %label, agent_id = %profile.id, name = %profile.name, "skipping agent definition with duplicate global agent name");
+            Ok(false)
+        }
+        Err(err) => Err(db_err(err)),
+    }
 }
 
 /// Rebuilds the SQLite global-agent index from shipped `definitions/agents/*.json` overlaid by
@@ -1100,6 +1149,8 @@ pub fn preconfigured_flow_template_configs_from(
                     let mut normalized = engine.extract_config_file(&graph, true)?;
                     normalized.sort_index = config.sort_index;
                     normalized.settings = config.settings;
+                    normalized.appetite = config.appetite;
+                    normalized.definition_version = config.definition_version;
                     Ok((normalized, graph))
                 })
                 .map_err(|err| err.to_string())
@@ -1277,7 +1328,7 @@ async fn export_agent_config(
         )));
     };
 
-    let Some(cfg) = export_agent_config_file(&agent, state.harness_registry.as_ref()) else {
+    let Some(mut cfg) = export_agent_config_file(&agent, state.harness_registry.as_ref()) else {
         return Err(Spec002ApiError::unprocessable(
             "Agent cannot be exported as AgentConfigFile",
             vec![FieldValidationError {
@@ -1288,6 +1339,17 @@ async fn export_agent_config(
             }],
         ));
     };
+    // The profile does not carry the definition version; the agent's file does.
+    let stored = tokio::fs::read_to_string(agent_config_path(&state.data_dir, &agent_id))
+        .await
+        .ok();
+    cfg.definition_version = version_to_write(
+        ShippedKind::Agents,
+        agent_id.as_str(),
+        None,
+        stored.as_deref(),
+        None,
+    );
 
     Ok(Json(cfg))
 }

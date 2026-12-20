@@ -4,25 +4,20 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 done (9/9), B1 done (16/16), B2 `ORPHANS` done (3/7). Next: sync `dev`, then start `FTR-BACKUP` (`BACKUP-01..04`).
+- B0 (9/9), B1 (16/16), B2 `ORPHANS` (3/7) done; `dev` (`EPC-007`) merged, schema `32`. Running full gate on `lane-b`.
 - Sub-agent: none.
 
 ## Done on lane-b
-- `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
-- `GRAPHSEARCH` (`KNOW-01..04`) — `knowledge` v2 plugin, hash index, IDF ranking, `knowledge_ground` (`docs/plan/lane-b/reviews/GRAPHSEARCH.md`, `PASS WITH FOLLOW-UPS`).
-- `EMBED` (`KNOW-05..06`) — chunking, OpenAI embeddings client, Qdrant/Chroma adapters, RRF fusion, `build_vector_index` (`docs/plan/lane-b/reviews/EMBED.md`, `PASS WITH FOLLOW-UPS`).
-- `STATE` (`STATE-01..05`) — locked `brain-state.v1` store, grant-gated tools/actions, host grants + `SKILL.md` filtering, `BrainPanel`/`TurnBrainWrites`, grant-gated toggles (`docs/plan/lane-b/reviews/STATE.md`, `PASS WITH FOLLOW-UPS`).
-- `NOTES` (`KNOW-07..08`) — grant-gated `brain_write`/`brain_undo_note`, frontmatter, user-edit sibling protection, crash-safe journal, contributed `agt_knowledge_writer` & optional `tpl_knowledge_notes` (`docs/plan/lane-b/reviews/NOTES.md`, `PASS WITH FOLLOW-UPS`).
-- `KNOWUI` (`KNOW-09..11`) — `KnowledgeSection`, lazy 2-hop `KnowledgeGraphView`, `KnowledgePathPanel`, `TurnKnowledgeLine`, `vectors/status.json` isolation, model-free `checks.mjs` & declared table surfaces (`1beae42a`, `docs/plan/lane-b/reviews/KNOWUI.md`, `PASS`).
-- `ORPHANS` (`ORPHANS-01..03`) — process registry (schema `31`, HC8), `RunStatus::Interrupted`, `OrphanReaper`, HC2-clean OS inspection, `TimelineView` activity (`759970da`, `docs/plan/lane-b/reviews/ORPHANS.md`, `PASS WITH FOLLOW-UPS`).
+- `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
+- `B1 EPC-010` (16/16): `GRAPHSEARCH` (`83e35047`), `EMBED` (`1593ad48`), `STATE` (`52a5d0cc`), `NOTES` (`ea501b59`), `KNOWUI` (`1beae42a`). Reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI}.md` (`PASS` / `PASS WITH FOLLOW-UPS`).
+- `ORPHANS` (`ORPHANS-01..03`, `759970da`, schema `32` post-`EPC-007`): process registry (HC8), `Interrupted`, `OrphanReaper`, HC2-clean OS inspection, `TimelineView` (`reviews/ORPHANS.md`, `PASS WITH FOLLOW-UPS`).
 
 ## Ready for Line A review
-- `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
-- `B0-04` (`flow-tauri` `on_download` + `DataStorageSection.tsx` deferred blob revoke).
-- `B0-03A` (additive contract + Line A file hooks): `PluginRefusal::PluginUninstalling` (`crates/flow-contracts/src/plugins.rs`, `bindings.ts`), `crates/flow-daemon/src/{agent_configs.rs,projects_routes.rs,flow_configs.rs,plugin_host_routes.rs}`.
-- `STATE-03` (additive contracts + plugin host hooks, `PASS WITH FOLLOW-UPS`): `FlowGraphUiMeta.requested_brain_write_node_ids` (`crates/flow-contracts/src/lib.rs`, `bindings.ts`), `PluginHostApi` / `PluginSurfaceScope` (`packages/contracts/src/{pluginSurfaces,plugins}.ts`), `plugin_enablement.rs`, `library_inject.rs`, `flow_portability.rs`, `flow_configs.rs`, `run_manager.rs`, `plugin_context.rs`, `agent_executor.rs`, `session_driver.rs`.
-- `KNOWUI` (`387e6704`, additive contract): optional `runId?: string | undefined` on `inspector`/`session` `PluginSurfaceScope` (`packages/contracts/src/pluginSurfaces.ts`, `packages/canvas/src/LazyInspectorHost.tsx`).
-- `ORPHANS` (`759970da`, schema `31` + contracts + hooks): `RunStatus::Interrupted`, `TrackedProcessRecord`, `OsProcessIdentity`, `OrphanSweepDecision`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `recovery.rs`, `run_manager.rs`, `db.rs`, `lib.rs`, `event_store.rs`, `platform.rs`, `runner.rs`, `apiClient.ts` (`TEAM-11` untouched), `spec002ApiClient.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
+- `B0-01`: `antigravity.rs`, `Antigravity.json` (`checked_versions: "1.6.1"`). `B0-04`: `flow-tauri`, `DataStorageSection.tsx`.
+- `B0-03A`: `PluginRefusal::PluginUninstalling` (`plugins.rs`, `bindings.ts`), `{agent_configs,projects_routes,flow_configs,plugin_host_routes}.rs`.
+- `STATE-03`: `FlowGraphUiMeta.requested_brain_write_node_ids`, `PluginHostApi`/`PluginSurfaceScope`, `{plugin_enablement,library_inject,flow_portability,flow_configs,run_manager,plugin_context,agent_executor,session_driver}.rs`.
+- `KNOWUI` (`387e6704`): optional `runId` on `PluginSurfaceScope` (`pluginSurfaces.ts`, `LazyInspectorHost.tsx`).
+- `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
@@ -61,7 +56,6 @@ on `dev` is what Line A last merged. Under 6 KB.
 | (none) | — | — | — | — | — | 2026-12-20 |
 
 ## Ledger
-- 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- 2026-12-20 00:16 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 96% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- 2026-12-20 01:51 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 100% rem.
-- Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs; `ORPHANS-01..03` 1 ea (gate 0, PASS w/ f/u).
+- 2026-12-20 01:51 -05 (`agy usage`): Gemini W 95%, 5h 93%; Claude/GPT W 96%, 5h 100%.
+- 2026-12-20 10:25 -05 (`agy usage`): Gemini W 93%, 5h 93%; Claude/GPT W 96%, 5h 100%.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03` 1 ea (gate 0).

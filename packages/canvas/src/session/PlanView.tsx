@@ -1,120 +1,330 @@
-import { useMemo, useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
-import type { CardId, SessionCard, SessionViewProps } from '@prometheon/contracts';
-import {
-  computePlanWaves,
-  findPartialGroupSelections,
-  useProjectStore,
-  useSessionStore,
-} from '@prometheon/domain';
-import { AlertTriangle, CheckCircle2, Folder, GitBranch, Link2 } from 'lucide-react';
-import { Button, FIELD_CLASS } from '@prometheon/ui';
-import { formatBoardColumnLabel } from './sessionFormatters';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
+import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { AlertTriangle, CheckCircle2, Folder, Link2 } from 'lucide-react';
+import { Button, cn } from '@prometheon/ui';
+import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
+import { PlanCardDrawer } from './PlanCardDrawer';
+import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
+import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
+import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
-interface GroupedCardsBucket { readonly key: string; readonly groupId: string | null; readonly groupName: string; readonly cards: readonly SessionCard[]; }
+interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
+interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
+interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[]; readonly cap: number | null }
+/** A member of the round's team as the Plan shows it, with how many cards it works on. */
+interface TeamRow { readonly node_id: string; readonly agent_name: string; readonly role: RoundTeamRole; readonly count: number }
 
-function groupCardsByFeature(cards: readonly SessionCard[]): readonly GroupedCardsBucket[] {
-  const order: string[] = [];
-  const buckets = new Map<string, { groupId: string | null; groupName: string; cards: SessionCard[] }>();
+/** The owner picker's value for Any owner (no name: the card goes where its tags lead). */
+const ANY_OWNER = 'any';
+
+/** A token-based hatch for cards that wait on a blocked card. */
+const HATCH = 'bg-[image:repeating-linear-gradient(135deg,color-mix(in_oklch,var(--status-error)_16%,transparent)_0_5px,transparent_5px_10px)]';
+
+/** Cards by linked group (the default), or by target folder. */
+function bucketCards(cards: readonly SessionCard[], byFolder: boolean, folderLabel: (id: string) => string): Bucket[] {
+  const buckets = new Map<string, Bucket>();
   for (const card of cards) {
-    const groupId = card.group_id?.trim() || null;
-    const groupName = card.group_name?.trim() || (groupId ?? 'ungrouped');
-    const key = groupId !== null ? `gid:${groupId}` : `name:${groupName}`;
-    const existing = buckets.get(key);
-    if (existing === undefined) { order.push(key); buckets.set(key, { groupId, groupName, cards: [card] }); }
-    else existing.cards.push(card);
+    const groupId = byFolder ? null : card.group_id?.trim() || null;
+    const name = byFolder ? (card.folder_id ? folderLabel(card.folder_id) : 'No folder') : card.group_name?.trim() || (groupId ?? 'ungrouped');
+    const key = byFolder ? `fld:${card.folder_id ?? ''}` : groupId !== null ? `gid:${groupId}` : `name:${name}`;
+    const found = buckets.get(key);
+    if (found === undefined) buckets.set(key, { key, groupId, name, cards: [card] });
+    else found.cards.push(card);
   }
-  return order.map((key) => {
-    const b = buckets.get(key);
-    return { key, groupId: b?.groupId ?? null, groupName: b?.groupName ?? 'ungrouped', cards: b?.cards ?? [] };
-  });
+  return [...buckets.values()];
 }
 
-function getColumnPillClass(card: SessionCard): string {
+function columnPillClass(card: SessionCard): string {
   switch (card.column) {
-    case 'Done':
-      return 'bg-status-success/14 text-status-success';
-    case 'Blocked':
-      return 'bg-status-error/14 text-status-error';
-    case 'HumanReview':
-      return 'bg-status-warning/14 text-status-warning';
+    case 'Done': return 'bg-status-success/14 text-status-success';
+    case 'Blocked': return 'bg-status-error/14 text-status-error';
+    case 'HumanReview': return 'bg-status-warning/14 text-status-warning';
     case 'Backlog':
     case 'InProgress':
-    case 'ToTest':
-      return 'bg-secondary text-secondary-foreground';
-    default:
-      return card.column satisfies never;
+    case 'ToTest': return 'bg-secondary text-secondary-foreground';
+    default: return card.column satisfies never;
   }
 }
 
 export function PlanView(props: SessionViewProps): ReactElement {
-  const { session } = props;
-  const plan = useMemo(() => computePlanWaves(session.cards), [session.cards]);
+  const { session, agents } = props;
+  const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
+  const gates = useSessionStore((state) => state.gates);
+  const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
+  // Unknown until the routes are read; not checked: a card may go to any agent of the session.
+  const ownersChecked = useSessionStore((state) => state.ownersChecked[session.id]);
   const projects = useProjectStore((state) => state.projects);
   const folderLabelById = useMemo(() => new Map((projects.find((p) => p.id === session.project_id)?.linked_folders ?? []).map((f) => [f.id, f.label])), [projects, session.project_id]);
-  const [selectedCardIds, setSelectedCardIds] = useState<ReadonlySet<CardId>>(() => new Set<CardId>());
-  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selectedCardIds), [session.cards, selectedCardIds]);
+  const folderLabel = (id: string): string => folderLabelById.get(id) ?? id;
+  const [planError, setPlanError] = useState<string | null>(null);
+  // The ticks belong to one select gate and stay here until Implement selected sends them. They
+  // start from the plan's preselection, taken again while the user has not touched them.
+  const [ticks, setTicks] = useState<Ticks>({ gateId: null, ids: new Set(), touched: false, seededFrom: null });
+  /** Cards whose dependency edit is on its way: another click or drop on them is ignored. */
+  const pendingEdits = useRef(new Set<CardId>());
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [dragCode, setDragCode] = useState<string | null>(null);
+  const [cardError, setCardError] = useState<{ readonly code: string; readonly message: string } | null>(null);
+  const [openCardId, setOpenCardId] = useState<CardId | null>(null);
+  const [byFolder, setByFolder] = useState(false);
+  const [showChain, setShowChain] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  // One read gives the cards' actuals and the minutes each appetite allows this session.
+  const { actuals, appetitePolicy } = useSessionEstimateRead(session);
+  const forecast = session.current_estimate ?? null;
+  // A card says it has no estimate only when the forecast estimates some card.
+  const estimatesSome = forecast !== null && Object.keys(forecast.cards).length > 0;
 
-  const [targetCardId, setTargetCardId] = useState<string>(
-    session.cards[0]?.id ?? '',
-  );
-  const [prereqCode, setPrereqCode] = useState<string>(
-    session.cards[1]?.code ?? session.cards[0]?.code ?? '',
-  );
+  // One read per change of the session (a dependency edit answers with the session), never polled.
+  useEffect(() => { void useSessionStore.getState().loadPlan(session.id).then(setPlanError); }, [session]);
+  useEffect(() => { void useSessionStore.getState().loadGates(); }, []);
+  // The owners each folder of the session's cards may give, read again only when what they
+  // depend on changes: the cards' folders, the folder bindings and the launched flow.
+  const folderKey = [...new Set(session.cards.map((c) => c.folder_id ?? ''))].sort().join('\n');
+  const bindingsKey = JSON.stringify(session.folder_bindings ?? null);
+  const flowId = session.launch_snapshot?.flow.flow_id ?? null;
+  useEffect(() => {
+    for (const folder of folderKey.split('\n')) void useSessionStore.getState().loadOwnerRoutes(session.id, folder === '' ? null : folder);
+  }, [session.id, folderKey, bindingsKey, flowId]);
+  const routesOf = (card: SessionCard): readonly RouteTarget[] => ownerRoutes[ownerRoutesKey(session.id, card.folder_id ?? null)] ?? [];
+  // A card with no owner name has Any owner, never the first route that takes any tag.
+  const routeIndex = (card: SessionCard): number => card.assigned_agent_name == null ? -1
+    : routesOf(card).findIndex((r) => (r.tag ?? null) === (card.owner_tag ?? null) && r.agent_name === card.assigned_agent_name);
 
-  const handleAddDependency = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const targetCard = session.cards.find((c) => c.id === targetCardId);
-    if (
-      targetCard === undefined ||
-      prereqCode.trim().length === 0 ||
-      prereqCode === targetCard.code
-    ) {
-      return;
+  const edges: readonly CardDependencyEdge[] = useMemo(() => plan?.edges ?? [], [plan]);
+  const byCode = useMemo(() => new Map(session.cards.map((c) => [c.code, c])), [session.cards]);
+  const later = new Set(plan?.later_codes ?? []);
+  const waiting = new Set(plan?.waiting_on_blocked_codes ?? []);
+  // Cards that wait, directly or through cards still to do, on a code no card has: never implemented.
+  const waitsOnMissing = useMemo(() => {
+    const found = new Set<string>();
+    for (const card of session.cards) {
+      const seen = new Set<string>([card.code]);
+      const todo = [card];
+      for (let at = todo.pop(); at !== undefined; at = todo.pop()) {
+        if (at.depends_on_codes.some((code) => !byCode.has(code))) { found.add(card.code); break; }
+        for (const code of at.depends_on_codes) {
+          const next = byCode.get(code);
+          if (next !== undefined && next.column !== 'Done' && !seen.has(next.code)) { seen.add(next.code); todo.push(next); }
+        }
+      }
     }
-    if (targetCard.depends_on_codes.includes(prereqCode)) {
-      return;
+    return found;
+  }, [session.cards, byCode]);
+  const chain = plan?.critical_path_codes ?? [];
+  const chainEdges = new Set(chain.slice(1).map((code, i) => `${chain[i] ?? ''}-${code}`));
+  const hoverOf = useMemo(() => hoverMarks(edges, hovered), [edges, hovered]);
+  const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
+  const gateId = selectGate?.gate_id ?? null;
+  const selected = useMemo<ReadonlySet<CardId>>(() => (ticks.gateId === gateId ? ticks.ids : new Set()), [ticks, gateId]);
+  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
+  const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
+  // A card put off for later or waiting on a missing card cannot be implemented (one waiting on
+  // a Blocked card can, once that card is unblocked).
+  const selectable = (card: SessionCard): boolean => !later.has(card.code) && !waitsOnMissing.has(card.code);
+  const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
+  const byId = new Map(session.cards.map((c) => [c.id, c]));
+  const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
+  // Cards are chosen only while a select gate is open, so a tick never outlives the gate it was
+  // made for and a gate's seed never replaces a choice the user made.
+  const setSelected = (change: (prev: ReadonlySet<CardId>) => ReadonlySet<CardId>): void => {
+    if (gateId === null) return;
+    setTicks((prev) => ({ gateId, ids: change(prev.gateId === gateId ? prev.ids : new Set()), touched: true, seededFrom: prev.seededFrom }));
+  };
+  // Seeded when a select gate is first seen with a plan, and again while untouched when the
+  // plan's preselection changes (state adjusted during render, not in an effect).
+  const seedKey = preselectedIds.join(',');
+  if (gateId !== null && plan !== null && (ticks.gateId !== gateId || (!ticks.touched && ticks.seededFrom !== seedKey))) {
+    setTicks({ gateId, ids: new Set(preselectedIds), touched: false, seededFrom: seedKey });
+  }
+
+  // The chosen cards' total: tokens and USD summed. Their time is said once, as the summed range beside the appetite.
+  const chosenTodo = chosen.filter((id) => byId.get(id)?.column !== 'Done');
+  const total = forecast === null ? null
+    : selectedTotal(chosenTodo.map((id) => forecast.cards[id]), null, isPartial(forecast));
+  // The chosen cards' work beside the appetite: their ranges summed, a card with none named, never a silent 0.
+  const chosenEstimates = chosenTodo.flatMap((id) => forecast?.cards[id] ?? []);
+  const notEstimated = chosenTodo.length - chosenEstimates.length;
+  const work = chosenEstimates.length === 0 ? null
+    : chosenEstimates.reduce((a, e) => ({ min: a.min + e.duration_secs.min, max: a.max + e.duration_secs.max }), { min: 0, max: 0 });
+  // The size the session is held to, as the daemon reads it: the resolved one, else the chosen
+  // one unless it is Auto. Until the team has sized the work the daemon counts Medium.
+  const held = heldSize(session.resolved_appetite) ?? heldSize(session.appetite);
+  const counted = held ?? 'medium';
+  const appetiteMins = appetitePolicy !== null ? appetiteMinutes(appetitePolicy, counted) : null;
+  // Only a tone, where the daemon's fit check refuses: the cards' midpoints past the appetite
+  // times the flow's overflow ratio, in half-seconds as it sums them. It refuses only when it has
+  // to put a card off, and never the first, so one estimated card alone never warns. The daemon
+  // decides what a plan may hold, so the button stays as it is.
+  const limitHalfSecs = appetitePolicy !== null && appetiteMins !== null ? Math.round(appetitePolicy.overflow_ratio * appetiteMins * 120) : null;
+  const aboveAppetite = work !== null && chosenEstimates.length > 1 && limitHalfSecs !== null && work.min + work.max > limitHalfSecs;
+  const sizeText = `${appetiteLabel(counted)} appetite${appetiteMins !== null ? ` of ${formatAppetiteMinutes(appetiteMins)}` : ''}`;
+  const appetiteText = aboveAppetite ? `Too big for the ${sizeText}${held === null ? ' (not sized yet)' : ''}`
+    : held === null ? `Not sized yet, counted as the ${sizeText}` : sizeText;
+  // The work in the appetite's own format, as the daemon's sentences say both.
+  const workText = (r: { readonly min: number; readonly max: number }): string => {
+    if (r.max < 60) return 'under 1 min';
+    const [lo, hi] = [formatAppetiteMinutes(r.min / 60), formatAppetiteMinutes(r.max / 60)];
+    return lo === hi ? lo : `${lo} to ${hi}`;
+  };
+  const appetiteLine = [...(work !== null ? [workText(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
+
+  const lanes: Lane[] = plan === null ? [] : [
+    { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
+    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: `Wave ${String(w.number)}`, cards: pick(w.card_codes), cap: plan.max_parallel_cards ?? null })),
+    { key: 'later', label: 'Later', cards: pick(plan.later_codes), cap: null },
+  ].filter((lane) => lane.cards.length > 0);
+
+  const laterReason = (card: SessionCard): string | null => {
+    if (!later.has(card.code)) return null;
+    // The person, the planner or the size limit put it off: the card does not record which.
+    if (card.later === true) return 'Put off for later.';
+    const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
+    return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
+  };
+
+  // The round's team. While a select gate is open it is worked out here from the ticked cards,
+  // as ticks change and with no daemon call: the owners their routes lead to, and the roster's
+  // agents that check one of those owners, each counting only the cards whose owner it checks.
+  // Otherwise each member counts the cards the daemon gave it.
+  const team = session.round_team ?? null;
+  // Approximate until dispatch: on the daemon a route that holds whatever the tag (no condition,
+  // or one on the folder only) also owns tagged cards, so its live count can differ.
+  const ownerNodesOf = (card: SessionCard): ReadonlySet<string> =>
+    new Set(routesOf(card).filter((r) => (r.tag ?? null) === (card.owner_tag ?? null)).map((r) => r.node_id));
+  const teamShown: readonly TeamRow[] = (() => {
+    if (team === null) return [];
+    if (gateId === null) return team.members.map((m) => ({ node_id: m.node_id, agent_name: m.agent_name, role: m.role, count: m.card_ids?.length ?? 0 }));
+    const ticked = chosen.flatMap((id) => byId.get(id) ?? []).map(ownerNodesOf);
+    // Only the agents of a step that routes cards (every such step, as the daemon checks them);
+    // an agent of another step is never on the team, even when it checks an owner's work.
+    const routedSteps = new Set(chosen.flatMap((id) => byId.get(id) ?? []).flatMap(routesOf).flatMap((r) => r.step_id ?? []));
+    const roster = (team.roster ?? []).filter((n) => n.step_id == null || routedSteps.size === 0 || routedSteps.has(n.step_id));
+    return roster.flatMap((n): TeamRow[] => {
+      const owned = ticked.filter((owners) => owners.has(n.node_id)).length;
+      if (owned > 0) return [{ node_id: n.node_id, agent_name: n.agent_name, role: 'owner', count: owned }];
+      const checked = ticked.filter((owners) => (n.checks ?? []).some((id) => owners.has(id))).length;
+      return checked > 0 ? [{ node_id: n.node_id, agent_name: n.agent_name, role: 'verifier', count: checked }] : [];
+    });
+  })();
+
+  // Gives the card an owner by name ('' for Any owner) and the tags that lead there.
+  const setOwner = (card: SessionCard, name: string, tags: readonly string[] = card.tags): void => {
+    void useSessionStore.getState().updateCard(session.id, card.id, { assigned_agent_name: name, tags: [...tags] }).then((saved) => {
+      const { ownerRouteRefusal, errorMessage } = useSessionStore.getState();
+      setCardError(saved !== null ? null : { code: card.code, message: ownerRouteRefusal ?? errorMessage ?? 'The owner was not changed.' });
+    });
+  };
+  const setRoute = (card: SessionCard, value: string): void => {
+    if (value === ANY_OWNER) { setOwner(card, ''); return; }
+    const route = routesOf(card)[Number(value)];
+    if (route === undefined) return;
+    setOwner(card, route.agent_name, route.tag != null && !card.tags.includes(route.tag) ? [...card.tags, route.tag] : card.tags);
+  };
+  const agentNames = [...new Set(agents.map((a) => a.name))];
+  const ownerPicker = (card: SessionCard): ReactElement | string => {
+    const name = card.assigned_agent_name ?? null;
+    const pickerClass = 'min-w-0 truncate rounded-sm bg-muted px-1 py-0.5 text-[11px] text-foreground';
+    if (card.column !== 'Backlog' || ownersChecked === undefined) return name ?? 'no owner';
+    if (ownersChecked) {
+      const routes = routesOf(card);
+      if (routes.length === 0) return <span data-testid={`plan-card-no-owner-${card.code}`}>No agent can take cards in this folder</span>;
+      const index = routeIndex(card);
+      return (
+        <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name === null ? ANY_OWNER : String(index)}
+          onChange={(e) => { setRoute(card, e.target.value); }} className={pickerClass}>
+          <option value={ANY_OWNER}>Any owner</option>
+          {name !== null && index < 0 ? <option value="-1">{name}</option> : null}
+          {routes.map((r, i) => <option key={`${r.node_id}-${r.tag ?? ''}`} value={String(i)}>{ownerLabel(r)}</option>)}
+        </select>
+      );
     }
-    void useSessionStore.getState().updateCard(session.id, targetCard.id, {
-      depends_on_codes: [...targetCard.depends_on_codes, prereqCode],
+    if (agentNames.length === 0) return name ?? 'no owner';
+    return (
+      <select aria-label={`Owner of ${card.code}`} data-testid={`plan-card-owner-${card.code}`} value={name ?? ''}
+        onChange={(e) => { setOwner(card, e.target.value); }} className={pickerClass}>
+        <option value="">Any owner</option>
+        {name !== null && !agentNames.includes(name) ? <option value={name}>{name}</option> : null}
+        {agentNames.map((n) => <option key={n} value={n}>{n}</option>)}
+      </select>
+    );
+  };
+
+  const editDependency = (card: SessionCard, code: string, remove: boolean): void => {
+    const pending = pendingEdits.current;
+    if (pending.has(card.id)) return;
+    pending.add(card.id);
+    void useSessionStore.getState().editCardDependency(session.id, card.id, code, remove).then((refusal) => {
+      setCardError(refusal === null ? null : { code: card.code, message: refusal });
+    }).finally(() => { pending.delete(card.id); });
+  };
+
+  // Ticking a card also ticks every card it waits for that is still to do and may be implemented.
+  const toggle = (card: SessionCard, checked: boolean): void => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!checked) { next.delete(card.id); return next; }
+      if (!selectable(card)) return prev;
+      next.add(card.id);
+      for (const c of pick([...walkEdges(edges, card.code, 'prerequisites')])) if (c.column !== 'Done' && selectable(c)) next.add(c.id);
+      return next;
     });
   };
 
-  const renderPlanCard = (card: SessionCard): ReactElement => (
-    <div key={card.id} data-testid={`plan-card-${card.code}`} className="rounded-lg bg-card p-3 text-xs shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selectedCardIds.has(card.id)} className="size-3.5 accent-primary" onChange={(e) => {
-            const checked = e.target.checked;
-            setSelectedCardIds((prev) => { const n = new Set(prev); if (checked) n.add(card.id); else n.delete(card.id); return n; });
-          }} />
-          <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
-          <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${getColumnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+  const renderCard = (card: SessionCard): ReactElement => {
+    const missing = waitsOnMissing.has(card.code);
+    const state = card.column === 'Blocked' ? 'blocked' : waiting.has(card.code) || missing ? 'waiting' : card.column === 'InProgress' ? 'running' : undefined;
+    const hover = hoverOf(card.code);
+    const reason = laterReason(card);
+    const dropTarget = dragCode !== null && dragCode !== card.code && card.column === 'Backlog';
+    return (
+      <div key={card.id} data-testid={`plan-card-${card.code}`} data-plan-code={card.code} data-state={state} data-hover={hover} draggable
+        onDragStart={(e) => { e.dataTransfer.setData('text/plain', card.code); setDragCode(card.code); }}
+        onDragEnd={() => { setDragCode(null); }}
+        onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
+        onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
+        onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
+        onClick={(e) => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) setOpenCardId(card.id); }}
+        className={cn('cursor-pointer rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow]',
+          state === 'blocked' && 'ring-1 ring-status-error', state === 'waiting' && HATCH,
+          showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <input type="checkbox" aria-label={`Select ${card.code}`} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
+              className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
+            <span className="font-mono text-[11px] text-muted-foreground">{card.code}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-[11px] ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+          </div>
+          {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
+            : card.column === 'Done' ? <CheckCircle2 className="size-3.5 text-status-success" />
+            : state === 'blocked' ? <AlertTriangle className="size-3.5 text-status-error" /> : null}
         </div>
-        {card.column === 'Done' ? (
-          <CheckCircle2 className="size-3.5 text-status-success" />
-        ) : card.column === 'Blocked' || card.column === 'HumanReview' ? (
-          <AlertTriangle className="size-3.5 text-status-error" />
-        ) : null}
-      </div>
-      <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
-      {card.folder_id ? (
-        <div className="mt-1.5">
-          <span data-testid={`plan-card-folder-${card.code}`} className="inline-flex items-center gap-1 rounded-sm bg-primary/14 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-            <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
+        <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
+        <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} priceInTitle className="mt-1.5" />
+        {card.folder_id ? (
+          <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
           </span>
+        ) : null}
+        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="flex min-w-0 items-center gap-1 truncate">Size {card.size} &middot; {ownerPicker(card)}</span>
+          {card.depends_on_codes.length > 0 ? <span className="shrink-0">Waits for {card.depends_on_codes.join(', ')}</span> : null}
         </div>
-      ) : null}
-      <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="truncate">Size {card.size} &middot; {card.assigned_agent_name ?? 'no owner'}</span>
-        {card.depends_on_codes.length > 0 ? <span className="shrink-0 font-mono text-muted-foreground">&larr; {card.depends_on_codes.join(', ')}</span> : null}
+        {state === 'waiting' ? (
+          <p data-testid={`plan-card-waiting-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{missing ? 'Waits for a card that no longer exists' : 'Waits for a blocked card'}</p>
+        ) : null}
+        {reason !== null ? <p data-testid={`plan-card-later-${card.code}`} className="mt-1.5 text-[11px] text-muted-foreground">{reason}</p> : null}
+        {cardError?.code === card.code ? <p role="alert" data-testid={`plan-card-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{cardError.message}</p> : null}
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderBuckets = (cards: readonly SessionCard[]): ReactElement => {
-    const buckets = groupCardsByFeature(cards);
-    const showLabels = buckets.some((b) => b.groupName !== 'ungrouped' || b.groupId !== null);
+    const buckets = bucketCards(cards, byFolder, folderLabel);
+    const showLabels = byFolder || buckets.some((b) => b.name !== 'ungrouped' || b.groupId !== null);
     return (
       <div className="space-y-3">
         {buckets.map((bucket) => (
@@ -122,7 +332,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             className={bucket.groupId !== null ? 'space-y-1.5 rounded-lg border border-status-accent/40 bg-status-accent/5 p-2' : 'space-y-1.5'}>
             {showLabels ? (
               <div className="flex items-center justify-between gap-1.5 px-1 text-[11px] text-muted-foreground">
-                <span className="truncate font-medium">{bucket.groupName}</span>
+                <span className="truncate font-medium">{bucket.name}</span>
                 {bucket.groupId !== null ? (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-status-accent/14 px-1.5 py-0.5 text-[10px] font-medium text-status-accent">
                     <Link2 className="size-2.5" aria-hidden="true" />{bucket.groupId}
@@ -130,93 +340,60 @@ export function PlanView(props: SessionViewProps): ReactElement {
                 ) : null}
               </div>
             ) : null}
-            {bucket.cards.map(renderPlanCard)}
+            {bucket.cards.map(renderCard)}
           </div>
         ))}
       </div>
     );
   };
 
+  const openCard = session.cards.find((c) => c.id === openCardId) ?? null;
   return (
-    <div
-      data-testid="session-view-plan"
-      className="space-y-4 px-4 pt-2 pb-6 text-foreground"
-    >
-      {/* One quiet bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium tabular-nums text-foreground">
-            <GitBranch className="size-3.5 text-muted-foreground" />
-            Longest chain: {String(plan.longestChainWaves)} wave
-            {plan.longestChainWaves === 1 ? '' : 's'}
-          </span>
-
-          {plan.hasCycle ? (
-            <span className="rounded-sm bg-status-warning/14 px-1.5 py-0.5 text-[11px] text-status-warning">
-              Dependency cycle detected
-            </span>
-          ) : null}
-
-          <span aria-hidden="true">·</span>
-          <span>
-            Linked groups:{' '}
-            {plan.linkedGroups.length === 0
-              ? 'none'
-              : plan.linkedGroups.map((group) => group.name).join(', ')}
-          </span>
-        </div>
-
-        {session.cards.length >= 2 ? (
-          <form
-            onSubmit={handleAddDependency}
-            className="flex flex-wrap items-center gap-2 text-xs"
-          >
-            <Link2 className="size-3.5 text-muted-foreground" />
-            <select
-              aria-label="Target card for dependency"
-              value={targetCardId}
-              onChange={(e) => {
-                setTargetCardId(e.target.value);
-              }}
-              className={`${FIELD_CLASS} max-w-64`}
-            >
-              {session.cards.map((card) => (
-                <option key={card.id} value={card.id}>
-                  {card.code}: {card.title.slice(0, 28)}
-                </option>
-              ))}
-            </select>
-            <span className="text-xs text-muted-foreground">depends on</span>
-            <select
-              aria-label="Prerequisite card code"
-              value={prereqCode}
-              onChange={(e) => {
-                setPrereqCode(e.target.value);
-              }}
-              className={FIELD_CLASS}
-            >
-              {session.cards.map((card) => (
-                <option key={card.id} value={card.code}>
-                  {card.code}
-                </option>
-              ))}
-            </select>
-            <Button
-              type="submit"
-              variant="secondary"
-              testId="plan-add-dependency-btn"
-            >
-              Add dependency
-            </Button>
-          </form>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            Add cards on the Board to schedule dependency waves.
-          </span>
-        )}
+    <div data-testid="session-view-plan" className="space-y-4 px-4 pt-2 pb-6 text-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" data-testid="plan-show-chain" checked={showChain} onChange={(e) => { setShowChain(e.target.checked); }} className="size-3.5 accent-primary" />
+          Longest chain <span className="tabular-nums">{String(chain.length)} cards</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5">
+          <input type="checkbox" data-testid="plan-group-by-folder" checked={byFolder} onChange={(e) => { setByFolder(e.target.checked); }} className="size-3.5 accent-primary" />
+          Group by folder
+        </label>
+        <span>Drag a card onto a Backlog card to make it wait. Click an arrow to remove it.</span>
+        {selectGate === null ? <span data-testid="plan-appetite" className="tabular-nums">{appetiteLine}</span> : null}
       </div>
 
-      {/* Horizontal wave lanes */}
+      {selectGate !== null ? (
+        <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{`${String(chosen.length)} chosen${later.size > 0 ? ` · ${String(later.size)} put off for later` : ''}`}</span>
+            {total !== null ? (
+              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${PARTIAL_LABEL}` : ''}`}</span>
+            ) : null}
+            <span data-testid="plan-appetite" className={cn('tabular-nums', aboveAppetite ? 'text-status-warning' : 'text-muted-foreground')}>{` · ${appetiteLine}`}</span>
+          </p>
+          <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(() => new Set(preselectedIds)); }}>Select wave 1</Button>
+          <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={chosen.length === 0 || busy}
+            onClick={() => {
+              setBusy(true);
+              void useSessionStore.getState().decideGate(selectGate, { decision: 'select', item_ids: chosen }).finally(() => { setBusy(false); });
+            }}>
+            Implement selected
+          </Button>
+        </div>
+      ) : null}
+
+      {team !== null && teamShown.length > 0 ? (
+        <div data-testid="plan-round-team" className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-foreground">Round <span className="tabular-nums">{String(team.round)}</span> team</span>
+          {teamShown.map((m) => (
+            <span key={m.node_id} data-testid={`plan-round-member-${m.node_id}`} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-1.5 py-0.5 text-muted-foreground">
+              <span className="text-foreground">{m.agent_name}</span>{m.role === 'owner' ? 'Owner' : 'Checks the work'}
+              <span className="tabular-nums text-foreground">{String(m.count)}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       {partialGroupWarnings.length > 0 ? (
         <div data-testid="plan-partial-group-warnings" className="space-y-1 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-2 text-xs text-status-warning">
           {partialGroupWarnings.map((w) => (
@@ -224,42 +401,40 @@ export function PlanView(props: SessionViewProps): ReactElement {
           ))}
         </div>
       ) : null}
-      <div className="flex gap-2.5 overflow-x-auto pb-4">
-        {plan.doneCards.length > 0 ? (
-          <div className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
-            <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2">
-              <span className="text-xs font-medium text-foreground">Done</span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {String(plan.doneCards.length)}
-              </span>
-            </div>
-            {renderBuckets(plan.doneCards)}
-          </div>
-        ) : null}
 
-        {plan.waves.map((wave) => (
-          <div
-            key={wave.waveNumber}
-            className="w-72 shrink-0 rounded-lg bg-muted/40 p-2"
-          >
-            <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2">
-              <span className="text-xs font-medium text-foreground">
-                {wave.label}
-              </span>
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {String(wave.cards.length)}
-              </span>
+      {planError !== null && plan === null ? <p className="text-[13px] text-muted-foreground">{planError}</p> : null}
+      {plan !== null && lanes.length === 0 ? <p className="text-[13px] text-muted-foreground">No cards in this session yet.</p> : null}
+      <div className="overflow-x-auto pb-4">
+        <div ref={boxRef} className="relative flex w-max items-start gap-6">
+          {lanes.map((lane) => (
+            <div key={lane.key} data-testid={`plan-lane-${lane.key}`} className="w-72 shrink-0 rounded-lg bg-muted/40 p-2">
+              <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
+                <span className="font-medium text-foreground">{lane.label}</span>
+                <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>
+                {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">Can run {String(lane.cap)} at a time</span> : null}
+              </div>
+              {renderBuckets(lane.cards)}
             </div>
-            {renderBuckets(wave.cards)}
-          </div>
-        ))}
-
-        {plan.doneCards.length === 0 && plan.waves.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">
-            No dependency cards scheduled in this session yet.
-          </p>
-        ) : null}
+          ))}
+          <PlanDependencyOverlay containerRef={boxRef} edges={edges} layoutKey={byFolder ? 'folder' : 'group'}
+            isHighlighted={(e) => (showChain && chainEdges.has(`${e.prerequisite_code}-${e.card_code}`)) || (hovered !== null && hoverOf(e.prerequisite_code) === 'related' && hoverOf(e.card_code) === 'related')}
+            isRemovable={(e) => byCode.get(e.card_code)?.column === 'Backlog'}
+            onRemove={(e) => { const card = byCode.get(e.card_code); if (card !== undefined) editDependency(card, e.prerequisite_code, true); }} />
+        </div>
       </div>
+
+      {openCard !== null ? (
+        <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
+          waitsFor={openCard.depends_on_codes} missingCodes={openCard.depends_on_codes.filter((code) => !byCode.has(code))}
+          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={estimatesSome}
+          onRemoveMissing={(code) => { editDependency(openCard, code, true); }} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
+          onSetLater={(value) => {
+            // A card put off for later is no longer chosen.
+            if (value) setSelected((prev) => { const next = new Set(prev); next.delete(openCard.id); return next; });
+            void useSessionStore.getState().updateCard(session.id, openCard.id, { later: value });
+          }}
+          onClose={() => { setOpenCardId(null); }} />
+      ) : null}
     </div>
   );
 }

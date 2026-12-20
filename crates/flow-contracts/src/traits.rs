@@ -863,6 +863,16 @@ pub trait HarnessRegistry: Send + Sync {
             .filter_map(|harness| self.descriptor(&harness.harness_id()))
             .collect()
     }
+
+    /// `estimate_defaults` of this harness's definition file: where estimates start before the
+    /// workspace has history. `None` when the file has none. Not part of the descriptor: only
+    /// the daemon's estimator reads it.
+    fn estimate_defaults(
+        &self,
+        _id: &HarnessId,
+    ) -> Option<crate::catalog::HarnessEstimateDefaults> {
+        None
+    }
 }
 
 /// One part of the app the emergency stop must halt (sessions, runs, triggers, and whatever

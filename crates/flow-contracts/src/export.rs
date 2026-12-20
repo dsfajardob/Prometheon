@@ -52,18 +52,18 @@ use crate::{
     ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
     ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
     ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
-    ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
-    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
-    SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCommand, SessionEvent, SessionFolderBinding, SessionId, SessionPreflightReport,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
-    SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
+    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId,
+    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
+    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
+    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
     TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
@@ -89,6 +89,7 @@ use crate::projects_agents::{
     SubmittedOutput,
 };
 use crate::prompt_lab::*;
+use crate::{DefinitionUpdate, DefinitionUpdates};
 
 #[must_use]
 pub fn collect_types() -> Types {
@@ -253,6 +254,15 @@ pub fn collect_types() -> Types {
         .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()
+        .register::<crate::CardDependencyEdge>()
+        .register::<crate::PlanWave>()
+        .register::<crate::SessionPlanResponse>()
+        .register::<crate::session_runtime::PreRunEstimateResponse>()
+        .register::<crate::session_runtime::SessionEstimateResponse>()
+        .register::<crate::session_runtime::UsdMissing>()
+        .register::<crate::AvailableRoutesResponse>()
+        .register::<crate::RoundTeamSummary>()
+        .register::<crate::AddCardDependencyRequest>()
         // SPEC-004: CLI Harness Classes, Config Files, Personalized Commands & Turn-Aware Flows
         .register::<AgentBackingKind>()
         .register::<HarnessCommandSpec>()
@@ -360,6 +370,8 @@ pub fn collect_types() -> Types {
         .register::<QuestionTarget>()
         .register::<FindingSeverity>()
         .register::<OutputFinding>()
+        .register::<SpecCheckAttempt>()
+        .register::<ProtectedDocumentSnapshot>()
         .register::<CheckCommandEvidence>()
         .register::<OutputEvidence>()
         .register::<OutputCheckContext>()
@@ -460,6 +472,8 @@ pub fn collect_types() -> Types {
         .register::<ImportQuarantineReport>()
         .register::<ImportFlowResponse>()
         .register::<FlowConfigFileDocument>()
+        .register::<DefinitionUpdate>()
+        .register::<DefinitionUpdates>()
         .register::<FlowTemplateListEntry>()
         .register::<InstantiateTemplateRequest>()
         .register::<InstantiateTemplateResponse>()

@@ -958,10 +958,19 @@ async fn stop_now_then_resume_at_a_review_gate(through_routes: bool) -> TestResu
         );
     } else {
         let turn = &s.turns.get(1).ok_or("no turn")?.id;
-        let cps = checkpoints(&d, ws, &s.id).await?;
-        let run_id = (cps.iter().find(|c| &c.turn_id == turn))
-            .and_then(|c| c.run_id.clone())
-            .ok_or("no run")?;
+        // The driver records the attempt's run (its running checkpoint) only after the run
+        // started (session_driver.rs, `start_run_from` then `checkpoint(.., Running, ..)`), and
+        // a review step's run opens its gate at once: the gate can be seen first.
+        let mut run_id = None;
+        for _ in 0..300 {
+            let cps = checkpoints(&d, ws, &s.id).await?;
+            run_id = (cps.iter().find(|c| &c.turn_id == turn)).and_then(|c| c.run_id.clone());
+            if run_id.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let run_id = run_id.ok_or("no run")?;
         d.state().run_manager.stop_run_now(&run_id).await;
         // The wake a resume gives the driver.
         let store = d.state().workspaces.open(ws).await?;

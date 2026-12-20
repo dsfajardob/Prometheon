@@ -223,6 +223,10 @@ fn apply(
         resume: None,
         breakpoints: None,
         node_overrides: std::collections::BTreeMap::new(),
+        owner_routes: Vec::new(),
+        appetite: None,
+        no_appetite: BTreeSet::new(),
+        node_kinds: std::collections::BTreeMap::new(),
     };
     let kind = json!({ "Harness": { "cli_bin": "codex", "args_template": [], "prompt_template": template, "output_globs": [] } });
     let mut flow: FlowGraph = serde_json::from_value(

@@ -490,7 +490,7 @@ async fn update_agent_in_pool(
     let budgets_json = serde_json::to_string(&profile.budgets)?;
     let global_only = global_content_hash.is_some();
 
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let select_sql = if global_only {
         "SELECT created_at_utc_ms FROM agent_profiles WHERE id = ?1 AND project_id IS NULL"
     } else {
@@ -1111,7 +1111,7 @@ impl WorkspaceDb {
         new_content: Option<(String, Option<Vec<SpecDocument>>, String)>,
         now_ms: i64,
     ) -> Result<Option<ProjectSpecDetail>, ProjectsDbError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
 
         let existing_row = sqlx::query(
             "SELECT id, title, status, current_version, updated_at_utc_ms

@@ -1095,9 +1095,15 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = root.join("ws");
     repo(&ws)?;
-    let k2 = "sleep 5; echo two > two.txt";
+    // K-2 runs until the test lets it end (`go`, at most 60 s): it is still running, and has
+    // published nothing, at the take-back refused below however loaded the machine is.
+    let go = root.join("go");
+    let k2 = format!(
+        "i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo two > two.txt",
+        go.display()
+    );
     let k1 = "sleep 2; echo one > one.txt";
-    let (d, project) = cards_daemon_with(&root, &ws, (k1, k2), true).await?;
+    let (d, project) = cards_daemon_with(&root, &ws, (k1, &k2), true).await?;
     let folder = &project["linked_folders"][0]["id"];
     let req = json!({"project_id": project["id"], "flow_id": "flw_cards", "title": "s", "brief": "Goal",
         "yolo_enabled": false, "turns": [], "delivery_policy": "AfterEachCard", "max_rounds": 2,
@@ -1173,6 +1179,7 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     };
     let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
     assert!(!events.iter().any(taken_back));
+    std::fs::write(&go, "")?;
 
     // At the gate before `check` nothing runs: K-1's delivery is taken back and K-1 put back.
     let mut gate = None;

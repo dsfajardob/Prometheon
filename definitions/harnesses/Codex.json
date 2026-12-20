@@ -7,6 +7,13 @@
   "checked_versions": "0.177.1",
   "default_model": "gpt-5.4",
   "sort_index": 20,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
   "commands": [
     {
       "command": "/status",

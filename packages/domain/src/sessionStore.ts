@@ -25,8 +25,11 @@ import type {
   Session,
   SessionCard,
   SessionId,
+  SessionPlanResponse,
+  RouteTarget,
   SessionPreflightResponse,
   SessionTurn,
+  SpecCheckAttempt,
   SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
@@ -45,7 +48,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, SessionQueueChange, Spec003ApiClient } from './spec003ApiClient';
+import type { SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
@@ -66,6 +69,11 @@ interface SessionStoreData {
    * items only the daemon knows, from the same read as the gates.
    */
   readonly daemonAttention: readonly AttentionItem[];
+  /**
+   * Sessions whose work went past their appetite: information from the same read, not a task,
+   * so they are kept apart from `daemonAttention` and never counted with what needs the user.
+   */
+  readonly daemonNotices: readonly AttentionItem[];
   /** True when the last read of the open gates failed; `gates` still holds the last good list. */
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
@@ -92,6 +100,25 @@ interface SessionStoreData {
   readonly deliveries: Readonly<Record<SessionId, SessionDelivery>>;
   /** Takes deliveries back and puts their cards back on the Backlog; null without a daemon. */
   readonly takeBackClient: TakeBackApiClient | null;
+  /** Each session's plan as the daemon last computed it; absent until read. */
+  readonly plans: Readonly<Record<SessionId, SessionPlanResponse>>;
+  /** The owners a card may get, by `ownerRoutesKey(session, folder)`, as the daemon last answered. */
+  readonly ownerRoutes: Readonly<Record<string, readonly RouteTarget[]>>;
+  /** Sessions whose cards may go only to their folder's owner routes (`owners_checked`), as the daemon last answered. */
+  readonly ownersChecked: Readonly<Record<SessionId, boolean>>;
+  /** The daemon's words when the last card add or edit had no owner route (422 no_owner_route). */
+  readonly ownerRouteRefusal: string | null;
+}
+
+/** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
+export function ownerRoutesKey(sessionId: SessionId, folderId: string | null): string {
+  return `${sessionId}/${folderId ?? ''}`;
+}
+
+/** A refused card add or edit: the no-owner-route message goes by the form, anything else to the banner. */
+function cardRefusal(err: Spec002ApiError): Partial<SessionStoreData> {
+  const refusal = err.fields.find((f) => f.code === 'no_owner_route')?.message;
+  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: err.detail };
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -140,6 +167,8 @@ async function runDeliveryAction(
 
 /** Per session, the status read in flight and whether another must follow it (events came meanwhile). */
 const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }>();
+/** The number of each session's newest plan read: an older answer arriving later is dropped. */
+const planReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
@@ -208,6 +237,43 @@ export type RecoveryAction = 'load' | 'resume-all' | 'dismiss' | 'resume-trigger
 export interface GateNotice {
   readonly gateId: string;
   readonly text: string;
+}
+
+/** What the daemon says on a turn when a person let its output go on without a passing check
+ * (`WENT_ON_UNCHECKED` in `crates/flow-daemon/src/sessions_db.rs`). */
+const WENT_ON_UNCHECKED = 'Went on without a passing check';
+/** How the daemon's sentence for a check that could not run begins (`CHECK_NOT_RUN` in
+ * `crates/flow-engine/src/session_engine/spec_check.rs`). */
+const CHECK_NOT_RUN = 'The check could not run: ';
+/** What the turn says after a person answered a held check (`RETRY_THE_CHECK` and the revise
+ * line in `crates/flow-daemon/src/sessions_routes.rs`). */
+const RETRY_THE_CHECK = 'Retry the check';
+const REVISE_ASKED = 'Revise asked for: ';
+
+/** The failed check a turn waits on for a person, or null when it waits on none. A failed check
+ * the person let go on after it (in an earlier round, say) no longer waits, as the daemon's
+ * Needs you reads it (`check_failed`). */
+export function failedSpecCheck(turn: SessionTurn | undefined): SpecCheckAttempt | null {
+  const last = turn?.spec_checks?.at(-1);
+  if (turn?.status !== 'WaitingForYou' || last === undefined || last.passed) return null;
+  const wentOn = turn.activity.some((a) => a.text === WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
+  return wentOn ? null : last;
+}
+
+/** Whether a check that could not run holds the turn for a person: since its last check, the
+ * last thing the turn said about its check is that it could not run (no answer came after). */
+export function checkNotRun(turn: SessionTurn | undefined): boolean {
+  if (turn?.status !== 'WaitingForYou') return false;
+  const lastCheckAt = turn.spec_checks?.at(-1)?.checked_at_utc_ms ?? Number.NEGATIVE_INFINITY;
+  const said = turn.activity
+    .filter((a) => a.text.startsWith(CHECK_NOT_RUN) || a.text === WENT_ON_UNCHECKED || a.text === RETRY_THE_CHECK || a.text.startsWith(REVISE_ASKED))
+    .at(-1);
+  return said !== undefined && said.text.startsWith(CHECK_NOT_RUN) && said.timestamp_utc_ms >= lastCheckAt;
+}
+
+/** Whether the turn waits on a person's answer to its check: a failed check or one that could not run. */
+export function specCheckWaits(turn: SessionTurn | undefined): boolean {
+  return failedSpecCheck(turn) !== null || checkNotRun(turn);
 }
 
 export type AttentionResolutionDecision =
@@ -303,6 +369,13 @@ export interface SessionStoreState extends SessionStoreData {
     turnId: TurnId,
     client?: Spec003ApiClient,
   ) => Promise<boolean>;
+  /** Answers a turn's failed spec check on the daemon and keeps the session it answers with. */
+  readonly answerSpecCheck: (
+    sessionId: SessionId,
+    turnId: TurnId,
+    answer: SpecCheckAnswer,
+    client?: Spec003ApiClient,
+  ) => Promise<boolean>;
   /** Pauses, stops now, resumes, cancels or finishes the session; without a daemon it changes here. */
   readonly controlSession: (
     sessionId: SessionId,
@@ -356,6 +429,15 @@ export interface SessionStoreState extends SessionStoreData {
   readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
   /** Puts taken-back cards (every one when `cardIds` is missing) back on the Backlog; null when they went. */
   readonly sendTakenBackToBacklog: (sessionId: SessionId, cardIds?: readonly CardId[]) => Promise<RefusalText | null>;
+  /** Reads the session's plan from the daemon; answers why it could not be read, or null. */
+  readonly loadPlan: (sessionId: SessionId, client?: Spec003ApiClient) => Promise<string | null>;
+  /** Reads the owners a card in the folder may get, and whether owners are checked at all; a failed read leaves none. */
+  readonly loadOwnerRoutes: (sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient) => Promise<void>;
+  /**
+   * Makes the card wait for the card `code`, or no longer (`remove`), and keeps the session the
+   * daemon answers with. Answers the daemon's refusal in its own words (a cycle, named), or null.
+   */
+  readonly editCardDependency: (sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient) => Promise<string | null>;
   readonly clearError: () => void;
   readonly reset: () => void;
 }
@@ -378,7 +460,7 @@ export function findGateForAttention(
 
 /** The session events after which the open gates are read again. */
 // The events that change what the daemon's attention read reports (gates and held breakpoints).
-const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished']);
+const ATTENTION_EVENT_TYPES: ReadonlySet<string> = new Set(['gate_opened', 'gate_resolved', 'breakpoint_reached', 'breakpoint_resolved', 'session_finished', 'appetite_exceeded']);
 
 let localIdCounter = 0;
 
@@ -434,6 +516,7 @@ function createInitialData(): SessionStoreData {
     artifactsClient: null,
     gates: null,
     daemonAttention: [],
+    daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
     recoveryBanner: null,
@@ -447,6 +530,10 @@ function createInitialData(): SessionStoreData {
     focusedBreakpointId: null,
     deliveries: {},
     takeBackClient: null,
+    plans: {},
+    ownerRoutes: {},
+    ownersChecked: {},
+    ownerRouteRefusal: null,
   };
 }
 
@@ -725,6 +812,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         ...(req.spec_version !== undefined ? { spec_version: req.spec_version } : {}),
         ...(req.skip_spec_turn !== undefined ? { skip_spec_turn: req.skip_spec_turn } : {}),
         ...(req.skip_optional_steps !== undefined ? { skip_optional_steps: req.skip_optional_steps } : {}),
+        ...(req.appetite !== undefined ? { appetite: req.appetite } : {}),
         // A target branch chosen at launch wins over the folder's default, as in the daemon.
         ...(req.folder_bindings !== undefined
           ? {
@@ -1077,7 +1165,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       req: CreateSessionCardRequest,
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient !== undefined) {
         try {
@@ -1088,7 +1176,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set(cardRefusal(err));
             return null;
           }
         }
@@ -1149,7 +1237,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       req: UpdateSessionCardRequest,
       client?: Spec003ApiClient,
     ): Promise<Session | null> {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
 
       const preflightSession = get().sessions.find((s) => s.id === sessionId);
       if (req.column === 'InProgress' && preflightSession !== undefined) {
@@ -1188,7 +1276,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set(cardRefusal(err));
             return null;
           }
         }
@@ -1496,6 +1584,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'ModelRemoved':
         case 'BreakpointReached':
         case 'BlockedTrigger':
+        case 'AppetiteExceeded':
           return;
         default: {
           const unreachable: never = item.kind;
@@ -1518,6 +1607,28 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       try {
         await activeClient.retrySessionTurn(sessionId, turnId);
         const fresh = await activeClient.getSession(sessionId);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        return true;
+      } catch (err: unknown) {
+        set({ errorMessage: extractErrorMessage(err) });
+        return false;
+      }
+    },
+
+    async answerSpecCheck(
+      sessionId: SessionId,
+      turnId: TurnId,
+      answer: SpecCheckAnswer,
+      client?: Spec003ApiClient,
+    ): Promise<boolean> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient?.answerSpecCheck === undefined) {
+        set({ errorMessage: 'Answering a check needs the Prometheon daemon.' });
+        return false;
+      }
+      set({ errorMessage: null });
+      try {
+        const fresh = await activeClient.answerSpecCheck(sessionId, turnId, answer);
         set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
         return true;
       } catch (err: unknown) {
@@ -1644,6 +1755,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         set((state) => ({
           gates,
           daemonAttention: items.filter((item) => item.kind === 'BlockedTrigger' || item.kind === 'BreakpointReached'),
+          daemonNotices: items.filter((item) => item.kind === 'AppetiteExceeded'),
           gatesReadFailed: false,
           gateNotice: state.gateNotice !== null && gates.some((g) => g.gate_id === state.gateNotice?.gateId) ? state.gateNotice : null,
         }));
@@ -1785,7 +1897,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     },
 
     clearError(): void {
-      set({ errorMessage: null });
+      set({ errorMessage: null, ownerRouteRefusal: null });
     },
 
     async loadDeliveryStatus(sessionId: SessionId, client?: Spec003ApiClient): Promise<void> {
@@ -1890,10 +2002,52 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
+    async loadPlan(sessionId: SessionId, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.getSessionPlan === undefined) return 'The plan needs the Prometheon daemon.';
+      const read = (planReads.get(sessionId) ?? 0) + 1;
+      planReads.set(sessionId, read);
+      try {
+        const plan = await active.getSessionPlan(sessionId);
+        if (planReads.get(sessionId) === read) set((state) => ({ plans: { ...state.plans, [sessionId]: plan } }));
+        return null;
+      } catch (err: unknown) {
+        return planReads.get(sessionId) === read ? extractErrorMessage(err) : null;
+      }
+    },
+
+    async loadOwnerRoutes(sessionId: SessionId, folderId: string | null, client?: Spec003ApiClient): Promise<void> {
+      const active = client ?? get().client;
+      const answer = await active?.getSessionRoutes?.(sessionId, folderId).then((r) => r, () => null) ?? null;
+      if (answer === null) {
+        set((state) => ({ ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: [] } }));
+        return;
+      }
+      set((state) => ({
+        ownerRoutes: { ...state.ownerRoutes, [ownerRoutesKey(sessionId, folderId)]: answer.routes },
+        ownersChecked: { ...state.ownersChecked, [sessionId]: answer.owners_checked === true },
+      }));
+    },
+
+    async editCardDependency(sessionId: SessionId, cardId: CardId, code: string, remove: boolean, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.addCardDependency === undefined || active.removeCardDependency === undefined) return 'Changing what a card waits for needs the Prometheon daemon.';
+      try {
+        const updated = remove ? await active.removeCardDependency(sessionId, cardId, code) : await active.addCardDependency(sessionId, cardId, code);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+        return null;
+      } catch (err: unknown) {
+        // A generic detail ("Card group validation failed") says less than the field that failed.
+        const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+        return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
+      }
+    },
+
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
       deliveryReads.clear();
+      planReads.clear();
       set(createInitialData());
     },
   }));

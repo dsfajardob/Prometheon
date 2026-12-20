@@ -1146,13 +1146,13 @@ describe('useAgentRosterStore', () => {
         Promise.reject(
           new Spec002ApiError(
             409,
-            'Agent is assigned to Alpha Repo (flw_software_team / developer)',
+            'Agent is assigned to Alpha Repo (flw_team / developer)',
             [
               {
                 field: 'agent_id',
                 code: 'agent_in_use',
                 message:
-                  'Unassign from Alpha Repo (flw_software_team / developer) before deleting.',
+                  'Unassign from Alpha Repo (flw_team / developer) before deleting.',
               },
             ],
           ),
@@ -1200,7 +1200,7 @@ describe('useAgentRosterStore', () => {
     expect(deleted).toBe(false);
     expect(useAgentRosterStore.getState().agents).toHaveLength(1);
     expect(useAgentRosterStore.getState().errorMessage).toContain(
-      'flw_software_team / developer',
+      'flw_team / developer',
     );
     expect(useAgentRosterStore.getState().fieldErrors['agent_id']).toContain(
       'Unassign from Alpha Repo',

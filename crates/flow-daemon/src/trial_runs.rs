@@ -24,7 +24,9 @@ use flow_contracts::{
     ValidationError, WorkspacePaths, is_safe_relative_path, now_utc_ms, ports,
 };
 use flow_engine::{
-    LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID, custom_program::parse_custom_program_stdout,
+    LOCAL_MODEL_PREFIX, TRIAL_AGENT_NODE_ID,
+    custom_program::parse_custom_program_stdout,
+    output_checks::{answer_verdict, is_result_envelope},
     trial_flow,
 };
 use flow_harnesses::{
@@ -544,9 +546,8 @@ pub(crate) fn extract_value_and_cards(
         Some(FlowValue::Json(v)) => Some(v),
         Some(_) | None => None,
     };
-    let is_env = |v: &Value| v.get("type").and_then(Value::as_str) == Some("result");
     let t_json = text.and_then(|s| serde_json::from_str::<Value>(s.trim()).ok());
-    let p_json = json.filter(|j| !is_env(j));
+    let p_json = json.filter(|j| !is_result_envelope(j));
 
     match kind {
         OutputKind::Any | OutputKind::Code | OutputKind::Text => {
@@ -559,20 +560,14 @@ pub(crate) fn extract_value_and_cards(
                 .or_else(|| p_json.cloned());
             (v.map(FlowValue::Json), Vec::new())
         }
-        OutputKind::Verdict => {
-            let v = text
-                .map(|s| {
-                    t_json
-                        .clone()
-                        .map_or_else(|| FlowValue::Text(s.to_owned()), FlowValue::Json)
-                })
-                .or_else(|| {
-                    json.filter(|j| !is_env(j) || j.get("verdict").is_some())
-                        .cloned()
-                        .map(FlowValue::Json)
-                });
-            (v, Vec::new())
-        }
+        // One reading with a loop's `approved` (`answer_approval`).
+        OutputKind::Verdict => (
+            answer_verdict(
+                port(ports::HARNESS_OUT_TEXT),
+                port(ports::HARNESS_OUT_RESULT),
+            ),
+            Vec::new(),
+        ),
         OutputKind::Cards => {
             let as_cards = |v: &Value| {
                 serde_json::from_value::<Vec<StructuredCardDraft>>(v.clone())
@@ -591,6 +586,34 @@ pub(crate) fn extract_value_and_cards(
                 cards.unwrap_or_default(),
             )
         }
+    }
+}
+
+/// The value of a session step's node, by the step's output `kind`, never a CLI's raw result:
+/// Text, Code and Any take the captured file, else the answer text (an empty answer gives
+/// empty text); Asset the captured file;
+/// Verdict and Data what a trial run takes; Cards that, else the non-empty answer text. A node
+/// with none of a CLI's output ports (a loop or a router) gives its first output, as before.
+pub(crate) fn step_value(
+    kind: OutputKind,
+    outputs: &BTreeMap<PortId, FlowValue>,
+) -> Option<FlowValue> {
+    let port = |p: &str| outputs.get(&PortId::from(p));
+    let (asset, text) = (
+        port(ports::HARNESS_OUT_ASSET),
+        port(ports::HARNESS_OUT_TEXT),
+    );
+    if asset.is_none() && text.is_none() && port(ports::HARNESS_OUT_RESULT).is_none() {
+        return outputs.values().next().cloned();
+    }
+    match kind {
+        OutputKind::Any | OutputKind::Code | OutputKind::Text => asset.or(text).cloned(),
+        OutputKind::Asset => asset.cloned(),
+        OutputKind::Verdict | OutputKind::Data => extract_value_and_cards(kind, outputs).0,
+        OutputKind::Cards => extract_value_and_cards(kind, outputs).0.or_else(|| {
+            let answer = |v: &&FlowValue| matches!(v, FlowValue::Text(s) if !s.trim().is_empty());
+            text.filter(answer).cloned()
+        }),
     }
 }
 
@@ -661,7 +684,165 @@ pub(crate) async fn store_trial_check(
             card_drafts,
             git,
             owned_paths: None,
+            owner_routes: None,
         },
     });
     let _ = db.update_trial_output_check(run_id, &res).await;
+}
+
+#[cfg(test)]
+mod step_value_tests {
+    use std::collections::BTreeMap;
+
+    use flow_contracts::{
+        AssetHandle, AssetKind, Blake3Hash, FlowValue, NodeId, OutputKind, PortId, ports,
+    };
+    use serde_json::json;
+
+    use super::step_value;
+
+    #[test]
+    fn a_step_value_follows_its_kind_and_skips_a_result_envelope() {
+        let text = |s: &str| FlowValue::Text(s.to_owned());
+        let file = FlowValue::Asset(AssetHandle {
+            hash: Blake3Hash::new("ab".repeat(32)),
+            kind: AssetKind::Text,
+            mime: "text/markdown".to_owned(),
+            size_bytes: 3,
+            filename: "out/a.md".to_owned(),
+            producer_node: NodeId::from("n"),
+        });
+        let envelope = FlowValue::Json(json!({"type": "result", "result": "approved"}));
+        let map = |pairs: &[(&str, &FlowValue)]| -> BTreeMap<PortId, FlowValue> {
+            (pairs.iter())
+                .map(|(p, v)| (PortId::from(*p), (*v).clone()))
+                .collect()
+        };
+        let (a, r, t) = (
+            ports::HARNESS_OUT_ASSET,
+            ports::HARNESS_OUT_RESULT,
+            ports::HARNESS_OUT_TEXT,
+        );
+        let (answer, cards) = (
+            text("approved\nfine"),
+            text(r#"[{"title":"x","brief":"y"}]"#),
+        );
+        let empty = text("");
+        let loop_out = map(&[("break_reason", &empty)]);
+        // (kind, the node's outputs, the value)
+        let cases = [
+            (
+                OutputKind::Text,
+                map(&[(r, &envelope), (t, &answer)]),
+                Some(answer.clone()),
+            ),
+            (
+                OutputKind::Code,
+                map(&[(a, &file), (r, &envelope), (t, &answer)]),
+                Some(file.clone()),
+            ),
+            (OutputKind::Any, map(&[(t, &empty)]), Some(empty.clone())),
+            (
+                OutputKind::Asset,
+                map(&[(r, &envelope), (t, &answer)]),
+                None,
+            ),
+            (
+                OutputKind::Asset,
+                map(&[(a, &file), (t, &answer)]),
+                Some(file.clone()),
+            ),
+            (
+                OutputKind::Verdict,
+                map(&[(a, &file), (r, &envelope), (t, &answer)]),
+                Some(answer.clone()),
+            ),
+            (
+                OutputKind::Verdict,
+                map(&[(t, &text("{\"verdict\":\"approved\"}"))]),
+                Some(FlowValue::Json(json!({"verdict": "approved"}))),
+            ),
+            (OutputKind::Data, map(&[(r, &envelope), (t, &answer)]), None),
+            (
+                OutputKind::Cards,
+                map(&[(a, &file), (r, &envelope), (t, &cards)]),
+                Some(cards.clone()),
+            ),
+            (OutputKind::Text, loop_out.clone(), Some(empty.clone())),
+            // No JSON anywhere (a CLI whose end event carries none): no Data value; a Cards
+            // step takes its answer text, which its check refuses.
+            (OutputKind::Data, map(&[(t, &answer)]), None),
+            (
+                OutputKind::Cards,
+                map(&[(t, &answer)]),
+                Some(answer.clone()),
+            ),
+        ];
+        for (kind, outputs, want) in cases {
+            assert_eq!(step_value(kind, &outputs), want, "{kind:?} {outputs:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_and_a_session_read_one_verdict_from_one_answer() {
+        use flow_contracts::{OutputCheckContext, OutputContract, OutputEvidence};
+        use flow_engine::{
+            output_check_for, output_checks::answer_approval, session_engine::state::read_verdict,
+        };
+        let text = |s: &str| Some(FlowValue::Text(s.to_owned()));
+        let json = |v: serde_json::Value| Some(FlowValue::Json(v));
+        // (text port, result port, what both read)
+        let rows = [
+            (text("approved\nAll tests pass."), None, Some(true)),
+            (text("rejected: login fails"), None, Some(false)),
+            (
+                text("Looks fine to me"),
+                json(json!({"verdict": "approved"})),
+                None,
+            ),
+            (
+                text(""),
+                json(json!({"type": "result", "verdict": "rejected"})),
+                Some(false),
+            ),
+            (
+                text(&json!({"type": "result", "verdict": "approved"}).to_string()),
+                None,
+                Some(true),
+            ),
+            (text("  "), json(json!({"approved": true})), Some(true)),
+            (
+                text(""),
+                json(json!({"type": "result", "result": "approved"})),
+                None,
+            ),
+        ];
+        let mut differ = Vec::new();
+        for (t, r, want) in rows {
+            let outputs: BTreeMap<PortId, FlowValue> = [
+                (ports::HARNESS_OUT_TEXT, t.clone()),
+                (ports::HARNESS_OUT_RESULT, r.clone()),
+            ]
+            .into_iter()
+            .filter_map(|(p, v)| v.map(|v| (PortId::from(p), v)))
+            .collect();
+            let looped = answer_approval(t.as_ref(), r.as_ref());
+            let value = step_value(OutputKind::Verdict, &outputs);
+            let checked = output_check_for(OutputKind::Verdict).check(&OutputCheckContext {
+                contract: OutputContract::Verdict,
+                value: value.clone(),
+                evidence: OutputEvidence::default(),
+            });
+            let session = checked
+                .passed()
+                .then(|| read_verdict(value.as_ref()).ok())
+                .flatten();
+            if (looped, session) != (want, want) {
+                differ.push(format!(
+                    "{t:?} / {r:?}: loop {looped:?}, session {session:?}"
+                ));
+            }
+        }
+        assert!(differ.is_empty(), "{differ:#?}");
+    }
 }

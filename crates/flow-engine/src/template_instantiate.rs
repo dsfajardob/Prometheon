@@ -413,6 +413,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            definition_version: None,
             extra: Default::default(),
             plugins: None,
             schema_version: 1,
@@ -465,6 +466,8 @@ mod tests {
 
     fn sample_template() -> FlowConfigFile {
         FlowConfigFile {
+            appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new("tpl_sample"),
@@ -485,6 +488,7 @@ mod tests {
             },
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 1,
                 title: "1 Build".to_owned(),
@@ -502,6 +506,10 @@ mod tests {
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             inputs: Vec::new(),
             agents: vec![
