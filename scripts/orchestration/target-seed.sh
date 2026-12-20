@@ -5,9 +5,11 @@
 # again; their paths differ per worktree, which is also why one shared target folder is not
 # used (two worktrees would replace each other's test binaries).
 #   target-seed.sh <target dir>           clone the seed into <target dir> if it does not exist
-#   target-seed.sh --refresh-from <dir>   add to the seed what <dir> (a green gate's folder) has
-#   Reset: remove target/wt-SEED; the next green gate fills it again (do it after a big
-#   dependency update, when the seed holds versions nobody uses).
+#   target-seed.sh --refresh-from <dir>   fill an EMPTY seed with a snapshot of <dir> (a green
+#                                         gate's folder); nothing when a seed exists
+#   Reset: remove target/wt-SEED; the next green gate whose folder was built in place (not
+#   cloned) fills it again. Do it after a dependency update. A build that fails with E0463 in
+#   a cloned folder: remove that target folder and the seed.
 # Never fails a caller: without a seed, off macOS or on an error it does nothing.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -30,39 +32,29 @@ clone() { # clone <from> <to>: every compiled package but the workspace's own (`
 }
 
 if [ "${1:-}" = "--refresh-from" ]; then
-  # Adds what <dir> has and the seed lacks (a `-p <crate>` build and a workspace build compile
-  # some crates with other features, so the seed keeps every variant). One writer at a time.
+  # Fills an EMPTY seed with a snapshot of <dir>; with a seed in place it does nothing. A seed
+  # is one folder's snapshot, never a mix of folders: two folders can each hold their own build
+  # of a crate that a third crate was compiled against, and a mixed seed then has units that
+  # Cargo calls fresh and rustc refuses (E0463 "can't find crate", seen 2026-12-20). A folder
+  # that was itself cloned from a seed is not taken either. One writer at a time.
   from="${2:?missing folder}"
   [ -d "$from/debug/build" ] || exit 0
   [ "$from" = "$SEED" ] && exit 0
+  [ -e "$SEED" ] && exit 0
+  [ -f "$from/.seeded-clone" ] && exit 0
   if [ -z "${SEED_LOCK_HELD:-}" ] && command -v lockf >/dev/null 2>&1; then
     mkdir -p "$ROOT/.worktrees/_orchestration/locks"
     SEED_LOCK_HELD=1 lockf -k -s -t 0 "$ROOT/.worktrees/_orchestration/locks/target-seed.lock" /bin/sh "$0" "$@"
     exit 0
   fi
-  mkdir -p "$SEED/debug/build" || exit 0
-  added=0
-  for pkg in "$from"/debug/build/*; do
-    [ -d "$pkg" ] || continue
-    name="$(basename "$pkg")"
-    [ -d "$ROOT/crates/$name" ] && continue
-    for unit in "$pkg"/*; do
-      [ -d "$unit" ] || continue
-      hash="$(basename "$unit")"
-      [ -e "$SEED/debug/build/$name/$hash" ] && continue
-      mkdir -p "$SEED/debug/build/$name"
-      tmp="$SEED/debug/build/$name/.new.$$.$hash"
-      if cp -cRp "$unit" "$tmp" 2>/dev/null && mv "$tmp" "$SEED/debug/build/$name/$hash"; then
-        added=$((added + 1))
-      else
-        rm -rf "$tmp"
-      fi
-    done
-  done
-  for f in .rustc_info.json CACHEDIR.TAG; do
-    [ -f "$from/$f" ] && cp -p "$from/$f" "$SEED/" 2>/dev/null
-  done
-  [ "$added" -gt 0 ] && echo "== target seed: $added compiled units added from $(basename "$from")"
+  tmp="$SEED.new.$$"
+  rm -rf "$tmp"
+  if clone "$from" "$tmp" && [ ! -e "$SEED" ]; then
+    echo "snapshot of $(basename "$from"), $(date '+%Y-%m-%d %H:%M')" > "$tmp/SEED-ORIGIN"
+    mv "$tmp" "$SEED" && echo "== target seed: snapshot of $(basename "$from")"
+  else
+    rm -rf "$tmp"
+  fi
   exit 0
 fi
 
@@ -72,6 +64,7 @@ dst="${1:?usage: target-seed.sh <target dir> | --refresh-from <dir>}"
 tmp="$dst.seeding.$$"
 rm -rf "$tmp"
 if clone "$SEED" "$tmp" && [ ! -e "$dst" ]; then
+  : > "$tmp/.seeded-clone"
   mv "$tmp" "$dst" && echo "== target folder seeded: $(basename "$dst")"
 else
   rm -rf "$tmp"
