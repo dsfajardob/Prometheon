@@ -2047,17 +2047,20 @@ impl Driver {
             .filter(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(*run))
             .map(|(k, run)| (k.clone(), run.clone()))
             .collect();
+        let mut cut = Vec::new();
         for (key, run_id) in going {
             let _ = self.runs.cancel_run(&run_id).await;
             self.live.remove(&run_id);
-            self.returned_runs.insert(run_id);
             let text = Some(RETURNED_CUT.to_owned());
             self.save_attempt(&key, Cp::Failed, text, None).await?;
+            cut.push(run_id);
         }
+        // Only a written return lets go of its cut runs; else they end as a cancelled run does.
         let moved = self.move_card(card_id, returned, Mover::Person, comment, None, |_| {});
         if let Err(refused) = moved.await? {
             return Ok(Err(("card_not_returned", refused.to_string())));
         }
+        self.returned_runs.extend(cut);
         let card_id = card_id.clone();
         self.apply(EngineEvent::CardReturned { card_id })?;
         Ok(Ok(()))

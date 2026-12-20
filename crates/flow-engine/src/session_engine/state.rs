@@ -374,6 +374,7 @@ impl SessionState {
             return true;
         };
         card.selected
+            && !self.returned.contains(&card.id)
             && self.whole_reviews().next().is_none()
             && !self.sent_back(&card.id, u32::MAX)
             && card.depends_on_codes.iter().all(|code| {
@@ -480,15 +481,17 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             let card = state.cards.iter_mut().find(|c| &c.id == card_id);
             card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
                 .column = BoardColumn::Backlog;
-            // Its attempts of this round that had not passed no longer count in it, as an
-            // attempt of an earlier round: none is retried, checked or waited for, and a later
+            // Its attempts of this round no longer count in it, as attempts of an earlier round
+            // (the unfinished ones failed): none is retried, checked or waited for, and a later
             // round starts the next attempt.
             let round = state.round;
-            let cut = state.units.iter_mut().filter(|((_, c), u)| {
-                c.as_ref() == Some(card_id) && u.round == round && u.phase != UnitPhase::Succeeded
-            });
+            let cut = (state.units.iter_mut())
+                .filter(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
             for (_, unit) in cut {
-                (unit.phase, unit.round) = (UnitPhase::Failed, 0);
+                if unit.phase != UnitPhase::Succeeded {
+                    unit.phase = UnitPhase::Failed;
+                }
+                unit.round = 0;
             }
             state.returned.insert(card_id.clone());
         }
@@ -707,6 +710,65 @@ mod tests {
             ],
         )?;
         assert!(s.returned.is_empty());
+        assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
+        Ok(())
+    }
+
+    /// A card waiting on a returned card cannot run this round: the per-card steps complete
+    /// without both (nothing stalls on the returned card), every attempt of the returned card
+    /// leaves the round, and the next round has both open again.
+    #[test]
+    fn a_card_waiting_on_a_returned_card_waits_for_the_next_round() -> Res<()> {
+        let per_card = json!({"step_mode": "per_card_loop"});
+        let turns = vec![
+            turn("build", 1, per_card.clone())?,
+            turn("check", 2, per_card)?,
+        ];
+        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let started = [
+            card("A", &[]),
+            card("B", &["A"]),
+            EngineEvent::RoundStarted { round: 1 },
+        ];
+        let s = run(SessionState::new(turns, rounds), &started)?;
+        let (build_a, check_a) = (key("build", Some("A"), 1)?, key("check", Some("A"), 1)?);
+        let s = pass(s, &build_a)?;
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: check_a.clone(),
+            }],
+        )?;
+        let a_id = build_a.card_id.clone().ok_or("A")?;
+        let s = run(
+            s,
+            &[EngineEvent::CardReturned {
+                card_id: a_id.clone(),
+            }],
+        )?;
+        let in_round = |t: &UnitKey| s.current_unit(&t.turn_id, Some(&a_id)).is_some();
+        assert!(
+            !in_round(&build_a) && !in_round(&check_a),
+            "no attempt of A is left in it"
+        );
+        let complete = |t: &UnitKey| EngineCommand::CompleteTurn {
+            turn_id: t.turn_id.clone(),
+        };
+        assert_eq!(decide(&s), [complete(&build_a), complete(&check_a)]);
+        let s = run(
+            s,
+            &[
+                EngineEvent::TurnCompleted {
+                    turn_id: build_a.turn_id.clone(),
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: check_a.turn_id.clone(),
+                },
+                EngineEvent::RoundStarted { round: 2 },
+            ],
+        )?;
+        let open: Vec<_> = s.open_cards().map(|c| c.code.as_str()).collect();
+        assert_eq!(open, ["A", "B"]);
         assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
         Ok(())
     }

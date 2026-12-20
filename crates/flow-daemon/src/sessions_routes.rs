@@ -3220,7 +3220,7 @@ async fn update_session_card(
             break saved;
         }
     };
-    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    // An edit moves no card and emits no `CardMoved`: the estimate follows the edit here.
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
@@ -3354,7 +3354,7 @@ async fn update_session_card_once(
         }
         card.updated_at_utc_ms = now;
     }
-    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    // An edit leaves the card's owner as it is: only a new owner input is routed.
     let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
         (&c.tags, &c.assigned_agent_name, &c.folder_id)
             != (
