@@ -170,9 +170,12 @@ describe('CardDiffViewer', () => {
 
   it('moves to the next file by keyboard, except while typing in the filter', () => {
     const scroll = vi.fn();
-    const original = Element.prototype.scrollIntoView;
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
     Element.prototype.scrollIntoView = scroll;
-    onTestFinished(() => { Element.prototype.scrollIntoView = original; });
+    onTestFinished(() => {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+    });
     mount([file('a.txt'), file('b.txt')]);
     fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Filter files' }), { key: 'j' });
     expect(scroll).not.toHaveBeenCalled();
