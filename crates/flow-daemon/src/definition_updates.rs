@@ -9,16 +9,41 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use axum::{Json, Router, extract::State, routing::get};
-use flow_contracts::{
-    DefinitionUpdate, DefinitionUpdates, definition_update_available, definition_version_to_write,
+use axum::{
+    Json, Router,
+    extract::{Path as AxumPath, State},
+    http::HeaderMap,
+    routing::{get, post},
 };
+use flow_contracts::{
+    AgentBackingKind, AgentConfigFile, AgentConfigFileDocument, AgentId, DefinitionUpdate,
+    DefinitionUpdates, EntityVersionDetail, FlowConfigFileDocument, FlowId, HarnessRegistry,
+    VersionedEntityKind, definition_update_available, definition_version_to_write, now_utc_ms,
+};
+use serde_json::Value;
 
 use crate::{
-    definitions::{
-        json_stem, load_agent_definition_entries_from, load_flow_definition_entries_from,
+    agent_configs::{
+        agent_config_path, agent_file_body, agent_profile_from_config_file,
+        delete_agent_config_file_on_disk, index_agent_source, load_agent_config_document,
+        preconfigured_flow_template_configs_from,
     },
-    flow_configs::{FLOW_TEMPLATES_SUBDIR, stored_definition_version},
+    db::DaemonDb,
+    definition_history::{
+        HISTORY_DIR, agent_history_dir_for, detail_at, etag_header, lock_definition_writes,
+        read_versions_ascending, record_version_best_effort, stored_version,
+    },
+    definitions::{
+        atomic_write_file, content_hash, ensure_no_secret, json_stem,
+        load_agent_definition_entries_from, load_flow_definition_entries_from, rollback_file,
+    },
+    error::{DaemonError, Spec002ApiError},
+    flow_configs::{
+        FLOW_TEMPLATES_SEEDED_MARKER, FLOW_TEMPLATES_SUBDIR, ensure_flow_templates_seeded_from,
+        flow_template_config_path, format_seeded_marker, load_flow_template_config_document,
+        parse_seeded_marker, parse_valid_flow_config_value, seeded_template_body,
+        stored_definition_version, validate_safe_flow_id,
+    },
     routes::AppState,
 };
 
@@ -56,14 +81,13 @@ fn file_version(text: &str) -> Option<Option<NonZeroU32>> {
 
 /// The text of the shipped definition `id` of `kind` (from `root`, or the daemon's own
 /// definitions when `None`), if there is one.
+/// Its file name and text: `(name, body)`.
 pub(crate) fn shipped_definition(
     kind: ShippedKind,
     id: &str,
     root: Option<&Path>,
-) -> Option<String> {
-    (kind.shipped_entries(root).into_iter())
-        .find(|(name, _)| json_stem(name) == Some(id))
-        .map(|(_, body)| body)
+) -> Option<(String, String)> {
+    (kind.shipped_entries(root).into_iter()).find(|(name, _)| json_stem(name) == Some(id))
 }
 
 /// The `definition_version` of the shipped definition `id` of `kind` (from `root`, or the
@@ -75,7 +99,7 @@ fn shipped_definition_version(
     root: Option<&Path>,
 ) -> Option<NonZeroU32> {
     shipped_definition(kind, id, root)
-        .and_then(|body| file_version(&body))
+        .and_then(|(_, body)| file_version(&body))
         .flatten()
 }
 
@@ -156,11 +180,273 @@ pub async fn definition_updates(
     })
 }
 
-/// `GET /api/definition-updates`.
+/// `GET /api/definition-updates`; `POST /api/flow-graph-templates/{id}/install-update` and
+/// `POST /api/agents/{id}/install-update`; restoring a kept revision of a flow template
+/// (`POST /api/flow-graph-templates/{id}/versions/{revision}/restore`).
 pub fn definition_updates_router() -> Router<AppState> {
-    Router::new().route("/definition-updates", get(get_definition_updates))
+    Router::new()
+        .route("/definition-updates", get(get_definition_updates))
+        .route(
+            "/flow-graph-templates/{id}/install-update",
+            post(post_install_flow_template_update),
+        )
+        .route(
+            "/agents/{id}/install-update",
+            post(post_install_agent_update),
+        )
+        .route(
+            "/flow-graph-templates/{id}/versions/{revision}/restore",
+            post(post_restore_flow_template_version),
+        )
 }
 
 async fn get_definition_updates(State(state): State<AppState>) -> Json<DefinitionUpdates> {
     Json(definition_updates(&state.data_dir, None).await)
+}
+
+// ─── INSTALLING A SHIPPED VERSION (TEAM-02B) ────────────────────────────────
+
+/// Where the revisions of the flow template `id` are kept: `{data_dir}/flow-templates/.history/<id>/`.
+fn flow_template_history_dir(data_dir: &Path, id: &FlowId) -> Result<PathBuf, Spec002ApiError> {
+    let safe =
+        validate_safe_flow_id(id).map_err(|e| Spec002ApiError::bad_request(e.to_string()))?;
+    Ok(data_dir
+        .join(FLOW_TEMPLATES_SUBDIR)
+        .join(HISTORY_DIR)
+        .join(safe))
+}
+
+/// The shipped definition `(name, body)` of `id` of `kind` (from `root`, or the daemon's own
+/// definitions when `None`) when it offers a version above the user's copy `current`; else 409.
+fn offered_shipped(
+    kind: ShippedKind,
+    id: &str,
+    current: &str,
+    root: Option<&Path>,
+) -> Result<(String, String), Spec002ApiError> {
+    let installed = stored_definition_version(Some(current));
+    (shipped_definition(kind, id, root))
+        .filter(|(_, body)| {
+            definition_update_available(installed, file_version(body).flatten()).is_some()
+        })
+        .ok_or_else(|| {
+            let msg = format!("No newer shipped version of '{id}' to install");
+            Spec002ApiError::conflict(msg, Vec::new())
+        })
+}
+
+/// Makes sure the user's current file `current` is the newest revision in `dir` (a file edited by
+/// hand never went through a save), and fails, replacing nothing, if it could not be kept.
+async fn keep_in_history(dir: &Path, current: &str) -> Result<(), Spec002ApiError> {
+    let value: Value = serde_json::from_str(current).map_err(|err| {
+        Spec002ApiError::unprocessable(format!("The current file is not JSON: {err}"), Vec::new())
+    })?;
+    let _ = record_version_best_effort(Ok(dir.to_path_buf()), Ok(value.clone()), None).await;
+    match read_versions_ascending(dir).last() {
+        Some(newest) if newest.definition == value => Ok(()),
+        Some(_) | None => Err(Spec002ApiError::internal(
+            "Could not keep the current file in the history; nothing was replaced",
+        )),
+    }
+}
+
+/// The user's file at `path`: 404 (`missing`) when there is none.
+async fn read_user_file(path: &Path, missing: String) -> Result<String, Spec002ApiError> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(Spec002ApiError::not_found(missing))
+        }
+        Err(err) => Err(Spec002ApiError::internal(err.to_string())),
+    }
+}
+
+/// Installs the shipped version (from `custom_definitions_root`, or the daemon's own definitions
+/// when `None`) of the flow template `id` over the user's copy: the copy is kept in the template's
+/// history first, the shipped text is written as the seeding writes it and its hash goes into
+/// `.seeded`, so the copy counts as unedited and follows later shipped changes. 404 when there is
+/// no copy, 409 when no newer version is offered, 422 when the shipped file does not validate.
+pub async fn install_flow_template_update(
+    data_dir: &Path,
+    id: &FlowId,
+    custom_definitions_root: Option<&Path>,
+) -> Result<FlowConfigFileDocument, Spec002ApiError> {
+    let _write_guard = lock_definition_writes().await;
+    let dir = flow_template_history_dir(data_dir, id)?;
+    ensure_flow_templates_seeded_from(data_dir, custom_definitions_root).await?;
+    let path = flow_template_config_path(data_dir, id);
+    let current = read_user_file(&path, format!("Flow template '{id}' not found")).await?;
+    let kind = ShippedKind::FlowTemplates;
+    let _ = offered_shipped(kind, id.as_str(), &current, custom_definitions_root)?;
+    let invalid = || {
+        let msg = format!("The shipped flow template '{id}' does not validate");
+        Spec002ApiError::unprocessable(msg, Vec::new())
+    };
+    let (config, _) = preconfigured_flow_template_configs_from(custom_definitions_root)
+        .into_iter()
+        .find(|(config, _)| config.flow_id == *id)
+        .ok_or_else(invalid)?;
+    ensure_no_secret(&config)?;
+    let _ = parse_valid_flow_config_value(
+        serde_json::to_value(&config).map_err(DaemonError::from)?,
+        Some(true),
+    )
+    .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
+    let body = seeded_template_body(&config).map_err(DaemonError::from)?;
+
+    keep_in_history(&dir, &current).await?;
+    atomic_write_file(&path, &body)
+        .await
+        .map_err(DaemonError::Io)?;
+    let marker_path = data_dir
+        .join(FLOW_TEMPLATES_SUBDIR)
+        .join(FLOW_TEMPLATES_SEEDED_MARKER);
+    let marker = tokio::fs::read_to_string(&marker_path)
+        .await
+        .unwrap_or_default();
+    let mut seeded = parse_seeded_marker(&marker).unwrap_or_default();
+    let _ = seeded.insert(id.as_str().to_owned(), Some(content_hash(&body)));
+    atomic_write_file(&marker_path, &format_seeded_marker(&seeded))
+        .await
+        .map_err(DaemonError::Io)?;
+    let installed = serde_json::from_str::<Value>(&body);
+    let _ = record_version_best_effort(Ok(dir), installed, None).await;
+    Ok(load_flow_template_config_document(data_dir, id).await?)
+}
+
+/// Restores revision `revision` of the flow template `id`: its definition, validated and
+/// secret-scanned, becomes the template file again and is recorded as a new revision. 404 when
+/// there is no such revision.
+pub async fn restore_flow_template_version(
+    data_dir: &Path,
+    id: &FlowId,
+    revision: u32,
+) -> Result<EntityVersionDetail, Spec002ApiError> {
+    let _write_guard = lock_definition_writes().await;
+    let dir = flow_template_history_dir(data_dir, id)?;
+    let mut target = stored_version(&dir, revision)
+        .ok_or_else(|| Spec002ApiError::not_found(format!("Version {revision} not found")))?;
+    ensure_no_secret(&target.definition)?;
+    if let Some(obj) = target.definition.as_object_mut() {
+        let _ = obj.insert("flow_id".to_owned(), Value::from(id.as_str()));
+    }
+    let _ = parse_valid_flow_config_value(target.definition.clone(), Some(true))
+        .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
+    let pretty = serde_json::to_string_pretty(&target.definition).map_err(DaemonError::from)?;
+    let path = flow_template_config_path(data_dir, id);
+    atomic_write_file(&path, &format!("{pretty}\n"))
+        .await
+        .map_err(DaemonError::Io)?;
+    let new_rev =
+        record_version_best_effort(Ok(dir.clone()), Ok(target.definition), Some(revision)).await;
+    detail_at(
+        VersionedEntityKind::Flow,
+        &read_versions_ascending(&dir),
+        new_rev,
+    )
+    .ok_or_else(|| Spec002ApiError::internal("Restored version missing after write"))
+}
+
+/// Installs the shipped version (from `custom_definitions_root`, or the daemon's own definitions
+/// when `None`) of the global agent `id` over the user's file: the file is kept in the agent's
+/// history first, then removed, so the shipped definition applies again, and the agent's index
+/// row is rebuilt from it the way the startup rebuild does. 404 for an unknown agent, 409 when
+/// there is no user file, no shipped definition or no newer version, 422 when the shipped
+/// definition does not validate.
+pub async fn install_agent_update(
+    db: &DaemonDb,
+    data_dir: &Path,
+    registry: &dyn HarnessRegistry,
+    id: &AgentId,
+    custom_definitions_root: Option<&Path>,
+) -> Result<AgentConfigFileDocument, Spec002ApiError> {
+    let _write_guard = lock_definition_writes().await;
+    let not_found = || Spec002ApiError::not_found(format!("Agent '{id}' not found"));
+    let dir = agent_history_dir_for(data_dir, None, id)
+        .map_err(|e| Spec002ApiError::bad_request(e.to_string()))?;
+    if db.get_agent(id).await?.is_none() {
+        return Err(not_found());
+    }
+    let path = agent_config_path(data_dir, id);
+    let current = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let msg = format!("Agent '{id}' already follows its shipped definition");
+            return Err(Spec002ApiError::conflict(msg, Vec::new()));
+        }
+        Err(err) => return Err(Spec002ApiError::internal(err.to_string())),
+    };
+    let kind = ShippedKind::Agents;
+    let (label, shipped) = offered_shipped(kind, id.as_str(), &current, custom_definitions_root)?;
+    let config: AgentConfigFile = serde_json::from_str(&shipped).map_err(|err| {
+        let msg = format!("The shipped agent '{id}' does not validate: {err}");
+        Spec002ApiError::unprocessable(msg, Vec::new())
+    })?;
+    if config.backing_kind == Some(AgentBackingKind::CliHarnessClass) {
+        let msg = format!("Agent '{id}' is backed by a harness class: nothing to install");
+        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    }
+    let _ = agent_file_body(&config, None)?;
+    let _ = agent_profile_from_config_file(&config, registry, now_utc_ms())
+        .map_err(|msg| Spec002ApiError::unprocessable(msg, Vec::new()))?;
+
+    keep_in_history(&dir, &current).await?;
+    delete_agent_config_file_on_disk(data_dir, id)
+        .await
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
+    let existing = db.list_agent_hashes().await?;
+    let source = (id.as_str(), label.as_str(), shipped.as_str());
+    let indexed = index_agent_source(
+        db,
+        &existing,
+        source,
+        &content_hash(&shipped),
+        registry,
+        now_utc_ms(),
+    )
+    .await;
+    if !matches!(indexed, Ok(true)) {
+        rollback_file(&path, Some(&current)).await;
+        indexed?;
+        let msg = format!("The shipped agent '{id}' could not be indexed (its name is taken)");
+        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    }
+    let _ = record_version_best_effort(Ok(dir), serde_json::to_value(&config), None).await;
+    let profile = db.get_agent(id).await?.ok_or_else(not_found)?;
+    load_agent_config_document(data_dir, &profile, registry)
+        .await
+        .map_err(|err| Spec002ApiError::internal(err.to_string()))
+}
+
+async fn post_install_flow_template_update(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<FlowConfigFileDocument>, Spec002ApiError> {
+    install_flow_template_update(&state.data_dir, &FlowId::new(id), None)
+        .await
+        .map(Json)
+}
+
+async fn post_install_agent_update(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<AgentConfigFileDocument>, Spec002ApiError> {
+    let registry = state.harness_registry.as_ref();
+    install_agent_update(
+        &state.db,
+        &state.data_dir,
+        registry,
+        &AgentId::new(id),
+        None,
+    )
+    .await
+    .map(Json)
+}
+
+async fn post_restore_flow_template_version(
+    State(state): State<AppState>,
+    AxumPath((id, revision)): AxumPath<(String, u32)>,
+) -> Result<(HeaderMap, Json<EntityVersionDetail>), Spec002ApiError> {
+    let detail = restore_flow_template_version(&state.data_dir, &FlowId::new(id), revision).await?;
+    Ok((etag_header(detail.version.revision), Json(detail)))
 }
