@@ -128,7 +128,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | BOARD-01 | A | merged (5a4844f1): a move's reason (`finished`, `requeued`, `sent_back_to_fix`, `merge_blocked`, `returned`) and comment, `column_entered_at_utc_ms`, `ReturnCard` refused until BOARD-02B; no migration | green (fast with Rust, twice) | FIX, one finding (`merged` was logged where nothing was merged), fixed by the orchestrator, gated again | feature/EPC-008-BOARD | 2026-12-20 |
 | BOARD-02 | A | implementing (Opus) | — | — | task/BOARD-02 in .worktrees/BOARD-02 | 2026-12-20 |
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
-| DIFF-02 | A | implementing (Opus) | — | — | task/DIFF-02 in .worktrees/DIFF-02 | 2026-12-20 |
+| DIFF-02 | A | in review (Opus, as security-relevant code): `card_diff`, `file_lines`, `file_raw` read Git objects only; a commit is a full hex id, a path passes the safe path check, external diff drivers and text conversion are off | green (fast with Rust: tsc, lint, vitest 989, wire types, clippy and the tests of two crates; +437 non-test lines, over the 400 budget) | running | task/DIFF-02 in .worktrees/DIFF-02 (43e15809) | 2026-12-20 |
 
 ## 7. Waiting on the user
 
