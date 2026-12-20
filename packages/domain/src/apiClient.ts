@@ -1814,7 +1814,10 @@ function isTerminalRunEvent(event: RunEvent): boolean {
   }
   const status = event.RunStateChanged.status;
   return (
-    status === 'Succeeded' || status === 'Failed' || status === 'Cancelled'
+    status === 'Succeeded' ||
+    status === 'Failed' ||
+    status === 'Cancelled' ||
+    status === 'Interrupted'
   );
 }
 

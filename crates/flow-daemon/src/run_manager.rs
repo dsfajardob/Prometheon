@@ -1044,6 +1044,23 @@ async fn validate_run_workspace(
 }
 
 impl RunManager {
+    /// Returns the workspace DB and optional session ID for a currently active run.
+    pub async fn active_run_context(
+        &self,
+        run_id: &RunId,
+    ) -> Option<(WorkspaceDb, Option<SessionId>)> {
+        let reg = self.registry.read().await;
+        reg.handles
+            .get(run_id)
+            .map(|h| (h.workspace_db.clone(), h.session_id.clone()))
+    }
+
+    /// Returns the set of currently active run IDs managed by this daemon.
+    pub async fn active_run_ids(&self) -> BTreeSet<RunId> {
+        let reg = self.registry.read().await;
+        reg.handles.keys().cloned().collect()
+    }
+
     /// Creates a new [`RunManager`] backed by `daemon_db` (workspace list) and `workspaces`
     /// (per-workspace SQLite, CAS, and Git worktree stores).
     #[must_use]
