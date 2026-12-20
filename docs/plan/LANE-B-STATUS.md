@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 (9/9), B1 (16/16), B2 `ORPHANS` (3/7) done; `dev` (`EPC-007`) merged (schema `32`). `BACKUP-01` merged on feature; `BACKUP-02` dispatched.
-- Sub-agent: `BACKUP-02` (default `dispatch.sh` routing).
+- B0 (9/9), B1 (16/16), B2 `ORPHANS` (3/7) done; `dev` (`EPC-007`) merged (schema `32`). `BACKUP-01..02` merged on feature; `BACKUP-03` dispatched.
+- Sub-agent: `BACKUP-03` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -53,9 +53,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| BACKUP-02 | B | implementing | — | — | task/BACKUP-02 | 2026-12-20 |
+| BACKUP-03 | B | implementing | — | — | task/BACKUP-03 | 2026-12-20 |
 
 ## Ledger
 - 2026-12-20 01:51 -05 (`agy usage`): Gemini W 95%, 5h 93%; Claude/GPT W 96%, 5h 100%.
 - 2026-12-20 10:25 -05 (`agy usage`): Gemini W 93%, 5h 93%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03`, `BACKUP-01` 1 ea.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03`, `BACKUP-01..02` 1 ea.
