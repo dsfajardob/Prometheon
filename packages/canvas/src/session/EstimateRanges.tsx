@@ -11,6 +11,8 @@ import {
 export interface EstimateRangesProps {
   readonly estimate: CardEstimate | SessionEstimate;
   readonly className?: string | undefined;
+  /** Carry the provenance (or "partial") in a title instead of inline, so a narrow line stays one line. */
+  readonly noteInTitle?: boolean | undefined;
 }
 
 /**
@@ -18,18 +20,18 @@ export interface EstimateRangesProps {
  * "partial" on a session total that leaves cards out. Never a single made-up number.
  */
 export function EstimateRanges(props: EstimateRangesProps): ReactElement {
-  const { estimate, className } = props;
+  const { estimate, className, noteInTitle = false } = props;
   const note = 'provenance' in estimate
     ? provenanceLabel(estimate.provenance)
     : isPartial(estimate) ? PARTIAL_LABEL : null;
   return (
-    <span data-testid="estimate-ranges" className={cn('text-xs text-muted-foreground', className)}>
+    <span data-testid="estimate-ranges" title={noteInTitle && note !== null ? note : undefined} className={cn('text-xs text-muted-foreground', className)}>
       <span className="tabular-nums text-foreground">{formatMinutesRange(estimate.duration_secs)}</span>
       <span aria-hidden="true"> · </span>
       <span className="tabular-nums">{tokensText(estimate)}</span>
       <span aria-hidden="true"> · </span>
       <span className="tabular-nums">{usdText(estimate)}</span>
-      {note !== null ? (
+      {note !== null && !noteInTitle ? (
         <>
           <span aria-hidden="true"> · </span>
           <span data-testid="estimate-note">{note}</span>
@@ -97,7 +99,7 @@ export function CardEstimateLine(props: CardEstimateLineProps): ReactElement | n
       </span>
     );
   }
-  if (estimate !== undefined) return <EstimateRanges estimate={estimate} className={lineClass} />;
+  if (estimate !== undefined) return <EstimateRanges estimate={estimate} className={lineClass} noteInTitle />;
   return hasForecast ? <span data-testid={`card-no-estimate-${card.code}`} className={lineClass}>No estimate</span> : null;
 }
 

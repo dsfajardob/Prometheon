@@ -38,7 +38,6 @@ import type {
 import {
   blockersFromPreflight,
   computeSessionTemplateHasCardsContract,
-  createEstimateApiClient,
   formatGitIdentity,
   gitIdentityBlockers,
   flowOutputsCode,
@@ -77,7 +76,6 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
-import { resolveApiBaseUrl } from '../origin';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -104,7 +102,7 @@ export interface NewSessionModalProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git merges as per folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
-  /** Reads the pre-run estimate of the chosen flow; defaults to the daemon's. */
+  /** Reads the pre-run estimate of the chosen flow; without one nothing is read. */
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
@@ -271,7 +269,6 @@ function NewSessionModalBody(
     onClose,
     onCreated,
   } = props;
-  const estimates = useMemo(() => estimateClient ?? createEstimateApiClient(resolveApiBaseUrl()), [estimateClient]);
 
   const resolvedFlows = useMemo<readonly FlowTemplateListEntry[]>(
     () => flows ?? getOfflineBundledFlows(spec003Client),
@@ -635,6 +632,8 @@ function NewSessionModalBody(
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  // The pre-run estimate is of the chosen flow, or of the flow the chosen template names.
+  const estimateFlowId = flowLaunch ? selectedFlowId : selectedTemplateDoc?.config.flow_id;
   // A session template a plugin contributes says so, quietly; the name falls back to the plugin id.
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
@@ -1045,8 +1044,8 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
-              {flowLaunch && selectedFlowId !== null && chosenProject !== undefined ? (
-                <PreRunEstimate key={`${selectedFlowId}:${chosenProject.id}`} client={estimates} flowId={selectedFlowId} projectId={chosenProject.id} />
+              {estimateClient !== undefined && estimateFlowId != null && chosenProject !== undefined ? (
+                <PreRunEstimate key={`${estimateFlowId}:${chosenProject.id}`} client={estimateClient} flowId={estimateFlowId} projectId={chosenProject.id} />
               ) : null}
             </div>
 
@@ -1642,21 +1641,28 @@ function NewSessionModalBody(
   );
 }
 
-/** The S, M and L ranges of the chosen flow before a session starts; a failed read shows nothing. */
+/** Three `text-xs` lines (1rem each) with their 0.125rem gaps. */
+const ESTIMATE_BLOCK_CLASS = 'min-h-13 space-y-0.5';
+
+/**
+ * The S, M and L ranges of the chosen flow before a session starts. Their three lines' height is
+ * held while the read is out, so the dialog does not shift; a failed read shows nothing.
+ */
 function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly flowId: string; readonly projectId: string }): ReactElement | null {
   const { client, flowId, projectId } = props;
-  const [sizes, setSizes] = useState<readonly CardEstimate[] | null>(null);
+  const [sizes, setSizes] = useState<readonly CardEstimate[] | 'loading' | 'failed'>('loading');
   useEffect(() => {
     let live = true;
-    void client.preRun(flowId, projectId).then((res) => { if (live) setSizes(res.sizes); }, () => {});
+    void client.preRun(flowId, projectId).then((res) => { if (live) setSizes(res.sizes); }, () => { if (live) setSizes('failed'); });
     return () => { live = false; };
   }, [client, flowId, projectId]);
-  if (sizes === null) return null;
+  if (sizes === 'failed') return null;
+  if (sizes === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
   if (sizes.length === 0) {
-    return <p data-testid="new-session-estimate" className="text-xs text-muted-foreground">The cards are known after Planning</p>;
+    return <p data-testid="new-session-estimate" className={`${ESTIMATE_BLOCK_CLASS} text-xs text-muted-foreground`}>The cards are known after Planning</p>;
   }
   return (
-    <div data-testid="new-session-estimate" className="space-y-0.5">
+    <div data-testid="new-session-estimate" className={ESTIMATE_BLOCK_CLASS}>
       {sizes.map((e) => (
         <p key={e.size} className="text-xs">
           <span className="mr-2 font-medium text-muted-foreground">{e.size}</span>
