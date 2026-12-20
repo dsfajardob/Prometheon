@@ -27,6 +27,7 @@ import {
   Spec002ApiError,
   createBlankTurnAwareFlow,
   createDisclaimerApiClient,
+  createEstimateApiClient,
   createFlowApiClient,
   createGitDeliveryApiClient,
   createTakeBackApiClient,
@@ -196,6 +197,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => identityClient ?? createGitDeliveryApiClient(resolvedApiBaseUrl),
     [identityClient, resolvedApiBaseUrl],
   );
+
+  const estimateClient = useMemo(() => createEstimateApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
 
   const resolvedArtifactsClient = artifactsClient ?? null;
 
@@ -1306,6 +1309,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
             identityClient={resolvedIdentityClient}
+            estimateClient={estimateClient}
             onClose={(): void => {
               setIsNewSessionModalOpen(false);
             }}

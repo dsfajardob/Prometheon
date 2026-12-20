@@ -7,6 +7,7 @@ import {
 import type {
   AgentProfile,
   AssetKind,
+  CardEstimate,
   CardsBy,
   CommitAuthorMode,
   CreateSessionRequest,
@@ -37,6 +38,7 @@ import type {
 import {
   blockersFromPreflight,
   computeSessionTemplateHasCardsContract,
+  createEstimateApiClient,
   formatGitIdentity,
   gitIdentityBlockers,
   flowOutputsCode,
@@ -51,7 +53,7 @@ import {
   useSessionStore,
   withYoloSwitch,
 } from '@prometheon/domain';
-import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
@@ -74,6 +76,8 @@ import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from 
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { EstimateRanges } from './EstimateRanges';
+import { resolveApiBaseUrl } from '../origin';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -100,6 +104,8 @@ export interface NewSessionModalProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git merges as per folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  /** Reads the pre-run estimate of the chosen flow; defaults to the daemon's. */
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
     | undefined;
@@ -260,10 +266,12 @@ function NewSessionModalBody(
     spec002Client,
     spec003Client,
     identityClient,
+    estimateClient,
     listFolderBranches,
     onClose,
     onCreated,
   } = props;
+  const estimates = useMemo(() => estimateClient ?? createEstimateApiClient(resolveApiBaseUrl()), [estimateClient]);
 
   const resolvedFlows = useMemo<readonly FlowTemplateListEntry[]>(
     () => flows ?? getOfflineBundledFlows(spec003Client),
@@ -1037,6 +1045,9 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
+              {flowLaunch && selectedFlowId !== null && chosenProject !== undefined ? (
+                <PreRunEstimate key={`${selectedFlowId}:${chosenProject.id}`} client={estimates} flowId={selectedFlowId} projectId={chosenProject.id} />
+              ) : null}
             </div>
 
             {flowLaunch ? (
@@ -1627,6 +1638,31 @@ function NewSessionModalBody(
         }}
         onCancel={() => setImpactOpen(false)}
       />
+    </div>
+  );
+}
+
+/** The S, M and L ranges of the chosen flow before a session starts; a failed read shows nothing. */
+function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly flowId: string; readonly projectId: string }): ReactElement | null {
+  const { client, flowId, projectId } = props;
+  const [sizes, setSizes] = useState<readonly CardEstimate[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    void client.preRun(flowId, projectId).then((res) => { if (live) setSizes(res.sizes); }, () => {});
+    return () => { live = false; };
+  }, [client, flowId, projectId]);
+  if (sizes === null) return null;
+  if (sizes.length === 0) {
+    return <p data-testid="new-session-estimate" className="text-xs text-muted-foreground">The cards are known after Planning</p>;
+  }
+  return (
+    <div data-testid="new-session-estimate" className="space-y-0.5">
+      {sizes.map((e) => (
+        <p key={e.size} className="text-xs">
+          <span className="mr-2 font-medium text-muted-foreground">{e.size}</span>
+          <EstimateRanges estimate={e} />
+        </p>
+      ))}
     </div>
   );
 }
