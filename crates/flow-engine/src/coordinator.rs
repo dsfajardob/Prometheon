@@ -5891,6 +5891,192 @@ mod tests {
         Ok(())
     }
 
+    /// A coordinator whose every node answers `text`, and `json` on its `result` port.
+    fn answering_coordinator(
+        tmp: &Path,
+        text: &str,
+        json: Option<serde_json::Value>,
+    ) -> FlowCoordinator {
+        let text = text.to_owned();
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+            let (text, json) = (text.clone(), json.clone());
+            async move {
+                tokio::fs::write(&req.log_file, "ok\n").await?;
+                Ok(HarnessOutcome {
+                    exit_code: 0,
+                    token_usage: TokenUsage::default(),
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json: json,
+                    stdout_text: text,
+                    captured_files: Vec::new(),
+                })
+            }
+        }));
+        FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(NoopEventSink),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn loop_exit_when_approved_ends_on_a_checker_that_approves() -> TestResult {
+        let envelope = json!({"type": "result", "result": "approved\nAll tests pass."});
+        for (text, json, rounds, reason) in [
+            (
+                "approved\nAll tests pass.",
+                None,
+                1,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
+            (
+                "approved\nAll tests pass.",
+                Some(envelope.clone()),
+                1,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
+            (
+                "rejected: the login test fails",
+                None,
+                3,
+                BreakReason::MaxIterationsReached,
+            ),
+            ("**Approved**", None, 3, BreakReason::MaxIterationsReached),
+            (
+                "",
+                Some(envelope.clone()),
+                3,
+                BreakReason::MaxIterationsReached,
+            ),
+        ] {
+            let tmp = TempDir::new()?;
+            let graph = FlowGraph {
+                id: FlowId::from("loop-approved"),
+                name: "Loop approved".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node("start", NodeKind::Start {}),
+                    make_node(
+                        "loop_ctrl",
+                        NodeKind::LoopController {
+                            policy: LoopPolicy {
+                                max_iterations: nz(3),
+                                max_duration_ms: None,
+                                max_loop_tokens: None,
+                                max_run_tokens: None,
+                                break_on_quota_warning: false,
+                                until_data: Vec::new(),
+                                exit_when: Some("approved == true".to_owned()),
+                            },
+                        },
+                    ),
+                    make_harness("check"),
+                    make_node("end", NodeKind::End {}),
+                ],
+                edges: vec![
+                    make_edge(
+                        "e_in",
+                        "start",
+                        ports::START_OUT,
+                        "loop_ctrl",
+                        ports::LOOP_IN,
+                        EdgeKind::Forward,
+                    ),
+                    make_edge(
+                        "e_cont",
+                        "loop_ctrl",
+                        ports::LOOP_CONTINUE,
+                        "check",
+                        ports::HARNESS_IN_FEEDBACK,
+                        EdgeKind::Forward,
+                    ),
+                    make_edge(
+                        "e_back",
+                        "check",
+                        ports::HARNESS_OUT_TEXT,
+                        "loop_ctrl",
+                        ports::LOOP_FEEDBACK,
+                        EdgeKind::LoopBack,
+                    ),
+                ],
+                ui_meta: None,
+            };
+            let report = answering_coordinator(tmp.path(), text, json.clone())
+                .execute_flow(
+                    RunId::from("run-loop-approved"),
+                    WorkspacePaths::of(tmp.path()),
+                    graph,
+                    CancellationToken::new(),
+                )
+                .await?;
+            let snap = report
+                .nodes
+                .get(&NodeId::from("loop_ctrl"))
+                .ok_or("missing loop_ctrl")?;
+            assert_eq!(
+                (snap.iteration, snap.break_reason.clone()),
+                (rounds, Some(reason)),
+                "{text:?} / {json:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn router_when_approved_takes_its_route() -> TestResult {
+        let tmp = TempDir::new()?;
+        let envelope = json!({"type": "result", "result": "approved"});
+        let coordinator = answering_coordinator(tmp.path(), "approved\nShip it.", Some(envelope));
+        let mut ship = make_edge(
+            "e_ship",
+            "check",
+            ports::HARNESS_OUT_RESULT,
+            "ship",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        ship.when = Some("approved == true".to_owned());
+        let mut fix = make_edge(
+            "e_fix",
+            "check",
+            ports::HARNESS_OUT_RESULT,
+            "fix",
+            ports::HARNESS_IN_FEEDBACK,
+            EdgeKind::Forward,
+        );
+        fix.is_default = Some(true);
+        let graph = FlowGraph {
+            id: FlowId::from("router-approved"),
+            name: "Router approved".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_harness("check"),
+                make_harness("ship"),
+                make_harness("fix"),
+            ],
+            edges: vec![ship, fix],
+            ui_meta: None,
+        };
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-router-approved"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        let status = |id: &str| report.nodes.get(&NodeId::from(id)).map(|s| s.status);
+        assert_eq!(
+            (status("ship"), status("fix")),
+            (Some(NodeRunStatus::Succeeded), Some(NodeRunStatus::Skipped))
+        );
+        Ok(())
+    }
+
     // -----------------------------------------------------------------------
     // Session run controls: pause-drain, stop now and guard limits
     // -----------------------------------------------------------------------
