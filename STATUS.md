@@ -37,7 +37,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic, 07a24945: full gate part 7 green, BOARD, WORK
   and QA complete). DIFF-06 is merged on DIFF (fe5a530a), not yet in the epic. On
-  Antigravity: REVIEW-02C (from DIFF-06's merge). Then ADVICE; COMMENT, INTEGRATION are H2.
+  Antigravity: REVIEW-02C, COMMENT-01. Then COMMENT-02, 03, ADVICE, INTEGRATION.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
