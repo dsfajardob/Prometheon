@@ -907,6 +907,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/definition-updates",
+            "/api/definition-updates".to_owned(),
+            StatusCode::OK,
+        ),
+        (
             "/api/library/sources",
             "/api/library/sources".to_owned(),
             StatusCode::OK,

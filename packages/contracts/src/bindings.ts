@@ -1350,6 +1350,25 @@ export type DefaultCliStatus =
 "none_installed";
 
 /**
+ *  A user copy of a shipped flow template or agent whose shipped definition has a higher
+ *  `definition_version` (`GET /api/definition-updates`).
+ */
+export type DefinitionUpdate = {
+	id: string,
+	installed_version: number,
+	available_version: number,
+};
+
+/**
+ *  `GET /api/definition-updates`: the flow templates and the global agents a newer shipped
+ *  version is offered for, each list sorted by id. Worked out when read, never stored.
+ */
+export type DefinitionUpdates = {
+	flow_templates: DefinitionUpdate[],
+	agents: DefinitionUpdate[],
+};
+
+/**
  *  A delivery puts the session branch's work into the user's branch; it is the only thing that
  *  writes a user branch. The driver computes the result without any checkout
  *  (`git merge-tree --write-tree`, then `git commit-tree` as the repository's identity, with
