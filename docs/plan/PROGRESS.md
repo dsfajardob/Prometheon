@@ -64,7 +64,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A2 | 008 | BOARD (01, 02, 02B, 03) | 4 | 1 | 25% | BOARD-01 merged (5a4844f1); BOARD-02 in progress; 02B and 03 follow in order | feature/EPC-008-BOARD | 2026-12-20 |
 | A2 | 008 | WORK (01-06, 07) | 7 | 1 | 14% | WORK-07 merged (153615e1); rows 01-06 rewritten from the design pass (the loop already runs inside a card's run; the rows make the card show it); WORK-01 follows BOARD-02 | feature/EPC-008-WORK | 2026-12-20 |
-| A2 | 008 | QA (01-03) | 3 | 0 | 0% | rows rewritten (three rows; the suite verdict parts moved to INTEGRATION); QA-03 can start at any time | — | 2026-12-20 |
+| A2 | 008 | QA (01-03) | 3 | 0 | 0% | QA-03 in progress (it depends on no other row); QA-01 follows WORK-01 | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF | 5 | 2 | 40% | DIFF-01 and DIFF-02 merged (cbb823dc); DIFF-03 (the routes) waits for BOARD-02B in the epic, DIFF-04 and 05 for it | feature/EPC-008-DIFF | 2026-12-20 |
 | A2 | 008 | REVIEW (01-05) | 5 | 0 | 0% | rows rewritten (a review gate per card, Human Review, one conflict retry, the history, the team's Review step, the review panel) | — | 2026-12-20 |
 | A2 | 008 | COMMENT (H2) | 3 | 0 | 0% | queued | — | |
@@ -130,6 +130,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | merged: `card_diff`, `file_lines`, `file_raw` read Git objects only; nothing from the request or the repository's config becomes an option or starts a program; output capped while read; a stable patch hash | green (fast with Rust, both commits) | FIX, three required findings (a program `check-attr` could start, an unbounded read, an unstable hash), fixed in one run with a test for each, checked by the orchestrator | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-04 | A | implementing (Opus): the diff viewer as a component that takes everything as props, so it needs no route; the client wiring moved to DIFF-05 | — | — | task/DIFF-04 in .worktrees/DIFF-04 | 2026-12-20 |
+| QA-03 | A | implementing (Opus): a value beats a Skip on one port, the team's developers brief the checker, one reader of a verdict in conditions | — | — | task/QA-03 in .worktrees/QA-03 | 2026-12-20 |
 
 ## 7. Waiting on the user
 
