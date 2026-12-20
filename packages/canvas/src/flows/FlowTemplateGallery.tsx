@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
+import type { DefinitionUpdate, FlowGraph, FlowId, FlowTemplateListEntry } from '@prometheon/contracts';
 import { getFlowTemplatePrerequisites, shouldConfirm, sortFlowTemplates, turnRoundFlowEngine, useAppSettingsStore, usePluginsStore } from '@prometheon/domain';
 import { ActionMenu, Badge, Button, DropdownMenuItem, DropdownMenuSeparator } from '@prometheon/ui';
-import { Copy, FileCode2, Trash2 } from 'lucide-react';
+import { Copy, Download, FileCode2, Trash2 } from 'lucide-react';
 import { FlowConfirmModal } from './FlowConfirmModal';
 import type { FlowConfirmAction } from './FlowConfirmModal';
 import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 import { pluginDisplayName, pluginIsListedOff } from './paletteHelpers';
+import { definitionUpdateLabel } from './useDefinitionUpdates';
 
 export interface FlowTemplateGalleryProps {
   /** A template a plugin contributes carries `source_plugin_id`; a user file with the same id does not. */
@@ -22,6 +23,9 @@ export interface FlowTemplateGalleryProps {
   readonly cardTestIdPrefix?: string | undefined;
   readonly useButtonTestIdPrefix?: string | undefined;
   readonly gridClassName?: string | undefined;
+  /** Shipped templates newer than the user's copy: each gets a quiet badge and one menu item. */
+  readonly updates?: readonly DefinitionUpdate[] | undefined;
+  readonly onInstallUpdate?: ((template: FlowGraph, offer: DefinitionUpdate) => Promise<void>) | undefined;
 }
 
 type PendingTemplateConfirm =
@@ -55,6 +59,8 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
     cardTestIdPrefix = 'flow-template-card',
     useButtonTestIdPrefix,
     gridClassName,
+    updates,
+    onInstallUpdate,
   } = props;
   const [confirmState, setConfirmState] = useState<PendingTemplateConfirm>({ open: false });
   const [isConfirmPending, setIsConfirmPending] = useState<boolean>(false);
@@ -65,6 +71,10 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
     [templates, installedPlugins],
   );
 
+  const offerFor = (id: FlowId): DefinitionUpdate | undefined =>
+    onInstallUpdate !== undefined ? updates?.find((u) => u.id === id) : undefined;
+  const confirmOffer = confirmState.open ? offerFor(confirmState.template.id) : undefined;
+
   const handleConfirmAccept = async (): Promise<void> => {
     if (!confirmState.open) return;
     setIsConfirmPending(true);
@@ -73,6 +83,8 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
         await onDuplicateTemplate(confirmState.template);
       } else if (confirmState.action === 'delete' && onDeleteTemplate !== undefined) {
         await onDeleteTemplate(confirmState.template.id);
+      } else if (confirmState.action === 'install_update' && confirmOffer !== undefined && onInstallUpdate !== undefined) {
+        await onInstallUpdate(confirmState.template, confirmOffer);
       }
       setConfirmState({ open: false });
     } finally {
@@ -97,17 +109,30 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
           // A plugin's template is read-only: it can be copied, never deleted.
           const fromPlugin = tpl.source_plugin_id != null ? pluginDisplayName(tpl.source_plugin_id, installedPlugins) : undefined;
           const deleteTemplate = fromPlugin === undefined ? onDeleteTemplate : undefined;
-          const hasActions = onDuplicateTemplate !== undefined || onExportTemplate !== undefined || deleteTemplate !== undefined;
+          const offer = offerFor(tpl.id);
+          const hasActions = offer !== undefined || onDuplicateTemplate !== undefined || onExportTemplate !== undefined || deleteTemplate !== undefined;
           const buttonTestId = useButtonTestIdPrefix !== undefined ? `${useButtonTestIdPrefix}-${tpl.id}` : `use-flow-template-${tpl.id}`;
           return (
             <article key={tpl.id} data-testid={`${cardTestIdPrefix}-${tpl.id}`} className={CARD_CLASS}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 space-y-0.5">
-                  <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">{tpl.name}</h3>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">{tpl.name}</h3>
+                    {offer !== undefined ? (
+                      <Badge variant="default" className="shrink-0" title={definitionUpdateLabel(offer)} testId={`flow-template-update-${tpl.id}`}>
+                        <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{definitionUpdateLabel(offer)}</span>
+                      </Badge>
+                    ) : null}
+                  </div>
                   <p title={tpl.description} className="line-clamp-2 min-h-8 text-xs leading-4 text-muted-foreground">{tpl.description}</p>
                 </div>
                 {hasActions ? (
                   <ActionMenu ariaLabel={`More actions for ${tpl.name}`} testId={`flow-template-menu-${tpl.id}`}>
+                    {offer !== undefined ? (
+                      <DropdownMenuItem testId={`install-flow-template-update-${tpl.id}`} onSelect={(): void => { setConfirmState({ open: true, action: 'install_update', template: tpl }); }}>
+                        <span className="inline-flex items-center gap-2"><Download aria-hidden="true" /><span>Install updated version</span></span>
+                      </DropdownMenuItem>
+                    ) : null}
                     {onDuplicateTemplate !== undefined ? (
                       <DropdownMenuItem testId={`duplicate-flow-template-${tpl.id}`} onSelect={(): void => {
                         // A copy can be deleted again, so its confirmation may be off; a deleted template is not kept and always asks.
@@ -159,6 +184,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
         targetName={confirmState.open ? confirmState.template.name : ''}
         targetId={confirmState.open ? confirmState.template.id : ''}
         isPending={isConfirmPending}
+        installVersion={confirmOffer?.available_version}
         onCancel={(): void => { if (!isConfirmPending) setConfirmState({ open: false }); }}
         onConfirm={(): void => { void handleConfirmAccept(); }}
       />

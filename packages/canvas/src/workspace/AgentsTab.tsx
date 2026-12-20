@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactElement } from 'react';
-import { getOutputContractKind, type EntityVersionDetail, type LibraryItemId, type LibraryScannedItem, type LogLineEntry, type PluginRegistry, type RecentlyDeletedItem, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
+import { getOutputContractKind, type DefinitionUpdate, type EntityVersionDetail, type LibraryItemId, type LibraryScannedItem, type LogLineEntry, type PluginRegistry, type RecentlyDeletedItem, type RunId, type RunStatus, type StartTrialRunRequest, type TrialRunView } from '@prometheon/contracts';
 import type {
   AgentCategory,
   AgentConfigFileDocument,
@@ -108,6 +108,8 @@ import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from '../versions/UndoBanner';
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import { ProviderVersionNotices } from './ProviderVersionNotices';
+import { FlowConfirmModal } from '../flows/FlowConfirmModal';
+import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
 export type AgentViewMode = 'cards' | 'list';
@@ -498,6 +500,14 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     readonly title?: string | undefined;
   }>({ open: false });
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
+  const [installAgent, setInstallAgent] = useState<AgentProfile | null>(null);
+  const [isInstallPending, setIsInstallPending] = useState<boolean>(false);
+  const definitionUpdates = useDefinitionUpdates(harnessClient, {
+    versionsClient: resolvedVersionsClient,
+    onChanged: async (_kind, id): Promise<void> => { syncLoadedAgent(await resolvedSpec002Client.getAgent(id), true); },
+  });
+  const agentOffer = (id: AgentId): DefinitionUpdate | undefined => definitionUpdates.updates?.agents.find((u) => u.id === id);
+  const installOffer = installAgent !== null ? agentOffer(installAgent.id) : undefined;
   const [importJsonText, setImportJsonText] = useState<string>('');
   const [importFileName, setImportFileName] = useState<string | null>(null);
   const [importErrors, setImportErrors] = useState<readonly string[]>([]);
@@ -2258,6 +2268,8 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                               onDelete={(selected): void => {
                                 void runDeleteAgent(selected);
                               }}
+                              updateOffer={agentOffer(agent.id)}
+                              onInstallUpdate={setInstallAgent}
                               onQuickModelChange={(
                                 selected,
                                 nextModel,
@@ -2312,6 +2324,21 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {testAgentDialogElement}
       {recoveryOverlayElement}
       {builderModalElement}
+      <FlowConfirmModal
+        isOpen={installAgent !== null && installOffer !== undefined}
+        action="install_update"
+        targetKind="agent"
+        targetName={installAgent?.name ?? ''}
+        targetId={installAgent?.id ?? ''}
+        installVersion={installOffer?.available_version}
+        isPending={isInstallPending}
+        onCancel={(): void => { if (!isInstallPending) setInstallAgent(null); }}
+        onConfirm={(): void => {
+          if (installAgent === null || installOffer === undefined) return;
+          setIsInstallPending(true);
+          void definitionUpdates.install('agent', installOffer, installAgent.name).finally(() => { setIsInstallPending(false); setInstallAgent(null); });
+        }}
+      />
 
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (

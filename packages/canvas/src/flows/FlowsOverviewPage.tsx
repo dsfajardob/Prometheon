@@ -50,6 +50,7 @@ import { MiniFlowGraphPreview } from './MiniFlowGraphPreview';
 import { NewFlowModal } from './NewFlowModal';
 import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
+import { useDefinitionUpdates } from './useDefinitionUpdates';
 
 export interface FlowsOverviewPageProps {
   readonly savedFlows: readonly FlowSummary[];
@@ -90,6 +91,10 @@ export interface FlowsOverviewPageProps {
   readonly onDeletedItemRestored?:
     | ((item: RecentlyDeletedItem, restored: AgentProfile | FlowGraph) => void | Promise<void>)
     | undefined;
+  /** Reads the offers of newer shipped templates; without it none are read. */
+  readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
+  /** Reads the template list again after an install or a way back. */
+  readonly onTemplatesChanged?: (() => void | Promise<void>) | undefined;
 }
 
 interface CreatedFlowCardItem {
@@ -159,7 +164,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onRefreshFlows,
     onTemplateInstantiated,
     onDeletedItemRestored,
+    definitionUpdatesClient,
+    onTemplatesChanged,
   } = props;
+  const definitionUpdates = useDefinitionUpdates(definitionUpdatesClient, { onChanged: onTemplatesChanged });
 
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
     open: false,
@@ -524,6 +532,8 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
               setExportModalGraph(tpl);
             }}
             onDeleteTemplate={onDeleteTemplate}
+            updates={definitionUpdates.updates?.flow_templates}
+            onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
           />
         </section>
       </PageContainer>

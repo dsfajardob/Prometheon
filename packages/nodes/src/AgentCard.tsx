@@ -6,6 +6,7 @@ import type {
   AgentPerformanceCardPayload,
   AgentProfile,
   AgentRuntimeConfig,
+  DefinitionUpdate,
   EffortId,
   FieldProvenance,
   HarnessOverview,
@@ -81,6 +82,9 @@ export interface AgentCardProps {
     | undefined;
   readonly customCodeStatus?: 'ok' | 'missing' | undefined;
   readonly fileMissing?: boolean | undefined;
+  /** A shipped version newer than this agent: one quiet badge and one menu item. */
+  readonly updateOffer?: DefinitionUpdate | undefined;
+  readonly onInstallUpdate?: ((agent: AgentProfile) => void) | undefined;
 }
 
 /** Borderless pill: the helper styles carry a border color we deliberately drop. */
@@ -253,7 +257,13 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     onRestoreLibraryItem,
     customCodeStatus,
     fileMissing = false,
+    updateOffer,
+    onInstallUpdate,
   } = props;
+  const installOffer = onInstallUpdate !== undefined ? updateOffer : undefined;
+  const updateLabel = installOffer !== undefined
+    ? `Version ${String(installOffer.available_version)} is available (you have ${String(installOffer.installed_version)})`
+    : '';
 
   const [failedAvatarSrc, setFailedAvatarSrc] = useState<string | null>(null);
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
@@ -297,6 +307,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       onDuplicate !== undefined ||
       onDelete !== undefined);
   const hasMenuActions =
+    installOffer !== undefined ||
     onTest !== undefined ||
     onDuplicate !== undefined ||
     onDelete !== undefined;
@@ -590,6 +601,12 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           ariaLabel={`More actions for ${agent.name}`}
           testId={`agent-actions-menu-${agent.id}`}
         >
+          {installOffer !== undefined && onInstallUpdate !== undefined ? (
+            <DropdownMenuItem testId={`agent-install-update-${agent.id}`} onSelect={(): void => { onInstallUpdate(agent); }}>
+              <span>Install updated version</span>
+              <Download aria-hidden="true" />
+            </DropdownMenuItem>
+          ) : null}
           {onTest !== undefined ? (
             <DropdownMenuItem testId={`agent-test-${agent.id}`} onSelect={(): void => { onTest(agent); }}>
               <span>Test</span>
@@ -694,6 +711,11 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             {nameElement}
+            {installOffer !== undefined ? (
+              <Badge variant="default" className="shrink-0" title={updateLabel} testId={`agent-update-badge-${agent.id}`}>
+                <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{updateLabel}</span>
+              </Badge>
+            ) : null}
             {isArchived ? (
               <span className="shrink-0 text-[11px] text-muted-foreground">
                 Archived
