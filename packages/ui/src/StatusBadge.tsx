@@ -64,6 +64,12 @@ function getRunStatusPresentation(status: UiRunStatus): StatusPresentation {
         label: 'Cancelled',
         dotClass: 'bg-status-idle',
       };
+    case 'Interrupted':
+      return {
+        tone: 'warning',
+        label: 'Interrupted',
+        dotClass: 'bg-status-warning',
+      };
     default:
       return status satisfies never;
   }

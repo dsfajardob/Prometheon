@@ -18,6 +18,7 @@ pub mod library;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
+pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
 pub mod session_runtime;
@@ -98,6 +99,9 @@ pub use preferences::{
     LocalePreferences, MotionPreference, NotificationKind, NotificationPreferences,
     ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
     SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
+};
+pub use processes::{
+    OrphanSweepDecision, OsProcessIdentity, TrackedProcessRecord, TrackedProcessState,
 };
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
@@ -1231,6 +1235,7 @@ pub enum RunStatus {
     Succeeded,
     Failed,
     Cancelled,
+    Interrupted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

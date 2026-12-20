@@ -350,6 +350,7 @@ export function parseRunStatus(value: unknown, field: string): RunStatus {
     case 'Succeeded':
     case 'Failed':
     case 'Cancelled':
+    case 'Interrupted':
       return value;
     default:
       throw new Error(`Invalid RunStatus for ${field}`);
@@ -1813,7 +1814,10 @@ function isTerminalRunEvent(event: RunEvent): boolean {
   }
   const status = event.RunStateChanged.status;
   return (
-    status === 'Succeeded' || status === 'Failed' || status === 'Cancelled'
+    status === 'Succeeded' ||
+    status === 'Failed' ||
+    status === 'Cancelled' ||
+    status === 'Interrupted'
   );
 }
 
