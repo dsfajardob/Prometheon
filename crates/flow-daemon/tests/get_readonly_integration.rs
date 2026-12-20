@@ -26,9 +26,9 @@ use flow_contracts::{
     AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
     CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowTemplateId,
     FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState,
-    NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail,
-    RunDetailsResponse, RunStatus, Session, StartRunResponse, WorkspacePaths,
-    default_ports_for_kind,
+    NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail, ReviewComment,
+    ReviewCommentAnchorStatus, RunDetailsResponse, RunStatus, Session, StartRunResponse,
+    WorkspacePaths, default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -381,6 +381,23 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     )
     .await?;
     let card_id = with_card.cards.first().ok_or("no card")?.id.clone();
+    let (cmt_st, seeded_comment): (_, ReviewComment) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards/{}/comments", session.id, card_id),
+        Some(json!({
+            "folder_id": project.linked_folders[0].id,
+            "commit_sha": "deadbeef",
+            "path": "README.md",
+            "side": "New",
+            "start_line": 1,
+            "end_line": 1,
+            "line_text": "# Audit",
+            "body": "Read-only audit comment"
+        })),
+    )
+    .await?;
+    assert_eq!(cmt_st, StatusCode::CREATED);
     let (bchat_st, bchat_resp): (_, serde_json::Value) = send_json(
         &daemon,
         Method::POST,
@@ -820,7 +837,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/cards/{}/reviews", session.id, card_id),
             StatusCode::OK,
         ),
-        // A card with no comment: the list is read from the store and no Git is asked.
+        // A card with a comment: read and re-anchored read-only, no Git spawned, nothing written.
         (
             "/api/sessions/{id}/cards/{card_id}/comments",
             format!("/api/sessions/{}/cards/{}/comments", session.id, card_id),
@@ -1044,6 +1061,17 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         assert_eq!(status, *expected, "GET {pattern} ({uri})");
     }
 
+    let (comments_st, listed_comments): (_, Vec<ReviewComment>) = send_json(
+        &daemon,
+        Method::GET,
+        &format!("/api/sessions/{}/cards/{}/comments", session.id, card_id),
+        None,
+    )
+    .await?;
+    assert_eq!(comments_st, StatusCode::OK);
+    assert_eq!(listed_comments.len(), 1);
+    assert_eq!(listed_comments[0].id, seeded_comment.id);
+
     let claude_def: HarnessDefinitionFile = serde_json::from_str(&std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions/harnesses/ClaudeCode.json"),
     )?)?;
@@ -1123,6 +1151,16 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     assert!(
         !project_store.is_writable(),
         "GET routes must open existing workspace stores read-only"
+    );
+    let stored_comments = project_store
+        .db()
+        .list_review_comments(&session.id, &card_id)
+        .await?;
+    assert_eq!(stored_comments.len(), 1);
+    assert_eq!(stored_comments[0].id, seeded_comment.id);
+    assert_eq!(
+        stored_comments[0].anchor_status,
+        ReviewCommentAnchorStatus::Anchored
     );
     assert!(
         !project_paths.root.join(LOCK_OWNER_FILE_NAME).exists(),
