@@ -23,9 +23,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, CardSize, CliProviderDetector, FlowAppetitePolicy, FlowConfigFile,
-    FlowEngineBackend, FlowTemplateId, HarnessDetection, HarnessId, LoginState, ProjectFlowBinding,
-    ProjectId, Session, SessionStatus,
+    AgentId, AgentProfile, BoardColumn, CardSize, CliProviderDetector, FlowAppetitePolicy,
+    FlowConfigFile, FlowEngineBackend, FlowTemplateId, HarnessDetection, HarnessId, LoginState,
+    ProjectFlowBinding, ProjectId, Session, SessionId, SessionStatus,
     session_runtime::{
         EstimateProvenance, PreRunEstimateResponse, SessionEstimateResponse, UsdMissing,
     },
@@ -422,14 +422,18 @@ async fn a_card_moved_on_the_board_becomes_history_and_stops_being_it() -> TestR
         "{:?}",
         waiting.current_estimate
     );
+    // The card moves in the store (no route moves it); the next write through the board (a
+    // PATCH changing nothing) brings the estimate and its history in line.
     let uri = format!("/api/sessions/{sid}/cards/{}", card.id.as_str());
-    ok(&d, Method::PATCH, &uri, json!({"column": "Done"})).await?;
+    let session_id = SessionId::new(sid.as_str());
+    support::set_card_column(&store, &session_id, &card.id, BoardColumn::Done).await?;
+    ok(&d, Method::PATCH, &uri, json!({})).await?;
     let get = format!("/api/sessions/{sid}");
     assert_eq!(done_flags().await?, [true]);
     assert!(!to_do(&ok(&d, Method::GET, &get, Value::Null).await?));
     assert_eq!(load_history(pool).await?.len(), 1);
-    let back = serde_json::to_value(card.column)?;
-    ok(&d, Method::PATCH, &uri, json!({"column": back})).await?;
+    support::set_card_column(&store, &session_id, &card.id, card.column).await?;
+    ok(&d, Method::PATCH, &uri, json!({})).await?;
     assert_eq!(done_flags().await?, [false]);
     assert!(to_do(&ok(&d, Method::GET, &get, Value::Null).await?));
     assert!(load_history(pool).await?.is_empty());

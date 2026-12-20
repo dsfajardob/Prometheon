@@ -31,8 +31,8 @@ use flow_contracts::{
     ReviseSessionSpecResponse, Session, SessionFolderBinding, SessionStatus, SpecDocument,
     SyncTurnCardsRequest, ToolPermissions, TurnConversationItem, TurnOutputRecord,
     TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
-    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, WorkspacePaths, session_branch_name,
+    UpdateProjectSpecRequest, UpdateSessionRequest, UpdateSessionTurnRequest, WorkspacePaths,
+    session_branch_name,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_detector};
 use flow_harnesses::DefaultHarnessRegistry;
@@ -800,7 +800,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     assert_eq!(s_t3_done.turns[2].outputs.len(), 1);
     assert_eq!(s_t3_done.active_turn_id, None);
 
-    // 5. Add a Blocked card -> generates code "C-1", triggers NeedsYou & BlockedCard attention.
+    // 5. Add a card -> generates code "C-1"; its work blocks it (no route moves a card there)
+    // -> NeedsYou & BlockedCard attention once the board is written again.
     let (card_status, s_with_card): (_, Session) = send_json(
         &daemon,
         Method::POST,
@@ -810,7 +811,7 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             title: "Verify Windows job object".to_owned(),
             brief: "Needs Windows runner check".to_owned(),
             acceptance_criteria: None,
-            column: BoardColumn::Blocked,
+            column: BoardColumn::Backlog,
             group_name: Some("Platform".to_owned()),
             folder_id: None,
             group_id: None,
@@ -826,9 +827,13 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     assert_eq!(card_status, StatusCode::CREATED);
     assert_eq!(s_with_card.cards.len(), 1);
     assert_eq!(s_with_card.cards[0].code, "C-1");
-    assert_eq!(s_with_card.status, SessionStatus::NeedsYou);
-
     let card_id = s_with_card.cards[0].id.clone();
+    let store = daemon.state().workspaces.open(project_dir.path()).await?;
+    support::set_card_column(&store, &session.id, &card_id, BoardColumn::Blocked).await?;
+    let card_uri = format!("/api/sessions/{}/cards/{}", session.id, card_id);
+    let (_, s_with_card): (_, Session) =
+        send_json(&daemon, Method::PATCH, &card_uri, Some(json!({}))).await?;
+    assert_eq!(s_with_card.status, SessionStatus::NeedsYou);
 
     let (_, attention_card): (_, Vec<AttentionItem>) =
         send_json(&daemon, Method::GET, "/api/attention", None).await?;
@@ -837,30 +842,17 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
     assert_eq!(attention_card[0].action_label, "Inspect");
     assert_eq!(attention_card[0].card_code.as_deref(), Some("C-1"));
 
-    // Move card to Done -> clears attention and restores SessionStatus::Completed.
+    // Return the card to the Backlog (a session with no flow: only the board changes) ->
+    // clears attention and restores SessionStatus::Completed.
     let (move_status, s_resolved): (_, Session) = send_json(
         &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", session.id, card_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::Done),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
+        Method::POST,
+        &format!("{card_uri}/return"),
+        Some(json!({"comment": "Later"})),
     )
     .await?;
     assert_eq!(move_status, StatusCode::OK);
+    assert_eq!(s_resolved.cards[0].column, BoardColumn::Backlog);
     assert_eq!(s_resolved.status, SessionStatus::Completed);
 
     let (_, attention_cleared): (_, Vec<AttentionItem>) =
@@ -1751,14 +1743,9 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
     assert_eq!(edit_bl_st, StatusCode::OK);
     assert_eq!(s_bl.cards[0].folder_id.as_deref(), Some(fld_b.id.as_str()));
 
-    let (start_st, _): (_, Session) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{c1_id}", session.id),
-        Some(json!({ "column": "InProgress" })),
-    )
-    .await?;
-    assert_eq!(start_st, StatusCode::OK);
+    // Its work takes it to In progress (no route moves a card there).
+    let store = daemon.state().workspaces.open(&repo_a_dir).await?;
+    support::set_card_column(&store, &session.id, &c1_id, BoardColumn::InProgress).await?;
 
     let (locked_st, locked_err): (_, ApiErrorEnvelope) = send_json(
         &daemon,
@@ -2448,30 +2435,9 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
     let started_card_id = ses1.cards[1].id.clone();
     let unstarted_card_id = ses1.cards[2].id.clone();
 
-    let (move_st, ses1): (_, Session) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", ses1.id, started_card_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::InProgress),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(move_st, StatusCode::OK);
-    let _ = ses1;
+    // Its work started the generated card (no route moves a card).
+    let store = daemon.state().workspaces.open(&project_a_dir).await?;
+    support::set_card_column(&store, &ses1.id, &started_card_id, BoardColumn::InProgress).await?;
 
     // 7. POST /api/sessions/{id}/spec/revise:
     //    - creates v2 on the spec,

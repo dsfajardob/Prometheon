@@ -112,6 +112,9 @@ pub struct SessionState {
     /// A `Completed` session went on again to fix a delivery conflict: nothing runs in the
     /// round it was given until its selection gate is decided again.
     pub reopened: Option<Reopened>,
+    /// The cards a person returned to the Backlog in this round: the round goes on without
+    /// them (none is started again in it) and a later round may take them up.
+    pub returned: BTreeSet<CardId>,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -130,6 +133,11 @@ pub enum EngineEvent {
     CardMoved {
         card_id: CardId,
         to: BoardColumn,
+    },
+    /// A person returned the card to the Backlog: its work of this round that had not passed
+    /// was cut, and the round goes on without it.
+    CardReturned {
+        card_id: CardId,
     },
     RoundStarted {
         round: u32,
@@ -211,6 +219,7 @@ impl SessionState {
             verdicts: BTreeMap::new(),
             default_max_parallel_cards: None,
             reopened: None,
+            returned: BTreeSet::new(),
         }
     }
 
@@ -405,11 +414,12 @@ impl SessionState {
             .any(|c| c.code == code && c.column == BoardColumn::Done)
     }
 
-    /// The selected cards that still have per-card work, `Done` cards left out.
+    /// The selected cards that still have per-card work, `Done` cards and the cards returned
+    /// to the Backlog this round left out.
     pub fn open_cards(&self) -> impl Iterator<Item = &EngineCard> {
-        self.cards
-            .iter()
-            .filter(|c| c.selected && c.column != BoardColumn::Done)
+        self.cards.iter().filter(|c| {
+            c.selected && c.column != BoardColumn::Done && !self.returned.contains(&c.id)
+        })
     }
 
     /// Whether every unit of `turn` passed its output check this round. A per-card turn
@@ -466,6 +476,22 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
                 .column = *to;
         }
+        EngineEvent::CardReturned { card_id } => {
+            let card = state.cards.iter_mut().find(|c| &c.id == card_id);
+            card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
+                .column = BoardColumn::Backlog;
+            // Its attempts of this round that had not passed no longer count in it, as an
+            // attempt of an earlier round: none is retried, checked or waited for, and a later
+            // round starts the next attempt.
+            let round = state.round;
+            let cut = state.units.iter_mut().filter(|((_, c), u)| {
+                c.as_ref() == Some(card_id) && u.round == round && u.phase != UnitPhase::Succeeded
+            });
+            for (_, unit) in cut {
+                (unit.phase, unit.round) = (UnitPhase::Failed, 0);
+            }
+            state.returned.insert(card_id.clone());
+        }
         EngineEvent::RoundStarted { round } => {
             let expected = state.round.saturating_add(1);
             if *round != expected {
@@ -475,6 +501,7 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 });
             }
             state.round = *round;
+            state.returned.clear();
         }
         EngineEvent::TurnStarted { key } => {
             let turn = state
@@ -596,4 +623,91 @@ fn unit_mut<'a>(state: &'a mut SessionState, key: &UnitKey) -> Result<&'a mut Un
         .get_mut(&(key.turn_id.clone(), key.card_id.clone()))
         .filter(|u| u.attempt == key.attempt && u.round == round)
         .ok_or_else(|| ApplyError::UnexpectedUnit(key.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::decide::{
+        EngineCommand, decide,
+        tests::{Res, card, key, pass, run, turn},
+    };
+    use super::*;
+
+    fn starts(s: &SessionState) -> Vec<UnitKey> {
+        let commands = decide(s).into_iter();
+        let start = |c| {
+            if let EngineCommand::StartTurn { key, .. } = c {
+                Some(key)
+            } else {
+                None
+            }
+        };
+        commands.filter_map(start).collect()
+    }
+
+    /// A card returned while its unit runs leaves the round: its place goes to the next card,
+    /// it is never started, checked or waited for again in the round, the step completes
+    /// without it, and the next round starts its next attempt.
+    #[test]
+    fn a_returned_card_leaves_the_round_and_a_later_round_takes_it_up() -> Res<()> {
+        let one_at_a_time = json!({"step_mode": "per_card_loop", "max_parallel_cards": 1});
+        let build = turn("build", 1, one_at_a_time)?;
+        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let started = [
+            card("A", &[]),
+            card("B", &[]),
+            EngineEvent::RoundStarted { round: 1 },
+        ];
+        let s = run(SessionState::new(vec![build], rounds), &started)?;
+        let (a, b) = (key("build", Some("A"), 1)?, key("build", Some("B"), 1)?);
+        let s = run(s, &[EngineEvent::TurnStarted { key: a.clone() }])?;
+        assert!(starts(&s).is_empty(), "one card at a time");
+        let a_id = a.card_id.clone().ok_or("A")?;
+        let s = run(
+            s,
+            &[EngineEvent::CardReturned {
+                card_id: a_id.clone(),
+            }],
+        )?;
+        let a_card = s.cards.iter().find(|c| c.id == a_id).ok_or("A")?;
+        assert_eq!(
+            (a_card.column, a_card.selected),
+            (BoardColumn::Backlog, true)
+        );
+        assert_eq!(
+            starts(&s),
+            std::slice::from_ref(&b),
+            "B takes A's place; A is not started again"
+        );
+        let late = apply(s.clone(), &EngineEvent::RunFinished { key: a.clone() });
+        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a.clone())));
+        let s = pass(s, &b)?;
+        let b_id = b.card_id.clone().ok_or("B")?;
+        let done = EngineCommand::MoveCard {
+            card_id: b_id.clone(),
+            to: BoardColumn::Done,
+        };
+        let complete = EngineCommand::CompleteTurn {
+            turn_id: b.turn_id.clone(),
+        };
+        assert_eq!(decide(&s), [done, complete]);
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: b_id,
+                    to: BoardColumn::Done,
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: b.turn_id.clone(),
+                },
+                EngineEvent::RoundStarted { round: 2 },
+            ],
+        )?;
+        assert!(s.returned.is_empty());
+        assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
+        Ok(())
+    }
 }
