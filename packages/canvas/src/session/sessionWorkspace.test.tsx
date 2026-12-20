@@ -789,11 +789,15 @@ describe('SessionWorkspace & 9 Views', () => {
     expect((await screen.findByTestId('board-card-folder-C-1')).textContent).toContain('API Repo');
     expect(screen.getByTestId('board-card-group-id-C-1').textContent).toContain('grp_checkout');
 
-    const backlogSelect = screen.getByTestId('board-card-folder-select-C-1');
+    // A Backlog card's folder changes in its edit dialog; a card the run moved on is not edited.
+    expect(screen.queryByTestId('board-edit-C-2')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-card-menu-C-1'));
+    fireEvent.click(screen.getByTestId('board-edit-C-1'));
+    const backlogSelect = screen.getByTestId('board-add-card-folder');
     expect(backlogSelect.textContent).toContain('Web Repo');
     expect(backlogSelect.textContent).not.toContain('Ref Docs');
-    expect(screen.queryByTestId('board-card-folder-select-C-2')).toBeNull();
     fireEvent.change(backlogSelect, { target: { value: 'fld_web' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
     await waitFor(() => {
       const updated = useSessionStore.getState().sessions.find((s) => s.id === 'ses_multi_cards');
       expect(updated?.cards.find((c) => c.code === 'C-1')?.folder_id).toBe('fld_web');
