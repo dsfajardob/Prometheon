@@ -202,6 +202,7 @@ pub fn per_card_loop_counters(
     counters
 }
 
+// No `ui_meta.input_media_kind` here: the binder tells a stand-in from an authored Input by it.
 fn entry_node(id: NodeId, source: &FlowNode, value: FlowValue) -> FlowNode {
     let kind = NodeKind::Input { value };
     let (inputs, outputs) = default_ports_for_kind(&kind);
