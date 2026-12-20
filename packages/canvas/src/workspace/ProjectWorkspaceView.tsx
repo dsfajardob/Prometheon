@@ -15,6 +15,7 @@ import type {
 } from '@prometheon/contracts';
 import { PROJECT_WORKSPACE_TABS } from '@prometheon/domain';
 import type {
+  EstimateApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
   LibraryApiClient,
@@ -107,6 +108,8 @@ export interface ProjectWorkspaceViewProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git commits as in each folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  /** Reads the pre-run estimate in the Sessions tab's new-session dialog. */
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   readonly overridesClient?: OverridesApiClient | undefined;
@@ -219,6 +222,7 @@ export function ProjectWorkspaceView(
     apiClient,
     spec003Client,
     identityClient,
+    estimateClient,
     harnessClient,
     libraryClient,
     overridesClient,
@@ -251,6 +255,7 @@ export function ProjectWorkspaceView(
             flows={flows}
             spec003Client={spec003Client}
             identityClient={identityClient}
+            estimateClient={estimateClient}
             onOpenSession={onOpenSession}
             onStartSession={onOpenNewSessionModal}
           />
