@@ -1075,6 +1075,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         )],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 id: step_id.clone(),
                 order_index: 1,

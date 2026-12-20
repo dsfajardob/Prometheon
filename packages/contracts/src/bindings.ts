@@ -1769,6 +1769,8 @@ export type FlowGraphUiMeta = {
 	sort_index?: number | null,
 	/**  What YOLO does by default for sessions of this flow. */
 	default_yolo?: YoloConfig | null,
+	/**  Imported flow nodes that requested `brain_write` and have not been approved yet. */
+	requested_brain_write_node_ids?: NodeId[] | null,
 };
 
 export type FlowId = string;

@@ -25,7 +25,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use flow_contracts::{
@@ -37,7 +40,10 @@ use flow_contracts::{
 };
 use flow_engine::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides,
-    library_inject::{PluginEnvContext, plugin_invocation_kind, plugin_server_env},
+    library_inject::{
+        PLUGIN_ACTION_INVOCATION_KIND, PluginEnvContext, plugin_invocation_kind, plugin_server_env,
+    },
+    plugin_enablement::{ResolvedHostGrants, filter_grants_for_manifest},
     prompt_composer::cut_plugin_context,
     resolve_effective_plugins,
 };
@@ -141,6 +147,46 @@ impl Drop for PluginRemoval {
     }
 }
 
+type NodeGrantKey = (RunId, NodeId, PluginRunKind);
+type NodeGrantEntry = (u64, PluginRunKind, ResolvedHostGrants);
+
+static NEXT_GRANT_GEN: AtomicU64 = AtomicU64::new(1);
+static SAVED_NODE_GRANTS: LazyLock<Mutex<HashMap<NodeGrantKey, NodeGrantEntry>>> =
+    LazyLock::new(Default::default);
+
+/// Removes one saved node grant entry when its `SavedPluginLayers` drops.
+#[derive(Debug)]
+pub struct SavedNodeGrants(NodeGrantKey, u64);
+
+impl PartialEq for SavedNodeGrants {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 && self.1 == other.1
+    }
+}
+
+impl Drop for SavedNodeGrants {
+    fn drop(&mut self) {
+        let mut map = SAVED_NODE_GRANTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if map.get(&self.0).is_some_and(|(g, _, _)| *g == self.1) {
+            map.remove(&self.0);
+        }
+    }
+}
+
+fn lookup_saved_grants(
+    run_id: &RunId,
+    node_id: &NodeId,
+    kind: PluginRunKind,
+) -> Option<(PluginRunKind, ResolvedHostGrants)> {
+    SAVED_NODE_GRANTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(run_id.clone(), node_id.clone(), kind))
+        .map(|(_, effective_kind, grants)| (*effective_kind, *grants))
+}
+
 /// What a run saved at its start about one node's plugins: the agent whose project layer is read
 /// again, and the definition layers (agent file, flow node) the run started with.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,6 +195,28 @@ pub struct SavedPluginLayers {
     pub agent_id: Option<AgentId>,
     pub agent_file: Option<PluginOverrides>,
     pub flow_node: Option<PluginOverrides>,
+    pub effective_kind: Option<PluginRunKind>,
+    pub grants_guard: Option<Arc<SavedNodeGrants>>,
+}
+
+impl SavedPluginLayers {
+    #[must_use]
+    pub fn with_host_grants(
+        mut self,
+        key: (&RunId, &NodeId, PluginRunKind),
+        effective_kind: PluginRunKind,
+        grants: ResolvedHostGrants,
+    ) -> Self {
+        let k = (key.0.clone(), key.1.clone(), key.2);
+        let generation = NEXT_GRANT_GEN.fetch_add(1, Ordering::Relaxed);
+        SAVED_NODE_GRANTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(k.clone(), (generation, effective_kind, grants));
+        self.effective_kind = Some(effective_kind);
+        self.grants_guard = Some(Arc::new(SavedNodeGrants(k, generation)));
+        self
+    }
 }
 
 /// A plugin that [`plugin_still_allowed`] let through, as it is now.
@@ -222,6 +290,7 @@ pub async fn plugin_still_allowed(
     };
     let approved =
         agent_file.is_none_or(BTreeMap::is_empty) && flow_node.is_none_or(BTreeMap::is_empty);
+    let kind = saved.effective_kind.unwrap_or(kind);
     let plugin = {
         let Some(record) = entry.record.as_ref() else {
             return Err("it is no longer installed".to_owned());
@@ -407,6 +476,7 @@ pub async fn pinned_plugin_context(
             agent_id: Some(node.agent_id.clone()),
             agent_file: node.agent_file.cloned(),
             flow_node: node.flow_node.cloned(),
+            ..SavedPluginLayers::default()
         };
         let root = &workspace.workspace_root;
         let (id, source) = (&plugin.plugin_id, &input.record.source_id);
@@ -588,6 +658,32 @@ pub(crate) fn server_env(
     let baseline: Vec<String> = flow_harnesses::os_baseline_env_names()
         .map(str::to_owned)
         .collect();
+    let saved = who
+        .run_id
+        .zip(who.node_id)
+        .and_then(|(r, n)| lookup_saved_grants(r, n, who.kind));
+    let invocation_kind = match saved {
+        Some((k, _)) if invocation_kind != PLUGIN_ACTION_INVOCATION_KIND => {
+            plugin_invocation_kind(k)
+        }
+        Some(_) | None => invocation_kind,
+    };
+    let host_grants = (invocation_kind != PLUGIN_ACTION_INVOCATION_KIND).then(|| {
+        saved.map_or(
+            ResolvedHostGrants {
+                knowledge_enabled: false,
+                knowledge_enabled_layer: None,
+                brain_write: false,
+                brain_write_layer: None,
+            },
+            |(_, g)| g,
+        )
+    });
+    let uses = manifest
+        .permissions
+        .as_ref()
+        .map_or(&[][..], |p| p.uses_grants.as_slice());
+    let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(&g, uses));
     plugin_server_env(
         manifest,
         &PluginEnvContext {
@@ -596,6 +692,7 @@ pub(crate) fn server_env(
             data_root,
             run_id: who.run_id,
             settings: &plugin.settings,
+            grants: filtered_grants.as_ref(),
             node_id: who.node_id,
             agent_id: who.agent_id,
             session_id: who.session.map(|(s, _)| s),

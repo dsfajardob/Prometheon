@@ -598,6 +598,12 @@ pub fn quarantine_imported_graph(graph: &FlowGraph) -> (FlowGraph, ImportQuarant
         }
     }
 
+    if !requested_brain_write_node_ids.is_empty() {
+        sanitized
+            .ui_meta
+            .get_or_insert_with(Default::default)
+            .requested_brain_write_node_ids = Some(requested_brain_write_node_ids.clone());
+    }
     let report = ImportQuarantineReport {
         unreviewed_code_node_ids,
         requested_brain_write_node_ids,
