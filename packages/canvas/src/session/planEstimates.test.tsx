@@ -41,9 +41,9 @@ const store = {
   getSessionPlan: vi.fn(async () => PLAN),
   getSessionRoutes: vi.fn(async () => { throw new Error('offline'); }),
 };
-const fake = (fails = false) => ({
+const fake = (fails = false, actual: CardActual = ACTUAL) => ({
   preRun: vi.fn(() => Promise.reject(new Error('unused'))),
-  session: vi.fn(() => (fails ? Promise.reject(new Error('down')) : Promise.resolve({ estimate: forecast(), actuals: { 'crd_C-1': ACTUAL } }))),
+  session: vi.fn(() => (fails ? Promise.reject(new Error('down')) : Promise.resolve({ estimate: forecast(), actuals: { 'crd_C-1': actual } }))),
 }) satisfies EstimateApiClient;
 const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'summary'], onAddTurn: () => {} });
 const view = (client: EstimateApiClient, el: ReactElement): ReactElement => <EstimateClientContext value={client}>{el}</EstimateClientContext>;
@@ -101,7 +101,7 @@ describe('Plan estimates (1440x900)', () => {
       { estimate: undefined, actual: NO_PRICE_ACTUAL }, 'Took 7 min · 42k tokens', 'No price'],
     ['keeps an actual\'s missing usage', 'Done' as const, { estimate: undefined, actual: ACTUAL }, TOOK, null],
   ])('a card line %s', (_name, column, numbers, want, title) => {
-    const { container } = render(<CardEstimateLine card={card('C-2', column)} numbers={{ first: undefined, ...numbers }} hasForecast />);
+    const { container } = render(<CardEstimateLine card={card('C-2', column)} numbers={{ first: undefined, ...numbers }} hasForecast priceInTitle />);
     const line = container.firstElementChild;
     expect(line?.textContent).toBe(want);
     expect(line?.getAttribute('title') ?? null).toBe(title);
@@ -130,6 +130,13 @@ describe('Plan estimates (1440x900)', () => {
 });
 
 describe('first estimate, forecast and actuals', () => {
+  it('keeps saying No price in full on the Summary\'s Done rows', async () => {
+    render(view(fake(false, NO_PRICE_ACTUAL), <SummaryView {...props(SESSION)} />));
+    const row = await screen.findByTestId('card-actual-C-1');
+    expect(row.textContent).toBe('Took 7 min · 42k tokens · No price · first said 2 to 6 min');
+    expect(row.getAttribute('title')).toBeNull();
+  });
+
   it('compares them in the drawer and the Summary, names runs with no usage and says once what is not counted and what tokens count', async () => {
     const client = fake();
     render(view(client, <PlanView {...props(SESSION)} />));

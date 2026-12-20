@@ -277,7 +277,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             : state === 'blocked' ? <AlertTriangle className="size-3.5 text-status-error" /> : null}
         </div>
         <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
-        <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} className="mt-1.5" />
+        <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} priceInTitle className="mt-1.5" />
         {card.folder_id ? (
           <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
             <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}

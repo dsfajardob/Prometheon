@@ -16,6 +16,8 @@ export interface EstimateRangesProps {
    * instead of inline, so a narrow line stays one line, and say in the tokens' title what they count.
    */
   readonly noteInTitle?: boolean | undefined;
+  /** With `noteInTitle`, also move a "No price" into the title (Plan cards, which have a drawer that says it). */
+  readonly priceInTitle?: boolean | undefined;
 }
 
 /** The parts that a title carries, or no title. */
@@ -26,12 +28,12 @@ const titleOf = (parts: readonly (string | null)[]): string | undefined => parts
  * "partial" on a session total that leaves cards out. Never a single made-up number.
  */
 export function EstimateRanges(props: EstimateRangesProps): ReactElement {
-  const { estimate, className, noteInTitle = false } = props;
+  const { estimate, className, noteInTitle = false, priceInTitle = false } = props;
   const note = 'provenance' in estimate
     ? provenanceLabel(estimate.provenance)
     : isPartial(estimate) ? PARTIAL_LABEL : null;
   const usd = usdText(estimate);
-  const usdInTitle = noteInTitle && usd === NO_PRICE_LABEL;
+  const usdInTitle = noteInTitle && priceInTitle && usd === NO_PRICE_LABEL;
   return (
     <span data-testid="estimate-ranges" title={noteInTitle ? titleOf([note, usdInTitle ? usd : null]) : undefined} className={cn('text-xs text-muted-foreground', className)}>
       <span className="tabular-nums text-foreground">{formatMinutesRange(estimate.duration_secs)}</span>
@@ -95,20 +97,22 @@ export interface CardEstimateLineProps {
   readonly numbers: CardNumbers;
   /** Whether the session's forecast estimates at least one card: only then does a card without one say so. */
   readonly hasForecast: boolean;
+  /** Move a "No price" into the line's title: only on Plan cards, whose drawer says it in full. */
+  readonly priceInTitle?: boolean | undefined;
   readonly className?: string | undefined;
 }
 
 /**
  * A card's one line: its forecast while still to do; once Done, what it took beside what was first
- * said. A USD missing only for want of a price moves to the line's title.
+ * said. With `priceInTitle`, a USD missing only for want of a price moves to the line's title.
  */
 export function CardEstimateLine(props: CardEstimateLineProps): ReactElement | null {
-  const { card, numbers: { estimate, first, actual }, hasForecast, className } = props;
+  const { card, numbers: { estimate, first, actual }, hasForecast, priceInTitle, className } = props;
   const lineClass = cn('block text-[11px] text-muted-foreground', className);
   if (card.column === 'Done') {
     if (actual === undefined) return null;
     const { time, tokens, usd } = actualParts(actual);
-    const noPrice = usd === NO_PRICE_LABEL;
+    const noPrice = priceInTitle === true && usd === NO_PRICE_LABEL;
     return (
       <span data-testid={`card-actual-${card.code}`} title={noPrice ? usd : undefined} className={lineClass}>
         Took <span className="tabular-nums text-foreground">
@@ -118,7 +122,7 @@ export function CardEstimateLine(props: CardEstimateLineProps): ReactElement | n
       </span>
     );
   }
-  if (estimate !== undefined) return <EstimateRanges estimate={estimate} className={lineClass} noteInTitle />;
+  if (estimate !== undefined) return <EstimateRanges estimate={estimate} className={lineClass} noteInTitle priceInTitle={priceInTitle} />;
   return hasForecast ? <span data-testid={`card-no-estimate-${card.code}`} className={lineClass}>No estimate</span> : null;
 }
 
@@ -133,7 +137,7 @@ function MissingUsage(props: { readonly runIds: readonly string[]; readonly test
 }
 
 /** The Plan drawer's comparison: the forecast now, what was first said and, once Done, what it took. */
-export function CardEstimateCompare(props: Omit<CardEstimateLineProps, 'className'>): ReactElement | null {
+export function CardEstimateCompare(props: Omit<CardEstimateLineProps, 'className' | 'priceInTitle'>): ReactElement | null {
   const { card, numbers: { estimate, first, actual }, hasForecast } = props;
   const done = card.column === 'Done';
   const now = done ? null : estimate !== undefined ? <EstimateRanges estimate={estimate} /> : hasForecast ? 'No estimate' : null;

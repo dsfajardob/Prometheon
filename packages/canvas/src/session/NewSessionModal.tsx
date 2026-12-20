@@ -1044,7 +1044,9 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
-              {estimateClient !== undefined && estimateFlowId != null && chosenProject !== undefined ? (
+              {/* Only a flow with a per-card step has cards to estimate: no read and no reserved space for the others. */}
+              {estimateClient !== undefined && estimateFlowId != null && chosenProject !== undefined
+                && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? (
                 <PreRunEstimate key={`${estimateFlowId}:${chosenProject.id}`} client={estimateClient} flowId={estimateFlowId} projectId={chosenProject.id} />
               ) : null}
             </div>
