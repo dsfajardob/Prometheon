@@ -40,8 +40,10 @@ import type {
   SessionTemplateTurnDef,
   TurnOutputSpec,
 } from '@prometheon/contracts';
-import { createFlowApiClient, parseFlowGraph } from './apiClient';
+import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
 import {
+  agentConfigFileToProfile,
+  exportAgentProfileJson,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
   parseSessionTemplateConfigFile,
@@ -1032,6 +1034,44 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
     }
+  });
+
+  it("agentConfigFileToProfile carries the file's brain_write, context_mode, env_names and sort_index, and the export writes them back", () => {
+    const profile = agentConfigFileToProfile(fullAgent, 1);
+    expect(profile.ui_meta).toMatchObject({ brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4 });
+    expect(JSON.parse(exportAgentProfileJson(profile) ?? 'null') as unknown).toMatchObject({
+      brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4,
+    });
+    // A file's false wins over any category, and a file without one reads false, as in the daemon.
+    expect(agentConfigFileToProfile({ ...fullAgent, category: 'Dev', brain_write: false }, 1).ui_meta?.brain_write).toBe(false);
+    const { brain_write: _omitted, ...noBrainWrite } = fullAgent;
+    expect(agentConfigFileToProfile({ ...noBrainWrite, category: 'Dev' }, 1).ui_meta?.brain_write).toBe(false);
+  });
+
+  it('one parsePluginOverrides reads an agent file and a node override alike', () => {
+    const raw = JSON.parse(JSON.stringify({ plg_notes: plugin })) as unknown;
+    expect(parsePluginOverrides(raw, 'plugins')).toEqual({ plg_notes: plugin });
+    expect(parseAgentOverride({ plugins: raw }, 'AgentOverride').plugins).toEqual(parseAgentConfigFile({ ...fullAgent, plugins: raw }).plugins);
+    expect(parsePluginOverrides(null, 'plugins')).toBeNull();
+    expect(() => parsePluginOverrides({ plg_notes: { enabled: 'x' } }, 'plugins')).toThrow(/plugins\.plg_notes\.enabled/);
+  });
+
+  it('a bound harness node keeps harness_id, scratch_files, stdin and static_vars, and drops env, in parseFlowGraph and parseNodeKind', () => {
+    const graph = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const kept = {
+      harness_id: 'ClaudeCode', scratch_files: [{ relative_path: 'a.md', contents: 'hi' }], stdin: 'go', static_vars: { lang: 'en' },
+    };
+    const kind = {
+      Harness: { cli_bin: 'claude', args_template: ['-p'], prompt_template: '{p}', output_globs: [], ...kept, env: { set: { TOKEN: 'v' } } },
+    };
+    const node = graph.nodes.find((n) => 'Agent' in n.kind);
+    if (node === undefined) throw new Error('no agent node');
+    const sent = JSON.parse(JSON.stringify({ ...graph, nodes: [{ ...node, kind }] })) as unknown;
+    const fromGraph = parseFlowGraph(sent, 'FlowGraph').nodes[0]?.kind;
+    const fromKind = parseNodeKind(JSON.parse(JSON.stringify(kind)) as unknown, 'kind');
+    const expected = { Harness: { cli_bin: 'claude', args_template: ['-p'], prompt_template: '{p}', output_globs: [], ...kept } };
+    expect(fromGraph).toEqual(expected);
+    expect(fromKind).toEqual(expected);
   });
 
   it('the agent and flow documents, the session template and the loop, input and endpoint bindings keep every key', () => {
