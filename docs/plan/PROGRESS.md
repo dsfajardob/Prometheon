@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 624 | 321 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 174 | 6 | 3% | A1 EPC-007: ESTIMATE-03 re-reviewed and fixed, in its gate; SIZE-02 split in two (02, 02B), their contract commit in its gate | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 174 | 6 | 3% | A1 EPC-007: ESTIMATE-03 re-reviewed and fixed, in its gate; SIZE-02 and 02B wait for it (contract on the feature, 2ebda713); TEAM-01 implementing | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06) | 7 | 5 | 71% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03) | 4 | 1 | 25% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
-| A1 | 007 | TEAM | 8 | 0 | 0% | queued | — | |
+| A1 | 007 | TEAM | 8 | 0 | 0% | in progress | feature/EPC-007-TEAM (cut from SIZE at 2ebda713) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -126,6 +126,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | ESTIMATE-03 | A | gate (after the orchestrator fix) | running | FIX, one fix run; re-review FIX (a cut run never became history), fixed by the orchestrator (54e828ae) | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
+| TEAM-01 | A | implementing | — | — | task/TEAM-01, .worktrees/TEAM-01 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
