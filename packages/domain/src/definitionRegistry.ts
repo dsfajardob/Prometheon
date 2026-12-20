@@ -247,8 +247,8 @@ export function agentConfigFileToProfile(
       archived: false,
       icon_glyph: config.icon_glyph ?? deriveIconGlyph(config.name),
       icon_color: config.icon_color ?? null,
-      // The file's own value wins, as the daemon reads it; a file without one keeps the default.
-      brain_write: config.brain_write ?? (config.category === 'Dev' || config.category === 'Product'),
+      // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
+      brain_write: config.brain_write ?? false,
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
@@ -1392,6 +1392,12 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.icon_color !== undefined
       ? { icon_color: agent.ui_meta.icon_color }
       : {}),
+    // As the daemon's export writes them: each only when set, `brain_write` only when true,
+    // `env_names` as variable names only.
+    ...(agent.ui_meta?.context_mode != null ? { context_mode: agent.ui_meta.context_mode } : {}),
+    ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
+    ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
+    ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
   };
 }
 

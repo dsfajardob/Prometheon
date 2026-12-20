@@ -43,6 +43,7 @@ import type {
 import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
 import {
   agentConfigFileToProfile,
+  exportAgentProfileJson,
   parseAndValidateAgentConfigJson,
   parseAndValidateFlowConfigJson,
   parseSessionTemplateConfigFile,
@@ -1035,11 +1036,16 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     }
   });
 
-  it("agentConfigFileToProfile carries the file's brain_write, context_mode, env_names and sort_index", () => {
-    // `Writer` alone would give brain_write false: the file's true must win.
-    expect(agentConfigFileToProfile(fullAgent, 1).ui_meta).toMatchObject({
+  it("agentConfigFileToProfile carries the file's brain_write, context_mode, env_names and sort_index, and the export writes them back", () => {
+    const profile = agentConfigFileToProfile(fullAgent, 1);
+    expect(profile.ui_meta).toMatchObject({ brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4 });
+    expect(JSON.parse(exportAgentProfileJson(profile) ?? 'null') as unknown).toMatchObject({
       brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4,
     });
+    // A file's false wins over any category, and a file without one reads false, as in the daemon.
+    expect(agentConfigFileToProfile({ ...fullAgent, category: 'Dev', brain_write: false }, 1).ui_meta?.brain_write).toBe(false);
+    const { brain_write: _omitted, ...noBrainWrite } = fullAgent;
+    expect(agentConfigFileToProfile({ ...noBrainWrite, category: 'Dev' }, 1).ui_meta?.brain_write).toBe(false);
   });
 
   it('one parsePluginOverrides reads an agent file and a node override alike', () => {
