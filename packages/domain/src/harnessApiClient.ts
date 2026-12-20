@@ -61,7 +61,7 @@ import {
   parseLoopPolicy,
   parseNodePosition,
   parseNullableFlowGateRole,
-  parsePluginOverride,
+  parsePluginOverrides,
   parseRouterBranchRule,
   parseYoloConfig,
 } from './apiClient';
@@ -532,13 +532,7 @@ export function parseAgentConfigFile(
       ? { declared_outputs: orNull(rec['declared_outputs'], `${field}.declared_outputs`, listOf(parseContractOutput)) }
       : {}),
     ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
-    ...(rec['plugins'] !== undefined
-      ? {
-          plugins: orNull(rec['plugins'], `${field}.plugins`, (raw, at) =>
-            Object.fromEntries(Object.entries(expectRecord(raw, at)).map(([id, v]) => [id, parsePluginOverride(v, `${at}.${id}`)])),
-          ),
-        }
-      : {}),
+    ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
   };
 }
 
