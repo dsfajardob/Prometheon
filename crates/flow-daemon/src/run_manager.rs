@@ -69,7 +69,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
     flow_configs::read_disabled_nodes_for_flow,
-    folder_probe::inspect_folder,
+    folder_probe::{inspect_workspace_folder, probe_existing_workspace_folder},
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::walk_library_files,
     node_review_gates::NodeReviewHook,
@@ -80,9 +80,7 @@ use crate::{
     },
     plugins_routes,
     projects_db::ProjectsDbError,
-    projects_routes::{
-        build_project_from_parts, default_workspace_record, refresh_project_folders_live,
-    },
+    projects_routes::{build_project_from_parts, default_workspace_record},
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
     session_storage::run_docs_snapshot,
@@ -1020,12 +1018,17 @@ async fn validate_run_workspace(
             ),
         ));
     }
-    let inspected = inspect_folder(raw).await.map_err(|err| {
-        StartRunError::Spec002(Spec002ApiError::unprocessable(
-            err.message.clone(),
-            vec![err],
-        ))
-    })?;
+    let workspace = validate_workspace_dir(raw, data_dir)
+        .await
+        .map_err(|err| root_path_validation_error("invalid_directory", err.to_string()))?;
+    let inspected = inspect_workspace_folder(&workspace.workspace_root)
+        .await
+        .map_err(|err| {
+            StartRunError::Spec002(Spec002ApiError::unprocessable(
+                err.message.clone(),
+                vec![err],
+            ))
+        })?;
     if !inspected.is_writable_on_disk {
         return Err(root_path_validation_error(
             "folder_not_writable",
@@ -1035,9 +1038,7 @@ async fn validate_run_workspace(
             ),
         ));
     }
-    validate_workspace_dir(raw, data_dir)
-        .await
-        .map_err(|err| root_path_validation_error("invalid_directory", err.to_string()))
+    Ok(workspace)
 }
 
 impl RunManager {
@@ -1171,7 +1172,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<BTreeMap<AgentId, flow_contracts::HarnessId>, StartRunError> {
-        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, _) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         let cli = |p: AgentProfile| match p.runtime {
             AgentRuntimeConfig::CliHarness { provider, .. } => Some((p.id, provider)),
             AgentRuntimeConfig::CustomProgram { .. } => None,
@@ -1185,7 +1188,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<(crate::session_estimates::AgentClis, Vec<ProjectFlowBinding>), StartRunError> {
-        let (agents, project) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, project) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         let cli = |p: AgentProfile| match p.runtime {
             AgentRuntimeConfig::CliHarness {
                 provider, model, ..
@@ -1201,7 +1206,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
-        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, _) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         Ok(agents
             .into_iter()
             .map(|p| (p.id, p.output_contract))
@@ -1211,6 +1218,7 @@ impl RunManager {
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
+        probe_folders: bool,
     ) -> Result<
         (
             Vec<AgentProfile>,
@@ -1261,7 +1269,11 @@ impl RunManager {
             default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
         });
         let mut project = build_project_from_parts(entry, record, store_opt.is_some());
-        refresh_project_folders_live(&mut project).await;
+        if probe_folders {
+            for folder in &mut project.linked_folders {
+                probe_existing_workspace_folder(folder).await;
+            }
+        }
         Ok((agents, Some((project, bindings))))
     }
 
@@ -1369,7 +1381,7 @@ impl RunManager {
         let is_git_workspace = git_workspace.is_some();
         let workspace_git_head = git_workspace.map(|info| base.unwrap_or(info.head_commit));
         let (agents_list, project_ctx) = self
-            .resolve_workspace_project(&workspace.workspace_root)
+            .resolve_workspace_project(&workspace.workspace_root, true)
             .await?;
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
