@@ -332,8 +332,7 @@ mod tests {
         let kpi_json = serde_json::to_value(&kpi_call)?;
         assert_eq!(kpi_json["tool"], "report_kpi");
         assert_eq!(serde_json::from_value::<AgentToolCall>(kpi_json)?, kpi_call);
-        let kpi_args: ReportKpiToolArgs =
-            serde_json::from_str(r#"{"name":"tests","value":42}"#)?;
+        let kpi_args: ReportKpiToolArgs = serde_json::from_str(r#"{"name":"tests","value":42}"#)?;
         assert_eq!(kpi_args.unit, None);
         assert_eq!(
             serde_json::to_value(AgentToolName::ReportKpi)?,
