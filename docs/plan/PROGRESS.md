@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 631 | 336 | **53%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 181 | 21 | 12% | A1 EPC-007: ESTIMATE on the epic; SIZE-04 (cleanup, the last SIZE row) in work; TEAM-02B and TEAM-07A merged, TEAM-07B and TEAM-05 in work, then TEAM-07 and TEAM-08 | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 639 | 342 | **54%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 189 | 27 | 14% | A1 EPC-007, TEAM: the fake-CLI suite (TEAM-08) found that the reshaped team flow cannot run a session (a step refuses the flow's talk lines to other steps); TEAM-07E fixes it and adds the selection gate, then TEAM-08 goes on. 07D is merged. Also in work: TEAM-09, TEAM-12. Then cleanup rows 10 and 11, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 40 | 35 | 88% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three) |
+| 007 Spec and planning | 48 | 41 | 85% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -61,8 +61,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
-| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 5 | 83% | in progress | feature/EPC-007-SIZE (holds all of ESTIMATE) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 7 | 64% | in progress | feature/EPC-007-TEAM (96bb71b5, holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 19 | 12 | 63% | in progress | feature/EPC-007-TEAM (f43de595, holds the whole epic) | 2026-12-20 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -132,13 +132,21 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-02 | A | merged | green (fast, second run; the first was red only on the load-sensitive trigger test) | FIX (a copy with no version took today's shipped version on its next save), one fix run, checked by the orchestrator | feature/EPC-007-TEAM (764ca153) | 2026-12-19 |
 | SIZE-SYNC (ESTIMATE into SIZE) | A | merged (54cb82a4: two conflicts resolved by the orchestrator), plus one contract commit (f90dc25f: both estimate reads carry the minutes each appetite allows) | green (fmt, clippy, 6 daemon test files, daemon lib, flow-engine, tsc, vitest session, specta) | orchestrator | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-05 | A | merged | green (fast, run by the orchestrator: +36 non-test lines, +398 test lines) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
-| SIZE-04 | A | implementing | — | — | task/SIZE-04, .worktrees/SIZE-04 | 2026-12-19 |
+| SIZE-04 | A | merged | green (fast, third run by the orchestrator: +183 non-test lines, +332 test lines; two runs before it failed only on the load-sensitive trigger test that `dev` already fixed) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
+| SIZE (feature) | A | merged into the epic | green (full, with Rust, on b0e19756; after the review's TypeScript fix green again without the Rust part: 945 UI tests) | FIX: a flow imported through the UI lost its own minutes per size (the UI's parser dropped the field); fixed by the orchestrator (01d06757, 3 files, one test). Hard constraints held; screenshots of the new-session dialog in both themes | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
+| TEAM-SYNC | A | merged: the TEAM feature now holds the whole epic (ESTIMATE and SIZE complete); one conflict resolved by the orchestrator (both fields kept in the flow-file parser) | green: format, clippy (workspace), Specta, definitions, tsc, oxlint, 953 UI tests, engine, Git, contracts, the daemon's library and 11 daemon test files | — | feature/EPC-007-TEAM (392d67ad) | 2026-12-19 |
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
 | TEAM-02B | A | merged | green (fast, second run; the first was red on one owner-routing test that passes alone; +449 non-test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (96bb71b5) | 2026-12-19 |
-| TEAM-05 | A | implementing | — | — | task/TEAM-05, .worktrees/TEAM-05 | 2026-12-19 |
-| TEAM-07 | A | planned (Opus planner) and re-scoped by the orchestrator: a role has one node per step it works in; the product spec becomes protectable (TEAM-07B); loops end on `approved == true` (TEAM-07A); no architect route in Implementation (its documents are locked after Spec and it cannot commit); waits for 07A and 07B | — | — | — | 2026-12-19 |
+| TEAM-05 | A | merged | green (fast; +312 non-test lines, +216 test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM | 2026-12-19 |
+| TEAM-07 | A | merged (2d5c8af8): the shipped team flow is the Standard product team, version 2 | green (fast; +0 non-test lines, +504 test lines) | FIX, three findings fixed in one run and checked by the orchestrator: Integration is an Any step, three nodes are told what to write, the developers capture no folders of this repository | feature/EPC-007-TEAM | 2026-12-19 |
+| TEAM-08 | A | stopped at a product gap, as told: the shipped team fails in its first step ("Unknown 'turn_3_impl'": a step's run keeps every talk line of the flow). Part a (seeding and upgrade) is written and committed (7e8e468f); b, c, d go on after TEAM-07E | its fast gate stopped at a load-sensitive test of another file (not its own) | — | task/TEAM-08, .worktrees/TEAM-08 | 2026-12-19 |
+| TEAM-07E | A | implementing (talk lines in every graph a session runs; a repaired plan on a Git branch; the selection gate on the team's Planning step) | — | — | task/TEAM-07E, .worktrees/TEAM-07E | 2026-12-19 |
+| TEAM-09 | A | implementing (one reading of a verdict; Codex and OpenCode protocol objects off the result port) | — | — | task/TEAM-09, .worktrees/TEAM-09 | 2026-12-19 |
+| TEAM-07C | A | merged (de1e70f1): a per-card run keeps the order of the connections, so the checker's rejection reaches the developer | green (fast, the orchestrator's run; after the feature tip was merged in: engine, loop_feedback, owner_routing, spec002, spec005, golden files unchanged) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
+| TEAM-12 | A | review (Opus) | green (fast, per the implementer: +0 non-test lines, +181 test lines) | running. The implementer stopped at a daemon race, as told: three card routes answer 409 to a caller that sent no version when the session's driver writes in between (two of the tests fail for that; row TEAM-12B). Fixed in the tests: the take-back test's fixed sleep, the routes test's own store write. One test never failed in 80 loaded runs | task/TEAM-12 (b7cd4f88), .worktrees/TEAM-12 | 2026-12-20 |
+| TEAM-07D | A | merged (f43de595): the prompt names the output the node asks for; one Spec writer is asked for the Size line | green (fast, the orchestrator's run on the branch with the feature tip: +160 non-test lines, +392 test lines) | FIX, both findings fixed in one run and checked | feature/EPC-007-TEAM | 2026-12-20 |
 | TEAM-07A | A | merged | green (fast; +60 non-test lines; engine tests green; no golden file changed) | SHIP | feature/EPC-007-TEAM (03094065) | 2026-12-19 |
-| TEAM-07B | A | review (Opus); at run time it also copies a captured protected file into the session's documents, which the notes did not ask for and the review judges | green (fast, per the implementer; +167 non-test lines, +215 test lines) | running | task/TEAM-07B, .worktrees/TEAM-07B (3e522001) | 2026-12-19 |
+| TEAM-07B | A | merged | green (fast; +193 non-test lines, +267 test lines), and verified by the orchestrator together with the feature tip | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (e6a0b189) | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-04 | A | done already (no legacy base flow left in any crate, in the bindings or in the definitions; checked by grep on the feature) | covered by the feature gate | — | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-06 | A | merged | green (fast, both runs; definitions only) | FIX (five prompt sentences against the parsers), one fix run, checked by the orchestrator | feature/EPC-007-TEAM (5240d19f) | 2026-12-19 |
@@ -159,3 +167,4 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | 1 | Merge `dev` into `main` (nothing pushed; about 1900 commits ahead) | 2026-12-18 | release only |
 | 2 | Commit identity fallback when no Git identity is set (IDENTITY-FALLBACK) | 2026-12-18 | nothing now |
 | 3 | Close the Emergency Stop window gap (flow and trial runs started in the 5 s before a stop takes hold) | 2026-12-19 | nothing now |
+| 4 | The word for a session's size: the dialog, Home and the Turn note say "Appetite"; a reviewer proposed "Size" (the options already read "Small 15 min") | 2026-12-19 | nothing now (TEAM-11 keeps "Appetite") |

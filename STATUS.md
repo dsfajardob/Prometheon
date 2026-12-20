@@ -14,28 +14,32 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 
 ## Line A now
-- **EPC-007** (epic/EPC-007-specification-and-planning, 6a94831d): CHECKED, PLAN, OWNER and
-  ESTIMATE are on the epic. Two features are open, TEAM cut from SIZE (merge SIZE first).
-  Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
-- **feature/EPC-007-SIZE** (e1d9e659, holds all of ESTIMATE; both estimate reads carry
-  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B, 03 merged. Rulings: warn at 1.0 times the appetite;
-  Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
-  step. SIZE-05 merged: a step's value follows its output kind (it was the first output
-  port in name order, so a JSON-result CLI's "approved" and `Size:` line could not be read;
-  the same fault is on `dev` until this epic merges). Open: SIZE-04 (cleanup from the reviews).
-- **feature/EPC-007-TEAM** (96bb71b5, holds SIZE up to 127f786a): TEAM-01, 02, 02B, 03, 04,
-  06, 07A done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
-  record, no `seed_templates` switch). TEAM-02B holds the two install routes. TEAM-07 (the flow: version 2, "Standard product
-  team") was planned and split: 07A (`approved` in loop and router conditions), 07B (a step
-  may protect a file its node captures; the definitions script knows routers). Rulings: one
-  node per role per step; no architect route in Implementation; plan in
-  `plan-TEAM-07.txt` (scratchpad). TEAM-08 also needs SIZE-03 and SIZE-05.
+- **EPC-007** (epic/EPC-007-specification-and-planning, 8e3459a9): CHECKED, PLAN, OWNER,
+  ESTIMATE and SIZE are on the epic. One feature is open: TEAM. Tasks in flight, gates and
+  verdicts: `docs/plan/PROGRESS.md` §6.
+- **SIZE (done):** both estimate reads carry `appetite_policy`, the one source of the minutes
+  for the screens. Rulings: warn at 1.0 times the appetite; Auto with no `Size:` line is
+  Medium; a stale `Size:` line never decides on a step's branch. SIZE-05: a step's value
+  follows its output kind (it was the first output port in name order; the same fault is on
+  `dev` until this epic merges).
+- **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. It holds the whole epic
+  (392d67ad). TEAM-07 (the flow: version 2, "Standard product team") is
+  merged (2d5c8af8); rulings: one node per role per step, a QA checker node inside Spec, no
+  architect route in Implementation, loops end on `approved == true`, Integration is an Any
+  step (a Verdict step after the per-card step reviews the whole round). Its review added
+  07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
+  07C is merged. **TEAM-08 (the fake-CLI suite) found the shipped team cannot run a session**:
+  a step's run keeps every talk line of the flow and is refused. Row TEAM-07E fixes it, a
+  repaired plan on a Git branch, and adds the selection gate to Planning; then TEAM-08's
+  implementer goes on (b, c, d). 07D is merged. In work: 07E, 09, 12. Then TEAM-10, TEAM-11,
+  the full gate, the feature review with screenshots (the fake CLI of TEAM-08 drives them).
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
-- **Left over (small; one cleanup row before the epic closes):** ranges have no hours; the two
-  price lookups (Rust by the reported model id, TS by the profile's model) can disagree once a
-  user sets a price; saving a project's agent assignment does not refresh live sessions'
-  estimates; a verdict's follow-ups become no cards.
+- **Left over from the reviews:** nothing lives only in the scratchpad now. In the epic:
+  rows TEAM-09 (one reading of an answer), TEAM-10 (locked documents, templates), TEAM-11 (UI
+  import and size wording), TEAM-12 and 12B (tests that fail under load: the cause of two is a
+  daemon race, card routes answering 409 with no version sent). Later: the "Carried over"
+  lines of EPC-008 (QA loop, Integration, whole-flow runs), EPC-013 (prices), EPC-016 (Home).
 - **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
   step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
 - **Next after EPC-007:** EPC-008 (A2).
@@ -70,6 +74,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-336 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+342 of 639 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
