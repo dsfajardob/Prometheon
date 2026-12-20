@@ -35,7 +35,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { computeAttentionItems, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
@@ -350,11 +350,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
+  // The rows Home's "Needs you" lists for this session, counted by the same function.
+  const attentionGates = useSessionStore((state) => state.gates);
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
   const waitingItemsCount =
-    session.turns.filter((t) => t.status === 'WaitingForYou').length +
-    session.cards.filter(
-      (c) => c.column === 'HumanReview' || c.column === 'Blocked',
-    ).length;
+    computeAttentionItems([session], [], attentionGates ?? []).length +
+    daemonAttention.filter((item) => item.session_id === session.id).length;
 
   const progressSummaryText =
     session.cards.length > 0
@@ -577,8 +578,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <>
                 <span aria-hidden="true">·</span>
                 <span
+                  data-testid="session-needs-you"
                   className="tabular-nums text-status-warning"
-                  title="Turns and cards waiting for your review"
+                  title="What Home lists for this session under Needs you"
                 >
                   Needs you: {String(waitingItemsCount)}
                 </span>
