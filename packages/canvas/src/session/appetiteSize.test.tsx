@@ -92,9 +92,9 @@ describe('Plan selection gate appetite (1440x900)', () => {
   };
   const GATE: OpenGate = { gate_id: 'gt_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 };
   const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan'], onAddTurn: () => {} });
-  const session = (over: Partial<Session>, max = 360): Session => makeSession({
+  const session = (over: Partial<Session>, min = 120, max = 360): Session => makeSession({
     id: S, cards: [card('C-2'), card('C-3'), card('C-4', true)],
-    current_estimate: { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(120, max) }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 1 }, ...over,
+    current_estimate: { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(min, max) }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 1 }, ...over,
   });
   const mount = (s: Session): ReactElement => <EstimateClientContext value={client()}><PlanView {...props(s)} /></EstimateClientContext>;
 
@@ -111,7 +111,8 @@ describe('Plan selection gate appetite (1440x900)', () => {
 
   it.each([
     ['puts the chosen work beside the appetite', session({ resolved_appetite: 'small' }), '2 to 6 min · Small appetite: 20 min', false],
-    ['takes the warning tone above it', session({ resolved_appetite: 'small' }, 1_800), '2 to 30 min · Above the Small appetite: 20 min', true],
+    ['stays plain when only the upper end is above it', session({ resolved_appetite: 'small' }, 120, 1_800), '2 to 30 min · Small appetite: 20 min', false],
+    ['takes the warning tone when the midpoint is above it', session({ resolved_appetite: 'small' }, 1_500, 1_800), '25 to 30 min · Above the Small appetite: 20 min', true],
     ['says the team sizes it while unresolved', session({}), '2 to 6 min · Appetite: the team sizes it', false],
   ])('%s', async (_name, s, want, warns) => {
     useSessionStore.setState({ sessions: [s] });
@@ -136,13 +137,20 @@ describe('Plan selection gate appetite (1440x900)', () => {
 describe('the appetite notice (1440x900)', () => {
   const NOTE = 'The cards have taken 25 min of active work, past the Small appetite of 20 min. Work goes on.';
 
-  it('shows the note once in the activity, in the warning tone', () => {
-    const turn = makeTurn({ id: 'trn_a', session_id: 'ses_n', activity: [{ id: 'a1', text: 'Started Build', timestamp_utc_ms: 5 }, { id: 'a2', text: NOTE, timestamp_utc_ms: 11 }] });
+  it('shows the daemon\'s note once in the activity, in the warning tone, and no other note that names the appetite', () => {
+    const turn = makeTurn({ id: 'trn_a', session_id: 'ses_n', activity: [
+      { id: 'a1', text: 'Started Build', timestamp_utc_ms: 5 }, { id: 'a2', text: NOTE, timestamp_utc_ms: 11 },
+      { id: 'a3', text: 'Spec revised to v3: stay within the small appetite', timestamp_utc_ms: 12 },
+      { id: 'a4', text: 'Cards C-7 did not fit the appetite (at most 135 minutes) and were put off for later.', timestamp_utc_ms: 13 },
+    ] });
     const s = makeSession({ id: 'ses_n', turns: [turn], appetite_warned_at_utc_ms: 10, active_turn_id: 'trn_a' });
     useSessionStore.setState({ sessions: [s] });
     render(<TurnView session={s} agents={[]} flows={[]} selectedTurnId="trn_a" onSelectTurn={() => {}} onOpenView={() => {}} visibleViewIds={['turn']} onAddTurn={() => {}} />);
-    expect(screen.getAllByText(/appetite/)).toHaveLength(1);
+    expect(screen.getAllByText(NOTE)).toHaveLength(1);
+    expect(screen.getAllByTestId('turn-activity-appetite').map((el) => el.textContent)).toEqual([NOTE]);
     expect(screen.getByTestId('turn-activity-appetite').className).toContain('text-status-warning');
+    expect(screen.getByText(/stay within the small appetite/).className).not.toContain('text-status-warning');
+    expect(screen.getByText(/did not fit the appetite/).className).not.toContain('text-status-warning');
     expect(screen.getByText('Started Build').className).not.toContain('text-status-warning');
   });
 

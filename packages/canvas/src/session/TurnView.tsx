@@ -41,12 +41,18 @@ function recordedName(): string {
 }
 
 /**
+ * How the daemon's one note that the work went past the appetite begins: written by
+ * `appetite_warning` in `crates/flow-daemon/src/appetite_overrun.rs`.
+ */
+const APPETITE_NOTE_START = 'The cards have taken ';
+
+/**
  * The daemon's one note that the work went past the appetite, written with its event (which this
- * list does not show, so it reads as one line): a note naming the appetite from the warning on.
+ * list does not show, so it reads as one line): its own sentence, from the warning on.
  */
 function isAppetiteNote(session: Session, entry: TurnActivityItem): boolean {
   const warnedAt = session.appetite_warned_at_utc_ms ?? null;
-  return warnedAt !== null && entry.timestamp_utc_ms >= warnedAt && entry.text.includes(' appetite ');
+  return warnedAt !== null && entry.timestamp_utc_ms >= warnedAt && entry.text.startsWith(APPETITE_NOTE_START);
 }
 
 function getTurnBadgeText(turn: SessionTurn): string {

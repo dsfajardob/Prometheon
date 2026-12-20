@@ -78,8 +78,8 @@ describe('Plan estimates (1440x900)', () => {
     // C-2 alone: tokens and USD summed, no time (cards run side by side), partial since C-3 has no estimate.
     await waitFor(() => { expect(text('plan-selected-total')).toBe(' · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial'); });
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
-    // Every card still to do is chosen: the session's own time is shown.
-    expect(text('plan-selected-total')).toBe(' · 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial');
+    // Every card still to do is chosen: the time is said once, beside the appetite, and "1 not estimated" replaces "partial".
+    expect(text('plan-selected-total')).toBe(' · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults');
   });
 
   it.each([

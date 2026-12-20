@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEstimateApiClient } from './estimateApiClient';
 import { parseSession } from './spec003ApiClient';
 import { makeSession } from './testing';
@@ -10,6 +10,8 @@ function withRole(role: unknown): unknown {
 }
 
 describe('spec003ApiClient session estimates', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   it('keeps the first and the current estimate of a session, and leaves them out when absent', () => {
     const estimate = { duration_secs: { min: 600, max: 1800 }, cards: {}, unestimated_card_ids: ['crd_9'], computed_at_utc_ms: 7 };
     const parsed = parseSession({ ...makeSession({ id: 'ses_est' }), first_estimate: estimate, current_estimate: null });
@@ -34,7 +36,6 @@ describe('spec003ApiClient session estimates', () => {
     expect((await client.preRun('flw', 'prj')).appetite_policy).toEqual(policy);
     expect((await client.session('ses')).appetite_policy).toEqual(policy);
     expect('appetite_policy' in await client.preRun('flw', 'prj')).toBe(false);
-    vi.unstubAllGlobals();
   });
 });
 
