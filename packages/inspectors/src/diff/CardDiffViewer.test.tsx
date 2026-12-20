@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CardDiffFile, CardDiffResponse, DiffHunk, DiffLinesResponse, SpecDiffLine } from '@prometheon/contracts';
 import { CardDiffViewer } from './CardDiffViewer';
 import type { CardDiffViewerProps } from './CardDiffViewer';
@@ -19,8 +19,8 @@ class FakeObserver {
 }
 
 const ctx = (n: number, offset = 0): SpecDiffLine => ({ kind: 'context', text: `line ${String(n)}`, old_line: n + offset, new_line: n });
-const hunk = (newStart: number, lines: SpecDiffLine[]): DiffHunk => ({
-  old_start: newStart, old_lines: lines.filter((l) => l.kind !== 'added').length,
+const hunk = (newStart: number, lines: SpecDiffLine[], oldStart = newStart): DiffHunk => ({
+  old_start: oldStart, old_lines: lines.filter((l) => l.kind !== 'added').length,
   new_start: newStart, new_lines: lines.filter((l) => l.kind !== 'removed').length,
   header: `@@ -${String(newStart)} +${String(newStart)} @@`, lines,
 });
@@ -29,20 +29,27 @@ const file = (path: string, over: Partial<CardDiffFile> = {}): CardDiffFile => (
   path, status: 'modified', insertions: 1, deletions: 1, is_binary: false, is_image: false,
   is_large_or_generated: false, patch_hash: `hash-${path}`, viewed: false, hunks: [CHANGE], ...over,
 });
-const diffOf = (files: CardDiffFile[]): CardDiffResponse => ({
-  base_sha: 'a', head_sha: 'b', since_last_review: false, from_saved_artifact: false,
+const diffOf = (files: CardDiffFile[], head = 'b'): CardDiffResponse => ({
+  base_sha: 'a', head_sha: head, since_last_review: false, from_saved_artifact: false,
   summary: { files: [], insertions: files.length, deletions: files.length }, files,
 });
 
-function mount(files: CardDiffFile[], over: Partial<CardDiffViewerProps> = {}): CardDiffViewerProps & { container: HTMLElement } {
+type Mounted = CardDiffViewerProps & { container: HTMLElement; next: (files: CardDiffFile[], head: string) => void };
+function mount(files: CardDiffFile[], over: Partial<CardDiffViewerProps> = {}): Mounted {
   const props: CardDiffViewerProps = {
     diff: diffOf(files), onLoadLines: vi.fn(), onLoadFileDiff: vi.fn(), rawUrl: (path, side) => `/raw/${side}/${path}`,
     onViewedChange: vi.fn(), sinceLastReview: false, onSinceLastReviewChange: vi.fn(), hasEarlierReview: true, ...over,
   };
-  const { container } = render(<CardDiffViewer {...props} />);
-  return { ...props, container };
+  const { container, rerender } = render(<CardDiffViewer {...props} />);
+  const next = (nextFiles: CardDiffFile[], head: string): void => { rerender(<CardDiffViewer {...props} diff={diffOf(nextFiles, head)} />); };
+  return { ...props, container, next };
 }
 const rows = (container: HTMLElement): number => container.querySelectorAll('[data-chunk] > :not([data-placeholder])').length;
+const sideRows = (container: HTMLElement, side: string): Element[] => [...container.querySelectorAll(`[data-side="${side}"] > * > *`)];
+const lines = (start: number, count: number): DiffLinesResponse => ({
+  path: 'a.txt', start_line: start, lines: Array.from({ length: count + 1 }, (_, i) => ctx(start + i)),
+});
+const click = async (name: string): Promise<void> => { await act(async () => { fireEvent.click(screen.getByRole('button', { name })); }); };
 
 beforeEach(() => { vi.stubGlobal('IntersectionObserver', FakeObserver); localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -52,7 +59,7 @@ describe('CardDiffViewer', () => {
     mount([file('src/a.ts', { viewed: true }), file('src/b.ts'), file('docs/new.md', { status: 'renamed', old_path: 'docs/old.md' })]);
     const tree = screen.getByRole('list', { name: 'Changed files' });
     expect(screen.getByText('1 of 3 viewed')).toBeTruthy();
-    expect(screen.getByText('docs/old.md → docs/new.md')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'docs/new.md' }).querySelector('header')?.textContent).toContain('docs/old.md → docs/new.md');
     fireEvent.change(screen.getByRole('searchbox', { name: 'Filter files' }), { target: { value: 'OLD' } });
     expect(within(tree).getAllByRole('button').map((b) => b.title)).toEqual(['docs/new.md']);
   });
@@ -63,10 +70,8 @@ describe('CardDiffViewer', () => {
     expect(rows(container)).toBe(4);
     fireEvent.click(screen.getByRole('button', { name: 'Split' }));
     FakeObserver.last?.show();
-    expect(rows(container)).toBe(3);
-    const paired = container.querySelectorAll('.grid-cols-2')[1]?.textContent ?? '';
-    expect(paired).toContain('old 31');
-    expect(paired).toContain('new 31');
+    expect(sideRows(container, 'old').map((r) => r.textContent)).toEqual(['30 line 30', '31-old 31', '32 line 32']);
+    expect(sideRows(container, 'new').map((r) => r.textContent)).toEqual(['30 line 30', '31+new 31', '32 line 32']);
     expect(localStorage.getItem('diff-layout')).toBe('split');
   });
 
@@ -78,19 +83,64 @@ describe('CardDiffViewer', () => {
     expect(within(screen.getByRole('region', { name: 'b.txt' })).queryByText(/@@/)).toBeNull();
   });
 
-  it('merges more lines above a hunk without repeating a line', async () => {
-    const window = (start: number, count: number): DiffLinesResponse => ({
-      path: 'a.txt', start_line: start, lines: Array.from({ length: count + 1 }, (_, i) => ctx(start + i)),
-    });
-    const onLoadLines = vi.fn((_: string, start: number, count: number) => Promise.resolve(window(start, count)));
-    const { container } = mount([file('a.txt')], { onLoadLines });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show more lines above' })); });
-    expect(onLoadLines).toHaveBeenCalledWith('a.txt', 10, 20);
+  it('merges more lines around a hunk without repeating a line, numbering the old side by the hunk offset', async () => {
+    const moved = hunk(30, [ctx(30, 10), { kind: 'removed', text: 'old 41', old_line: 41 }, { kind: 'added', text: 'new 31', new_line: 31 }, ctx(32, 10)], 40);
+    const onLoadLines = vi.fn((_: string, start: number, count: number) => Promise.resolve(lines(start, count)));
+    const { container } = mount([file('a.txt', { hunks: [moved] })], { onLoadLines });
+    await click('Show more lines 10 to 29 of a.txt');
     FakeObserver.last?.show();
     expect(screen.getAllByText('line 30')).toHaveLength(1);
     expect(rows(container)).toBe(24);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show more lines above' })); });
+    expect(screen.getByText('line 29').querySelector('span')?.textContent).toBe('39');
+    await click('Show more lines after line 32 of a.txt');
+    expect(screen.getByText('line 33').querySelector('span')?.textContent).toBe('43');
+    await click('Show more lines 1 to 9 of a.txt');
     expect(onLoadLines).toHaveBeenLastCalledWith('a.txt', 1, 9);
+  });
+
+  it('drops what was loaded for an older diff, including a late reply', async () => {
+    let resolveLate: (file: CardDiffFile) => void = () => undefined;
+    const onLoadFileDiff = vi.fn()
+      .mockResolvedValueOnce(file('big.lock'))
+      .mockReturnValueOnce(new Promise<CardDiffFile>((resolve) => { resolveLate = resolve; }));
+    const onLoadLines = vi.fn((_: string, start: number, count: number) => Promise.resolve(lines(start, count)));
+    const big = file('big.lock', { is_large_or_generated: true, hunks: null });
+    const view = mount([big, file('a.txt')], { onLoadFileDiff, onLoadLines });
+    await click('Load diff');
+    await click('Show more lines 10 to 29 of a.txt');
+    FakeObserver.last?.show();
+    expect(screen.getAllByText(CHANGE.header)).toHaveLength(2);
+    expect(screen.getByText('line 10')).toBeTruthy();
+    view.next([{ ...big, patch_hash: 'new' }, file('a.txt', { patch_hash: 'new' })], 'c');
+    FakeObserver.last?.show();
+    expect(screen.queryByText('line 10')).toBeNull();
+    expect(screen.getAllByText(CHANGE.header)).toHaveLength(1);
+    await click('Load diff');
+    view.next([{ ...big, patch_hash: 'newer' }, file('a.txt')], 'd');
+    await act(async () => { resolveLate(file('big.lock')); await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: 'Load diff' })).toBeTruthy();
+  });
+
+  it('clears the error when a retry succeeds', async () => {
+    const onLoadLines = vi.fn()
+      .mockRejectedValueOnce(new Error('daemon restarting'))
+      .mockResolvedValueOnce(lines(10, 20));
+    mount([file('a.txt')], { onLoadLines });
+    await click('Show more lines 10 to 29 of a.txt');
+    expect(screen.getByText('Could not load these lines.')).toBeTruthy();
+    await click('Show more lines 10 to 29 of a.txt');
+    FakeObserver.last?.show();
+    expect(screen.getByText('line 10')).toBeTruthy();
+    expect(screen.queryByText('Could not load these lines.')).toBeNull();
+  });
+
+  it('pairs a run of three removed lines and one added line in split view', () => {
+    const run = hunk(1, [1, 2, 3].map((n): SpecDiffLine => ({ kind: 'removed', text: `gone ${String(n)}`, old_line: n })).concat({ kind: 'added', text: 'kept', new_line: 1 }));
+    const { container } = mount([file('a.txt', { hunks: [run] })]);
+    fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    FakeObserver.last?.show();
+    expect(sideRows(container, 'old').map((r) => r.textContent)).toEqual(['1-gone 1', '2-gone 2', '3-gone 3']);
+    expect(sideRows(container, 'new').map((r) => r.textContent)).toEqual(['1+kept', ' ', ' ']);
   });
 
   it('shows Load diff for a large file, a note for a binary file and before and after for an image', async () => {
@@ -120,7 +170,9 @@ describe('CardDiffViewer', () => {
 
   it('moves to the next file by keyboard, except while typing in the filter', () => {
     const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scroll;
+    onTestFinished(() => { Element.prototype.scrollIntoView = original; });
     mount([file('a.txt'), file('b.txt')]);
     fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Filter files' }), { key: 'j' });
     expect(scroll).not.toHaveBeenCalled();
