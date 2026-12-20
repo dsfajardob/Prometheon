@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 641 | 351 | **55%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 191 | 36 | 19% | A2 EPC-008 Card completion: opened (`epic/EPC-008-card-completion` and `feature/EPC-008-BOARD` from `dev`). Before BOARD-01 is dispatched, one Opus pass reconciles the epic's planned data model (a normalized cards table and six side tables) with the code as it is (cards in the session record, moves as events). EPC-007 is on `dev` (a5c678f4) | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 642 | 351 | **55%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 192 | 36 | 19% | A2 EPC-008 Card completion: opened (`epic/EPC-008-card-completion` and `feature/EPC-008-BOARD` from `dev`). Before BOARD-01 is dispatched, one Opus pass reconciles the epic's planned data model (a normalized cards table and six side tables) with the code as it is (cards in the session record, moves as events). EPC-007 is on `dev` (a5c678f4) | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 42 | 0 | 0% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 43 | 0 | 0% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
 | 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
@@ -63,7 +63,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | opening: data model check before BOARD-01 | feature/EPC-008-BOARD | 2026-12-20 |
-| A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
+| A2 | 008 | WORK (01-06, 07) | 7 | 0 | 0% | WORK-07 in progress (carried from EPC-007: it needs nothing from BOARD); 01-06 wait for BOARD | feature/EPC-008-WORK | 2026-12-20 |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
 | A2 | 008 | DIFF | 5 | 0 | 0% | queued | — | |
 | A2 | 008 | REVIEW | 4 | 0 | 0% | queued | — | |
@@ -125,6 +125,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | EPC-008 data model | A | design check (Opus, read-only) running | — | the plan's rows predate EPC-004 and EPC-007: which card records get a table, which are events, which are fields of the card; one source of truth for each | dev (read-only) | 2026-12-20 |
+| WORK-07 | A | implementing (Opus) | — | — | task/WORK-07 in .worktrees/WORK-07 | 2026-12-20 |
 
 ## 7. Waiting on the user
 
