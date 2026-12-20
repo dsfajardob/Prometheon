@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 624 | 322 | **52%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 174 | 7 | 4% | A1 EPC-007: ESTIMATE-03B and SIZE-02 implementing; TEAM-01 in review; SIZE-02B next | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 174 | 7 | 4% | A1 EPC-007: SIZE-02 implementing; ESTIMATE-03B and TEAM-01 in review; SIZE-02B next | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -131,7 +131,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-02B | A | queued (next free slot; runs beside SIZE-02) | — | — | feature/EPC-007-SIZE | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
-| ESTIMATE-03B | A | implementing | — | — | task/ESTIMATE-03B, .worktrees/ESTIMATE-03B | 2026-12-19 |
+| ESTIMATE-03B | A | review | green (fast, third run: one test of its own list, then a flaky take-back test) | running | task/ESTIMATE-03B, .worktrees/ESTIMATE-03B | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
 | ESTIMATE-06 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (7786853e) | 2026-12-19 |
