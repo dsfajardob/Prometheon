@@ -820,3 +820,335 @@ async fn uninstalling_with_data_waits_for_a_running_lab_and_nothing_writes_after
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn plugin_off_during_limit_hold_stops_the_lab_cleanly() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let store = d.state().workspaces.open(&ws).await?;
+    let agent_id = AgentId::new(agent.as_str().unwrap_or_default());
+    let claude = HarnessId::new("ClaudeCode");
+    (d.state().limit_holds)
+        .record_hit(
+            &store,
+            &agent_id,
+            &claude,
+            LimitWhy::Outage,
+            now_utc_ms(),
+            None,
+        )
+        .await;
+    let before = cli_starts(tmp.path());
+    create_and_start(&d, &pid, lab_exp(&agent, "lab_hold_off", &["One", "Two"])).await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let ran = store.db().list_agent_trial_runs(&agent_id).await;
+            if ran.is_ok_and(|t| !t.is_empty()) && !d.state().run_manager.has_active_runs().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+    set_on(&d, &ws, false).await?;
+    sqlx::query("UPDATE limit_events SET active = 0")
+        .execute(store.db().pool())
+        .await?;
+    d.state().limit_holds.reload().await;
+    let cells = ended_cells(&ws, "lab_hold_off", 2).await?;
+    // c0 keeps its failed limit-held trial run; c1 is skipped as stopped and no CLI starts occur.
+    assert_eq!(
+        cells,
+        [
+            ("c0".to_owned(), LabCellStatus::Failed),
+            ("c1".to_owned(), STOPPED),
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(cli_starts(tmp.path()), before);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn put_mark_refuses_while_running_and_on_unfinished_or_missing_cells() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let before = cli_starts(tmp.path());
+    create_and_start(&d, &pid, lab_exp(&agent, "lab_mark", &["WAIT"])).await?;
+    one_more_start(tmp.path(), before).await?;
+    let mark = json!({
+        "cell": {"experiment_id": "lab_mark", "case_id": "c0", "arm": {"kind": "baseline"}},
+        "mark": "good",
+        "note": null,
+        "marked_at_utc_ms": 1
+    });
+    let (s, _) = lab(
+        &d,
+        &pid,
+        Method::PUT,
+        "/experiments/lab_mark/marks",
+        mark.clone(),
+    )
+    .await?;
+    assert_eq!(s, 409, "put_mark must refuse while running");
+    std::fs::write(tmp.path().join("go"), "")?;
+    let _ = ended_cells(&ws, "lab_mark", 1).await?;
+
+    // Missing cell -> 422 no_such_cell.
+    let missing_mark = json!({
+        "cell": {"experiment_id": "lab_mark", "case_id": "c_missing", "arm": {"kind": "baseline"}},
+        "mark": "good",
+        "note": null,
+        "marked_at_utc_ms": 1
+    });
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::PUT,
+        "/experiments/lab_mark/marks",
+        missing_mark,
+    )
+    .await?;
+    assert_eq!((s, refusal(&b).1), (422, "no_such_cell"), "{b}");
+
+    // Unfinished (Running) cell stored in lab.db -> 422 no_such_cell.
+    let store = LabStore::of(&ws, &PluginId::new("prompt-lab")).ok_or("store")?;
+    let unfinished = flow_contracts::LabCell {
+        cell: flow_contracts::LabRunRef {
+            experiment_id: "lab_mark".into(),
+            case_id: "c_open".into(),
+            arm: flow_contracts::LabArm::Baseline,
+        },
+        status: LabCellStatus::Running,
+        run_id: None,
+        output: None,
+        output_check: None,
+        duration_ms: None,
+        usage: None,
+        estimated_cost_usd: None,
+    };
+    store.save_cell(&unfinished).await?;
+    let open_mark = json!({
+        "cell": {"experiment_id": "lab_mark", "case_id": "c_open", "arm": {"kind": "baseline"}},
+        "mark": "bad",
+        "note": null,
+        "marked_at_utc_ms": 2
+    });
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::PUT,
+        "/experiments/lab_mark/marks",
+        open_mark,
+    )
+    .await?;
+    assert_eq!((s, refusal(&b).1), (422, "no_such_cell"), "{b}");
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn label_only_renames_and_limit_updates_keep_stored_outputs_and_uninstall_is_distinct()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let mut exp = lab_exp(&agent, "lab_keep", &["One"]);
+    exp["variants"] = json!([{"variant_id": "v1", "label": "Draft 1", "text": "Be brief."}]);
+    create_and_start(&d, &pid, exp).await?;
+    let _ = ended_cells(&ws, "lab_keep", 2).await?;
+    let store = LabStore::of(&ws, &PluginId::new("prompt-lab")).ok_or("store")?;
+    let mark = json!({
+        "cell": {"experiment_id": "lab_keep", "case_id": "c0", "arm": {"kind": "baseline"}},
+        "mark": "good",
+        "note": null,
+        "marked_at_utc_ms": 1
+    });
+    assert_eq!(
+        lab(&d, &pid, Method::PUT, "/experiments/lab_keep/marks", mark)
+            .await?
+            .0,
+        200
+    );
+
+    // Label-only rename on case keeps cells & marks.
+    let (s, _) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_keep/cases",
+        json!({"case_id": "c0", "label": "Renamed case", "input": {"kind": "written", "text": "One"}}),
+    )
+    .await?;
+    assert_eq!(s, 200);
+    assert_eq!(store.cells(&"lab_keep".into()).await?.len(), 2);
+    assert_eq!(store.marks(&"lab_keep".into()).await?.len(), 1);
+
+    // Label-only rename on variant keeps cells & marks.
+    let (s, _) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_keep/variants",
+        json!({"variant_id": "v1", "label": "Renamed variant", "text": "Be brief."}),
+    )
+    .await?;
+    assert_eq!(s, 200);
+    assert_eq!(store.cells(&"lab_keep".into()).await?.len(), 2);
+
+    // PUT /limits updates limits while keeping stored outputs; rejects invalid limits.
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::PUT,
+        "/experiments/lab_keep/limits",
+        json!({"max_runs": 25, "max_estimated_tokens": 9000}),
+    )
+    .await?;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["limits"]["max_runs"], 25);
+    assert_eq!(b["limits"]["max_estimated_tokens"], 9000);
+    assert_eq!(store.cells(&"lab_keep".into()).await?.len(), 2);
+    assert_eq!(
+        lab(
+            &d,
+            &pid,
+            Method::PUT,
+            "/experiments/lab_keep/limits",
+            json!({"max_runs": 0})
+        )
+        .await?
+        .0,
+        422
+    );
+    assert_eq!(
+        lab(
+            &d,
+            &pid,
+            Method::PUT,
+            "/experiments/lab_keep/limits",
+            json!({"max_runs": 10, "max_estimated_cost_usd": -1.0})
+        )
+        .await?
+        .0,
+        422
+    );
+
+    // Changing variant text still drops that variant's stored cell.
+    let (s, _) = lab(
+        &d,
+        &pid,
+        Method::POST,
+        "/experiments/lab_keep/variants",
+        json!({"variant_id": "v1", "label": "Renamed variant", "text": "Changed text."}),
+    )
+    .await?;
+    assert_eq!(s, 200);
+    assert_eq!(store.cells(&"lab_keep".into()).await?.len(), 1);
+
+    // While plugin is being uninstalled (`begin_removal`), writes refuse with plugin_uninstalling.
+    let removal = d
+        .state()
+        .tool_service
+        .plugin_inflight
+        .begin_removal(&PluginId::new("prompt-lab"));
+    assert!(removal.is_some());
+    let (s, b) = lab(
+        &d,
+        &pid,
+        Method::PUT,
+        "/experiments/lab_keep/limits",
+        json!({"max_runs": 30}),
+    )
+    .await?;
+    assert_eq!((s, refusal(&b).0), (409, "plugin_uninstalling"), "{b}");
+    drop(removal);
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn adopt_returns_null_before_when_history_write_fails_and_failed_global_save_writes_no_baseline()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let (d, ws, pid, agent) = boot(tmp.path()).await?;
+    set_on(&d, &ws, true).await?;
+    let agent_id_str = agent.as_str().unwrap_or_default().to_owned();
+    let history_dir = tmp
+        .path()
+        .join("data")
+        .join("agents")
+        .join(".history")
+        .join(&agent_id_str);
+    // Wipe history so the next update is `first_change`.
+    if history_dir.exists() {
+        std::fs::remove_dir_all(&history_dir)?;
+    }
+
+    // Make the existing global agent JSON claim schema_version 999 so PUT fails on save.
+    let agent_file = tmp
+        .path()
+        .join("data")
+        .join("agents")
+        .join(format!("{agent_id_str}.json"));
+    let original_file = std::fs::read_to_string(&agent_file)?;
+    let mut newer: Value = serde_json::from_str(&original_file)?;
+    newer["schema_version"] = json!(999);
+    std::fs::write(&agent_file, serde_json::to_string_pretty(&newer)?)?;
+    let (_, mut agent_json) = call(
+        &d,
+        Method::GET,
+        &format!("/api/agents/{agent_id_str}"),
+        Value::Null,
+    )
+    .await?;
+    agent_json["name"] = json!("Updated name");
+    let (s, _) = call(
+        &d,
+        Method::PUT,
+        &format!("/api/agents/{agent_id_str}"),
+        agent_json.clone(),
+    )
+    .await?;
+    assert_eq!(s, 409);
+    assert!(
+        !history_dir.exists() || std::fs::read_dir(&history_dir)?.next().is_none(),
+        "failed global agent save must not leave an Original baseline"
+    );
+
+    // Restore file so adopt can succeed, then make history_dir read-only so no new revision records.
+    std::fs::write(&agent_file, original_file)?;
+    let mut exp = lab_exp(&agent, "lab_adopt", &["One"]);
+    exp["variants"] = json!([{"variant_id": "v1", "label": "V1", "text": "Adopted prompt."}]);
+    assert_eq!(
+        lab(&d, &pid, Method::POST, "/experiments", exp).await?.0,
+        201
+    );
+    std::fs::create_dir_all(&history_dir)?;
+    std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o555))?;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/modules/prompt_lab/experiments/lab_adopt/variants/v1/adopt?project_id={pid}"
+        ))
+        .header(header::HOST, d.addr().to_string())
+        .header(header::ORIGIN, d.origin())
+        .header(header::IF_MATCH, "\"0\"")
+        .body(Body::empty())?;
+    let resp = d.router().oneshot(req).await?;
+    let status = resp.status().as_u16();
+    let bytes = to_bytes(resp.into_body(), 4 << 20).await?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o755))?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["changed"], json!(true), "{body}");
+    assert!(
+        body["before"].is_null(),
+        "expected before: null when no revision recorded: {body}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
