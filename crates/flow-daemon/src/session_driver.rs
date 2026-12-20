@@ -2826,7 +2826,10 @@ impl Driver {
         self.event(brought, None).await?;
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } => {
-                add_fix_card(self.store.db(), &session, &folder, files).await?
+                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // The fix card is new work: the estimate takes it in.
+                Box::pin(self.refresh_estimate()).await;
+                added
             }
             MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
                 (CardId::generate(), String::new())
@@ -4238,14 +4241,11 @@ impl Driver {
         if let Err(err) = stored.await {
             tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
         }
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn refresh_estimate(&self) {
-        let harness_of = self.harness_of.as_ref();
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, harness_of)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(

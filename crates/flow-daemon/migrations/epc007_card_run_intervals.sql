@@ -25,5 +25,8 @@ CREATE TABLE IF NOT EXISTS card_run_intervals (
 CREATE INDEX IF NOT EXISTS idx_card_run_intervals_card ON card_run_intervals (card_id);
 CREATE INDEX IF NOT EXISTS idx_card_run_intervals_session ON card_run_intervals (session_id);
 CREATE INDEX IF NOT EXISTS idx_card_run_intervals_run ON card_run_intervals (run_id);
-CREATE INDEX IF NOT EXISTS idx_card_run_intervals_size_model_ended
-    ON card_run_intervals (card_size, model, ended_at_utc_ms)
+-- The history load reads the rows of Done cards only. An earlier draft had an index on size,
+-- model and end time that nothing queried: a store made with it loses it here.
+DROP INDEX IF EXISTS idx_card_run_intervals_size_model_ended;
+CREATE INDEX IF NOT EXISTS idx_card_run_intervals_done
+    ON card_run_intervals (card_done) WHERE card_done = 1;

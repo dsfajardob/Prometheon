@@ -1,7 +1,7 @@
 //! Card run intervals and the session estimate (FTR-ESTIMATE). When a card's run ends, the
 //! driver copies each invocation of that run from `invocations` into `card_run_intervals` in the
 //! workspace store; [`refresh_session_estimate`] keeps `card_done` with the Board and the
-//! session's estimate current, from the driver and from the one route that moves a card without
+//! session's estimate current, from the driver and from every route that changes cards without
 //! the driver. [`session_estimate`] needs neither, so a read-only route computes the same thing.
 //!
 //! An invocation's clock starts after its run slot is granted and stops when its CLI ends, so a
@@ -16,10 +16,9 @@ use std::{
 use flow_contracts::{
     AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowConfigFile, FlowEngineBackend,
     FlowGraph, FlowId, FlowTurnDef, HarnessId, HarnessRegistry, ModelPrice, NodeId, NodeKind,
-    ProjectId, RunId, Session, SessionEvent, SessionId, StepMode,
+    ProjectFlowBinding, ProjectId, RunId, Session, SessionEvent, SessionId, StepMode,
     session_runtime::{CardActual, SessionEstimate, UsdMissing},
 };
-use flow_engine::TurnRoundFlowEngine;
 use flow_engine::session_engine::{
     estimates::{
         CardContext, DoneCardSample, Span, estimate_card, estimate_session,
@@ -29,6 +28,7 @@ use flow_engine::session_engine::{
     run_graph::session_run_graph,
     waves::compute_waves,
 };
+use flow_engine::{TurnRoundFlowEngine, project_rules::apply_slot_assignments};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
@@ -58,6 +58,9 @@ pub struct IntervalRow {
     /// The card is in Done.
     pub card_done: bool,
 }
+
+/// The CLI and the model of each agent with a CLI.
+pub type AgentClis = BTreeMap<AgentId, (HarnessId, String)>;
 
 /// The agent a node of the session's graph runs, with its harness and model as far as the
 /// session knows them (`None` when it does not: a model is never guessed).
@@ -378,14 +381,14 @@ pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
 }
 
 /// The agent of `node_id`, its harness and model: the node's own and the session's overrides
-/// (the session's last), else the agent's CLI (`harness_of`) and the model its turns name
-/// (with no session: the node's own override only).
+/// (the session's last), else the agent's CLI and model (`clis`), else the model its turns
+/// name (with no session: the node's own override only).
 #[must_use]
 pub fn node_agent(
     session: Option<&Session>,
     graph: &FlowGraph,
     node_id: &NodeId,
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    clis: &AgentClis,
 ) -> NodeAgent {
     let node = graph.nodes.iter().find(|n| &n.id == node_id);
     let (agent_id, own) = match node.map(|n| &n.kind) {
@@ -416,15 +419,18 @@ pub fn node_agent(
     .filter(|o| &o.node_id == node_id)
     .map(|o| &o.changes);
     let layers: Vec<&AgentOverride> = own.into_iter().chain(changes).collect();
+    let cli = clis.get(&id);
     let harness_id = (layers.iter().rev().find_map(|o| o.provider.clone()))
-        .or_else(|| harness_of.get(&id).cloned());
+        .or_else(|| cli.map(|(h, _)| h.clone()));
     let named = (session.into_iter())
         .flat_map(|s| s.turns.iter().flat_map(|t| t.agents.iter()))
         .find(|a| a.agent_id.as_ref() == Some(&id))
         .map(|a| a.model_label.clone());
-    let model = (layers.iter().rev().find_map(|o| o.model.clone()))
-        .or(named)
-        .filter(|m| !m.trim().is_empty());
+    let own = layers.iter().rev().find_map(|o| o.model.clone());
+    let model = [own, cli.map(|(_, m)| m.clone()), named]
+        .into_iter()
+        .flatten()
+        .find(|m| !m.trim().is_empty());
     NodeAgent {
         agent_id: Some(id),
         harness_id,
@@ -434,13 +440,13 @@ pub fn node_agent(
 
 /// The estimate of the session's cards still to do (every card not in Done), in the plan's
 /// waves (cards in none last), or `None` for a session without cards. A card's agent is the
-/// owner its route gives at the session's first per-card step; a card with none is
-/// unestimated.
+/// owner its route gives at the session's first per-card step, as the session's project
+/// assigns it (`bindings`, as at run start); a card with none is unestimated.
 #[must_use]
 pub fn session_estimate(
     session: &Session,
     history: &[DoneCardSample],
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    (clis, bindings): (&AgentClis, &[ProjectFlowBinding]),
     registry: &dyn HarnessRegistry,
     now_utc_ms: i64,
 ) -> Option<SessionEstimate> {
@@ -463,7 +469,10 @@ pub fn session_estimate(
             .map(|c| c.id.clone())
             .collect(),
     );
-    let graph = snap.and_then(|s| session_run_graph(s).ok());
+    let graph = snap.and_then(|s| session_run_graph(s).ok()).map(|mut g| {
+        apply_slot_assignments(&mut g, bindings);
+        g
+    });
     let step = first_per_card_step(steps);
     let mut cards = BTreeMap::new();
     for card in to_do() {
@@ -479,7 +488,7 @@ pub fn session_estimate(
         let Some(owner) = routes.first() else {
             continue;
         };
-        let agent = node_agent(Some(session), graph, &owner.node_id, harness_of);
+        let agent = node_agent(Some(session), graph, &owner.node_id, clis);
         let defaults =
             (agent.harness_id.as_ref()).and_then(|h| Some((h, registry.estimate_defaults(h)?)));
         let price = model_price(registry, agent.harness_id.as_ref(), agent.model.as_deref());
@@ -510,16 +519,19 @@ fn first_per_card_step(steps: &[FlowTurnDef]) -> Option<&FlowTurnDef> {
 
 /// The agent that will work the cards of `flow` before any session has them, found as
 /// [`session_estimate`] finds a card's: the owner the route of the first per-card step gives a
-/// card with no tag and no folder. `None` when the flow has no agent that works cards.
+/// card with no tag and no folder, as a project's `bindings` assign it. `None` when the flow
+/// has no agent that works cards.
 #[must_use]
 pub fn flow_card_agent(
     flow: &FlowConfigFile,
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    clis: &AgentClis,
+    bindings: &[ProjectFlowBinding],
 ) -> Option<NodeAgent> {
-    let graph = TurnRoundFlowEngine.compile_config_to_graph(flow).ok()?;
+    let mut graph = TurnRoundFlowEngine.compile_config_to_graph(flow).ok()?;
+    apply_slot_assignments(&mut graph, bindings);
     let step = first_per_card_step(&flow.turns)?;
     let owner = route_of(&graph, &step.id, None, None).into_iter().next()?;
-    let agent = node_agent(None, &graph, &owner.node_id, harness_of);
+    let agent = node_agent(None, &graph, &owner.node_id, clis);
     agent.agent_id.is_some().then_some(agent)
 }
 
@@ -539,23 +551,17 @@ pub fn changed(
 }
 
 /// Keeps `card_done` with the Board, recomputes the session's estimate and, when it changed,
-/// writes it (`first_estimate` once, status untouched) and logs `PlanEstimated`. `harness_of`
-/// is read from the daemon when not given. A failure is logged and never fails the caller.
+/// writes it (`first_estimate` once, status untouched) and logs `PlanEstimated`. The agents and
+/// the project's slot assignments are read as a run start reads them. A failure is logged and
+/// never fails the caller.
 pub(crate) async fn refresh_session_estimate(
     store: &WorkspaceStore,
     runs: &RunManager,
     sid: &SessionId,
-    harness_of: Option<&BTreeMap<AgentId, HarnessId>>,
 ) {
     let refreshed = async {
-        let read;
-        let harness_of = match harness_of {
-            Some(map) => map,
-            None => {
-                read = runs.agent_harnesses(&store.paths().workspace_root).await?;
-                &read
-            }
-        };
+        let root = &store.paths().workspace_root;
+        let (clis, bindings) = runs.agent_clis_and_bindings(root).await?;
         let db = store.db();
         for _ in 0..16 {
             let Some(mut session) = db.get_session(sid, None).await? else {
@@ -564,8 +570,12 @@ pub(crate) async fn refresh_session_estimate(
             sync_card_done(db.pool(), &session).await?;
             let history = load_history(db.pool()).await?;
             let now = flow_contracts::now_utc_ms();
-            let estimate = session_estimate(&session, &history, harness_of, runs.harnesses(), now);
+            let agents = (&clis, bindings.as_slice());
             let stored = session.current_estimate.as_ref();
+            // A session whose last card is gone keeps no estimate of it.
+            let none_left = || estimate_session(&[], &BTreeMap::new(), NonZeroU32::MIN, now);
+            let estimate = session_estimate(&session, &history, agents, runs.harnesses(), now)
+                .or_else(|| stored.map(|_| none_left()));
             let read_version = session.updated_at_utc_ms;
             let Some(estimate) = estimate.and_then(|e| changed(e, stored)) else {
                 // A change since the read (a Board move) may have synced `card_done` before
@@ -597,6 +607,25 @@ pub(crate) async fn refresh_session_estimate(
     };
     if let Err(err) = refreshed.await {
         tracing::warn!(session = %sid, error = %err, "session estimate not kept");
+    }
+}
+
+/// [`refresh_session_estimate`] after a route saved `saved`, then the session as it is after
+/// that (`saved` when it cannot be read again), so the route answers with the fresh estimate.
+pub(crate) async fn refreshed_session(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    saved: Session,
+) -> Session {
+    refresh_session_estimate(store, runs, &saved.id).await;
+    let project = (saved.project_id.as_ref()).map(|p| (p, saved.project_name.as_str()));
+    match store.db().get_session(&saved.id, project).await {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) => saved,
+        Err(err) => {
+            tracing::warn!(session = %saved.id, error = %err, "session not read again");
+            saved
+        }
     }
 }
 
