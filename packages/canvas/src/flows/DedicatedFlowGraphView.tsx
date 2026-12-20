@@ -54,6 +54,7 @@ import { FlowCanvas } from '../FlowCanvas';
 import { LazyInspectorHost } from '../LazyInspectorHost';
 import { WorkbenchToolbar } from '../WorkbenchToolbar';
 import { FlowConfigModal } from './FlowConfigModal';
+import { FlowDefaultPinsDialog } from './FlowDefaultPinsDialog';
 import { FlowGraphListView } from './FlowGraphListView';
 import { FlowGraphPaletteSidebar } from './FlowGraphPaletteSidebar';
 import type { FlowPaletteNodeKind } from './FlowGraphPaletteSidebar';
@@ -180,6 +181,7 @@ export function DedicatedFlowGraphView(
     builderDraftId ?? (isDraftMode ? activeBuilderDraft?.id : undefined);
 
   const [isConfigModalOpen, setIsConfigModalOpen] = useState<boolean>(false);
+  const [isDefaultPinsOpen, setIsDefaultPinsOpen] = useState<boolean>(false);
   const [isBuilderSheetOpen, setIsBuilderSheetOpen] = useState<boolean>(false);
   const [isVersionHistoryOpen, setIsVersionHistoryOpen] =
     useState<boolean>(false);
@@ -675,6 +677,7 @@ export function DedicatedFlowGraphView(
         isCancellingRun={isCancellingRun}
         onBackToFlows={isDraftMode ? undefined : onBackToFlows}
         onOpenConfigModal={isDraftMode ? undefined : (): void => { setIsConfigModalOpen(true); }}
+        onOpenDefaultPins={(): void => { setIsDefaultPinsOpen(true); }}
         onOpenVersionHistory={isDraftMode ? undefined : (): void => { setSelectedStepSelection(null); onCloseInspector(); setIsVersionHistoryOpen(true); }}
         onChangeEdgeMode={onChangeEdgeMode}
         onChangeEdgeInteraction={onChangeEdgeInteraction}
@@ -898,6 +901,19 @@ export function DedicatedFlowGraphView(
           }}
         />
       ) : null}
+
+      <FlowDefaultPinsDialog
+        isOpen={isDefaultPinsOpen}
+        defaultPins={flowUiMeta?.default_pins ?? []}
+        steps={orderedSteps}
+        nodes={nodes}
+        onSave={(pins): void => {
+          useFlowGraphStore.getState().setDefaultPins(pins.length > 0 ? pins : null);
+        }}
+        onClose={(): void => {
+          setIsDefaultPinsOpen(false);
+        }}
+      />
 
       {!isDraftMode ? (
         <BuilderModalSheet

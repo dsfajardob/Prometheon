@@ -26,6 +26,7 @@ import {
   Layers,
   Maximize2,
   MessageSquare,
+  Pin,
   Play,
   Plus,
   Redo2,
@@ -47,6 +48,7 @@ export interface WorkbenchToolbarProps {
   readonly isCancellingRun: boolean;
   readonly onBackToFlows?: (() => void) | undefined;
   readonly onOpenConfigModal?: (() => void) | undefined;
+  readonly onOpenDefaultPins?: (() => void) | undefined;
   readonly onOpenVersionHistory?: (() => void) | undefined;
   readonly onChangeEdgeMode: (mode: EdgeKind) => void;
   readonly onChangeEdgeInteraction?:
@@ -181,6 +183,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     isCancellingRun,
     onBackToFlows,
     onOpenConfigModal,
+    onOpenDefaultPins,
     onOpenVersionHistory,
     onChangeEdgeMode,
     onChangeEdgeInteraction,
@@ -349,6 +352,17 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                     <span className="inline-flex items-center gap-2">
                       <FileCode2 aria-hidden="true" />
                       <span>Config JSON</span>
+                    </span>
+                  </DropdownMenuItem>
+                ) : null}
+                {onOpenDefaultPins !== undefined ? (
+                  <DropdownMenuItem
+                    testId="toolbar-default-pins"
+                    onSelect={onOpenDefaultPins}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Pin aria-hidden="true" />
+                      <span>Default pins</span>
                     </span>
                   </DropdownMenuItem>
                 ) : null}
