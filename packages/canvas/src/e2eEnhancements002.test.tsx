@@ -1374,7 +1374,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       'new-session-template-select',
     );
     await waitFor(() => {
-      expect(templateSelectA.textContent).toContain('Software Factory Session');
+      expect(templateSelectA.textContent).toContain('Standard product team');
     });
     expect(
       within(modalA).getByTestId(

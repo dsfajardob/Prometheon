@@ -90,7 +90,8 @@ describe('definitionRegistry definition_version', () => {
         const parsed: unknown = JSON.parse(entry.rawJson);
         if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
         const raw: Record<string, unknown> = { ...parsed };
-        if (version !== undefined) raw['definition_version'] = version;
+        if (version === undefined) delete raw['definition_version'];
+        else raw['definition_version'] = version;
         const result = parse(JSON.stringify(raw));
         const label = `${entry.fileName} ${String(version)}`;
         if (expected === 'refused') {
