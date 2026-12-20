@@ -32,7 +32,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **Feature branches** (each from the epic): in the epic (5bf46f27, gates green) are
   BOARD 01 to 04 but 02D; WORK 01 to 04, 07 to 10; QA 01 to 05; DIFF 01 to 04 (schema 32);
   REVIEW 01, 01B, 01C, 03. Merged on their branch: QA-06, REVIEW-02. Fix run: WORK-06.
-  In flight: QA-07, DIFF-05. The gate fails on a lint warning since 1be985a0.
+  In flight: QA-07. In review: DIFF-05. The gate fails on a lint warning since 1be985a0.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
