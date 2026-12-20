@@ -435,6 +435,92 @@ async fn a_revised_step_that_fails_again_still_waits_after_a_restart() -> TestRe
     Ok(())
 }
 
+/// A spec step whose writer's contract is Cards, not Text, captures `docs/product-spec.md` by
+/// an exact path and protects it: a pass locks it, sealed in the CAS, and the build step,
+/// whose node captures the same file, has its change put back and refused once, as for a
+/// declared document.
+#[tokio::test]
+async fn a_document_the_step_captures_by_an_exact_path_is_locked_like_a_declared_one() -> TestResult
+{
+    captured_document_is_locked(false).await
+}
+
+/// The same in a Git workspace, where the file is read from the step's branch byte for byte.
+#[tokio::test]
+async fn in_git_a_document_the_step_captures_is_locked_byte_for_byte() -> TestResult {
+    captured_document_is_locked(true).await
+}
+
+async fn captured_document_is_locked(in_git: bool) -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    if in_git {
+        let ws = dirs.1.path();
+        git(ws, &["init", "-q", "-b", "main"])?;
+        std::fs::write(ws.join("README.md"), "# Repo\n")?;
+        git(ws, &["add", "-A"])?;
+        git(ws, &["commit", "-q", "-m", "init"])?;
+    }
+    let script = format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
+         *WRITE_PLAN*) mkdir -p docs; printf '# Spec\\n' > docs/product-spec.md; echo written ;;\n\
+         *BUILD*) echo build >> \"$d/build.log\"; printf 'changed\\n' > docs/product-spec.md; echo built ;;\nesac\n",
+        dirs.2.path().display()
+    );
+    let d = boot_with(&dirs, &script).await?;
+    let (cards, any) = (json!({"kind": "cards"}), json!({"kind": "any"}));
+    add_agents(
+        &d,
+        &dirs,
+        &[
+            ("agt_plan", "WRITE_PLAN", &cards),
+            ("agt_build", "BUILD", &any),
+        ],
+    )
+    .await?;
+    let doc = "docs/product-spec.md";
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let flow = json!({
+        "schema_version": 1, "flow_id": "flw_chk", "name": "chk", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text",
+                "check_by": "n_check", "protected_documents": [doc], "forbid_protected_doc_edits": true},
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any"}],
+        "agents": [
+            {"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_plan", "turn_id": "spec", "output_kind": "Text", "output_globs": [doc], "position": {"x": 1, "y": 0}},
+            spec_agents()[1].clone(),
+            {"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "output_globs": [doc], "position": {"x": 2, "y": 0}}],
+        "connections": [link("e1", "start", "out", "n_plan"), link("e2", "n_plan", "text", "n_check"), link("e3", "n_plan", "text", "n_build")],
+        "inputs": [], "loops": [],
+    });
+    let project = add_flow_and_project(&d, &dirs, flow).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_chk", "title": "c", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let s = ok(&d, Method::POST, "/api/sessions", req).await?;
+    let sid = s["id"].as_str().ok_or("no session id")?.to_owned();
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let locked = s.protected_documents.clone().unwrap_or_default();
+    assert_eq!(
+        locked.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(),
+        [doc]
+    );
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    assert!(
+        store
+            .asset_store()
+            .blob_path(&locked[0].content_hash)?
+            .exists()
+    );
+    let docs = store.paths().session_docs_dir(&s.id).ok_or("no docs dir")?;
+    assert_eq!(std::fs::read(docs.join(doc))?, b"# Spec\n");
+    assert_eq!(count(dirs.2.path(), "build.log"), 2);
+    d.shutdown().await;
+    Ok(())
+}
+
 fn git_show(dir: &Path, object: &str) -> Result<String, Box<dyn std::error::Error>> {
     let config = support::test_git_config().ok_or("no sandbox config")?;
     let out = std::process::Command::new("git")

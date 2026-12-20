@@ -449,6 +449,32 @@ where
     git_exec(cwd, args, None, envs, GIT_TIMEOUT, false).await
 }
 
+/// The bytes of the file at `path` (a safe relative path) on branch `name` of `repo`, untouched,
+/// when it is a file of at most `max_bytes`; `None` for a folder, a missing or larger file, or
+/// Git failing. The object name always starts with `refs/heads/`, never an option.
+pub async fn read_branch_file(
+    repo: &Path,
+    name: &str,
+    path: &str,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
+    if !flow_contracts::is_safe_relative_path(path) {
+        return None;
+    }
+    let object = format!("refs/heads/{name}:{}", path.trim());
+    let ran = |out: GitBytes| (out.code == Some(0)).then_some(out.stdout);
+    let size = ran(git_bytes(repo, ["cat-file", "-s", object.as_str()], &[])
+        .await
+        .ok()?)?;
+    let size: u64 = String::from_utf8_lossy(&size).trim().parse().ok()?;
+    if size > max_bytes {
+        return None;
+    }
+    ran(git_bytes(repo, ["cat-file", "blob", object.as_str()], &[])
+        .await
+        .ok()?)
+}
+
 /// [`git_raw_env`] for a git that runs the user's hooks: on Unix it gets a process group of its
 /// own, and the whole group is ended when it runs too long or the call is dropped.
 pub(crate) async fn git_with_hooks<I, S>(
@@ -2309,4 +2335,40 @@ async fn take_back_now(
     Ok(TakeBackOutcome::TakenBack {
         revert_commit: target_commit,
     })
+}
+
+#[cfg(test)]
+mod read_branch_file_tests {
+    use super::read_branch_file;
+
+    #[tokio::test]
+    async fn a_file_comes_back_byte_for_byte_and_a_folder_or_a_larger_file_gives_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        std::fs::create_dir_all(dir.path().join("docs"))?;
+        std::fs::write(dir.path().join("docs/spec.md"), " # Spec\n")?;
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &[&id[..], &["commit", "-q", "-m", "x"]].concat(),
+        ] {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()?;
+            assert!(out.status.success(), "{out:?}");
+        }
+        let read = |path: &'static str, max: u64| read_branch_file(dir.path(), "main", path, max);
+        assert_eq!(
+            read("docs/spec.md", 1024).await.as_deref(),
+            Some(&b" # Spec\n"[..])
+        );
+        assert_eq!(read("docs", 1024).await, None);
+        assert_eq!(read("docs/spec.md", 4).await, None);
+        Ok(())
+    }
 }
