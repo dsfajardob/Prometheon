@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 623 | 320 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 173 | 5 | 3% | A1 EPC-007: ESTIMATE-03 in its fix run, SIZE-01 reviewed (SHIP) and merging | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 623 | 321 | **52%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 173 | 6 | 3% | A1 EPC-007: ESTIMATE-03 fix in re-review; SIZE-01 merged, SIZE-02 being split | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 32 | 19 | 59% | Line A, in progress (ESTIMATE-03 and 04 split into five rows, plus a cleanup row) |
+| 007 Spec and planning | 32 | 20 | 63% | Line A, in progress (ESTIMATE-03 and 04 split into five rows, plus a cleanup row) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -61,7 +61,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06) | 7 | 5 | 71% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
-| A1 | 007 | SIZE | 3 | 0 | 0% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
+| A1 | 007 | SIZE | 3 | 1 | 33% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
 | A1 | 007 | TEAM | 8 | 0 | 0% | queued | — | |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
@@ -125,9 +125,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| ESTIMATE-03 | A | fix (run 2 of 2) | green (fast) | FIX: a span counted the wait for a run slot; a card moved on the Board never became history | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
+| ESTIMATE-03 | A | fix re-review | green (fast, after the fix; +497 non-test lines) | FIX, fix done (bcd9afce); re-review running | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
-| SIZE-01 | A | merging | green (fast, after the fix) | FIX, then SHIP on the fix (fc1a95ef) | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
+| SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
