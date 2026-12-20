@@ -61,7 +61,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
-| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | all rows merged; full gate running, feature review (Opus, with screenshots) running | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | all rows merged; full gate green; feature review (Opus, with screenshots) running | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 9 | 82% | in progress | feature/EPC-007-TEAM (holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
@@ -133,7 +133,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-SYNC (ESTIMATE into SIZE) | A | merged (54cb82a4: two conflicts resolved by the orchestrator), plus one contract commit (f90dc25f: both estimate reads carry the minutes each appetite allows) | green (fmt, clippy, 6 daemon test files, daemon lib, flow-engine, tsc, vitest session, specta) | orchestrator | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-05 | A | merged | green (fast, run by the orchestrator: +36 non-test lines, +398 test lines) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-04 | A | merged | green (fast, third run by the orchestrator: +183 non-test lines, +332 test lines; two runs before it failed only on the load-sensitive trigger test that `dev` already fixed) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
-| SIZE (feature) | A | full gate and feature review | running | running | task/SIZE-GATE, .worktrees/SIZE-GATE | 2026-12-19 |
+| SIZE (feature) | A | feature review | green (full, with Rust: tsc, oxlint, 944 UI tests, tokens, bundle, rustfmt, Specta, clippy, all Rust tests) | running (Opus, with screenshots) | task/SIZE-GATE, .worktrees/SIZE-GATE (b0e19756) | 2026-12-19 |
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
 | TEAM-02B | A | merged | green (fast, second run; the first was red on one owner-routing test that passes alone; +449 non-test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (96bb71b5) | 2026-12-19 |
 | TEAM-05 | A | merged | green (fast; +312 non-test lines, +216 test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM | 2026-12-19 |
