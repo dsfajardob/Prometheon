@@ -20,11 +20,11 @@ use flow_contracts::{
     NodeRunStatus, OsProcessIdentity, QuotaStatus, RunEvent, RunId, RunStatus, Session,
     SessionEvent, SessionId, SessionStatus, SessionTurn, TokenUsage, TrackedProcessRecord,
     TrackedProcessState, TurnId, TurnOutputRequirement, TurnOutputSpec, TurnStatus, WorkspacePaths,
-    now_utc_ms,
+    now_utc_ms, traits::ProcessRegistrySink,
 };
 use flow_daemon::{
     DaemonConfig, DaemonDb, LOCK_OWNER_FILE_NAME, LockOwner, OrphanReaper, WorkspaceDb,
-    db::WORKSPACE_SCHEMA_VERSION,
+    WorkspaceProcessRegistry, db::WORKSPACE_SCHEMA_VERSION,
 };
 use flow_git_cas::{WorktreeLease, upsert_lease};
 use flow_harnesses::{
@@ -1294,5 +1294,96 @@ async fn upsert_tracked_process_clears_session_id_column_to_null() -> TestResult
     let open = ws_db.list_open_tracked_processes().await?;
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].session_id, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_process_registry_preserves_session_id_across_launching_to_running_upserts()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+    let store = daemon.state().workspaces.open(&ws_dir).await?;
+
+    let run_id = RunId::from("run_registry_two_step");
+    let sid = SessionId::new("ses_registry_two_step");
+    let tid = TurnId::new("trn_registry_two_step");
+    store
+        .db()
+        .create_session(&sample_session(&sid, &tid, &run_id))
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &run_id,
+            &sample_flow("flw_registry_two_step"),
+            RunStatus::Running,
+            1_000,
+        )
+        .await?;
+
+    let registry = WorkspaceProcessRegistry::new(Arc::clone(&daemon.state().workspaces));
+    registry.attach_run_manager(&daemon.state().run_manager);
+
+    let now = now_utc_ms();
+    let launching = TrackedProcessRecord {
+        id: "prc_two_step_session".to_owned(),
+        daemon_pid: std::process::id(),
+        executable: "sh".to_owned(),
+        state: TrackedProcessState::Launching,
+        pid: None,
+        pgid: None,
+        os_identity: None,
+        working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+        run_id: Some(run_id.clone()),
+        session_id: None,
+        turn_id: None,
+        card_id: None,
+        node_id: Some(NodeId::from("worker")),
+        agent_id: None,
+        harness_id: None,
+        invocation_id: None,
+        registered_at_utc_ms: now,
+        spawned_at_utc_ms: None,
+        finished_at_utc_ms: None,
+        resolution_note: None,
+    };
+    registry.upsert(launching.clone()).await?;
+
+    let running = TrackedProcessRecord {
+        state: TrackedProcessState::Running,
+        pid: Some(42_425),
+        pgid: Some(42_425),
+        spawned_at_utc_ms: Some(now + 10),
+        session_id: None,
+        ..launching
+    };
+    registry.upsert(running).await?;
+
+    let col_sid: Option<String> =
+        sqlx::query_scalar("SELECT session_id FROM processes WHERE id = ?1")
+            .bind("prc_two_step_session")
+            .fetch_one(store.db().pool())
+            .await?;
+    assert_eq!(col_sid.as_deref(), Some(sid.as_str()));
+
+    let open = store.db().list_open_tracked_processes().await?;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].state, TrackedProcessState::Running);
+    assert_eq!(open[0].session_id.as_ref(), Some(&sid));
+
+    registry.remove("prc_two_step_session").await?;
+    assert!(store.db().list_open_tracked_processes().await?.is_empty());
+
+    daemon.shutdown().await;
     Ok(())
 }
