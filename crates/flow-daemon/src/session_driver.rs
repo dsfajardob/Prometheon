@@ -3533,7 +3533,8 @@ impl Driver {
             let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
             let text = out.and_then(|n| n.outputs.get(&port));
             let spec = text.unwrap_or(&value);
-            Box::pin(self.resolve_from_spec(&step, spec, step_branch.as_ref())).await;
+            let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
+            Box::pin(read).await;
         }
         self.event(checked, None).await
     }
@@ -3936,6 +3937,7 @@ impl Driver {
     async fn resolve_from_spec(
         &self,
         step: &FlowTurnDef,
+        turn_id: &TurnId,
         value: &FlowValue,
         branch: Option<&crate::appetite_planning::StepBranch>,
     ) {
@@ -3952,14 +3954,26 @@ impl Driver {
                 let declared =
                     documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
                 let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
-                Ok::<_, String>((declared, storage.read_docs().await?))
+                // The documents this turn captured, as `capture_unit_documents` lists them.
+                let filter = ArtifactFilter {
+                    session_id: Some(self.sid.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    artifact_type: Some(flow_contracts::ArtifactType::Document),
+                    ..ArtifactFilter::default()
+                };
+                let listed = self.store.db().list_artifacts(&filter).await;
+                let captured = (listed.map_err(|e| e.to_string())?.into_iter())
+                    .map(|a| a.relative_path)
+                    .collect::<BTreeSet<String>>();
+                Ok::<_, String>(((declared, captured), storage.read_docs().await?))
             };
-            let (declared, docs) = Box::pin(known).await.unwrap_or_else(|why| {
+            let ((declared, captured), docs) = Box::pin(known).await.unwrap_or_else(|why| {
                 tracing::warn!(session = %self.sid, error = %why, "the documents were not read");
-                (Vec::new(), BTreeMap::new())
+                ((Vec::new(), BTreeSet::new()), BTreeMap::new())
             });
             let root = &self.store.paths().workspace_root;
-            let read = size_in_documents(step, &self.graph, &declared, &docs, root, branch);
+            let known = (declared.as_slice(), &captured);
+            let read = size_in_documents(step, &self.graph, known, &docs, root, branch);
             size = Box::pin(read).await;
         }
         let stored = self.try_edit(|s| {

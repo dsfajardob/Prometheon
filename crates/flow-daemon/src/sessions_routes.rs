@@ -1700,9 +1700,11 @@ pub(crate) async fn create_session_as(
     let pinned_spec_text = (docs_to_materialize.as_ref())
         .filter(|_| effective_skip_spec_turn == Some(true))
         .map(|docs| docs.first().map_or("", |d| d.content.as_str()));
-    let skipped = launch
-        .as_ref()
-        .is_some_and(|l| !l.report.skipped_step_ids.is_empty());
+    // The flow's specification step itself was skipped, not merely some step.
+    let skipped = launch.as_ref().is_some_and(|l| {
+        let spec = flow_engine::session_engine::appetite_plan::spec_step(&l.flow.turns);
+        spec.is_some_and(|s| l.report.skipped_step_ids.contains(&s.id))
+    });
     let brief_spec = (skipped && req.input_is_spec == Some(true)).then_some(req.brief.as_str());
     let resolved_appetite = match (appetite, pinned_spec_text.or(brief_spec)) {
         (AppetiteChoice::Auto, Some(spec)) => Some(

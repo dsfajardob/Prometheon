@@ -79,21 +79,23 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> TestResult<bool>) -> T
     Err(format!("never: {what}").into())
 }
 
-/// The flow file `id`: plan → build (one card at a time); the plan step is skipped when the
-/// person writes the cards.
-fn flow_file(id: &str) -> Value {
+/// The flow file `id`: spec → plan → build (one card at a time). The spec step is skipped when
+/// `spec_skip` holds (else never), the plan step when the person writes the cards.
+fn flow_file(id: &str, spec_skip: Option<&str>) -> Value {
     let link = |i: u32, from: (&str, &str), to: &str| json!({"id": format!("e{i}"), "from_node": from.0, "from_port": from.1, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
     json!({
         "schema_version": 1, "flow_id": id, "name": id, "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
         "turns": [
-            {"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards", "skippable_when": "user_authored_cards"},
-            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop", "max_parallel_cards": 1}],
+            {"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text", "skippable_when": spec_skip},
+            {"id": "plan", "order_index": 2, "title": "plan", "description": "", "output_kind": "Cards", "skippable_when": "user_authored_cards"},
+            {"id": "build", "order_index": 3, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop", "max_parallel_cards": 1}],
         "agents": [
+            {"node_id": "n_s", "label": "n_s", "agent_id": "agt_spec", "turn_id": "spec", "position": {"x": 1, "y": 1}},
             {"node_id": "n_0", "label": "n_0", "agent_id": "agt_cards", "turn_id": "plan", "position": {"x": 1, "y": 0}},
             {"node_id": "n_1", "label": "n_1", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 2, "y": 0}}],
-        "connections": [link(0, ("start", "out"), "n_0"), link(1, ("n_0", "text"), "n_1")], "inputs": [], "loops": [],
+        "connections": [link(0, ("start", "out"), "n_s"), link(2, ("n_s", "text"), "n_0"), link(1, ("n_0", "text"), "n_1")], "inputs": [], "loops": [],
     })
 }
 
@@ -104,7 +106,7 @@ async fn start(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
     let state = dirs.2.path();
     let cards = r#"[{"code":"K-1","title":"A","brief":"x","size":"S"},{"code":"K-2","title":"B","brief":"x","size":"S"},{"code":"K-3","title":"C","brief":"x","size":"S"}]"#;
     let script = format!(
-        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*MAKE_SPEC*) echo spec ;;\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
          *) echo x >> \"$d/runs\"; n=$(wc -l < \"$d/runs\" | tr -d ' '); i=0\n\
          while [ ! -f \"$d/go$n\" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo built ;;\nesac\n",
         state.display()
@@ -120,7 +122,11 @@ async fn start(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
     };
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
-    for (id, prompt) in [("agt_cards", "MAKE_CARDS"), ("agt_build", "BUILD")] {
+    for (id, prompt) in [
+        ("agt_spec", "MAKE_SPEC"),
+        ("agt_cards", "MAKE_CARDS"),
+        ("agt_build", "BUILD"),
+    ] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
             "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
@@ -140,9 +146,11 @@ async fn start(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
         .await
         .map_err(|e| format!("{e:?}"))?;
     }
-    let flow: FlowConfigFile = serde_json::from_value(flow_file("flw_app"))?;
-    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
-    ok(&d, Method::POST, "/api/flows", graph).await?;
+    for (id, spec_skip) in [("flw_app", None), ("flw_skip", Some("input_is_spec"))] {
+        let flow: FlowConfigFile = serde_json::from_value(flow_file(id, spec_skip))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+        ok(&d, Method::POST, "/api/flows", graph).await?;
+    }
     let body = json!({"name": "P", "description": "", "root_path": dirs.1.path()});
     let project = ok(&d, Method::POST, "/api/projects", body).await?;
     Ok((d, project["id"].clone()))
@@ -168,8 +176,9 @@ async fn the_appetite_defaults_to_auto_and_a_trigger_keeps_the_sessions() -> Tes
     let spec = json!({"title": "Spec", "markdown_body": "Size: L\n# Spec", "author_label": null, "documents": null});
     let uri = format!("/api/projects/{}/specs", project.as_str().ok_or("no id")?);
     let spec_id = ok(&d, Method::POST, &uri, spec).await?["spec"]["id"].clone();
-    // The brief decides only when a step was really skipped (here: the person writes the cards).
-    let (spec_brief, user) = (json!("Size: S\nDo it"), json!("user"));
+    // The brief decides only when the specification step was really skipped: not merely
+    // because the brief is the specification, nor because another step was skipped.
+    let (spec_brief, user, skip) = (json!("Size: S\nDo it"), json!("user"), json!("flw_skip"));
     let cases = [
         (json!({}), Some(Auto), None),
         (json!({"appetite": "large"}), Some(Large), Some(Large)),
@@ -181,10 +190,15 @@ async fn the_appetite_defaults_to_auto_and_a_trigger_keeps_the_sessions() -> Tes
         (
             json!({"input_is_spec": true, "brief": spec_brief, "cards_by": user}),
             Some(Auto),
+            None,
+        ),
+        (
+            json!({"input_is_spec": true, "brief": spec_brief, "flow_id": skip}),
+            Some(Auto),
             Some(Small),
         ),
         (
-            json!({"input_is_spec": true, "brief": "Do it", "cards_by": user}),
+            json!({"input_is_spec": true, "brief": "Do it", "flow_id": skip}),
             Some(Auto),
             Some(Medium),
         ),
@@ -314,7 +328,7 @@ async fn work_past_the_appetite_is_told_once_and_the_session_goes_on() -> TestRe
 #[tokio::test]
 async fn a_flow_files_own_appetite_survives_a_graph_save_and_reaches_the_warning() -> TestResult {
     let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-    let mut file = flow_file("flw_one");
+    let mut file = flow_file("flw_one", None);
     file["appetite"] = json!({"small_minutes": 1});
     let path = dirs.0.path().join("flows/flw_one.json");
     std::fs::create_dir_all(dirs.0.path().join("flows"))?;

@@ -116,13 +116,14 @@ async fn launch(
         if let (Some(t), Some(e)) = (turn.as_object_mut(), extra.as_object()) {
             t.extend(e.clone());
         }
-        // `output_globs` in `extra` belongs to the step's agent.
+        // `output_globs` and `output_contract` in `extra` belong to the step's agent.
         let globs = (turn.as_object_mut()).and_then(|t| t.remove("output_globs"));
+        let contract = (turn.as_object_mut()).and_then(|t| t.remove("output_contract"));
         turns.push(turn);
         let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
         let profile = json!({"project_id": null, "name": format!("Size {step}"), "role": "Worker", "avatar_cas_hash": null,
             "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": marker, "tools": tools},
-            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+            "output_contract": contract.unwrap_or(json!({"kind": "any"})), "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
         let (status, body) = send(&d, Method::POST, "/api/agents", profile).await?;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let node = format!("n_{step}");
@@ -344,6 +345,48 @@ async fn auto_reads_the_size_from_the_spec_file_when_the_answer_names_none() -> 
     let spec_file = std::fs::read_to_string(root.join("ws/docs/spec.md"))?;
     assert!(spec_file.starts_with("Size: Large"), "{spec_file}");
     assert_eq!(s.resolved_appetite, Some(AppetiteChoice::Large));
+    Ok(())
+}
+
+/// In a Git repository the spec step works on its branch: the declared specification an
+/// earlier session committed with `Size: Small` decides only when the step rewrote it.
+#[tokio::test]
+async fn in_a_repository_only_a_spec_file_the_step_rewrote_names_the_size() -> TestResult {
+    // (the spec agent's marker, the size held to)
+    let cases = [
+        ("WRITE_SPEC", AppetiteChoice::Medium),
+        ("WRITE_FILE", AppetiteChoice::Large),
+    ];
+    for (marker, held) in cases {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = root.join("ws");
+        std::fs::create_dir_all(ws.join("docs"))?;
+        std::fs::write(ws.join("docs/spec.md"), "Size: Small\n# An old spec\n")?;
+        let git_config = support::test_git_config().ok_or("no git config")?;
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "old"],
+        ] {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&ws)
+                .env("GIT_CONFIG_GLOBAL", &git_config)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(std::process::Stdio::null())
+                .output()?;
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        let [_, plan, build] = spec_flow();
+        let contract = json!({"kind": "text", "expected_files": ["docs/spec.md"]});
+        let extra = json!({"output_kind": "Text", "output_contract": contract});
+        let answers = [("WRITE_SPEC", "# Spec"), ("MAKE_CARDS", L_CARDS)];
+        let (d, sid) = launch(&root, &[("spec", marker, extra), plan, build], &answers).await?;
+        let s = at_select_gate(&d, &sid).await;
+        d.shutdown().await;
+        assert_eq!(s?.resolved_appetite, Some(held), "{marker}");
+    }
     Ok(())
 }
 
