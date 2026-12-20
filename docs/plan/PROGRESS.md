@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 645 | 356 | **55%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 195 | 41 | 21% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 645 | 357 | **55%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 195 | 42 | 22% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 46 | 5 | 11% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 46 | 6 | 13% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
 | 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
-| A2 | 008 | BOARD (01, 02, 02B, 02C, 03) | 5 | 1 | 20% | BOARD-01 merged (5a4844f1); BOARD-02 in its fix run; 02B (return to Backlog, no move by PATCH), 02C (when a card may be edited or deleted, split out after BOARD-02's review) and 03 follow in order | feature/EPC-008-BOARD | 2026-12-20 |
+| A2 | 008 | BOARD (01, 02, 02B, 02C, 03) | 5 | 2 | 40% | BOARD-01 and 02 merged (26405961); 02B in progress (return to Backlog, no move by PATCH); after it the daemon part goes into the epic behind a full gate and a review, so that WORK-01 and DIFF-03 can start; then 02C and 03 | feature/EPC-008-BOARD | 2026-12-20 |
 | A2 | 008 | WORK (01-08) | 8 | 1 | 13% | WORK-07 merged (153615e1); WORK-08 in progress (the trigger tick's folder lock: a carried defect that needs nothing from BOARD); rows 01-06 rewritten from the design pass, WORK-01 follows BOARD-02 in the epic | feature/EPC-008-WORK | 2026-12-20 |
 | A2 | 008 | QA (01-03) | 3 | 0 | 0% | QA-03 in progress (it depends on no other row); QA-01 follows WORK-01 | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF | 5 | 3 | 60% | DIFF-01, 02 and 04 merged (33f24ad6); DIFF-03 (the routes) waits for BOARD-02B in the epic, DIFF-05 (the wiring) for DIFF-03 and BOARD-03 | feature/EPC-008-DIFF | 2026-12-20 |
@@ -126,7 +126,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | WORK-07 | A | merged (153615e1): the UI keeps every key of an agent file on import (it kept 21 of 41); parity tests for the agent file, both documents, the session template and three bindings | green (fast: tsc, lint, vitest 766) | SHIP, no required finding; what is left is a carried row (the parser of a bound harness node) | feature/EPC-008-WORK | 2026-12-20 |
 | BOARD-01 | A | merged (5a4844f1): a move's reason (`finished`, `requeued`, `sent_back_to_fix`, `merge_blocked`, `returned`) and comment, `column_entered_at_utc_ms`, `ReturnCard` refused until BOARD-02B; no migration | green (fast with Rust, twice) | FIX, one finding (`merged` was logged where nothing was merged), fixed by the orchestrator, gated again | feature/EPC-008-BOARD | 2026-12-20 |
-| BOARD-02 | A | fix run (Opus): the code stands (one transaction, the version check, no lock inversion, events in order: all checked); one test held its card with a sleep and can fail on a loaded machine, it now holds the card with a declared card gate | green before the fix (fast with Rust; +380 non-test lines) | FIX: 1 required (a test) | task/BOARD-02 in .worktrees/BOARD-02 (ce81a3bd) | 2026-12-20 |
+| BOARD-02 | A | merged (26405961): a pure rule per move reason; `move_card` takes the stored column as the move's start and writes the card and its event in one transaction; `sync` carries stored columns | green (fast with Rust, on both commits: clippy and every test of flow-daemon and flow-engine; +383 non-test lines) | FIX (1 required: a test held its card with a sleep), fixed in one run and checked; the write, the version check, the locks and the event order were checked and stand | feature/EPC-008-BOARD | 2026-12-20 |
+| BOARD-02B | A | implementing (Opus): the return route and `ReturnCard` in the driver, PATCH and create refuse a column, seven tests set their column another way, the blocked-merge sentence | — | — | task/BOARD-02B in .worktrees/BOARD-02B | 2026-12-20 |
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | merged: `card_diff`, `file_lines`, `file_raw` read Git objects only; nothing from the request or the repository's config becomes an option or starts a program; output capped while read; a stable patch hash | green (fast with Rust, both commits) | FIX, three required findings (a program `check-attr` could start, an unbounded read, an unstable hash), fixed in one run with a test for each, checked by the orchestrator | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-04 | A | merged (33f24ad6): `CardDiffViewer` takes everything as props; what was loaded for a file is keyed by the two commits, the patch hash and the path | green (fast, on the first commit and on the fix: tsc, oxlint, vitest 388; +505 non-test lines, over the ~400 target) | FIX (4 required: an older diff's loaded lines on a newer one, a sticky error, split-view overlap, missing tests), fixed in one run and checked | feature/EPC-008-DIFF | 2026-12-20 |
