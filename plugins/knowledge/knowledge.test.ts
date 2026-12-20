@@ -141,6 +141,8 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
           { id: 'brain_clear', tool: 'brain_clear' },
           { id: 'brain_undo_note', tool: 'brain_undo_note' },
         ],
+        agents: ['definitions/agents/agt_knowledge_writer.json'],
+        flows: ['definitions/flows/tpl_knowledge_notes.json'],
       },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
       env_names: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
@@ -369,6 +371,90 @@ describe('knowledge MCP stdio server end-to-end (newline JSON-RPC and Content-Le
       expect(fs.existsSync(path.join(pluginDataDir, 'paths', 'mcp-live-run.json'))).toBe(true);
     } finally {
       child.kill();
+    }
+  });
+});
+
+describe('knowledge plugin contributed Brain writer agent and optional closing-step flow template', () => {
+  it('loads and validates contributed agent and flow definitions with zero hardcoded ids in Rust or TS source', () => {
+    const repoRoot = path.resolve(PLUGIN_DIR, '..', '..');
+    const manifest = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'prometheon-plugin.json'), 'utf8')) as {
+      contributes: { agents: string[]; flows: string[] };
+    };
+
+    expect(manifest.contributes.agents).toEqual(['definitions/agents/agt_knowledge_writer.json']);
+    expect(manifest.contributes.flows).toEqual(['definitions/flows/tpl_knowledge_notes.json']);
+
+    const agentPath = path.join(PLUGIN_DIR, manifest.contributes.agents[0]!);
+    const agent = JSON.parse(fs.readFileSync(agentPath, 'utf8')) as {
+      schema_version: number;
+      agent_id: string;
+      backing_kind: string;
+      harness_class: string;
+      brain_write: boolean;
+      system_prompt: string;
+      main_prompt: string;
+    };
+    expect(agent.schema_version).toBe(1);
+    expect(agent.agent_id).toBe('agt_knowledge_writer');
+    expect(agent.backing_kind).toBe('ConfigFile');
+    expect(agent.harness_class).toBe('ClaudeCodeHarness');
+    expect(agent.brain_write).toBe(false);
+    const combinedPrompts = `${agent.system_prompt}\n${agent.main_prompt}`.toLowerCase();
+    expect(combinedPrompts).toContain('brain_write');
+    expect(combinedPrompts).toContain('what was built');
+    expect(combinedPrompts).toContain('where');
+    expect(combinedPrompts).toContain('decisions');
+    expect(combinedPrompts).toContain('how to run and test');
+    expect(combinedPrompts).toContain('update your own');
+    expect(combinedPrompts).toContain('link to');
+    expect(combinedPrompts).toContain('without touching');
+
+    const flowPath = path.join(PLUGIN_DIR, manifest.contributes.flows[0]!);
+    const flow = JSON.parse(fs.readFileSync(flowPath, 'utf8')) as {
+      schema_version: number;
+      flow_id: string;
+      is_template: boolean;
+      engine_class: string;
+      turns: Array<{ id: string; order_index: number; optional?: boolean }>;
+      agents: Array<{ agent_id: string; turn_id: string }>;
+    };
+    expect(flow.schema_version).toBe(1);
+    expect(flow.flow_id).toBe('tpl_knowledge_notes');
+    expect(flow.is_template).toBe(true);
+    expect(flow.engine_class).toBe('TurnRoundFlowEngine');
+    const orderedTurns = [...flow.turns].sort((a, b) => a.order_index - b.order_index);
+    const lastTurn = orderedTurns[orderedTurns.length - 1];
+    expect(lastTurn?.optional).toBe(true);
+    const lastTurnAgents = flow.agents.filter((a) => a.turn_id === lastTurn?.id);
+    expect(lastTurnAgents.map((a) => a.agent_id)).toEqual(['agt_knowledge_writer']);
+
+    const shippedFlowsDir = path.join(repoRoot, 'definitions', 'flows');
+    for (const file of fs.readdirSync(shippedFlowsDir).filter((f) => f.endsWith('.json'))) {
+      const content = fs.readFileSync(path.join(shippedFlowsDir, file), 'utf8');
+      expect(content).not.toContain('agt_knowledge_writer');
+      expect(content).not.toContain('tpl_knowledge_notes');
+    }
+
+    const walkSourceFiles = (dir: string, exts: string[]): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'target' || entry.name === 'dist') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkSourceFiles(full, exts));
+        else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(full);
+      }
+      return out;
+    };
+
+    const sourceFiles = [
+      ...walkSourceFiles(path.join(repoRoot, 'crates'), ['.rs']),
+      ...walkSourceFiles(path.join(repoRoot, 'packages'), ['.ts', '.tsx']),
+    ];
+    for (const file of sourceFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content, `${file} must not hardcode agt_knowledge_writer`).not.toContain('agt_knowledge_writer');
+      expect(content, `${file} must not hardcode tpl_knowledge_notes`).not.toContain('tpl_knowledge_notes');
     }
   });
 });
