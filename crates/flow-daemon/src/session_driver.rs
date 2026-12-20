@@ -1705,7 +1705,7 @@ impl Driver {
                     to,
                     by: Actor::System,
                     previous_branch_head: None,
-                    reason: Some(CardMoveReason::Merged),
+                    reason: Some(CardMoveReason::Finished),
                     comment: None,
                 };
                 self.edit(|s| {

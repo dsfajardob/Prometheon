@@ -855,13 +855,19 @@ export type CardId = string;
 
 /**  Why a card changed column (`SessionEvent::CardMoved`). */
 export type CardMoveReason = 
-/**  The card's work was merged into the session branch and it is done. */
-"merged" | 
+/**
+ *  The card passed its steps and is done. Where a writable Git folder holds its work, that
+ *  work is in the session branch; a plain folder or a card with no commits has no merge.
+ */
+"finished" | 
 /**  A taken-back card was put back on the Backlog. */
 "requeued" | 
-/**  A blocked card's failed merge went back to its agent to fix, and the card runs again. */
+/**
+ *  A blocked card went back to its agent to fix what kept it from being done (a merge
+ *  that failed, a locked document it changed), and the card runs again.
+ */
 "sent_back_to_fix" | 
-/**  A merge only the user can unblock stopped the card in Blocked. */
+/**  What kept the card from being done is the user's to fix: it waits in Blocked. */
 "merge_blocked" | 
 /**  A person returned the card to the Backlog. */
 "returned";

@@ -248,13 +248,15 @@ pub struct SelectCardsRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CardMoveReason {
-    /// The card's work was merged into the session branch and it is done.
-    Merged,
+    /// The card passed its steps and is done. Where a writable Git folder holds its work, that
+    /// work is in the session branch; a plain folder or a card with no commits has no merge.
+    Finished,
     /// A taken-back card was put back on the Backlog.
     Requeued,
-    /// A blocked card's failed merge went back to its agent to fix, and the card runs again.
+    /// A blocked card went back to its agent to fix what kept it from being done (a merge
+    /// that failed, a locked document it changed), and the card runs again.
     SentBackToFix,
-    /// A merge only the user can unblock stopped the card in Blocked.
+    /// What kept the card from being done is the user's to fix: it waits in Blocked.
     MergeBlocked,
     /// A person returned the card to the Backlog.
     Returned,
