@@ -826,7 +826,7 @@ export type CardDiffFile = {
 	/**  The path before a rename. */
 	old_path?: string | null,
 	status: DiffFileStatus,
-	additions: number,
+	insertions: number,
 	deletions: number,
 	is_binary: boolean,
 	is_image: boolean,
@@ -835,7 +835,10 @@ export type CardDiffFile = {
 	 *  the user asks for them.
 	 */
 	is_large_or_generated: boolean,
-	/**  BLAKE3 of the file's patch text; a viewed mark holds only while the patch is the same. */
+	/**
+	 *  BLAKE3 of the file's patch text (of a binary file, of its old and new blob ids); a viewed
+	 *  mark holds only while the patch is the same.
+	 */
 	patch_hash: Blake3Hash,
 	/**  The user marked this path viewed when its patch had this same `patch_hash`. */
 	viewed: boolean,
@@ -1538,7 +1541,10 @@ export type DiffHunk = {
 /**  The unchanged lines of a file around a hunk, read when the user asks to see more lines. */
 export type DiffLinesResponse = {
 	path: string,
-	/**  The 1-based line number of the first entry of `lines`. */
+	/**
+	 *  The 1-based line number of the first entry of `lines`, counted in the file at the head
+	 *  commit; every entry carries its own `new_line`.
+	 */
 	start_line: number,
 	lines: SpecDiffLine[],
 };

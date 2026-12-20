@@ -267,14 +267,15 @@ pub struct CardDiffFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     pub status: DiffFileStatus,
-    pub additions: u32,
+    pub insertions: u32,
     pub deletions: u32,
     pub is_binary: bool,
     pub is_image: bool,
     /// A lock file, a generated file or a patch too large to show: its hunks are left out until
     /// the user asks for them.
     pub is_large_or_generated: bool,
-    /// BLAKE3 of the file's patch text; a viewed mark holds only while the patch is the same.
+    /// BLAKE3 of the file's patch text (of a binary file, of its old and new blob ids); a viewed
+    /// mark holds only while the patch is the same.
     pub patch_hash: Blake3Hash,
     /// The user marked this path viewed when its patch had this same `patch_hash`.
     pub viewed: bool,
@@ -298,7 +299,8 @@ pub struct DiffHunk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DiffLinesResponse {
     pub path: String,
-    /// The 1-based line number of the first entry of `lines`.
+    /// The 1-based line number of the first entry of `lines`, counted in the file at the head
+    /// commit; every entry carries its own `new_line`.
     pub start_line: u32,
     pub lines: Vec<SpecDiffLine>,
 }
@@ -905,7 +907,7 @@ mod tests {
             path: path.to_owned(),
             old_path: None,
             status,
-            additions: 0,
+            insertions: 0,
             deletions: 0,
             is_binary: false,
             is_image: false,
@@ -925,7 +927,7 @@ mod tests {
             ..file("logo.png", DiffFileStatus::Added, "h2")
         };
         let hunked = CardDiffFile {
-            additions: 1,
+            insertions: 1,
             deletions: 1,
             hunks: Some(vec![DiffHunk {
                 old_start: 3,

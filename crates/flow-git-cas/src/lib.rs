@@ -9,6 +9,7 @@
 
 pub mod cas;
 pub mod delivery;
+pub mod diff;
 pub mod documents;
 mod identity;
 pub mod leases;
@@ -18,6 +19,10 @@ pub mod worktree;
 pub use cas::{FsAssetStore, validate_blake3_hash};
 pub use delivery::{
     GitDeliveryDriver, GitOut, commit_on_submit, ensure_card_checkout, git_raw_below,
+};
+pub use diff::{
+    CardDiffFiles, DiffFrom, LARGE_FILE_CHANGED_LINES, LARGE_PATCH_BYTES, MAX_PATCH_BYTES,
+    MAX_RAW_FILE_BYTES, MAX_WINDOW_LINES, card_diff, file_lines, file_raw,
 };
 pub use documents::{extract_changed_documents, probe_documents};
 pub use identity::IdentityEnv;
