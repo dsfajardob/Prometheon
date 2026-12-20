@@ -3,9 +3,11 @@ import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  OpenGate,
   OutputKind,
   ReviseSessionSpecRequest,
   Session,
+  SessionCard,
   SessionTurn,
   SessionViewProps,
   TurnActivityItem,
@@ -20,7 +22,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
-import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading } from '@prometheon/ui';
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { SpecChecksPanel } from './SpecChecksPanel';
@@ -224,15 +226,51 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [reviseNotice, setReviseNotice] = useState<string | null>(null);
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
-  const gatesRead = useSessionStore((state) => state.gates !== null);
+  const allGates = useSessionStore((state) => state.gates);
+  const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
-  const gate = useSessionStore((state) => state.gates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null);
+  const gate = allGates?.find((g) => g.session_id === session.id && g.turn_id === turn.id && (g.card_id ?? null) === null) ?? null;
+  const reviewQueue = useMemo(() => {
+    const items: { readonly gate: OpenGate; readonly card: SessionCard }[] = [];
+    for (const g of allGates ?? []) {
+      if (g.session_id !== session.id || g.turn_id !== turn.id || g.kind !== 'approve_card' || g.card_id == null || (g.closed_note ?? null) !== null) continue;
+      const found = session.cards.find((c) => c.id === g.card_id);
+      if (found !== undefined) items.push({ gate: g, card: found });
+    }
+    return items;
+  }, [allGates, session.id, session.cards, turn.id]);
+  const [selectedReviewIndex, setSelectedReviewIndex] = useState<number>(0);
+  const activeReviewIndex = reviewQueue.length === 0 ? -1 : Math.min(selectedReviewIndex, reviewQueue.length - 1);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
   }, []);
+  useEffect(() => {
+    if (reviewQueue.length === 0) return undefined;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableElementFocused(event.target)) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+      if (event.key === 'ArrowDown' || event.key === 'j') {
+        event.preventDefault();
+        setSelectedReviewIndex((i) => Math.min(Math.max(i, 0) + 1, reviewQueue.length - 1));
+      } else if (event.key === 'ArrowUp' || event.key === 'k') {
+        event.preventDefault();
+        setSelectedReviewIndex((i) => Math.max(Math.min(i, reviewQueue.length - 1) - 1, 0));
+      } else if (event.key === 'Enter') {
+        // Enter on a focused control stays that control's own key.
+        if (event.target instanceof Element && event.target.closest('button, a[href], summary, select, [role="button"], [role="tab"], [role="menuitem"]') !== null) return;
+        const chosen = reviewQueue[Math.min(selectedReviewIndex, reviewQueue.length - 1)];
+        if (chosen === undefined) return;
+        event.preventDefault();
+        useSessionStore.getState().openCardDiff(session.id, chosen.card.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return (): void => { window.removeEventListener('keydown', onKey); };
+  }, [reviewQueue, selectedReviewIndex, session.id]);
 
   const canReviseSpec = canReviseSpecForTurn(session, turn);
 
@@ -445,7 +483,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
             {/* Until the open gates are read once, a gate may be open: the turn is never marked done
                 past it. After that the last good list decides, even when a later read fails. */}
-            {turn.status === 'WaitingForYou' && gatesRead && gate === null && !checkFailed ? (
+            {turn.status === 'WaitingForYou' && gatesRead && gate === null && reviewQueue.length === 0 && !checkFailed ? (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -495,6 +533,32 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {gate !== null ? <TurnGateBanner key={`${gate.gate_id}:${String(gate.version)}`} gate={gate} onOpenBoard={onOpenBoard} /> : null}
         {gate !== null && gateNotice?.gateId === gate.gate_id ? (
           <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
+        ) : null}
+        {reviewQueue.length > 0 ? (
+          <section data-testid="turn-review-queue" aria-label="Waiting for your review" className="space-y-2">
+            <SectionHeading title={`Waiting for your review (${String(reviewQueue.length)})`} hint="↑/↓ or j/k, Enter to review" />
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+              {reviewQueue.map(({ card }, index) => {
+                const selected = index === activeReviewIndex;
+                return (
+                  <li key={card.id}>
+                    <button
+                      type="button"
+                      data-testid={`turn-review-queue-item-${card.code}`}
+                      data-selected={selected ? 'true' : 'false'}
+                      aria-current={selected ? 'true' : undefined}
+                      onClick={() => { setSelectedReviewIndex(index); useSessionStore.getState().openCardDiff(session.id, card.id); }}
+                      className={`flex w-full cursor-pointer items-center gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${selected ? 'bg-primary/10 text-foreground' : 'text-card-foreground hover:bg-muted/60'}`}
+                    >
+                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{card.code}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{card.title}</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">Review</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         ) : null}
 
         <SpecChecksPanel turn={turn} />
