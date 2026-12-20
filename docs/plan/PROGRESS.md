@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 627 | 325 | **52%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 177 | 10 | 6% | A1 EPC-007: ESTIMATE-07 and 08 implementing (the feature review's fixes); SIZE-02 in its fix run, SIZE-02B merged; TEAM-02 re-scoped and queued | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 627 | 326 | **52%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 177 | 11 | 6% | A1 EPC-007: ESTIMATE-07 implementing (last row of the feature), ESTIMATE-08 merged; SIZE-02 fix in re-review; TEAM-02 implementing | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 36 | 24 | 67% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two) |
+| 007 Spec and planning | 36 | 25 | 69% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -60,7 +60,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
-| A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 7 | 78% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
+| A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 8 | 89% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03) | 4 | 2 | 50% | in progress | feature/EPC-007-SIZE (holds feature/EPC-007-ESTIMATE up to 569b112a) | 2026-12-19 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-08) | 9 | 1 | 11% | in progress | feature/EPC-007-TEAM (cut from SIZE at 2ebda713) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
@@ -129,13 +129,13 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | SIZE-02 | A | re-review of the fix (acf94e97) | green (fast; +631 non-test lines of 650) | running (first: FIX) | task/SIZE-02, .worktrees/SIZE-02 | 2026-12-19 |
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
-| TEAM-02 | A | re-scoped (the existing `.seeded` marker stays the one record; no `seed_templates` switch; a list route for the offers), split into 02 and 02B; queued | — | — | — | 2026-12-19 |
+| TEAM-02 | A | implementing (re-scoped on the existing `.seeded` marker; no `seed_templates` switch; `GET /api/definition-updates`) | — | — | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (d8ba8a03) | 2026-12-19 |
 | FTR-ESTIMATE (feature) | A | feature review done; fixes in ESTIMATE-07 and 08, then a second full gate | green (full --rust on d8ba8a03: tsc, oxlint, vitest 924, tokens, bundle, rustfmt, specta, clippy, cargo test) | FIX: the estimate is stale after most board writes; a project's agent swap is ignored | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
 | ESTIMATE-07 | A | implementing | — | — | task/ESTIMATE-07, .worktrees/ESTIMATE-07 | 2026-12-19 |
-| ESTIMATE-08 | A | fix (run 2 of 2) | green (fast) | FIX: the Summary lost "No price" (it has no drawer to fall back on); the dialog would jump for flows with no per-card step | task/ESTIMATE-08, .worktrees/ESTIMATE-08 | 2026-12-19 |
+| ESTIMATE-08 | A | merged | green (fast) | FIX, then SHIP (the fix matches the two findings) | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
 | ESTIMATE-06 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (7786853e) | 2026-12-19 |
