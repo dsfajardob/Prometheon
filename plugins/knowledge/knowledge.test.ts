@@ -119,6 +119,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
       },
       settings_schema: [
         { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
+        { key: 'token_budget', scopes: ['app', 'project', 'agent'] },
         { key: 'notes_subdir', scopes: ['project'] },
         { key: 'ignore_globs', scopes: ['app', 'project'] },
         { key: 'max_files', scopes: ['app', 'project'] },

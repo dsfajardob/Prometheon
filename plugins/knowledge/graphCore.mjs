@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { indexFilePath, loadIndex, refreshEntries, signatureOf, writeJsonAtomic, INDEX_SCHEMA_VERSION } from './indexStore.mjs';
+import { estimateTokens, findShortestPaths, rankNeighbors, rankSearch, readNoteSection } from './ranking.mjs';
 
 export const MAX_NOTES = 5_000;
 export const MAX_FILE_BYTES = 200 * 1024;
+export const DEFAULT_TOKEN_BUDGET = 12_000;
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', 'target', '.worktrees', '.prometheon']);
 const INDEX_STEMS = new Set(['home', 'index', 'start', 'readme', 'contents', 'moc']);
 const INDEX_TAGS = new Set(['index', 'moc', 'hub']);
@@ -21,6 +23,7 @@ export function parseSettings(rawJson) {
   const clamp = (raw, fallback, min, max) => { const n = Number(raw ?? fallback); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback; };
   return {
     noteLimit: clamp(parsed.note_limit, 15, 1, 100),
+    tokenBudget: clamp(parsed.token_budget, DEFAULT_TOKEN_BUDGET, 500, 200_000),
     notesSubdir: parsed.notes_subdir == null ? '.' : String(parsed.notes_subdir),
     ignoreGlobs: String(parsed.ignore_globs ?? ''),
     maxFiles: clamp(parsed.max_files, MAX_NOTES, 1, 50_000),
@@ -163,20 +166,24 @@ export function parseMarkdownNote(relPath, rawContent, isDocument = false) {
 
     for (const wm of line.matchAll(/(?<!!)\[\[([^\]]+)\]\]/g)) {
       const [targetAndHeading, displayRaw] = wm[1].split('|');
-      const cleanTarget = targetAndHeading.split('#')[0].trim();
-      if (cleanTarget) rawLinks.push({ target: cleanTarget, label: (displayRaw ?? cleanTarget).trim(), line: ctxLine });
+      const [cleanRaw, headingRaw] = targetAndHeading.split('#');
+      const cleanTarget = cleanRaw.trim();
+      const section = headingRaw?.trim() || undefined;
+      if (cleanTarget) rawLinks.push({ target: cleanTarget, ...(section ? { section } : {}), label: (displayRaw ?? cleanTarget).trim(), line: ctxLine });
     }
     for (const mm of line.matchAll(/(?<!!)\[([^\]]+)\]\(([^)]+)\)/g)) {
       const label = mm[1].trim();
       const rawHref = mm[2].trim().replace(/\s+(['"]).*\1$/, '').replace(/^<|>$/g, '').trim();
       if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref)) continue;
-      const hrefClean = rawHref.split('#')[0].split('?')[0];
+      const [hrefNoHash, hashRaw] = rawHref.split('#');
+      const hrefClean = hrefNoHash.split('?')[0];
+      const section = hashRaw?.trim() || undefined;
       if (!hrefClean) continue;
       let decoded = hrefClean;
       try { decoded = decodeURIComponent(hrefClean); } catch { /* raw */ }
       if (NON_NOTE_EXTS.has(path.posix.extname(decoded).toLowerCase())) continue;
       const joined = path.posix.normalize(folder === '.' ? decoded : `${folder}/${decoded}`);
-      if (!joined.startsWith('..') && !joined.startsWith('/')) rawLinks.push({ target: joined, label: label || joined, line: ctxLine });
+      if (!joined.startsWith('..') && !joined.startsWith('/')) rawLinks.push({ target: joined, ...(section ? { section } : {}), label: label || joined, line: ctxLine });
     }
   }
 
@@ -244,7 +251,7 @@ function deriveNotes(entries, byNote) {
       const dst = resolveNote(notes, link.target);
       if (!dst || dst.id === src.id || seen.has(dst.id)) continue;
       seen.add(dst.id);
-      src.outgoing_links.push({ target_id: dst.id, target_title: dst.title, target_path: dst.path, label: link.label, line: link.line });
+      src.outgoing_links.push({ target_id: dst.id, target_title: dst.title, target_path: dst.path, ...(link.section ? { target_section: link.section } : {}), label: link.label, line: link.line });
       dst.backlinks.push({ source_id: src.id, source_title: src.title, source_path: src.path, label: link.label, line: link.line });
     }
     for (const p of byNote.get(src.path) ?? []) {
@@ -258,15 +265,22 @@ function deriveNotes(entries, byNote) {
   return notes.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function buildExcerpt(note, terms) {
-  const lines = note.body.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  const hit = terms.length ? lines.find((l) => terms.some((t) => l.toLowerCase().includes(t))) : undefined;
-  const text = (hit ?? lines[0] ?? note.title).replace(/\s+/g, ' ').trim();
-  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+export function splitNoteAndSection(noteQuery, explicitSection) {
+  const raw = String(noteQuery ?? '').trim();
+  const hashIdx = raw.indexOf('#');
+  const notePart = hashIdx === -1 ? raw : raw.slice(0, hashIdx).trim();
+  const hashSection = hashIdx === -1 ? '' : raw.slice(hashIdx + 1).trim();
+  const section = explicitSection != null && String(explicitSection).trim() ? String(explicitSection).trim() : (hashSection || null);
+  return { notePart, section };
 }
 
 const staleOf = (n) => (n.stale ? { stale: true, stale_since_utc_ms: n.stale_since_utc_ms, stale_files: n.stale_files } : {});
 const summarizeNote = (n, extra = {}) => ({ id: n.id, title: n.title, path: n.path, ...extra, in_links: n.backlinks.length, out_links: n.outgoing_links.length, is_index: n.is_index, ...staleOf(n) });
+const describeEdge = (a, b) => {
+  const out = a.outgoing_links.some((l) => l.target_id === b.id);
+  const inc = b.outgoing_links.some((l) => l.target_id === a.id);
+  return out && inc ? 'bidirectional' : out ? 'outgoing' : 'incoming';
+};
 
 const unavailable = (message) => Object.assign(new Error(message), { unavailable: true });
 
@@ -275,17 +289,24 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
   let workspaceRootReal;
   try { workspaceRootReal = fs.realpathSync(workspaceRoot); } catch { throw unavailable('The workspace folder is missing or unreadable.'); }
   const resolvedDataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
-  const { noteLimit, notesSubdir, ...limits } = parseSettings(settings);
+  const { noteLimit, tokenBudget, notesSubdir, ...limits } = parseSettings(settings);
   const safeRunId = sanitizeRunId(runId);
   const [indexFile, pathFile] = [indexFilePath(resolvedDataDir, workspaceRootReal), path.join(resolvedDataDir, 'paths', `${safeRunId}.json`)];
-  let [state, savedSignature, rebuildCount, parsedCount] = [null, null, 0, 0];
-  const [openedSet, knowledgePath] = [new Set(), []];
+  let [state, savedSignature, rebuildCount, parsedCount, tokensUsed] = [null, null, 0, 0, 0];
+  const [openedSet, knowledgePath, queries, entryPointsOffered, offeredLinks, fallbacks, recordedLimits] = [new Set(), [], [], [], new Map(), [], new Set()];
 
   if (fs.existsSync(pathFile)) {
     try {
-      for (const step of JSON.parse(fs.readFileSync(pathFile, 'utf8'))?.steps ?? []) {
+      const saved = JSON.parse(fs.readFileSync(pathFile, 'utf8'));
+      for (const step of saved?.steps ?? []) {
         if (step?.note_id) { openedSet.add(step.note_id); knowledgePath.push(step); }
       }
+      if (Number.isFinite(saved?.budget_used?.tokens_used)) tokensUsed = saved.budget_used.tokens_used;
+      else if (Number.isFinite(saved?.tokens_used)) tokensUsed = saved.tokens_used;
+      for (const q of saved?.queries ?? []) queries.push(q);
+      for (const ep of saved?.entry_points_offered ?? []) entryPointsOffered.push(ep);
+      for (const l of saved?.links_offered_not_followed ?? []) if (l?.from_note && l?.to_note) offeredLinks.set(`${l.from_note}->${l.to_note}`, l);
+      for (const fb of saved?.fallbacks ?? []) fallbacks.push(fb);
     } catch { /* ignore unreadable trace */ }
   }
 
@@ -319,16 +340,49 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
   };
   const withLimits = (index, payload) => (index.limits_hit.length ? { ...payload, limits_hit: index.limits_hit } : payload);
   const notesLeft = () => Math.max(0, noteLimit - openedSet.size);
+  const tokensLeft = () => Math.max(0, tokenBudget - tokensUsed);
+  const budgetFields = () => ({ notes_left: notesLeft(), tokens_left: tokensLeft(), tokens_estimated: true });
+  const recordFallback = (kind, reason, detail = null) => {
+    fallbacks.push({ kind, reason, ...(detail ? { detail } : {}), at_utc_ms: Date.now() });
+  };
+  const recordIndexLimits = (index) => {
+    for (const lim of index.limits_hit) {
+      if (!recordedLimits.has(lim.limit)) {
+        recordedLimits.add(lim.limit);
+        recordFallback('index_limit', lim.message, { limit: lim.limit, max: lim.max });
+      }
+    }
+  };
+  const recordOfferedLink = (fromNote, toNote, toPath, label) => {
+    const key = `${fromNote}->${toNote}`;
+    if (!offeredLinks.has(key)) offeredLinks.set(key, { from_note: fromNote, to_note: toNote, to_path: toPath, label });
+  };
+  const saveTrace = () => {
+    const unfollowed = [...offeredLinks.values()]
+      .filter((l) => !openedSet.has(l.to_note))
+      .sort((a, b) => a.from_note.localeCompare(b.from_note) || a.to_note.localeCompare(b.to_note));
+    writeJsonAtomic(pathFile, {
+      schema_version: 1, plugin_id: 'knowledge', run_id: safeRunId, note_limit: noteLimit, token_budget: tokenBudget,
+      notes_opened: openedSet.size, notes_left: notesLeft(), tokens_used: tokensUsed, tokens_left: tokensLeft(), tokens_estimated: true,
+      updated_at_utc_ms: Date.now(), queries, entry_points_offered: entryPointsOffered, steps: knowledgePath,
+      links_offered_not_followed: unfollowed,
+      budget_used: {
+        notes_used: openedSet.size, note_limit: noteLimit, notes_left: notesLeft(),
+        tokens_used: tokensUsed, token_budget: tokenBudget, tokens_left: tokensLeft(), tokens_estimated: true,
+      },
+      fallbacks,
+    });
+  };
 
   const tools = {
-    getStats: () => ({ rebuildCount, parsedCount, openedCount: openedSet.size, noteLimit, indexFile, pathFile }),
+    getStats: () => ({ rebuildCount, parsedCount, openedCount: openedSet.size, noteLimit, tokensUsed, tokenBudget, indexFile, pathFile }),
     reindex() {
       const started = Date.now();
       const index = sync({ fresh: true });
       const notes = index.notes.filter((n) => !n.is_document);
       return {
         status: 'ok', notes: notes.length, documents: index.notes.length - notes.length, links: notes.reduce((sum, n) => sum + n.outgoing_links.length, 0),
-        file_pointers: index.pointers, stale_notes: index.notes.filter((n) => n.stale).length, duration_ms: Date.now() - started, limits_hit: index.limits_hit,
+        file_pointers: index.pointers, stale_notes: index.notes.filter((n) => n.stale).length, duration_ms: Date.now() - started, limits_hit: index.limits_hit, ...budgetFields(),
       };
     },
     overview() {
@@ -348,43 +402,66 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
         most_linked_notes: [...index.notes].sort((a, b) => b.backlinks.length - a.backlinks.length || b.outgoing_links.length - a.outgoing_links.length || a.path.localeCompare(b.path)).slice(0, 10).map((n) => summarizeNote(n)),
         top_folders: [...folderCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10).map(([folder, note_count]) => ({ folder, note_count })),
         top_tags: [...tagCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 15).map(([tag, count]) => ({ tag, count })),
+        ...budgetFields(),
       });
     },
     search({ query } = {}) {
       const index = ensureIndex();
       const qLower = String(query ?? '').trim().toLowerCase();
-      const split = [...new Set(qLower.split(/[^a-z0-9_-]+/).filter((t) => t.length >= 2 || /^\d+$/.test(t)))];
-      const terms = split.length ? split : qLower ? [qLower] : [];
-      if (!terms.length) return { query: qLower, results: [] };
-      const scored = [];
-      for (const n of index.notes) {
-        const [titleL, idL, bodyL, aliasesL] = [n.title.toLowerCase(), n.id.toLowerCase(), n.body.toLowerCase(), n.aliases.map((a) => a.toLowerCase())];
-        let base = (titleL.includes(qLower) ? 35 : 0) + (aliasesL.some((a) => a.includes(qLower)) ? 28 : 0);
-        for (const term of terms) {
-          if (titleL.includes(term)) base += 16;
-          if (aliasesL.some((a) => a.includes(term)) || idL.includes(term)) base += 12;
-          if (n.tags.some((t) => t.includes(term))) base += 14;
-          const hits = bodyL.split(term).length - 1;
-          if (hits > 0) base += Math.min(hits, 5) * 3;
-        }
-        if (base > 0) scored.push({ note: n, score: base + Math.min(n.backlinks.length * 1.5 + n.outgoing_links.length * 0.75, 12) + (n.is_index ? 4 : 0) });
+      const results = rankSearch(index.notes, query, 8);
+      if (qLower) {
+        queries.push({ query: qLower, result_count: results.length, at_utc_ms: Date.now() });
+        for (const r of results) entryPointsOffered.push({ query: qLower, id: r.id, location: r.location, score: r.score, how_reached: r.how_reached });
+        if (!results.length) recordFallback('empty_search', `No notes matched "${qLower}".`, { query: qLower });
+        recordIndexLimits(index);
+        saveTrace();
       }
-      scored.sort((a, b) => b.score - a.score || Number(b.note.is_index) - Number(a.note.is_index) || a.note.path.localeCompare(b.note.path));
-      return withLimits(index, { query: qLower, results: scored.slice(0, 8).map(({ note }) => summarizeNote(note, { excerpt: buildExcerpt(note, terms) })) });
+      return withLimits(index, { query: qLower, results, ...budgetFields() });
     },
-    open({ note: noteQuery } = {}) {
+    open({ note: noteQuery, section: sectionArg } = {}) {
       const index = ensureIndex();
-      const target = resolveNote(index.notes, String(noteQuery ?? ''));
-      if (!target) return { error: 'note_not_found', message: `Note not found: "${String(noteQuery ?? '')}".`, notes_left: notesLeft(), knowledge_path: [...knowledgePath] };
+      const { notePart, section } = splitNoteAndSection(noteQuery, sectionArg);
+      const target = resolveNote(index.notes, notePart);
+      if (!target) {
+        recordFallback('note_not_found', `Note not found: "${String(noteQuery ?? '')}".`, { note: String(noteQuery ?? '') });
+        saveTrace();
+        return { error: 'note_not_found', message: `Note not found: "${String(noteQuery ?? '')}".`, ...budgetFields(), knowledge_path: [...knowledgePath] };
+      }
+      let sec = null;
+      if (section) {
+        sec = readNoteSection(target.content, section);
+        if (!sec.found) {
+          recordFallback('section_not_found', `Section "${section}" not found in "${target.path}".`, { note: target.id, section });
+          saveTrace();
+          return {
+            error: 'section_not_found', message: `Section "${section}" not found in "${target.path}".`, id: target.id, title: target.title, path: target.path,
+            available_sections: sec.available_sections, ...budgetFields(), knowledge_path: [...knowledgePath],
+          };
+        }
+      }
+      const bodyContent = sec ? sec.content : target.content;
+      const sectionFields = sec ? { section: sec.section, section_level: sec.section_level, section_line: sec.section_line, outline: sec.outline } : {};
       const formatOpen = (extra = {}) => ({
-        id: target.id, title: target.title, path: target.path, content: target.content, tags: target.tags, aliases: target.aliases,
-        outgoing_links: target.outgoing_links, backlinks: target.backlinks, ...staleOf(target), ...extra, notes_left: notesLeft(), knowledge_path: [...knowledgePath],
+        id: target.id, title: target.title, path: target.path, content: bodyContent, ...sectionFields, tags: target.tags, aliases: target.aliases,
+        outgoing_links: target.outgoing_links, backlinks: target.backlinks, ...staleOf(target), ...extra,
+        ...(notesLeft() === 0 || tokensLeft() === 0 ? { budget_notice: 'Budget is at zero. Answer now with what you have gathered and state what was not found.' } : {}),
+        ...budgetFields(), knowledge_path: [...knowledgePath],
       });
-      if (openedSet.has(target.id)) return formatOpen({ reopened: true });
-      if (openedSet.size >= noteLimit) {
+      if (openedSet.has(target.id)) return formatOpen({ reopened: true, tokens_cost: 0 });
+      if (notesLeft() <= 0) {
+        recordFallback('note_budget_exhausted', `Note budget exhausted (${noteLimit}/${noteLimit}).`, { requested_note: target.id });
+        saveTrace();
         return {
-          error: 'note_budget_exhausted', budget_exhausted: true, notes_left: 0, knowledge_path: [...knowledgePath],
-          message: `Note budget exhausted (${noteLimit}/${noteLimit} distinct notes opened). Stop traversal and synthesize your answer from already-read notes.`,
+          error: 'note_budget_exhausted', budget_exhausted: true, exhausted_budget: 'notes', ...budgetFields(), knowledge_path: [...knowledgePath],
+          message: `Note budget exhausted (${noteLimit}/${noteLimit} distinct notes opened). Answer now with what you have gathered and state what was not found.`,
+        };
+      }
+      if (tokensLeft() <= 0) {
+        recordFallback('token_budget_exhausted', `Estimated token budget exhausted (${tokensUsed}/${tokenBudget}).`, { requested_note: target.id });
+        saveTrace();
+        return {
+          error: 'token_budget_exhausted', budget_exhausted: true, exhausted_budget: 'tokens', ...budgetFields(), knowledge_path: [...knowledgePath],
+          message: `Estimated token budget exhausted (${tokensUsed}/${tokenBudget} estimated tokens used). Answer now with what you have gathered and state what was not found.`,
         };
       }
       const byId = new Map(index.notes.map((n) => [n.id, n]));
@@ -394,34 +471,58 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
         const matched = prev?.outgoing_links.find((l) => l.target_id === target.id) ?? (prev ? target.outgoing_links.find((l) => l.target_id === prev.id) : undefined);
         if (matched && prev) { viaNote = prev.id; viaLink = matched.line || matched.label; break; }
       }
+      const tokenCost = estimateTokens(bodyContent);
       openedSet.add(target.id);
-      knowledgePath.push({ step: knowledgePath.length + 1, note_id: target.id, title: target.title, path: target.path, via_note: viaNote, via_link: viaLink, opened_at_utc_ms: Date.now() });
-      writeJsonAtomic(pathFile, {
-        schema_version: 1, plugin_id: 'knowledge', run_id: safeRunId, note_limit: noteLimit,
-        notes_opened: openedSet.size, notes_left: notesLeft(), updated_at_utc_ms: Date.now(), steps: knowledgePath,
+      tokensUsed += tokenCost;
+      knowledgePath.push({
+        step: knowledgePath.length + 1, note_id: target.id, title: target.title, path: target.path,
+        ...(sec ? { section: sec.section } : {}), via_note: viaNote, via_link: viaLink, tokens_cost: tokenCost, opened_at_utc_ms: Date.now(),
       });
-      return formatOpen();
+      for (const l of target.outgoing_links) if (byId.has(l.target_id)) recordOfferedLink(target.id, l.target_id, l.target_path, l.label);
+      recordIndexLimits(index);
+      saveTrace();
+      return formatOpen({ tokens_cost: tokenCost });
     },
     neighbors({ note: noteQuery, depth = 1 } = {}) {
       const index = ensureIndex();
       const center = resolveNote(index.notes, String(noteQuery ?? ''));
-      if (!center) return { error: 'note_not_found', message: `Note not found: "${String(noteQuery ?? '')}".`, notes_left: notesLeft() };
-      const clampedDepth = depth === 2 ? 2 : 1;
-      const byId = new Map(index.notes.map((n) => [n.id, n]));
-      const hop1Map = new Map(center.outgoing_links.map((l) => [l.target_id, 'outgoing']));
-      for (const inc of center.backlinks) hop1Map.set(inc.source_id, hop1Map.has(inc.source_id) ? 'bidirectional' : 'incoming');
-      const hop1 = [...hop1Map.entries()].map(([id, direction]) => (byId.has(id) ? summarizeNote(byId.get(id), { direction }) : null)).filter(Boolean);
-      const hop2 = [];
-      if (clampedDepth === 2) {
-        const seen = new Set([center.id, ...hop1Map.keys()]);
-        for (const h1 of hop1) {
-          const n1 = byId.get(h1.id);
-          for (const id2 of [...(n1?.outgoing_links ?? []).map((l) => l.target_id), ...(n1?.backlinks ?? []).map((l) => l.source_id)]) {
-            if (!seen.has(id2) && byId.has(id2)) { seen.add(id2); hop2.push(summarizeNote(byId.get(id2), { via_note_id: h1.id })); }
-          }
-        }
+      if (!center) {
+        recordFallback('note_not_found', `Note not found: "${String(noteQuery ?? '')}".`, { note: String(noteQuery ?? '') });
+        saveTrace();
+        return { error: 'note_not_found', message: `Note not found: "${String(noteQuery ?? '')}".`, ...budgetFields() };
       }
-      return { note: { id: center.id, title: center.title, path: center.path }, depth: clampedDepth, hop_1: hop1, hop_2: hop2, notes_left: notesLeft() };
+      const clampedDepth = depth === 2 ? 2 : 1;
+      const { hop_1, hop_2 } = rankNeighbors(index.notes, center, openedSet, clampedDepth);
+      for (const h of hop_1) recordOfferedLink(center.id, h.id, h.path, h.reason);
+      saveTrace();
+      return { note: { id: center.id, title: center.title, path: center.path }, depth: clampedDepth, hop_1, hop_2, ...budgetFields() };
+    },
+    trace({ from, to } = {}) {
+      const index = ensureIndex();
+      const [fromNote, toNote] = [resolveNote(index.notes, String(from ?? '')), resolveNote(index.notes, String(to ?? ''))];
+      if (!fromNote || !toNote) {
+        const missing = !fromNote ? String(from ?? '') : String(to ?? '');
+        recordFallback('note_not_found', `Note not found: "${missing}".`, { from: String(from ?? ''), to: String(to ?? '') });
+        saveTrace();
+        return { error: 'note_not_found', message: `Note not found: "${missing}".`, ...budgetFields() };
+      }
+      const byId = new Map(index.notes.map((n) => [n.id, n]));
+      const rawPaths = findShortestPaths(index.notes, fromNote.id, toNote.id, 3);
+      if (!rawPaths.length) {
+        recordFallback('no_path_found', `No link path between "${fromNote.id}" and "${toNote.id}".`, { from: fromNote.id, to: toNote.id });
+        saveTrace();
+      }
+      const paths = rawPaths.map((ids) => ids.map((id, i) => {
+        const n = byId.get(id);
+        return { id: n.id, title: n.title, path: n.path, ...(i > 0 ? { via: describeEdge(byId.get(ids[i - 1]), n) } : {}) };
+      }));
+      return {
+        from: { id: fromNote.id, title: fromNote.title, path: fromNote.path },
+        to: { id: toNote.id, title: toNote.title, path: toNote.path },
+        shortest_hops: rawPaths.length ? rawPaths[0].length - 1 : null,
+        paths,
+        ...budgetFields(),
+      };
     },
   };
   return Object.fromEntries(Object.entries(tools).map(([name, fn]) => [name, name === 'getStats' ? fn : guard(fn)]));
