@@ -21,7 +21,7 @@ use flow_contracts::{
     session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
-    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
+    MAX_MISSED_SLOTS, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
     compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire, render_trigger_input,
     render_trigger_launch, schedule_idempotency_key, session_engine::lifecycle::is_ended,
 };
@@ -212,25 +212,69 @@ impl Offsets {
         self.day(t.div_euclid(DAY_MS)).await.minutes_at(t)
     }
 
-    /// The zones of the days around `[from, to]`, each for its own day.
+    /// The zones of the days around `[from, to]`, probing in 7-day chunks so a long wake only
+    /// drills into the chunk that contains an offset change.
     async fn days_between(&mut self, from: i64, to: i64) -> HashMap<i64, ZoneOffsets> {
         let mut zones = HashMap::new();
-        if to >= from {
-            for d in (from.div_euclid(DAY_MS) - 1)..=(to.div_euclid(DAY_MS) + 1) {
-                zones.insert(d, self.day(d).await);
+        if to < from {
+            return zones;
+        }
+        let start = from.div_euclid(DAY_MS) - 1;
+        let end = to.div_euclid(DAY_MS) + 1;
+        let mut chunk_start = start;
+        while chunk_start <= end {
+            let chunk_end = (chunk_start + 6).min(end);
+            let before = self.offset((chunk_start - 1) * DAY_MS).await;
+            let after = self.offset((chunk_end + 1) * DAY_MS).await;
+            if before == after {
+                let fixed = ZoneOffsets::Fixed(before);
+                for d in chunk_start..=chunk_end {
+                    self.days.entry(d).or_insert(fixed);
+                    zones.insert(d, fixed);
+                }
+            } else {
+                for d in chunk_start..=chunk_end {
+                    zones.insert(d, self.day(d).await);
+                }
             }
+            chunk_start = chunk_end + 1;
         }
         zones
     }
 }
 
-/// The engine's view of the zones read: a day not read has no offset.
+/// The engine's view of the zones read: an unread day inherits the nearest boundary offset of
+/// `zones` rather than silently defaulting to UTC (`0`).
 fn day_zones(zones: &HashMap<i64, ZoneOffsets>) -> impl Fn(i64) -> ZoneOffsets + '_ {
-    |d| zones.get(&d).copied().unwrap_or(ZoneOffsets::Fixed(0))
+    let min_entry = zones.iter().min_by_key(|(d, _)| **d).map(|(&d, &z)| (d, z));
+    let max_entry = zones.iter().max_by_key(|(d, _)| **d).map(|(&d, &z)| (d, z));
+    move |d| {
+        if let Some(&zone) = zones.get(&d) {
+            return zone;
+        }
+        if let Some((min_d, min_zone)) = min_entry
+            && d < min_d
+        {
+            return ZoneOffsets::Fixed(match min_zone {
+                ZoneOffsets::Fixed(m) => m,
+                ZoneOffsets::Change { before_minutes, .. } => before_minutes,
+            });
+        }
+        if let Some((max_d, max_zone)) = max_entry
+            && d > max_d
+        {
+            return ZoneOffsets::Fixed(match max_zone {
+                ZoneOffsets::Fixed(m) => m,
+                ZoneOffsets::Change { after_minutes, .. } => after_minutes,
+            });
+        }
+        ZoneOffsets::Fixed(0)
+    }
 }
 
 /// The schedule's slots in `(after, now - grace]` (`flow_engine::detect_missed_runs`), each
-/// daily start placed with the offsets of its own day.
+/// daily start placed with the offsets of its own day. Offset probes stop at the window
+/// `detect_missed_runs` can report (`MAX_MISSED_SLOTS`).
 pub(crate) async fn missed_slots(
     offsets: &mut Offsets,
     schedule: &TriggerSchedule,
@@ -239,7 +283,16 @@ pub(crate) async fn missed_slots(
     grace_ms: i64,
 ) -> Result<Vec<i64>, flow_engine::TriggerRuleError> {
     let zones = match schedule {
-        TriggerSchedule::Daily { .. } => offsets.days_between(after, now - grace_ms).await,
+        TriggerSchedule::Daily { weekdays, .. } => {
+            let max_slots = i64::try_from(MAX_MISSED_SLOTS).unwrap_or(100);
+            let max_days = if weekdays.is_empty() {
+                max_slots.saturating_add(2)
+            } else {
+                max_slots.saturating_mul(7).saturating_add(2)
+            };
+            let upper = (now - grace_ms).min(after.saturating_add(max_days.saturating_mul(DAY_MS)));
+            offsets.days_between(after, upper).await
+        }
         TriggerSchedule::Interval { .. } => HashMap::new(),
     };
     detect_missed_runs(schedule, anchor, after, now, &day_zones(&zones), grace_ms)
@@ -268,6 +321,10 @@ pub struct TriggerService {
     /// Per watched file: its size, its modified time and since when both are unchanged
     /// (`i64::MAX` once it fired; moved on when it was held, so it is tried again later).
     files: Mutex<HashMap<(TriggerId, PathBuf), FileSeen>>,
+    /// Old files already present when first seen (`modified` and `ctime` both at or before
+    /// `updated_at_utc_ms`): a later `ctime`-only bump (xattr/chmod) never fires them while
+    /// `(size, modified)` stays identical.
+    preexisting_files: Mutex<HashMap<(TriggerId, PathBuf), (u64, i64)>>,
     /// One firing at a time, so a check and its record cannot interleave with another's.
     firing: tokio::sync::Mutex<()>,
     awake: Mutex<Option<Box<dyn KeepAwakeGuard>>>,
@@ -284,6 +341,7 @@ impl TriggerService {
             clock,
             last_tick: Mutex::default(),
             files: Mutex::default(),
+            preexisting_files: Mutex::default(),
             firing: tokio::sync::Mutex::default(),
             awake: Mutex::default(),
         }
@@ -302,6 +360,7 @@ impl TriggerService {
     pub fn forget(&self, id: &TriggerId) {
         locked(&self.last_tick).remove(id);
         locked(&self.files).retain(|(t, _), _| t != id);
+        locked(&self.preexisting_files).retain(|(t, _), _| t != id);
     }
 }
 
@@ -789,11 +848,24 @@ async fn tick_files(
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
-        // A copy (Finder, `cp -p`, `mv`) keeps an old modified time: the status change shows it.
-        if modified.max(changed_ms(&meta)) <= config.updated_at_utc_ms && !include_existing {
-            continue;
-        }
         let (path, size) = (entry.path(), meta.len());
+        // A copy (Finder, `cp -p`, `mv`) keeps an old modified time: the status change shows it.
+        // An already-seen old file whose content and mtime are unchanged ignores ctime-only bumps
+        // (xattr/chmod/indexing).
+        if !include_existing {
+            let key = (config.id.clone(), path.clone());
+            if modified <= config.updated_at_utc_ms && changed_ms(&meta) <= config.updated_at_utc_ms
+            {
+                locked(&state.triggers.preexisting_files).insert(key, (size, modified));
+                continue;
+            }
+            let same_old = locked(&state.triggers.preexisting_files).get(&key).copied()
+                == Some((size, modified));
+            if same_old {
+                continue;
+            }
+            locked(&state.triggers.preexisting_files).remove(&key);
+        }
         let ready = {
             let mut files = locked(&state.triggers.files);
             let seen =
@@ -1158,5 +1230,67 @@ mod tests {
         assert_eq!(slot_key(&daily, first, 120), "schedule:daily:2026-10-25");
         assert_ne!(slot_key(&daily, first, 120), slot_key(&daily, next_day, 60));
         assert_ne!(slot_key(&every, first, 120), slot_key(&every, again, 60));
+    }
+
+    #[test]
+    fn day_zones_inherits_nearest_boundary_offset_instead_of_utc_zero() {
+        let mut map = HashMap::new();
+        map.insert(
+            10,
+            ZoneOffsets::Change {
+                before_minutes: 60,
+                after_minutes: 120,
+                at_utc_ms: 10 * DAY_MS + 3_600_000,
+            },
+        );
+        map.insert(20, ZoneOffsets::Fixed(180));
+        let lookup = day_zones(&map);
+        assert_eq!(lookup(5), ZoneOffsets::Fixed(60));
+        assert_eq!(lookup(25), ZoneOffsets::Fixed(180));
+        assert_eq!(day_zones(&HashMap::new())(5), ZoneOffsets::Fixed(0));
+    }
+
+    #[tokio::test]
+    async fn missed_slots_bounds_offset_queries_over_multi_year_wake() {
+        struct CountingClock {
+            inner: TestClock,
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait]
+        impl TriggerClock for CountingClock {
+            fn now_utc_ms(&self) -> i64 {
+                self.inner.now_utc_ms()
+            }
+            async fn utc_offset_minutes(&self, utc_ms: i64) -> i32 {
+                self.calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.inner.utc_offset_minutes(utc_ms).await
+            }
+        }
+        const H: i64 = 3_600_000;
+        let (spring, autumn) = (20_905 * DAY_MS + H, 21_122 * DAY_MS + H);
+        let clock = Arc::new(CountingClock {
+            inner: TestClock::with_changes(0, 60, vec![(spring, 120), (autumn, 60)]),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut offsets = Offsets::new(Arc::clone(&clock) as Arc<dyn TriggerClock>);
+        let daily = TriggerSchedule::Daily {
+            at_local: "02:30".into(),
+            weekdays: Vec::new(),
+        };
+        let five_years = 5 * 365 * DAY_MS;
+        let missed = missed_slots(
+            &mut offsets,
+            &daily,
+            0,
+            (spring - 2 * DAY_MS, spring + five_years),
+            0,
+        )
+        .await
+        .unwrap_or_default();
+        assert_eq!(missed.len(), MAX_MISSED_SLOTS);
+        assert_eq!(missed.first(), Some(&spring));
+        let calls = clock.calls.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(calls < 150, "expected bounded offset probes, got {calls}");
     }
 }
