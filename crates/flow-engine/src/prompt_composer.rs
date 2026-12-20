@@ -9,8 +9,9 @@ use std::{
 };
 
 use flow_contracts::{
-    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, FlowValue, HandoffMode,
-    OutputContract, Project, PromptPartOrigin, SessionCard,
+    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, EdgeInteraction, EdgeKind,
+    FlowGraph, FlowValue, HandoffMode, NodeId, NodeKind, OutputContract, OutputKind, Project,
+    PromptPartOrigin, SessionCard, StepId,
 };
 
 use crate::consultations::{ConsultablePeer, format_talk_roster};
@@ -18,6 +19,7 @@ use crate::project_rules::{
     compose_system_prompt_for_output, owner_routes_part, render_agent_main_prompt,
     render_template_with_lookup,
 };
+use crate::session_engine::spec_check::protectable_documents;
 
 /// The card an invocation works on and whether this agent is the first to hold it.
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +262,67 @@ fn render_runtime_footer(peers: &[ConsultablePeer<'_>], contract: &OutputContrac
          and where to look.",
     );
     out
+}
+
+/// The contract an agent node's prompt is composed for, which names its expected output: the
+/// agent's own when the node asks for no other kind (none, `Any` or the agent's kind), else the
+/// node's kind; for Text, the exact safe paths among the node's `output_globs` (never a pattern).
+#[must_use]
+pub fn node_output_contract(
+    agent: &OutputContract,
+    node_kind: Option<OutputKind>,
+    node_globs: &[String],
+) -> OutputContract {
+    let differs = |kind: &OutputKind| *kind != OutputKind::Any && *kind != agent.kind();
+    let Some(kind) = node_kind.filter(differs) else {
+        return agent.clone();
+    };
+    match kind {
+        OutputKind::Any => OutputContract::Any,
+        OutputKind::Text => OutputContract::Text {
+            expected_files: protectable_documents(&[], node_globs),
+        },
+        OutputKind::Code => OutputContract::Code {
+            check_command: None,
+        },
+        OutputKind::Data => OutputContract::Data {
+            json_schema: None,
+            fields: None,
+        },
+        OutputKind::Verdict => OutputContract::Verdict,
+        OutputKind::Asset => OutputContract::Asset {
+            accepted_mimes: Vec::new(),
+        },
+        OutputKind::Cards => OutputContract::Cards {
+            placeholder_note: None,
+        },
+    }
+}
+
+/// The writers of step `step_id` (its agent nodes, gates left out) that another of its writers
+/// feeds through a forward hand-off. In a specification step only the others are asked for the
+/// `Size:` line, so a chain of writers names one size.
+#[must_use]
+pub fn writers_fed_in_step(graph: &FlowGraph, step_id: &StepId) -> BTreeSet<NodeId> {
+    let writers: BTreeSet<&NodeId> = (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| {
+            let meta = n.ui_meta.as_ref();
+            meta.and_then(|m| m.turn_id.as_ref()) == Some(step_id)
+                && meta.and_then(|m| m.gate_role).is_none()
+        })
+        .map(|n| &n.id)
+        .collect();
+    (graph.edges.iter())
+        .filter(|e| {
+            e.kind == EdgeKind::Forward
+                && matches!(e.interaction, None | Some(EdgeInteraction::OutputHandoff))
+                && e.source_node != e.target_node
+                && writers.contains(&e.source_node)
+                && writers.contains(&e.target_node)
+        })
+        .map(|e| e.target_node.clone())
+        .collect()
 }
 
 fn describe_contract(contract: &OutputContract) -> String {
@@ -560,5 +623,115 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn the_expected_output_line_follows_the_node_kind() {
+        let text = OutputContract::Text {
+            expected_files: vec!["docs/a.md".to_owned()],
+        };
+        let code = OutputContract::Code {
+            check_command: Some("make".to_owned()),
+        };
+        let cards = OutputContract::Cards {
+            placeholder_note: None,
+        };
+        let globs = |g: &[&str]| g.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // (agent contract, node kind, node globs, the line's words)
+        let cases = [
+            (
+                &text,
+                Some(OutputKind::Text),
+                globs(&["x.md"]),
+                "text, written to docs/a.md",
+            ),
+            (
+                &code,
+                Some(OutputKind::Code),
+                globs(&[]),
+                "code changes that pass `make`",
+            ),
+            (&code, None, globs(&[]), "code changes that pass `make`"),
+            (
+                &cards,
+                Some(OutputKind::Any),
+                globs(&[]),
+                "cards for the session board",
+            ),
+            (
+                &cards,
+                Some(OutputKind::Text),
+                globs(&["docs/*.md", "docs/spec.md", "../out.md"]),
+                "text, written to docs/spec.md",
+            ),
+            (
+                &cards,
+                Some(OutputKind::Text),
+                globs(&["docs/*.md"]),
+                "text",
+            ),
+            (
+                &code,
+                Some(OutputKind::Verdict),
+                globs(&["report.md"]),
+                "a verdict: pass or fail, with the reasons",
+            ),
+        ];
+        for (agent, kind, node_globs, words) in cases {
+            let contract = node_output_contract(agent, kind, &node_globs);
+            assert_eq!(
+                describe_contract(&contract),
+                words,
+                "{kind:?} {node_globs:?}"
+            );
+        }
+        assert_eq!(
+            node_output_contract(&code, Some(OutputKind::Code), &[]),
+            code
+        );
+    }
+
+    #[test]
+    fn only_writers_no_other_writer_feeds_are_asked_for_the_size() -> Result<(), serde_json::Error>
+    {
+        let node = |id: &str, step: &str| {
+            serde_json::json!({"id": id, "label": id, "position": {"x": 0.0, "y": 0.0}, "inputs": [], "outputs": [],
+                "kind": {"Agent": {"output_globs": []}}, "ui_meta": {"turn_id": step}})
+        };
+        let edge = |from: &str, to: &str, interaction: &str| {
+            serde_json::json!({"id": format!("{from}-{to}"), "source_node": from, "source_port": "text",
+                "target_node": to, "target_port": "prompt", "kind": "Forward", "interaction": interaction})
+        };
+        let graph = |nodes: Vec<serde_json::Value>, edges: Vec<serde_json::Value>| {
+            serde_json::from_value::<FlowGraph>(serde_json::json!({
+                "id": "f", "name": "f", "description": "", "nodes": nodes, "edges": edges}))
+        };
+        let spec = StepId::from("spec");
+        // (graph, the writers not asked)
+        let cases = [
+            (graph(vec![node("a", "spec")], vec![])?, vec![]),
+            (
+                graph(
+                    vec![node("a", "spec"), node("b", "spec"), node("c", "build")],
+                    vec![
+                        edge("a", "b", "OutputHandoff"),
+                        edge("b", "c", "OutputHandoff"),
+                    ],
+                )?,
+                vec!["b"],
+            ),
+            (
+                graph(
+                    vec![node("a", "spec"), node("b", "spec")],
+                    vec![edge("a", "b", "Conversation")],
+                )?,
+                vec![],
+            ),
+        ];
+        for (graph, fed) in cases {
+            let fed: BTreeSet<NodeId> = fed.into_iter().map(NodeId::from).collect();
+            assert_eq!(writers_fed_in_step(&graph, &spec), fed);
+        }
+        Ok(())
     }
 }
