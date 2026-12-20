@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement, ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Copy } from 'lucide-react';
 import type {
   Blake3Hash,
@@ -9,11 +9,16 @@ import type {
   DiffFileStatus,
   DiffHunk,
   DiffLinesResponse,
+  NewReviewComment,
+  ReviewComment,
+  ReviewCommentId,
+  ReviewCommentPatch,
   SpecDiffLine,
 } from '@prometheon/contracts';
 import { Button, Input, ToggleGroup, ToggleGroupItem, isEditableElementFocused } from '@prometheon/ui';
 import { DIFF_LINE_CLASS, DiffLineRow } from '../outputs/UnifiedDiffViewer';
 import { getHighlightTokenClassName, tokenizeCodeLine } from '../codeHighlight';
+import { InlineCommentComposer, InlineCommentThread, formatLineRange } from './InlineCommentThread';
 
 export type DiffSide = 'base' | 'head';
 type ViewMode = 'unified' | 'split';
@@ -35,6 +40,11 @@ export interface CardDiffViewerProps {
   readonly actions?: ReactNode | undefined;
   /** Where Unified or Split is remembered in localStorage. */
   readonly storageKey?: string | undefined;
+  /** Inline review comments on this card's diff (already re-anchored by the daemon). */
+  readonly comments?: readonly ReviewComment[] | undefined;
+  readonly onCreateComment?: ((comment: NewReviewComment) => Promise<void>) | undefined;
+  readonly onUpdateComment?: ((commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>) | undefined;
+  readonly onDeleteComment?: ((commentId: ReviewCommentId) => Promise<void>) | undefined;
 }
 
 const CHUNK_ROWS = 200;
@@ -50,6 +60,63 @@ const STATUS_MARK: Readonly<Record<DiffFileStatus, readonly [string, string]>> =
 
 interface SplitRow { readonly left: SpecDiffLine | null; readonly right: SpecDiffLine | null }
 interface ShownHunk { readonly hunk: DiffHunk; readonly lines: readonly SpecDiffLine[]; readonly above: number; readonly aboveStart: number }
+interface LineSelection { readonly headSha: string; readonly path: string; readonly startLine: number; readonly endLine: number }
+interface FileCommentBuckets {
+  readonly aboveFile: readonly ReviewComment[];
+  readonly inlineNew: ReadonlyMap<number, readonly ReviewComment[]>;
+  readonly inlineOld: ReadonlyMap<number, readonly ReviewComment[]>;
+}
+
+const isGutterTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest('[data-diff-gutter]') !== null;
+
+function partitionFileComments(
+  fileComments: readonly ReviewComment[],
+  merged: readonly ShownHunk[] | null,
+): FileCommentBuckets {
+  const renderedNew = new Set<number>();
+  const renderedOld = new Set<number>();
+  if (merged !== null) {
+    for (const m of merged) {
+      for (const line of m.lines) {
+        if (line.new_line != null) renderedNew.add(line.new_line);
+        if (line.old_line != null) renderedOld.add(line.old_line);
+      }
+    }
+  }
+  const aboveFile: ReviewComment[] = [];
+  const inlineNew = new Map<number, ReviewComment[]>();
+  const inlineOld = new Map<number, ReviewComment[]>();
+  for (const c of fileComments) {
+    if (c.anchor_status === 'LineChanged') {
+      aboveFile.push(c);
+      continue;
+    }
+    const rendered = c.side === 'New' ? renderedNew : renderedOld;
+    if (!rendered.has(c.end_line)) {
+      aboveFile.push(c);
+      continue;
+    }
+    const target = c.side === 'New' ? inlineNew : inlineOld;
+    const bucket = target.get(c.end_line);
+    if (bucket === undefined) target.set(c.end_line, [c]);
+    else bucket.push(c);
+  }
+  return { aboveFile, inlineNew, inlineOld };
+}
+
+function collectQuotedLines(file: CardDiffFile, extra: ReadonlyMap<number, string>, startLine: number, endLine: number): string {
+  const byLine = new Map<number, string>();
+  for (const h of file.hunks ?? []) {
+    for (const line of h.lines) {
+      if (line.new_line != null && line.new_line >= startLine && line.new_line <= endLine) byLine.set(line.new_line, line.text);
+    }
+  }
+  for (const [n, text] of extra) {
+    if (n >= startLine && n <= endLine && !byLine.has(n)) byLine.set(n, text);
+  }
+  return [...byLine.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n');
+}
 
 function languageOf(path: string): CodeLanguage | null {
   if (/\.py$/i.test(path)) return 'Python';
@@ -148,7 +215,7 @@ function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
 export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
-  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey } = props;
+  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment } = props;
   const files = useMemo(
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
@@ -158,11 +225,35 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const [state, setState] = useState<FileState>(EMPTY_STATE);
   const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
   const [current, setCurrent] = useState<string | null>(null);
+  const [composer, setComposer] = useState<LineSelection | null>(null);
+  const [dragRange, setDragRange] = useState<LineSelection | null>(null);
   const currentRef = useRef<string | null>(null);
+  const anchorRef = useRef<{ readonly path: string; readonly line: number } | null>(null);
+  const dragRef = useRef<{ readonly path: string; readonly anchor: number; current: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const chunks = useRef(new Map<string, Element>());
   const noObserver = typeof IntersectionObserver === 'undefined';
+
+  const activeComposer = composer !== null && composer.headSha === diff.head_sha ? composer : null;
+  const highlight = dragRange !== null && dragRange.headSha === diff.head_sha ? dragRange : activeComposer;
+
+  const { byPath: commentsByPath, unmatched: unmatchedComments } = useMemo(() => {
+    const paths = new Set(files.map((f) => f.path));
+    const byPath = new Map<string, ReviewComment[]>();
+    const unmatched: ReviewComment[] = [];
+    for (const c of comments ?? []) {
+      if (!paths.has(c.path)) {
+        unmatched.push(c);
+        continue;
+      }
+      const bucket = byPath.get(c.path);
+      if (bucket === undefined) byPath.set(c.path, [c]);
+      else bucket.push(c);
+    }
+    return { byPath, unmatched };
+  }, [comments, files]);
 
   useEffect(() => {
     if (noObserver) return undefined;
@@ -201,8 +292,36 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   }, [files]);
 
   useEffect(() => {
+    const onMouseUp = (): void => {
+      const drag = dragRef.current;
+      if (drag === null) return;
+      dragRef.current = null;
+      setDragRange(null);
+      const startLine = Math.min(drag.anchor, drag.current);
+      const endLine = Math.max(drag.anchor, drag.current);
+      anchorRef.current = { path: drag.path, line: drag.anchor };
+      if (drag.moved) suppressClickRef.current = true;
+      setComposer({ headSha: diff.head_sha, path: drag.path, startLine, endLine });
+    };
+    window.addEventListener('mouseup', onMouseUp);
+    return (): void => { window.removeEventListener('mouseup', onMouseUp); };
+  }, [diff.head_sha]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableElementFocused(event.target)) return;
+      if (event.key === 'c' && onCreateComment !== undefined) {
+        const source = event.target instanceof Element ? event.target : document.activeElement;
+        const lineEl = source instanceof Element ? source.closest<HTMLElement>('[data-diff-new-line]') : null;
+        if (lineEl === null || scrollRef.current === null || !scrollRef.current.contains(lineEl)) return;
+        const path = lineEl.getAttribute('data-diff-path');
+        const num = Number(lineEl.getAttribute('data-diff-new-line'));
+        if (path === null || !Number.isInteger(num) || num <= 0) return;
+        event.preventDefault();
+        anchorRef.current = { path, line: num };
+        setComposer({ headSha: diff.head_sha, path, startLine: num, endLine: num });
+        return;
+      }
       const step = event.key === 'j' ? 1 : event.key === 'k' ? -1 : 0;
       if (step === 0) return;
       event.preventDefault();
@@ -211,7 +330,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     };
     window.addEventListener('keydown', onKey);
     return (): void => { window.removeEventListener('keydown', onKey); };
-  }, [files, goTo]);
+  }, [diff.head_sha, files, goTo, onCreateComment]);
 
   const changeMode = (next: string): void => {
     const value: ViewMode = next === 'split' ? 'split' : 'unified';
@@ -262,16 +381,120 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     ));
   };
 
-  const splitSide = (line: SpecDiffLine | null, side: 'old' | 'new', language: CodeLanguage | null): ReactElement =>
+  const onLineMouseDown = (event: ReactMouseEvent<HTMLDivElement>, path: string, lineNum: number): void => {
+    if (!isGutterTarget(event.target) || onCreateComment === undefined || event.button !== 0) return;
+    event.preventDefault();
+    suppressClickRef.current = false;
+    if (event.shiftKey) return;
+    dragRef.current = { path, anchor: lineNum, current: lineNum, moved: false };
+  };
+
+  const onLineMouseEnter = (path: string, lineNum: number): void => {
+    const drag = dragRef.current;
+    if (drag === null || drag.path !== path || drag.current === lineNum) return;
+    drag.current = lineNum;
+    drag.moved = true;
+    setDragRange({
+      headSha: diff.head_sha,
+      path,
+      startLine: Math.min(drag.anchor, lineNum),
+      endLine: Math.max(drag.anchor, lineNum),
+    });
+  };
+
+  const onLineClick = (event: ReactMouseEvent<HTMLDivElement>, path: string, lineNum: number): void => {
+    if (!isGutterTarget(event.target) || onCreateComment === undefined) return;
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (event.shiftKey && anchorRef.current?.path === path) {
+      const a = anchorRef.current.line;
+      setComposer({ headSha: diff.head_sha, path, startLine: Math.min(a, lineNum), endLine: Math.max(a, lineNum) });
+      return;
+    }
+    anchorRef.current = { path, line: lineNum };
+    setComposer({ headSha: diff.head_sha, path, startLine: lineNum, endLine: lineNum });
+  };
+
+  const renderLineSlot = (
+    file: CardDiffFile,
+    extra: ReadonlyMap<number, string>,
+    buckets: FileCommentBuckets,
+    line: SpecDiffLine,
+    numbers: readonly (number | null | undefined)[],
+    side: 'unified' | 'old' | 'new',
+    language: CodeLanguage | null,
+  ): ReactElement => {
+    const newLine = side !== 'old' && line.new_line != null ? line.new_line : null;
+    const oldLine = side !== 'new' && line.old_line != null ? line.old_line : null;
+    const newComments = newLine !== null ? buckets.inlineNew.get(newLine) ?? [] : [];
+    const oldComments = oldLine !== null ? buckets.inlineOld.get(oldLine) ?? [] : [];
+    const rowComments = newComments.length > 0 && oldComments.length > 0
+      ? [...oldComments, ...newComments]
+      : newComments.length > 0 ? newComments : oldComments;
+    const showComposer = newLine !== null && activeComposer !== null && activeComposer.path === file.path && activeComposer.endLine === newLine;
+    const canComment = newLine !== null && onCreateComment !== undefined;
+    const selected = newLine !== null && highlight !== null && highlight.path === file.path && newLine >= highlight.startLine && newLine <= highlight.endLine;
+    const row = (
+      <DiffLineRow className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
+        {renderText(line, language)}
+      </DiffLineRow>
+    );
+    if (!canComment && rowComments.length === 0 && !showComposer) return row;
+    return (
+      <div>
+        {canComment ? (
+          <div
+            tabIndex={0}
+            data-diff-path={file.path}
+            data-diff-new-line={String(newLine)}
+            className="[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            onMouseDown={(e): void => { onLineMouseDown(e, file.path, newLine); }}
+            onMouseEnter={(): void => { onLineMouseEnter(file.path, newLine); }}
+            onClick={(e): void => { onLineClick(e, file.path, newLine); }}
+          >
+            {row}
+          </div>
+        ) : row}
+        {rowComments.length > 0 || showComposer ? (
+          <div className="px-2 py-0.5">
+            {rowComments.map((c) => (
+              <InlineCommentThread key={c.id} comment={c} onUpdate={onUpdateComment} onDelete={onDeleteComment} />
+            ))}
+            {showComposer && activeComposer !== null && onCreateComment !== undefined ? (
+              <InlineCommentComposer
+                label={formatLineRange(activeComposer.startLine, activeComposer.endLine)}
+                submitLabel="Comment"
+                ariaLabel={`Comment on ${file.path} ${formatLineRange(activeComposer.startLine, activeComposer.endLine)}`}
+                onSubmit={async (body): Promise<void> => {
+                  const lineText = collectQuotedLines(file, extra, activeComposer.startLine, activeComposer.endLine);
+                  await onCreateComment({
+                    commit_sha: diff.head_sha,
+                    path: file.path,
+                    side: 'New',
+                    start_line: activeComposer.startLine,
+                    end_line: activeComposer.endLine,
+                    line_text: lineText,
+                    body,
+                  });
+                  setComposer(null);
+                }}
+                onCancel={(): void => { setComposer(null); }}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: CodeLanguage | null): ReactElement =>
     line === null
       ? <DiffLineRow className="bg-muted/50" numbers={[null]}>{' '}</DiffLineRow>
-      : (
-        <DiffLineRow className={DIFF_LINE_CLASS[line.kind]} numbers={[side === 'old' ? line.old_line : line.new_line]} sign={SIGN[line.kind]}>
-          {renderText(line, language)}
-        </DiffLineRow>
-      );
+      : renderLineSlot(file, extra, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
 
-  const renderHunk = (file: CardDiffFile, shownHunk: ShownHunk, index: number): ReactElement => {
+  const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
     const language = languageOf(file.path);
     const aboveEnd = shownHunk.aboveStart + shownHunk.above - 1;
     const rows: readonly (SpecDiffLine | SplitRow)[] = mode === 'unified' ? shownHunk.lines : pairLines(shownHunk.lines);
@@ -294,9 +517,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               {noObserver || near.has(key)
                 ? mode === 'unified'
                   ? group.map((row, r) => ('kind' in row ? (
-                    <DiffLineRow key={r} className={DIFF_LINE_CLASS[row.kind]} numbers={[row.old_line, row.new_line]} sign={SIGN[row.kind]}>
-                      {renderText(row, language)}
-                    </DiffLineRow>
+                    <Fragment key={r}>{renderLineSlot(file, extra, buckets, row, [row.old_line, row.new_line], 'unified', language)}</Fragment>
                   ) : null))
                   : (
                     <div className="grid grid-cols-2">
@@ -304,7 +525,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                         <div key={side} data-side={side} className="min-w-0 overflow-x-auto">
                           <div className="w-max min-w-full">
                             {group.map((row, r) => ('kind' in row ? null : (
-                              <Fragment key={r}>{splitSide(side === 'old' ? row.left : row.right, side, language)}</Fragment>
+                              <Fragment key={r}>{splitSide(file, extra, buckets, side === 'old' ? row.left : row.right, side, language)}</Fragment>
                             )))}
                           </div>
                         </div>
@@ -319,9 +540,14 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     );
   };
 
-  const renderBody = (listed: CardDiffFile): ReactNode => {
-    const key = keyOf(listed);
-    const file = state.loaded[key] ?? listed;
+  const renderBody = (
+    listed: CardDiffFile,
+    key: string,
+    file: CardDiffFile,
+    extra: ReadonlyMap<number, string>,
+    merged: readonly ShownHunk[] | null,
+    buckets: FileCommentBuckets,
+  ): ReactNode => {
     const error = state.errors[key];
     if (file.is_image) {
       const side = (which: DiffSide, label: string, path: string): ReactElement => (
@@ -347,16 +573,14 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         </div>
       );
     }
-    if (hunks.length === 0) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
-    const extra = state.extra[key] ?? new Map<number, string>();
-    const merged = mergeHunks(hunks, extra);
+    if (merged === null || merged.length === 0) return <p className="p-3 text-xs text-muted-foreground">No changes</p>;
     const last = merged[merged.length - 1]?.hunk;
     const canBelow = last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
       <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-[11px] leading-5">
         <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
-          {merged.map((m, i) => renderHunk(file, m, i))}
+          {merged.map((m, i) => renderHunk(file, extra, buckets, m, i))}
         </div>
         {canBelow ? (
           <Button variant="ghost" size="xs" ariaLabel={`Show more lines after line ${String(bottom)} of ${file.path}`} onClick={(): void => { loadLines(listed, bottom + 1, MORE_LINES, true); }}>
@@ -420,33 +644,60 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           <div className="ml-auto flex items-center gap-2">{props.actions}</div>
         </div>
         <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-auto px-3 pb-6">
+          {unmatchedComments.length > 0 ? (
+            <div data-testid="unmatched-file-comments" className="space-y-1.5">
+              {unmatchedComments.map((c) => (
+                <InlineCommentThread key={c.id} comment={c} showPath showQuote onUpdate={onUpdateComment} onDelete={onDeleteComment} />
+              ))}
+            </div>
+          ) : null}
           {files.length === 0 ? <p className="text-muted-foreground">No changes</p> : null}
-          {files.map((file) => {
-            const open = state.open[file.path] ?? !file.viewed;
+          {files.map((listed) => {
+            const open = state.open[listed.path] ?? !listed.viewed;
+            const fileComments = commentsByPath.get(listed.path) ?? [];
+            const key = keyOf(listed);
+            const loadedFile = state.loaded[key] ?? listed;
+            const extra = state.extra[key] ?? new Map<number, string>();
+            const merged = open && !loadedFile.is_image && !loadedFile.is_binary && loadedFile.hunks != null && loadedFile.hunks.length > 0
+              ? mergeHunks(loadedFile.hunks, extra)
+              : null;
+            const buckets = open ? partitionFileComments(fileComments, merged) : null;
             return (
-              <section key={file.path} aria-label={file.path} data-path={file.path}>
+              <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
-                  <Button variant="ghost" size="icon-sm" ariaLabel={`${open ? 'Collapse' : 'Expand'} ${file.path}`} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [file.path]: !open } })); }}>
+                  <Button variant="ghost" size="icon-sm" ariaLabel={`${open ? 'Collapse' : 'Expand'} ${listed.path}`} onClick={(): void => { setState((s) => ({ ...s, open: { ...s.open, [listed.path]: !open } })); }}>
                     {open ? <ChevronDown /> : <ChevronRight />}
                   </Button>
                   <span className="min-w-0 truncate font-mono text-foreground">
-                    {file.old_path != null && file.old_path !== file.path ? <><bdi>{file.old_path}</bdi>{' → '}</> : null}
-                    <bdi>{file.path}</bdi>
+                    {listed.old_path != null && listed.old_path !== listed.path ? <><bdi>{listed.old_path}</bdi>{' → '}</> : null}
+                    <bdi>{listed.path}</bdi>
                   </span>
-                  <Button variant="ghost" size="icon-sm" ariaLabel={`Copy path ${file.path}`} onClick={(): void => { navigator.clipboard?.writeText(file.path).catch(() => undefined); }}>
+                  <Button variant="ghost" size="icon-sm" ariaLabel={`Copy path ${listed.path}`} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
                     <Copy />
                   </Button>
-                  <span className="text-[11px]">{counts(file.insertions, file.deletions)}</span>
+                  <span className="text-[11px]">{counts(listed.insertions, listed.deletions)}</span>
+                  {!open && fileComments.length > 0 ? (
+                    <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">
+                      {`${String(fileComments.length)} ${fileComments.length === 1 ? 'comment' : 'comments'}`}
+                    </span>
+                  ) : null}
                   <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-muted-foreground">
-                    <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={file.viewed} aria-label={`Viewed ${file.path}`} onChange={(e): void => {
+                    <input type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={listed.viewed} aria-label={`Viewed ${listed.path}`} onChange={(e): void => {
                       const viewed = e.currentTarget.checked;
-                      setState((s) => { const next = { ...s.open }; delete next[file.path]; return { ...s, open: next }; });
-                      onViewedChange(file.path, file.patch_hash, viewed);
+                      setState((s) => { const next = { ...s.open }; delete next[listed.path]; return { ...s, open: next }; });
+                      onViewedChange(listed.path, listed.patch_hash, viewed);
                     }} />
                     Viewed
                   </label>
                 </header>
-                {open ? renderBody(file) : null}
+                {open && buckets !== null && buckets.aboveFile.length > 0 ? (
+                  <div data-testid={`line-changed-comments-${listed.path}`} className="mb-2 space-y-1.5">
+                    {buckets.aboveFile.map((c) => (
+                      <InlineCommentThread key={c.id} comment={c} showQuote onUpdate={onUpdateComment} onDelete={onDeleteComment} />
+                    ))}
+                  </div>
+                ) : null}
+                {open && buckets !== null ? renderBody(listed, key, loadedFile, extra, merged, buckets) : null}
               </section>
             );
           })}
