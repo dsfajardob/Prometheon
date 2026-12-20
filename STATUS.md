@@ -34,8 +34,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic): in the epic (39ad549d, full gate green) are
   BOARD 01 to 04 but 02D; WORK 01 to 04, 06 to 10; QA 01 to 08; DIFF 01 to 05B (schema 32);
-  REVIEW 01, 01B, 01C, 02, 03. Merged on its branch: QA-09. On Antigravity: REVIEW-02B (fix
-  round), REVIEW-04, REVIEW-05, BOARD-02D. Then DIFF-06, WORK-05, REVIEW-02C. The gate fails
+  REVIEW 01, 01B, 01C, 02, 03. Merged on their branch: QA-09, REVIEW-02B, REVIEW-05,
+  BOARD-02D; REVIEW-04 is in its gate. Then DIFF-06, WORK-05, REVIEW-02C. The gate fails
   on a lint warning and runs every Rust test file.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
@@ -79,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-386 of 661 plan rows done (58%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+389 of 661 plan rows done (59%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
