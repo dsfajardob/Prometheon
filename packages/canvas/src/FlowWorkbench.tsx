@@ -1167,11 +1167,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         onChangeTab={setActiveSessionTab}
         onBackToHome={closeSession}
         documentsClient={resolvedIdentityClient}
+        estimateClient={estimateClient}
       />
     ),
     [
       activeSessionTab,
       closeSession,
+      estimateClient,
       knownFlows,
       resolvedIdentityClient,
       resolvedRegistry,

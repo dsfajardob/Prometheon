@@ -1,5 +1,7 @@
-import type { CardEstimate, EstimateProvenance, EstimateRange, SessionEstimate, UsdMissing, UsdRange } from '@prometheon/contracts';
-import { formatTokensCompact, formatUsd } from './sessionFormatters';
+import type {
+  CardActual, CardEstimate, EstimateProvenance, EstimateRange, SessionEstimate, UsdMissing, UsdRange,
+} from '@prometheon/contracts';
+import { formatDurationCompact, formatTokensCompact, formatUsd } from './sessionFormatters';
 
 /** "min to max", or one value when both ends read the same. */
 function formatSpan(range: EstimateRange | UsdRange, format: (n: number) => string): string {
@@ -77,4 +79,51 @@ export function usdText(estimate: CardEstimate | SessionEstimate): string {
 /** The token text of a card or session estimate: the range, or why it is missing. */
 export function tokensText(estimate: CardEstimate | SessionEstimate): string {
   return estimate.tokens != null ? formatTokenRange(estimate.tokens) : TOKENS_MISSING_LABEL;
+}
+
+/** Said once wherever actuals are shown: active work leaves out Human Review and gate waits. */
+export const GATE_WAITS_NOTE = 'Waits at gates are not counted';
+
+/** What a card took: "7 min 3 s · 42k tokens · $0.80", never 0 tokens when no run reported usage. */
+export function actualText(actual: CardActual): string {
+  const tokens = actual.input_tokens + actual.output_tokens + actual.cache_read_tokens;
+  const missingRuns = actual.runs_missing_usage ?? [];
+  const tokensPart = tokens === 0 && missingRuns.length > 0 ? TOKENS_MISSING_LABEL : `${formatTokensCompact(tokens)} tokens`;
+  const usdPart = actual.usd != null ? formatUsd(actual.usd)
+    : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : NO_PRICE_LABEL;
+  return `${formatDurationCompact(actual.active_secs * 1000)} · ${tokensPart} · ${usdPart}`;
+}
+
+/** "2 runs reported no usage", or null when every run did. */
+export function missingUsageText(runIds: readonly string[]): string | null {
+  const n = runIds.length;
+  return n === 0 ? null : `${String(n)} run${n === 1 ? '' : 's'} reported no usage`;
+}
+
+/** The selection gate's total over the chosen cards' estimates (undefined: a card with none). */
+export interface SelectedTotal { readonly text: string; readonly partial: boolean }
+
+/**
+ * Tokens and USD are the sums of the cards' ranges, or say why they are missing. Time is not a
+ * sum, as cards run side by side: `durationSecs` is the session's own, given only when it covers
+ * exactly the chosen cards. Null when no chosen card has an estimate.
+ */
+export function selectedTotal(
+  estimates: readonly (CardEstimate | undefined)[], durationSecs: EstimateRange | null, unestimated: boolean,
+): SelectedTotal | null {
+  const known = estimates.filter((e) => e !== undefined);
+  if (known.length === 0) return null;
+  const sum = (ranges: readonly EstimateRange[]): EstimateRange =>
+    ranges.reduce((a, r) => ({ min: a.min + r.min, max: a.max + r.max }), { min: 0, max: 0 });
+  const noTokens = known.find((e) => e.tokens == null);
+  const noUsd = known.find((e) => e.usd == null);
+  const parts = [
+    ...(durationSecs !== null ? [formatMinutesRange(durationSecs)] : []),
+    noTokens !== undefined ? TOKENS_MISSING_LABEL : formatTokenRange(sum(known.flatMap((e) => e.tokens ?? []))),
+    noUsd !== undefined ? usdText(noUsd) : formatUsdRange(sum(known.flatMap((e) => e.usd ?? []))),
+  ];
+  const sources = new Set(known.map((e) => provenanceLabel(e.provenance)));
+  const [source] = sources;
+  if (sources.size === 1 && source !== undefined) parts.push(source);
+  return { text: parts.join(' · '), partial: unestimated || known.length < estimates.length };
 }

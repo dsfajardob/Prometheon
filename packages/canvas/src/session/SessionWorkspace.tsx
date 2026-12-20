@@ -36,7 +36,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
@@ -65,6 +65,7 @@ import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 import { CopyToProjectModal } from './CopyToProjectModal';
 import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
+import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 
 export interface SessionWorkspaceProps {
@@ -83,6 +84,8 @@ export interface SessionWorkspaceProps {
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
   /** Lists the session's documents and copies them to the project; without one nothing is copied. */
   readonly documentsClient?: GitDeliveryApiClient | undefined;
+  /** Reads what the cards took for the Plan and the Summary; without one no actuals are shown. */
+  readonly estimateClient?: EstimateApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -194,6 +197,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onOpenProjectSpec,
     onCopyToProject,
     documentsClient,
+    estimateClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -846,13 +850,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel */}
       <main className="flex-1">
         {activeView === undefined ? null : (
-          <Suspense fallback={<SessionViewFallback />}>
-            <SessionViewSlot
-              key={activeView.id}
-              Component={getLazySessionView(activeView)}
-              viewProps={viewProps}
-            />
-          </Suspense>
+          <EstimateClientContext value={estimateClient ?? null}>
+            <Suspense fallback={<SessionViewFallback />}>
+              <SessionViewSlot
+                key={activeView.id}
+                Component={getLazySessionView(activeView)}
+                viewProps={viewProps}
+              />
+            </Suspense>
+          </EstimateClientContext>
         )}
         {pluginScope === null ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
