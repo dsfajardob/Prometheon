@@ -359,6 +359,8 @@ export interface Spec003ApiClient {
   getCardDiff?: (sessionId: SessionId, cardId: CardId, query: CardDiffQuery) => Promise<CardDiffResponse>;
   /** Unchanged lines of a file of the diff on screen (`GET …/diff/lines`); 409 `diff_changed` once that diff is gone. */
   getCardDiffLines?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number) => Promise<DiffLinesResponse>;
+  /** One file of the diff on screen with its hunks, large or generated (`GET …/diff?path=&commit=<head_sha>`); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
+  getCardDiffFile?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery) => Promise<CardDiffFile>;
   /** The URL of a file's raw bytes (`GET …/diff/raw`), for an image or a link: nothing is fetched. */
   cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
   /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
@@ -2016,6 +2018,15 @@ export function createSpec003ApiClient(
     getCardDiff(sessionId: SessionId, cardId: CardId, query: CardDiffQuery): Promise<CardDiffResponse> {
       const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null]]);
       return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+    },
+
+    getCardDiffFile(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery): Promise<CardDiffFile> {
+      const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null], ['path', query.path], ['commit', query.commit]]);
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => {
+        const file = parseCardDiffResponse(raw).files.find((f) => f.path === query.path);
+        if (file === undefined) throw new Error(`The daemon did not answer the file '${query.path}'.`);
+        return file;
+      });
     },
 
     getCardDiffLines(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number): Promise<DiffLinesResponse> {
