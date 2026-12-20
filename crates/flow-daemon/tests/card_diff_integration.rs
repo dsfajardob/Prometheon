@@ -598,3 +598,615 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
     );
     Ok(())
 }
+
+#[cfg(unix)]
+mod driver_commits {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use async_trait::async_trait;
+    use axum::http::{Method, StatusCode};
+    use flow_contracts::{
+        BoardColumn, CardFolderCommits, CardReviewEntry, CliProviderDetector, DeliveryOutcome,
+        EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _,
+        GateDecision, HarnessDetection, HarnessId, LoginState, MergeOutcome, NewEvent, Session,
+        SessionCard, SessionEvent, card_branch_name, session_branch_name,
+        session_runtime::OpenGate,
+    };
+    use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
+    use serde_json::{Value, json};
+
+    use super::{TestResult, call, git, support};
+
+    const WAIT: Duration = Duration::from_secs(90);
+
+    struct FakeTeam(PathBuf);
+
+    #[async_trait]
+    impl CliProviderDetector for FakeTeam {
+        async fn detect(&self) -> Vec<HarnessDetection> {
+            let found = |(id, binary): (&str, &str)| HarnessDetection {
+                harness_id: HarnessId::new(id),
+                installed: true,
+                version: Some("1.0.0-fake".to_owned()),
+                resolved_path: Some(self.0.join(binary)),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            };
+            [("ClaudeCode", "claude"), ("Codex", "codex")]
+                .into_iter()
+                .map(found)
+                .collect()
+        }
+    }
+
+    struct Bench {
+        _tmp: tempfile::TempDir,
+        ws: PathBuf,
+        other: Option<PathBuf>,
+        f1: String,
+        f2: Option<String>,
+        d: RunningDaemon,
+        sid: String,
+    }
+
+    async fn req_ok(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
+        let (status, out) = call(d, m, uri, body).await?;
+        if !status.is_success() {
+            return Err(format!("{uri}: {status} {out}").into());
+        }
+        Ok(out)
+    }
+
+    async fn bench(second_folder: bool, cards: &[&str]) -> TestResult<Bench> {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let (bin, ws) = (root.join("bin"), root.join("ws"));
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(&ws)?;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+        for binary in ["claude", "codex"] {
+            let script = format!("#!/bin/sh\nexec node '{}' \"$@\"\n", fake.display());
+            std::fs::write(bin.join(binary), script)?;
+            std::fs::set_permissions(bin.join(binary), std::fs::Permissions::from_mode(0o755))?;
+        }
+        let init_repo = |dir: &Path| -> TestResult {
+            git(dir, &["init", "-q", "-b", "main"])?;
+            std::fs::write(dir.join("README.md"), "# Notes\n")?;
+            git(dir, &["add", "-A"])?;
+            git(dir, &["commit", "-q", "-m", "init"])?;
+            Ok(())
+        };
+        init_repo(&ws)?;
+        let other = if second_folder {
+            let dir = root.join("other");
+            std::fs::create_dir_all(&dir)?;
+            init_repo(&dir)?;
+            Some(dir)
+        } else {
+            None
+        };
+        let config = DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        let detector = Arc::new(FakeTeam(bin));
+        let d =
+            flow_daemon::start_daemon_with_detector(support::accepted(config), detector).await?;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../definitions/flows/tpl_software_factory.json");
+        let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        flow["flow_id"] = json!("flw_diff_team");
+        flow["is_template"] = json!(false);
+        flow["turns"][2]["gate"] = json!({"kind": "approve_card"});
+        if let Some(review) = flow["turns"][3].as_object_mut() {
+            review.insert("output_kind".to_owned(), json!("Any"));
+            review.remove("step_mode");
+            review.remove("gate");
+        }
+        let flow_cfg: FlowConfigFile = serde_json::from_value(flow)?;
+        let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+        req_ok(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
+        let project = req_ok(
+            &d,
+            Method::POST,
+            "/api/projects",
+            json!({"name": "Notes", "description": "", "root_path": ws}),
+        )
+        .await?;
+        let pid = project["id"].as_str().ok_or("no project id")?;
+        let f1 = project["linked_folders"][0]["id"]
+            .as_str()
+            .ok_or("no folder id")?
+            .to_owned();
+        let f2 = match &other {
+            Some(dir) => {
+                let body = json!({
+                    "path": dir, "label": "Other", "is_primary_output": false,
+                    "access": "ReadWrite", "description": ""
+                });
+                let folder = req_ok(
+                    &d,
+                    Method::POST,
+                    &format!("/api/projects/{pid}/folders"),
+                    body,
+                )
+                .await?;
+                Some(folder["id"].as_str().ok_or("no second folder")?.to_owned())
+            }
+            None => None,
+        };
+        let req = json!({
+            "project_id": pid, "flow_id": "flw_diff_team", "title": "Notes",
+            "brief": "A notes app.", "yolo_enabled": false, "turns": [],
+            "cards_by": "user", "delivery_policy": "AfterEachCard", "max_rounds": 2
+        });
+        let sid = req_ok(&d, Method::POST, "/api/sessions", req).await?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+        for code in cards {
+            let card = json!({
+                "code": code, "title": format!("Card {code}"), "brief": "Written by the person.",
+                "acceptance_criteria": "It works.", "column": "Backlog",
+                "tags": ["backend"], "depends_on_codes": [], "folder_id": f1
+            });
+            req_ok(
+                &d,
+                Method::POST,
+                &format!("/api/sessions/{sid}/cards"),
+                card,
+            )
+            .await?;
+        }
+        Ok(Bench {
+            _tmp: tmp,
+            ws,
+            other,
+            f1,
+            f2,
+            d,
+            sid,
+        })
+    }
+
+    impl Bench {
+        async fn wait(
+            &self,
+            done: impl Fn(&Session, &[OpenGate]) -> bool,
+        ) -> TestResult<(Session, Vec<OpenGate>)> {
+            let start = Instant::now();
+            loop {
+                let uri = format!("/api/sessions/{}", self.sid);
+                let s: Session =
+                    serde_json::from_value(req_ok(&self.d, Method::GET, &uri, Value::Null).await?)?;
+                let WorkspaceLookup::Open(store) =
+                    self.d.state().workspaces.lookup(&self.ws).await?
+                else {
+                    return Err("workspace store not open".into());
+                };
+                let open: Vec<_> = store
+                    .db()
+                    .list_gates(Some(&s.id))
+                    .await?
+                    .into_iter()
+                    .filter_map(|(g, o)| o.then_some(g))
+                    .collect();
+                if done(&s, &open) {
+                    return Ok((s, open));
+                }
+                assert!(start.elapsed() < WAIT, "never reached: {:?}", s.cards);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        async fn events(&self) -> TestResult<Vec<SessionEvent>> {
+            let WorkspaceLookup::Open(store) = self.d.state().workspaces.lookup(&self.ws).await?
+            else {
+                return Err("workspace store not open".into());
+            };
+            let filter = EventFilter {
+                session_id: Some(flow_contracts::SessionId::new(self.sid.as_str())),
+                run_id: None,
+            };
+            let log = store
+                .db()
+                .event_store()
+                .replay(&filter, 0, u32::MAX)
+                .await?;
+            Ok(log
+                .into_iter()
+                .filter_map(|e| match e.payload {
+                    EventPayload::Session(event) => Some(event),
+                    EventPayload::Run(_) => None,
+                })
+                .collect())
+        }
+
+        async fn decide(&self, gate: &OpenGate, decision: GateDecision) -> TestResult {
+            let uri = format!("/api/sessions/{}/gates/{}/decide", self.sid, gate.gate_id);
+            let body = json!({"expected_version": gate.version, "decision": decision});
+            req_ok(&self.d, Method::POST, &uri, body).await.map(drop)
+        }
+    }
+
+    fn card<'a>(s: &'a Session, code: &str) -> TestResult<&'a SessionCard> {
+        Ok(s.cards
+            .iter()
+            .find(|c| c.code == code)
+            .ok_or(format!("no card {code}"))?)
+    }
+
+    fn gate_of<'a>(gates: &'a [OpenGate], c: &SessionCard) -> Option<&'a OpenGate> {
+        gates.iter().find(|g| g.card_id.as_ref() == Some(&c.id))
+    }
+
+    fn file_paths(diff: &Value) -> Vec<String> {
+        (diff["files"].as_array().into_iter().flatten())
+            .filter_map(|f| f["path"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn entry_for<'a>(c: &'a SessionCard, folder_id: &str) -> TestResult<&'a CardFolderCommits> {
+        Ok(c.folder_commits
+            .iter()
+            .flatten()
+            .find(|e| e.folder_id == folder_id)
+            .ok_or(format!("no folder_commits entry for {folder_id}"))?)
+    }
+
+    fn worktree_of(repo: &Path, branch: &str) -> TestResult<PathBuf> {
+        let out = git(repo, &["worktree", "list", "--porcelain"])?;
+        let path = out
+            .split("\n\n")
+            .find(|blk| blk.contains(branch))
+            .and_then(|blk| blk.lines().find_map(|l| l.strip_prefix("worktree ")))
+            .ok_or(format!("no worktree for {branch}"))?;
+        Ok(PathBuf::from(path))
+    }
+
+    fn pre_merge_card(
+        repo: &Path,
+        session_branch: &str,
+        card_branch: &str,
+    ) -> TestResult<(String, String, String)> {
+        let s_head = git(
+            repo,
+            &["rev-parse", &format!("refs/heads/{session_branch}")],
+        )?;
+        let c_head = git(repo, &["rev-parse", &format!("refs/heads/{card_branch}")])?;
+        let base = git(repo, &["merge-base", &s_head, &c_head])?;
+        let tree = git(repo, &["merge-tree", "--write-tree", &s_head, &c_head])?;
+        let commit = git(
+            repo,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &s_head,
+                "-p",
+                &c_head,
+                "-m",
+                "Merge card",
+            ],
+        )?;
+        git(
+            repo,
+            &[
+                "update-ref",
+                &format!("refs/heads/{session_branch}"),
+                &commit,
+                &s_head,
+            ],
+        )?;
+        Ok((commit, base, c_head))
+    }
+
+    /// Approval records `merged_base_sha`, `merged_head_sha` and `reviewed_sha` per folder (so
+    /// post-merge diff answers the same files with `from_saved_artifact: true`), send-back records
+    /// `reviewed_sha` (so `since=last_review` shows only rework's commit), and requeue clears the
+    /// card's entries.
+    #[tokio::test]
+    async fn driver_records_merged_reviewed_two_folders_and_clears_on_requeue() -> TestResult {
+        let b = bench(true, &["A", "B"]).await?;
+        let outcome = async {
+            let both =
+                |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+            let (s, gates) = b.wait(both).await?;
+            let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+            let f2 = b.f2.as_deref().ok_or("no f2")?;
+            let other = b.other.as_deref().ok_or("no other repo")?;
+
+            // Add a commit on card A's branch in the second linked folder while A waits at its gate.
+            let a_branch = card_branch_name(&s.id, "A").ok_or("no branch")?;
+            let wt2 = worktree_of(other, &a_branch)?;
+            std::fs::write(wt2.join("second.txt"), "from folder 2\n")?;
+            git(&wt2, &["add", "-A"])?;
+            git(&wt2, &["commit", "-q", "-m", "second folder work"])?;
+
+            let a_diff_base = format!("/api/sessions/{}/cards/{}/diff", b.sid, a.id);
+            let before_f1 = req_ok(&b.d, Method::GET, &a_diff_base, Value::Null).await?;
+            let before_f2 = req_ok(
+                &b.d,
+                Method::GET,
+                &format!("{a_diff_base}?folder={f2}"),
+                Value::Null,
+            )
+            .await?;
+            assert!(!file_paths(&before_f1).is_empty());
+            assert_eq!(file_paths(&before_f2), vec!["second.txt".to_owned()]);
+
+            // (a) + (c): approve A -> merges in both folders, records both entries, diff matches
+            // pre-merge with `from_saved_artifact: true`.
+            b.decide(
+                gate_of(&gates, &a).ok_or("no gate A")?,
+                GateDecision::Approve,
+            )
+            .await?;
+            let a_done = |s: &Session, _: &[OpenGate]| {
+                card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+            };
+            let (s, gates) = b.wait(a_done).await?;
+            let a_now = card(&s, "A")?;
+            assert_eq!(a_now.folder_commits.as_ref().map(Vec::len), Some(2));
+            for (fid, before) in [(b.f1.as_str(), &before_f1), (f2, &before_f2)] {
+                let entry = entry_for(a_now, fid)?;
+                assert_eq!(
+                    entry.merged_base_sha.as_deref(),
+                    before["base_sha"].as_str()
+                );
+                assert_eq!(
+                    entry.merged_head_sha.as_deref(),
+                    before["head_sha"].as_str()
+                );
+                assert_eq!(entry.reviewed_sha.as_deref(), before["head_sha"].as_str());
+                let after = req_ok(
+                    &b.d,
+                    Method::GET,
+                    &format!("{a_diff_base}?folder={fid}"),
+                    Value::Null,
+                )
+                .await?;
+                assert_eq!(after["from_saved_artifact"], json!(true));
+                assert_eq!(file_paths(&after), file_paths(before));
+            }
+
+            // (d): take back A's deliveries and requeue A -> loses its folder_commits entries.
+            let start = Instant::now();
+            loop {
+                let delivered = b
+                    .events()
+                    .await?
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            SessionEvent::DeliveryFinished {
+                                outcome: DeliveryOutcome::Delivered { .. },
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+                if delivered >= 2 {
+                    break;
+                }
+                assert!(start.elapsed() < WAIT, "A deliveries never finished");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let delivs = req_ok(
+                &b.d,
+                Method::GET,
+                &format!("/api/sessions/{}/deliveries", b.sid),
+                Value::Null,
+            )
+            .await?;
+            for rec in delivs.as_array().into_iter().flatten() {
+                if let Some(did) = rec["delivery_id"].as_str() {
+                    req_ok(
+                        &b.d,
+                        Method::POST,
+                        &format!("/api/sessions/{}/deliveries/{did}/take-back", b.sid),
+                        Value::Null,
+                    )
+                    .await?;
+                }
+            }
+            let (st, requeued) = call(
+                &b.d,
+                Method::POST,
+                &format!("/api/sessions/{}/cards/requeue-taken-back", b.sid),
+                json!({"card_ids": [a.id]}),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::OK, "{requeued}");
+            let s_after: Session = serde_json::from_value(
+                req_ok(
+                    &b.d,
+                    Method::GET,
+                    &format!("/api/sessions/{}", b.sid),
+                    Value::Null,
+                )
+                .await?,
+            )?;
+            let a_requeued = card(&s_after, "A")?;
+            assert_eq!(a_requeued.column, BoardColumn::Backlog);
+            assert_eq!(a_requeued.folder_commits, None);
+
+            // (b): send B back -> records reviewed_sha -> rework adds 1 commit -> since=last_review
+            // shows only that new commit's change.
+            let b_diff_base = format!("/api/sessions/{}/cards/{}/diff", b.sid, bc.id);
+            let b_before = req_ok(&b.d, Method::GET, &b_diff_base, Value::Null).await?;
+            let b_first_head = b_before["head_sha"].as_str().ok_or("no B head")?.to_owned();
+            let b_first_files = file_paths(&b_before);
+            assert_eq!(b_first_files.len(), 1);
+            let b_gate_1 = gate_of(&gates, &bc).ok_or("no gate B")?.clone();
+            b.decide(
+                &b_gate_1,
+                GateDecision::SendBack {
+                    note: "Add one more change for review.".to_owned(),
+                },
+            )
+            .await?;
+            let b_again = |s: &Session, g: &[OpenGate]| {
+                card(s, "B")
+                    .is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != b_gate_1.gate_id))
+            };
+            let (s, _) = b.wait(b_again).await?;
+            let b_now = card(&s, "B")?;
+            let b_entry = entry_for(b_now, &b.f1)?;
+            assert_eq!(b_entry.reviewed_sha.as_deref(), Some(b_first_head.as_str()));
+            assert_eq!(b_entry.merged_base_sha, None);
+            assert_eq!(b_entry.merged_head_sha, None);
+            let b_whole = req_ok(&b.d, Method::GET, &b_diff_base, Value::Null).await?;
+            let b_since = req_ok(
+                &b.d,
+                Method::GET,
+                &format!("{b_diff_base}?since=last_review"),
+                Value::Null,
+            )
+            .await?;
+            assert_eq!(b_since["since_last_review"], json!(true));
+            assert_eq!(b_since["from_saved_artifact"], json!(false));
+            assert_eq!(b_since["base_sha"].as_str(), Some(b_first_head.as_str()));
+            let since_files = file_paths(&b_since);
+            assert_eq!(file_paths(&b_whole).len(), 2);
+            assert_eq!(since_files.len(), 1);
+            assert_ne!(since_files, b_first_files);
+            Ok(())
+        }
+        .await;
+        b.d.shutdown().await;
+        outcome
+    }
+
+    /// Crash recovery (decision 4): when a card's branch is already merged on the session branch
+    /// with no `CardMerged::Merged` logged, approval looks up that merge commit, logs `Merged`
+    /// with it and records its parent shas; a second pass after a logged `Merged` writes no event.
+    #[tokio::test]
+    async fn already_merged_branch_recovers_merge_commit_once_and_never_duplicates() -> TestResult {
+        let b = bench(false, &["A", "B"]).await?;
+        let outcome = async {
+            let both =
+                |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+            let (s, gates) = b.wait(both).await?;
+            let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+            let session_branch = session_branch_name(&s.id);
+
+            // Card A: already merged in Git, nothing in the event log.
+            let a_branch = card_branch_name(&s.id, "A").ok_or("no A branch")?;
+            let (m_a, base_a, head_a) = pre_merge_card(&b.ws, &session_branch, &a_branch)?;
+            b.decide(
+                gate_of(&gates, &a).ok_or("no gate A")?,
+                GateDecision::Approve,
+            )
+            .await?;
+            let a_done = |s: &Session, _: &[OpenGate]| {
+                card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+            };
+            let (s, gates) = b.wait(a_done).await?;
+            let a_entry = entry_for(card(&s, "A")?, &b.f1)?;
+            assert_eq!(a_entry.merged_base_sha.as_deref(), Some(base_a.as_str()));
+            assert_eq!(a_entry.merged_head_sha.as_deref(), Some(head_a.as_str()));
+            assert_eq!(a_entry.reviewed_sha.as_deref(), Some(head_a.as_str()));
+            let a_merges: Vec<_> = b
+                .events()
+                .await?
+                .into_iter()
+                .filter_map(|e| {
+                    let SessionEvent::CardMerged { card_id, outcome } = e else {
+                        return None;
+                    };
+                    (card_id == a.id).then_some(outcome)
+                })
+                .collect();
+            assert_eq!(
+                a_merges,
+                vec![MergeOutcome::Merged {
+                    commit: m_a.clone()
+                }]
+            );
+            let reviews: Vec<CardReviewEntry> = serde_json::from_value(
+                req_ok(
+                    &b.d,
+                    Method::GET,
+                    &format!("/api/sessions/{}/cards/{}/reviews", b.sid, a.id),
+                    Value::Null,
+                )
+                .await?,
+            )?;
+            assert_eq!(
+                reviews
+                    .iter()
+                    .map(|r| r.merge_commit.as_deref())
+                    .collect::<Vec<_>>(),
+                vec![Some(m_a.as_str())]
+            );
+            let a_diff = req_ok(
+                &b.d,
+                Method::GET,
+                &format!("/api/sessions/{}/cards/{}/diff", b.sid, a.id),
+                Value::Null,
+            )
+            .await?;
+            assert_eq!(a_diff["from_saved_artifact"], json!(true));
+            assert_eq!(a_diff["base_sha"].as_str(), Some(base_a.as_str()));
+            assert_eq!(a_diff["head_sha"].as_str(), Some(head_a.as_str()));
+
+            // Card B: already merged in Git AND `CardMerged::Merged` already logged -> approval
+            // moves B to Done without writing another `CardMerged` or `NothingToMerge` event.
+            let b_branch = card_branch_name(&s.id, "B").ok_or("no B branch")?;
+            let (m_b, _, _) = pre_merge_card(&b.ws, &session_branch, &b_branch)?;
+            let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+                return Err("workspace store not open".into());
+            };
+            store
+                .db()
+                .event_store()
+                .append(NewEvent::session(
+                    s.id.clone(),
+                    None,
+                    SessionEvent::CardMerged {
+                        card_id: bc.id.clone(),
+                        outcome: MergeOutcome::Merged {
+                            commit: m_b.clone(),
+                        },
+                    },
+                ))
+                .await?;
+            b.decide(
+                gate_of(&gates, &bc).ok_or("no gate B")?,
+                GateDecision::Approve,
+            )
+            .await?;
+            let b_done = |s: &Session, _: &[OpenGate]| {
+                card(s, "B").is_ok_and(|c| c.column == BoardColumn::Done)
+            };
+            b.wait(b_done).await?;
+            let b_merges: Vec<_> = b
+                .events()
+                .await?
+                .into_iter()
+                .filter_map(|e| {
+                    let SessionEvent::CardMerged { card_id, outcome } = e else {
+                        return None;
+                    };
+                    (card_id == bc.id).then_some(outcome)
+                })
+                .collect();
+            assert_eq!(b_merges, vec![MergeOutcome::Merged { commit: m_b }]);
+            Ok(())
+        }
+        .await;
+        b.d.shutdown().await;
+        outcome
+    }
+}
