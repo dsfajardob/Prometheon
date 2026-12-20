@@ -852,8 +852,8 @@ async fn build_the_persons_cards(d: &RunningDaemon, project: &Value, ws: &Path) 
     let sid = launch(d, project, json!({"cards_by": "user"})).await?;
     let a = add_card(d, &sid, "A", &[]).await?;
     let b = add_card(d, &sid, "B", &["A"]).await?;
-    let (s, shown) = wait_for(d, &sid, "the end of Implementation", |s, _| {
-        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::Done)
+    let (s, shown) = wait_for(d, &sid, "wave one to reach Review", |s, _| {
+        turn(s, "turn_4_assets").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
     })
     .await?;
     assert_eq!(turn(&s, "turn_1_spec")?.status, TurnStatus::Done);

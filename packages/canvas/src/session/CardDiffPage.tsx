@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
 import { diffRefusal, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
@@ -22,11 +22,13 @@ export interface CardDiffPageProps {
   readonly client: Spec003ApiClient | null;
   /** The full page in the session's workspace (true) or the drawer over the Board (false). */
   readonly expanded: boolean;
+  /** Optional review bar rendered above the diff. */
+  readonly topBar?: ReactNode;
 }
 
 /** A card's diff in the drawer or as the full page; the parent keeps it at one place, so a switch keeps the loaded diff. */
 export function CardDiffPage(props: CardDiffPageProps): ReactElement {
-  const { session, card, folders, client, expanded } = props;
+  const { session, card, folders, client, expanded, topBar } = props;
   const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
   const [since, setSince] = useState(false);
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
@@ -144,6 +146,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const quiet = 'text-xs text-muted-foreground';
   const body = (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2">
+      {topBar ?? null}
       {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
       {diff === null ? (notice === null ? <p className={quiet}>Loading the changes…</p> : null) : (
         <>

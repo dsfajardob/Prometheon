@@ -1,6 +1,8 @@
 import type {
   ActiveNodeState,
+  Actor,
   SessionEvent,
+  GitIdentityReading,
   GitIdentitySource,
   AfterRestartPolicy,
   AppetiteChoice,
@@ -17,6 +19,7 @@ import type {
   CardFolderCommits,
   CardId,
   CardMoveReason,
+  CardReviewEntry,
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
@@ -35,12 +38,15 @@ import type {
   DiffSummary,
   EmergencyStopReport,
   FolderDeliveryStatus,
+  FolderIdentity,
   FsDirectoryEntry,
   FsShortcut,
   GateConflict,
+  GateDecision,
   GeneralSettings,
   GateDecisionRequest,
   HeldBreakpoint,
+  IdentityOverview,
   LimitKind,
   MergeOutcome,
   NodeId,
@@ -365,6 +371,10 @@ export interface Spec003ApiClient {
   cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
   /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
+  /** A card's review history, oldest first (`GET …/cards/{card_id}/reviews`). */
+  getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
+  /** Global Git identity and, with `projectId`, each linked Git folder's identity (`GET /api/git/identity`). */
+  getGitIdentity?: (projectId?: ProjectId | null) => Promise<IdentityOverview>;
 }
 
 /** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
@@ -395,6 +405,66 @@ export function diffRefusal(err: unknown): DiffRefusal {
 function queryOf(pairs: readonly (readonly [string, string | null])[]): string {
   const kept = pairs.filter((p): p is readonly [string, string] => p[1] !== null);
   return kept.length === 0 ? '' : `?${kept.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`;
+}
+
+function parseActor(value: unknown, field: string): Actor {
+  const rec = expectRecord(value, field);
+  if (rec['kind'] === 'user') return { kind: 'user' };
+  if (rec['kind'] === 'system') return { kind: 'system' };
+  if (rec['kind'] === 'agent') return { kind: 'agent', agent_id: expectString(rec['agent_id'], `${field}.agent_id`) };
+  throw new Error(`${field}.kind must be a known Actor kind`);
+}
+
+function parseGateDecision(value: unknown, field: string): GateDecision {
+  const rec = expectRecord(value, field);
+  if (rec['decision'] === 'approve') return { decision: 'approve' };
+  if (rec['decision'] === 'stop') return { decision: 'stop' };
+  if (rec['decision'] === 'send_back') return { decision: 'send_back', note: expectString(rec['note'], `${field}.note`) };
+  if (rec['decision'] === 'select') return { decision: 'select', item_ids: expectStringArray(rec['item_ids'], `${field}.item_ids`) };
+  throw new Error(`${field}.decision must be a known GateDecision`);
+}
+
+function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
+  const rec = expectRecord(value, field);
+  return {
+    gate_id: expectString(rec['gate_id'], `${field}.gate_id`), round: expectNumber(rec['round'], `${field}.round`),
+    decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
+    decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
+    ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+const IDENTITY_SOURCES: readonly GitIdentitySource[] = ['environment', 'worktree', 'local', 'global', 'system'];
+
+function parseGitIdentityReading(value: unknown, field: string): GitIdentityReading | null {
+  if (value === null || value === undefined) return null;
+  const rec = expectRecord(value, field);
+  const id = expectRecord(rec['identity'], `${field}.identity`);
+  const source = IDENTITY_SOURCES.find((s) => s === rec['source']);
+  if (source === undefined) throw new Error(`${field}.source must be a known Git identity source`);
+  return {
+    identity: { name: expectString(id['name'], `${field}.identity.name`), email: expectString(id['email'], `${field}.identity.email`) },
+    source, origin: expectNullableString(rec['origin'], `${field}.origin`),
+  };
+}
+
+function parseIdentityOverview(value: unknown, field: string = 'IdentityOverview'): IdentityOverview {
+  const rec = expectRecord(value, field);
+  return {
+    global: parseGitIdentityReading(rec['global'], `${field}.global`), stale: expectBoolean(rec['stale'], `${field}.stale`),
+    ...(rec['read'] !== undefined ? { read: expectBoolean(rec['read'], `${field}.read`) } : {}),
+    ...(rec['commands'] !== undefined ? { commands: expectStringArray(rec['commands'], `${field}.commands`) } : {}),
+    folders: expectArray(rec['folders'], `${field}.folders`).map((v, i): FolderIdentity => {
+      const p = `${field}.folders[${String(i)}]`;
+      const f = expectRecord(v, p);
+      return {
+        folder_id: expectString(f['folder_id'], `${p}.folder_id`), path: expectString(f['path'], `${p}.path`),
+        reading: parseGitIdentityReading(f['reading'], `${p}.reading`),
+        differs_from_global: expectBoolean(f['differs_from_global'], `${p}.differs_from_global`), stale: expectBoolean(f['stale'], `${p}.stale`),
+        ...(f['read'] !== undefined ? { read: expectBoolean(f['read'], `${p}.read`) } : {}),
+      };
+    }),
+  };
 }
 
 function parseDiffLine(value: unknown, field: string): SpecDiffLine {
@@ -2044,6 +2114,18 @@ export function createSpec003ApiClient(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ files }),
       });
+    },
+
+    getCardReviews(sessionId: SessionId, cardId: CardId): Promise<CardReviewEntry[]> {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/reviews`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'CardReviewEntry[]').map((e, i) => parseCardReviewEntry(e, `CardReviewEntry[${String(i)}]`)),
+      );
+    },
+
+    getGitIdentity(projectId?: ProjectId | null): Promise<IdentityOverview> {
+      return fetchJson(`${normalizedBase}/api/git/identity${queryOf([['project_id', projectId ?? null]])}`, { method: 'GET' }, (raw) =>
+        parseIdentityOverview(raw, 'IdentityOverview'),
+      );
     },
 
     retryCardMerge(sessionId: SessionId, cardId: CardId): Promise<Session> {

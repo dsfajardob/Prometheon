@@ -319,20 +319,20 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
     const inputNode = sf.nodes.find((n) => 'Input' in n.kind)!;
     const loopNode = sf.nodes.find((n) => 'LoopController' in n.kind)!;
-    const reviewGateNode = sf.nodes.find(
-      (n) =>
-        ('Agent' in n.kind || 'Harness' in n.kind) &&
-        n.ui_meta?.gate_role === 'HumanReview',
-    )!;
     const agentNode = sf.nodes.find(
       (n) =>
         ('Agent' in n.kind || 'Harness' in n.kind) &&
         n.ui_meta?.gate_role === null,
     )!;
+    const reviewGateNode = {
+      ...agentNode,
+      id: 'synthetic-human-review-gate',
+      ui_meta: { ...agentNode.ui_meta, gate_role: 'HumanReview' as const },
+    };
     const autoGateNode = {
-      ...reviewGateNode,
+      ...agentNode,
       id: 'synthetic-auto-gate',
-      ui_meta: { ...reviewGateNode.ui_meta, gate_role: 'AutoDecision' as const },
+      ui_meta: { ...agentNode.ui_meta, gate_role: 'AutoDecision' as const },
     };
 
     expect(getNodeCardDimensions(startNode)).toEqual({ width: 96, height: 38 });

@@ -359,10 +359,10 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
             .find(|t| t.title == title)
             .map(|t| t.status)
     };
-    // C failed and is Blocked; Implementation completed without it and Review waits at its gate.
+    // C failed and is Blocked; A waits in 4 Review while D waits in Backlog for A.
     let s = wait_for(d, &store, &sid, |s| {
         column(s, "C") == Some(BoardColumn::Blocked)
-            && turn(s, "3 Implementation") == Some(TurnStatus::Done)
+            && column(s, "A") == Some(BoardColumn::HumanReview)
             && turn(s, "4 Review") == Some(TurnStatus::WaitingForYou)
     })
     .await?;
@@ -465,7 +465,7 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
         s.status == SessionStatus::NeedsYou
             && column(s, "A") == Some(BoardColumn::Done)
             && (s.turns.iter()).any(|t| {
-                t.title == "3 Implementation"
+                t.title == "4 Review"
                     && t.status == TurnStatus::WaitingForYou
                     && (t.activity.iter()).any(|i| i.text.contains("cannot go on: C, D"))
             })

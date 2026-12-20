@@ -24,6 +24,9 @@
 //   criteria hold REJECT_ALWAYS with QA_FINDING every round.
 // - A developer fails (exit code 1, CANNOT_BUILD on stderr) on a card whose acceptance criteria
 //   hold CANNOT_BUILD.
+// - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
+//   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
+//   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -38,6 +41,7 @@ const REJECT_ONCE = 'QA sends this card back once.';
 const REJECT_ALWAYS = 'QA rejects this card every round.';
 const QA_FINDING = 'The saved note is not shown after a reload.';
 const CANNOT_BUILD = 'The developer cannot build this card.';
+const KEEP_CONFLICT = 'Never resolve a merge conflict.';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -118,14 +122,28 @@ function refusedCodes(prompt) {
 
 /** Writes one file named after the prompt and commits it, when the folder is a Git checkout. */
 function commitWork(prompt) {
-  const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
-  write(`work/${name}.md`, 'The card is implemented.\n');
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 30_000,
     });
+  const bring = prompt.match(/Bring (prometheon\/session-\S+) into your branch/);
+  if (bring && !prompt.includes(KEEP_CONFLICT)) {
+    try {
+      git('merge', '--no-commit', '--no-ff', bring[1]);
+    } catch {
+      // Expected when the session branch conflicts with this card; resolve below.
+    }
+    write('shared.txt', 'resolved\n');
+  } else {
+    const shared = prompt.match(/Write shared\.txt with: ([^\n]+)/);
+    if (shared) {
+      write('shared.txt', `${shared[1].trim()}\n`);
+    }
+    const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
+    write(`work/${name}.md`, 'The card is implemented.\n');
+  }
   try {
     git('add', '-A');
     git('commit', '-q', '-m', 'Implement the card');
@@ -217,6 +235,9 @@ async function play(prompt) {
     return lines.join('\n');
   }
   if (prompt.includes('You are the QA reviewer')) {
+    if (prompt.includes('Present verified card diffs')) {
+      return 'approved\nReady for human review.';
+    }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;
     }
