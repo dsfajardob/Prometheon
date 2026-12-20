@@ -4744,10 +4744,14 @@ impl Driver {
         // through the next round's rework.
         if !approved && key.card_id.is_none() {
             for card_id in &reviewed {
-                let mark = |s: &mut Session| {
+                // Only a card that goes back counts a send back; one that cannot move (it is
+                // not in Human review) keeps the rejection as its QA result and nothing else.
+                let mark = |s: &mut Session, went_back: bool| {
                     if let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id) {
                         c.qa_passed = Some(false);
-                        c.sent_back_count = c.sent_back_count.saturating_add(1);
+                        if went_back {
+                            c.sent_back_count = c.sent_back_count.saturating_add(1);
+                        }
                     }
                 };
                 let moved = self.move_card(
@@ -4756,10 +4760,10 @@ impl Driver {
                     Mover::Run,
                     finding.clone(),
                     None,
-                    mark,
+                    |s| mark(s, true),
                 );
                 if moved_or_gone(Box::pin(moved).await)? == Some(false) {
-                    self.edit(mark).await?;
+                    self.edit(|s| mark(s, false)).await?;
                 }
             }
             return Ok(());
