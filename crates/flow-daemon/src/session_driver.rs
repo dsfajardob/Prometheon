@@ -3069,7 +3069,9 @@ impl Driver {
         self.event(SessionEvent::RoundStarted { round }, None)
             .await?;
         for command in decide(&self.state) {
-            self.exec(command).await?;
+            // Boxed: a reopen runs inside another command's `exec`, and two nested `exec`
+            // futures on one stack overflow a debug test thread.
+            Box::pin(self.exec(command)).await?;
         }
         Ok(())
     }
