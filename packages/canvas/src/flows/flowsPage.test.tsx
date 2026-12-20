@@ -30,6 +30,8 @@ import {
   FlowApiError,
   Spec002ApiError,
   createHarnessConfigApiClient,
+  createSpec002ApiClient,
+  instantiateFlowFromTemplate,
   createStarterAgents,
   defaultDefinitionRegistry,
   deriveEndTerminationTurnId,
@@ -1731,6 +1733,70 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       screen.getByTestId('flow-template-card-flw_imported_tpl_review'),
     ).toBeTruthy();
     expect(container.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  /** The workbench on the production path: the harness client imports with a report. */
+  function renderImportingWorkbench(quarantine: ImportFlowResult['quarantine']) {
+    const mockHarness = createMockHarnessClient(createStarterAgents(1_765_000_000_000));
+    const importWithReport = vi.fn((config: FlowConfigFile, asTemplate?: boolean): Promise<ImportFlowResult> =>
+      Promise.resolve({ flow: turnRoundFlowEngine.compileConfigToGraph({ ...config, is_template: asTemplate ?? config.is_template }), quarantine }));
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} harnessClient={{ ...mockHarness.client, importFlowConfigWithReport: importWithReport }} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    return { importWithReport, importFlowConfig: mockHarness.importFlowConfigMock };
+  }
+  const submitImport = (config: FlowConfigFile): void => {
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const importModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(importModal).getByTestId('flow-import-json-textarea'), { target: { value: JSON.stringify(config) } });
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+  };
+
+  it('8b) a flow imported on the Flows page reaches the daemon once', async () => {
+    const mocks = renderImportingWorkbench(undefined);
+    submitImport(turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_imported_once' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+    expect(mocks.importWithReport.mock.calls.length + mocks.importFlowConfig.mock.calls.length).toBe(1);
+    // The page's own import with a report, the one that also lists code nodes for review.
+    expect(mocks.importWithReport).toHaveBeenCalledTimes(1);
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_imported_once');
+  });
+
+  it('8c) a flow held for review is in Created flows at once, opened or not', async () => {
+    const config = turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_held_for_review' });
+    const quarantine = { unreviewed_code_node_ids: [config.agents[0]?.node_id ?? 'agent-1'], requested_brain_write_node_ids: [], required_env_names: [], unresolved_agent_names: [] };
+    renderImportingWorkbench(quarantine);
+    submitImport(config);
+    await screen.findByTestId('flow-import-quarantine-checklist');
+    expect(screen.getByTestId('created-flow-card-flw_held_for_review')).toBeTruthy();
+    // Closing the review keeps it listed; "Review in Flow" opens it.
+    fireEvent.click(screen.getByTestId('quarantine-review-in-flow'));
+    await waitFor(() => { expect(screen.getByTestId('dedicated-flow-graph-view')).toBeTruthy(); });
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_held_for_review');
+  });
+
+  it('8d) agents a template makes on the daemon join the roster at once', async () => {
+    const starters = createStarterAgents(1_765_000_000_000);
+    const first = starters[0];
+    if (first === undefined) throw new Error('no starter agent');
+    const made: AgentProfile = { ...first, id: 'agt_made_by_template', name: 'Made by template' };
+    let roster: AgentProfile[] = [...starters];
+    const listAgents = vi.fn((): Promise<AgentProfile[]> => Promise.resolve(roster));
+    const mockHarness = createMockHarnessClient(starters);
+    const instantiateFlowTemplate = vi.fn((id: string) => {
+      roster = [...starters, made];
+      const source = findBuiltInFlowGraphTemplate(id);
+      return Promise.resolve({ flow: instantiateFlowFromTemplate(source), created_agents: [made], reused_agent_ids: [] });
+    });
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} spec002Client={{ ...createSpec002ApiClient('http://127.0.0.1:1'), listAgents }}
+      harnessClient={{ ...mockHarness.client, instantiateFlowTemplate }} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    await waitFor(() => { expect(useAgentRosterStore.getState().agents.length).toBeGreaterThan(0); });
+    fireEvent.click(screen.getByTestId('flows-open-new-flow-modal'));
+    fireEvent.click(within(screen.getByTestId('new-flow-modal')).getByTestId('new-flow-template-use-tpl_small_fix'));
+    await waitFor(() => { expect(useAgentRosterStore.getState().agents.map((a) => a.id)).toContain('agt_made_by_template'); });
+    expect(instantiateFlowTemplate).toHaveBeenCalledTimes(1);
   });
 
   it('9) renders connected Consult Agent Chips, Same-agent multi-turn identity badges & highlights, Palette In-N-turns pills, Visual Loop Router, and Data wires toggle with Macro Spine', async () => {

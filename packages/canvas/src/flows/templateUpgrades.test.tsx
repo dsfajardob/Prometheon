@@ -47,7 +47,7 @@ function fakeClient(answers: readonly (DefinitionUpdates | Error)[], install?: E
 function renderFlows(client: HarnessConfigApiClient | undefined, templates: readonly FlowGraph[] = [tplA, tplB], onTemplatesChanged = vi.fn()): void {
   render(<><FlowsOverviewPage savedFlows={[]} createdFlows={[]} deletedFlowIds={new Set<FlowId>()} activeFlowGraph={{ ...base, ui_meta: { turns: [], is_template: true, template_badge: null } }} templates={templates}
     onOpenActiveGraph={vi.fn()} onCreateNewFlow={vi.fn()} onOpenCreatedFlow={vi.fn()} onOpenSavedFlow={vi.fn()} onDuplicateFlow={vi.fn()} onDeleteFlow={vi.fn()}
-    onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} definitionUpdatesClient={client} onTemplatesChanged={onTemplatesChanged} /><Toaster /></>);
+    onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} harnessClient={client} onTemplatesChanged={onTemplatesChanged} /><Toaster /></>);
 }
 function renderHome(client: HarnessConfigApiClient | undefined, templates: readonly FlowGraph[] = [tplA, tplB]): void {
   render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} templates={templates} definitionUpdatesClient={client} />);
@@ -132,6 +132,22 @@ describe('Upgrade offers for shipped templates and agents (1440x900)', () => {
     fireEvent.click(screen.getByText('Bring back my copy'));
     await waitFor(() => { expect(restoreVersion).toHaveBeenCalledWith('agent', id, 5); });
     expect(listVersions).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the offer on the agent's own page as its card does, with no second read", async () => {
+    const fake = fakeClient([OFFER, NONE]);
+    renderAgents(fake.client);
+    const id = agentA?.id ?? '';
+    const cardBadge = await screen.findByTestId(`agent-update-badge-${id}`);
+    fireEvent.click(screen.getByTestId(`agent-edit-${id}`));
+    const pageBadge = screen.getByTestId(`agent-page-update-badge-${id}`);
+    expect(pageBadge.getAttribute('title')).toBe(cardBadge.getAttribute('title'));
+    expect(pageBadge.textContent).toContain('Version 4 is available (you have 3)');
+    fireEvent.click(screen.getByTestId('agent-page-install-update'));
+    fireEvent.click(within(screen.getByTestId('flow-confirm-modal')).getByTestId('flow-confirm-accept'));
+    await waitFor(() => { expect(fake.installAgentUpdate).toHaveBeenCalledWith(id); });
+    await waitFor(() => { expect(screen.queryByTestId(`agent-page-update-badge-${id}`)).toBeNull(); });
+    expect(fake.getDefinitionUpdates).toHaveBeenCalledTimes(2);
   });
 
   it('draws no badge and no error when the offers cannot be read', async () => {
