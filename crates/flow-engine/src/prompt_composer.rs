@@ -409,6 +409,8 @@ mod tests {
             total_tokens: 0,
             updated_at_utc_ms: 0,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         }
     }
 
