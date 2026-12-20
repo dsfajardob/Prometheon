@@ -82,6 +82,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
             SessionEvent::BreakpointReached { .. } => "session.breakpoint_reached",
             SessionEvent::BreakpointResolved { .. } => "session.breakpoint_resolved",
+            SessionEvent::OrphanProcessTerminated { .. } => "session.orphan_process_terminated",
         },
     }
 }

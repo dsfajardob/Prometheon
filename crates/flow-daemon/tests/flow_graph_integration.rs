@@ -252,6 +252,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![
                 FlowTurnDef {
                     allow_off_round_consults: None,
@@ -328,6 +329,7 @@ fn rich_router_loop_graph(flow_id: &str) -> FlowGraph {
             }]),
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     }
 }

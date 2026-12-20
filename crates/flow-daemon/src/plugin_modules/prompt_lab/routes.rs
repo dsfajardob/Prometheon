@@ -35,9 +35,9 @@ use flow_contracts::{
     ComposedPromptBundle, ContractResult, EmergencyStopCounts, FieldValidationError, FlowId,
     LabAdoptResponse, LabCancelResponse, LabCase, LabCaseId, LabCaseInput, LabCellStatus,
     LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest,
-    LabMark, LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest, LabStartResponse,
-    LabVariantId, NodeId, NodeKind, PluginRefusal, ProjectId, PromptTarget, PromptVariant,
-    TokenUsage, VariantScore, VersionOrigin, VersionedEntityKind, now_utc_ms,
+    LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabScoring, LabStartRequest,
+    LabStartResponse, LabVariantId, NodeId, NodeKind, PluginRefusal, ProjectId, PromptTarget,
+    PromptVariant, TokenUsage, VariantScore, VersionOrigin, VersionedEntityKind, now_utc_ms,
     traits::{EmergencyStopHook, HostModuleScope},
 };
 use flow_engine::{
@@ -153,6 +153,7 @@ pub(super) fn router(labs: Arc<Labs>) -> Router<AppState> {
         .route(&format!("{exp}/marks"), put(put_mark))
         .route(&format!("{exp}/judge"), post(judge))
         .route(&format!("{exp}/rubric"), put(put_rubric))
+        .route(&format!("{exp}/limits"), put(put_limits))
         .route(&format!("{exp}/scores"), get(scores))
         .layer(Extension(labs))
 }
@@ -204,7 +205,7 @@ async fn lab_store(scope: &HostModuleScope) -> ApiResult<LabStore> {
 async fn hold(st: &AppState, scope: &HostModuleScope) -> ApiResult<PluginHold> {
     let Some(hold) = st.tool_service.plugin_inflight.hold(&scope.plugin_id) else {
         let mut err = Spec002ApiError::conflict("The plugin is being uninstalled.", Vec::new());
-        err.0.plugin_refusal = Some(Box::new(PluginRefusal::RunInProgress));
+        err.0.plugin_refusal = Some(Box::new(PluginRefusal::PluginUninstalling));
         return Err(err);
     };
     let on = PluginScope::Project(root(scope)?);
@@ -311,7 +312,10 @@ async fn put_case(
     ensure_no_secret(&case)?;
     edit((&st, &scope, &labs), &id, |exp| {
         match exp.cases.iter_mut().find(|c| c.case_id == case.case_id) {
-            Some(old) if *old == case => Stale::Nothing,
+            Some(old) if old.input == case.input => {
+                *old = case;
+                Stale::Nothing
+            }
             Some(old) => Stale::Case(std::mem::replace(old, case).case_id),
             None => {
                 exp.cases.push(case);
@@ -347,13 +351,40 @@ async fn put_variant(
     edit((&st, &scope, &labs), &id, |exp| {
         let old = (exp.variants.iter_mut()).find(|v| v.variant_id == variant.variant_id);
         match old {
-            Some(old) if *old == variant => Stale::Nothing,
+            Some(old) if old.text == variant.text => {
+                *old = variant;
+                Stale::Nothing
+            }
             Some(old) => Stale::Variant(std::mem::replace(old, variant).variant_id),
             None => {
                 exp.variants.push(variant);
                 Stale::Nothing
             }
         }
+    })
+    .await
+}
+
+/// Updates the experiment's caps without dropping stored cells, marks or verdicts.
+async fn put_limits(
+    State(st): State<AppState>,
+    Extension(scope): Extension<HostModuleScope>,
+    Extension(labs): Extension<Arc<Labs>>,
+    AxumPath(id): AxumPath<LabExperimentId>,
+    Json(limits): Json<LabLimits>,
+) -> ApiResult<Json<LabExperiment>> {
+    if let Some(cost) = limits.max_estimated_cost_usd
+        && (!cost.is_finite() || cost < 0.0)
+    {
+        return Err(field_err(
+            "max_estimated_cost_usd",
+            "invalid_limit",
+            "Cost limit must be a non-negative finite number",
+        ));
+    }
+    edit((&st, &scope, &labs), &id, |exp| {
+        exp.limits = limits;
+        Stale::Nothing
     })
     .await
 }
@@ -453,18 +484,24 @@ async fn adopt(
     }
 }
 
-/// The adopt answer with the new `ETag`; `before` is the revision the write replaced.
+/// The adopt answer with the new `ETag`; `before` is the revision the write replaced, or `None`
+/// when the history write did not record a new revision (`after <= prev_rev`).
 fn adopted(
     definition: Result<serde_json::Value, serde_json::Error>,
     dir: &Path,
+    prev_rev: u32,
     after: u32,
     changed: bool,
 ) -> ApiResult<Response> {
     let definition = definition.map_err(|e| Spec002ApiError::internal(e.to_string()))?;
     let before = if changed {
-        (read_versions_ascending(dir).into_iter())
-            .map(|v| v.revision)
-            .rfind(|&rev| rev < after)
+        if after <= prev_rev {
+            None
+        } else {
+            (read_versions_ascending(dir).into_iter())
+                .map(|v| v.revision)
+                .rfind(|&rev| rev < after)
+        }
     } else {
         (after > 0).then_some(after)
     };
@@ -501,12 +538,14 @@ async fn adopt_agent_prompt(
     else {
         return Err(refusal(LabRefusal::NotPromptAgent));
     };
+    let prev_rev = current_revision(&dir);
     let prompt = if system { system_prompt } else { main_prompt };
     if *prompt == text {
         return adopted(
             serde_json::to_value(&agent),
             &dir,
-            current_revision(&dir),
+            prev_rev,
+            prev_rev,
             false,
         );
     }
@@ -518,7 +557,7 @@ async fn adopt_agent_prompt(
         ..meta
     });
     let (saved, after) = save_agent(st, entry.as_ref(), agent, true, None, Some(origin)).await?;
-    adopted(serde_json::to_value(&saved), &dir, after, true)
+    adopted(serde_json::to_value(&saved), &dir, prev_rev, after, true)
 }
 
 async fn adopt_flow_task(
@@ -540,6 +579,7 @@ async fn adopt_flow_task(
     let Some(NodeKind::Agent { overrides, .. }) = node.map(|n| &mut n.kind) else {
         return Err(missing());
     };
+    let prev_rev = current_revision(&dir);
     let task = &mut overrides
         .get_or_insert_with(AgentOverride::default)
         .main_prompt;
@@ -547,13 +587,14 @@ async fn adopt_flow_task(
         return adopted(
             serde_json::to_value(&graph),
             &dir,
-            current_revision(&dir),
+            prev_rev,
+            prev_rev,
             false,
         );
     }
     *task = Some(text);
     let (saved, after) = crate::routes::save_flow_update(st, graph, Some(origin)).await?;
-    adopted(serde_json::to_value(&saved), &dir, after, true)
+    adopted(serde_json::to_value(&saved), &dir, prev_rev, after, true)
 }
 
 async fn get_experiment(

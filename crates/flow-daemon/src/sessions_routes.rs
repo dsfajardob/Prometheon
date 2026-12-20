@@ -1906,6 +1906,17 @@ pub(crate) async fn create_session_as(
         }
     };
     state.git_identity.record_started(&created.id, started_as);
+    if created.launch_snapshot.is_none()
+        && let Some(default_pins) = flow_graph
+            .as_ref()
+            .and_then(|graph| graph.ui_meta.as_ref())
+            .and_then(|meta| meta.default_pins.as_deref())
+    {
+        store
+            .db()
+            .init_session_pins(&created.id, default_pins, created.created_at_utc_ms)
+            .await?;
+    }
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }

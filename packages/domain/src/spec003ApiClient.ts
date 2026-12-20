@@ -29,6 +29,8 @@ import type {
   CreateSessionCardRequest,
   CreateSessionRequest,
   CreateSessionTurnInput,
+  DashboardPointRecord,
+  DashboardValueKind,
   DeliverResponse,
   DeliveryOutcome,
   DeliveryPolicy,
@@ -53,6 +55,7 @@ import type {
   NodeId,
   OpenGate,
   PauseReason,
+  PinDashboardMetricRequest,
   ProjectId,
   RecoveryBannerSummary,
   ReviewComment,
@@ -72,6 +75,8 @@ import type {
   SessionAssetRecord,
   SessionAttachment,
   SessionCard,
+  SessionDashboardPin,
+  SessionDashboardResponse,
   SessionFolderBinding,
   SessionId,
   SessionLaunchSnapshot,
@@ -251,6 +256,12 @@ export type SpecCheckAnswer =
   | { readonly action: 'retry-with-comment'; readonly comment: string }
   | { readonly action: 'go-on-anyway' };
 
+/** Request body for `PUT /api/sessions/{id}/pins`, matching daemon `UpdateSessionPinsBody`. */
+export type UpdateSessionPinsRequest =
+  | { readonly pin_name: string; readonly pinned: boolean; readonly label?: string | null | undefined; readonly unit?: string | null | undefined }
+  | { readonly pins: readonly PinDashboardMetricRequest[] }
+  | { readonly pin?: readonly PinDashboardMetricRequest[] | undefined; readonly unpin?: readonly string[] | undefined };
+
 export interface Spec003ApiClient {
   browseDirectory(
     path?: string,
@@ -390,6 +401,10 @@ export interface Spec003ApiClient {
   deleteCardComment?: (sessionId: SessionId, cardId: CardId, commentId: ReviewCommentId) => Promise<void>;
   /** Global Git identity and, with `projectId`, each linked Git folder's identity (`GET /api/git/identity`). */
   getGitIdentity?: (projectId?: ProjectId | null) => Promise<IdentityOverview>;
+  /** Round Dashboard pins, round-by-round points, and unpinned KPI backfill (`GET /api/sessions/{id}/dashboard`). */
+  getSessionDashboard?: (sessionId: SessionId) => Promise<SessionDashboardResponse>;
+  /** Pins or unpins metrics on the session's Round Dashboard (`PUT /api/sessions/{id}/pins`). */
+  updateSessionPins?: (sessionId: SessionId, body: UpdateSessionPinsRequest) => Promise<SessionDashboardResponse>;
 }
 
 /** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
@@ -1915,6 +1930,45 @@ export function parseAttentionItem(
   };
 }
 
+const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];
+
+function parseDashboardValueKind(value: unknown, field: string): DashboardValueKind {
+  const matched = DASHBOARD_VALUE_KINDS.find((k) => k === value);
+  if (matched === undefined) throw new Error(`Invalid DashboardValueKind for ${field}`);
+  return matched;
+}
+
+export function parseSessionDashboardResponse(value: unknown, field: string = 'SessionDashboardResponse'): SessionDashboardResponse {
+  const rec = expectRecord(value, field);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    pins: expectArray(rec['pins'], `${field}.pins`).map((item, i): SessionDashboardPin => {
+      const p = expectRecord(item, `${field}.pins[${String(i)}]`);
+      return {
+        pin_name: expectString(p['pin_name'], `${field}.pins[${String(i)}].pin_name`),
+        ...(p['label'] !== undefined ? { label: expectNullableString(p['label'], `${field}.pins[${String(i)}].label`) } : {}),
+        ...(p['unit'] !== undefined ? { unit: expectNullableString(p['unit'], `${field}.pins[${String(i)}].unit`) } : {}),
+        is_default: expectBoolean(p['is_default'], `${field}.pins[${String(i)}].is_default`),
+        pinned_at_utc_ms: expectNumber(p['pinned_at_utc_ms'], `${field}.pins[${String(i)}].pinned_at_utc_ms`),
+      };
+    }),
+    points: expectArray(rec['points'], `${field}.points`).map((item, i): DashboardPointRecord => {
+      const p = expectRecord(item, `${field}.points[${String(i)}]`);
+      return {
+        session_id: expectString(p['session_id'], `${field}.points[${String(i)}].session_id`),
+        round: expectNumber(p['round'], `${field}.points[${String(i)}].round`),
+        pin_name: expectString(p['pin_name'], `${field}.points[${String(i)}].pin_name`),
+        value_json: expectString(p['value_json'], `${field}.points[${String(i)}].value_json`),
+        value_kind: parseDashboardValueKind(p['value_kind'], `${field}.points[${String(i)}].value_kind`),
+        ...(p['unit'] !== undefined ? { unit: expectNullableString(p['unit'], `${field}.points[${String(i)}].unit`) } : {}),
+        ...(p['flow_version_id'] !== undefined ? { flow_version_id: expectNullableString(p['flow_version_id'], `${field}.points[${String(i)}].flow_version_id`) } : {}),
+        recorded_at_utc_ms: expectNumber(p['recorded_at_utc_ms'], `${field}.points[${String(i)}].recorded_at_utc_ms`),
+      };
+    }),
+    ...(rec['available_unpinned_kpis'] !== undefined ? { available_unpinned_kpis: expectStringArray(rec['available_unpinned_kpis'], `${field}.available_unpinned_kpis`) } : {}),
+  };
+}
+
 export function createSpec003ApiClient(
   baseUrl: string,
   options?: Spec003ApiClientOptions,
@@ -2482,6 +2536,18 @@ export function createSpec003ApiClient(
       return fetchVoid(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/breakpoints/${encodeURIComponent(breakpointId)}/resolve`,
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action) },
+      );
+    },
+
+    getSessionDashboard(sessionId: SessionId): Promise<SessionDashboardResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/dashboard`, { method: 'GET' }, parseSessionDashboardResponse);
+    },
+
+    updateSessionPins(sessionId: SessionId, body: UpdateSessionPinsRequest): Promise<SessionDashboardResponse> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pins`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        parseSessionDashboardResponse,
       );
     },
   };

@@ -923,3 +923,56 @@ async fn a_workspace_with_no_enabled_trigger_is_skipped_for_a_minute_or_until_on
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn old_file_metadata_only_ctime_bump_does_not_fire_but_copied_file_does() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = new_project(&d, ws.path()).await?;
+    let inbox = ws.path().join("inbox");
+    std::fs::create_dir_all(&inbox)?;
+    let old_path = inbox.join("old.txt");
+    std::fs::write(&old_path, "old")?;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let watch = trigger(
+        &d,
+        &project,
+        json!({"kind": "file_watch", "folder": "inbox"}),
+        5,
+        None,
+    )
+    .await?;
+    // First tick records old.txt as preexisting without firing.
+    let t0 = clock_now(&d) + 60_000;
+    for s in [0, 6_000] {
+        tick(d.state(), t0 + s).await;
+    }
+    assert_eq!(runs(&d, &watch).await?.len(), 0);
+
+    // Bump ctime only (chmod changes ctime, leaves mtime and size intact): must not fire.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    std::fs::set_permissions(&old_path, std::fs::Permissions::from_mode(0o640))?;
+    let t1 = t0 + 20_000;
+    for s in [0, 6_000] {
+        tick(d.state(), t1 + s).await;
+    }
+    assert_eq!(runs(&d, &watch).await?.len(), 0);
+
+    // A newly created/copied file with an old mtime was never preexisting: still fires.
+    let copied_path = inbox.join("copied.txt");
+    std::fs::write(&copied_path, "copied")?;
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&copied_path)?
+        .set_modified(an_hour_ago)?;
+    let t2 = t1 + 20_000;
+    for s in [0, 6_000] {
+        tick(d.state(), t2 + s).await;
+    }
+    assert_eq!(runs(&d, &watch).await?.len(), 1);
+    d.shutdown().await;
+    Ok(())
+}

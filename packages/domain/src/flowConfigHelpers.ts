@@ -5,6 +5,7 @@ import type {
   FlowAgentBindingDef,
   FlowConfigFile,
   FlowConnectionDef,
+  FlowDefaultPinDef,
   FlowEdge,
   FlowGraphUiMeta,
   FlowNode,
@@ -270,26 +271,45 @@ export function compileConnectionToEdge(conn: FlowConnectionDef): FlowEdge {
   };
 }
 
+function cloneDefaultPins(
+  pins: readonly FlowDefaultPinDef[] | null | undefined,
+): FlowDefaultPinDef[] | null {
+  if (pins === undefined || pins === null) return null;
+  return pins.map((pin) => ({
+    name: pin.name,
+    ...(pin.label !== undefined ? { label: pin.label } : {}),
+    source: { ...pin.source },
+    ...(pin.value_kind !== undefined ? { value_kind: pin.value_kind } : {}),
+    ...(pin.unit !== undefined ? { unit: pin.unit } : {}),
+  }));
+}
+
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
       ? { prerequisites: uiMeta.prerequisites !== null ? [...uiMeta.prerequisites] : null }
       : {}),
     ...(uiMeta?.sort_index !== undefined ? { sort_index: uiMeta.sort_index } : {}),
+    ...(uiMeta?.default_pins !== undefined
+      ? { default_pins: cloneDefaultPins(uiMeta.default_pins) }
+      : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
       ? { prerequisites: config.prerequisites !== null ? [...config.prerequisites] : null }
       : {}),
     ...(config.sort_index !== undefined ? { sort_index: config.sort_index } : {}),
+    ...(config.default_pins !== undefined
+      ? { default_pins: cloneDefaultPins(config.default_pins) }
+      : {}),
   };
 }

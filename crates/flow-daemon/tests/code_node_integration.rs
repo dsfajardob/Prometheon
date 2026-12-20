@@ -1075,6 +1075,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         )],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
                 id: step_id.clone(),
@@ -1115,6 +1116,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     };
 
@@ -1294,6 +1296,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
     let step_id = StepId::from("turn_1");
     let import_config = FlowConfigFile {
         appetite: None,
+        default_pins: None,
         definition_version: None,
         extra: Default::default(),
         schema_version: 1,

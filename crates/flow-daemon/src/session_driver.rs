@@ -2003,6 +2003,7 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
+            Box::pin(self.record_round_dashboard(round.saturating_sub(1))).await;
             Box::pin(self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }]))
                 .await;
         }
@@ -2185,6 +2186,7 @@ impl Driver {
                         }
                     })
                     .await?;
+                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
@@ -2341,6 +2343,31 @@ impl Driver {
             written.await?;
         }
         self.apply(EngineEvent::GateOpened { gate })
+    }
+
+    /// Extracts and persists Round Dashboard pin snapshots and unpinned KPIs when `round` ends.
+    /// A failure is logged and never stops the session driver.
+    async fn record_round_dashboard(&self, round: u32) {
+        if let Err(err) = self.try_record_round_dashboard(round).await {
+            tracing::warn!(
+                session = %self.sid,
+                round,
+                error = %err,
+                "round dashboard snapshot not recorded"
+            );
+        }
+    }
+
+    async fn try_record_round_dashboard(&self, round: u32) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        crate::dashboard_recorder::record_completed_round_dashboard(
+            self.store.db(),
+            &session,
+            &self.graph,
+            &self.state.turns,
+            round,
+        )
+        .await
     }
 
     /// Delivers each writable Git folder whose timing calls for it after `triggers`
@@ -3805,6 +3832,11 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
+            node_overrides: self
+                .overrides
+                .iter()
+                .map(|ov| (ov.node_id.clone(), ov.changes.clone()))
+                .collect(),
             owner_routes: match session.as_ref() {
                 Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
                 None => Vec::new(),
@@ -6290,6 +6322,7 @@ impl Driver {
             no_send_back: BTreeSet::new(),
             resume: None,
             breakpoints: None,
+            node_overrides: BTreeMap::new(),
             owner_routes: Vec::new(),
             appetite: None,
             no_appetite: BTreeSet::new(),

@@ -467,6 +467,7 @@ mod tests {
     fn sample_template() -> FlowConfigFile {
         FlowConfigFile {
             appetite: None,
+            default_pins: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

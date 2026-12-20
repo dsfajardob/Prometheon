@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  AgentId, EntityVersionSummary, LabAdoptResponse, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId, PluginSurfaceProps, PromptTarget, PromptVariant, RunId, VariantScore,
+  AgentId, EntityVersionSummary, LabAdoptResponse, LabCancelResponse, LabCase, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabStartRequest, LabStartResponse, LabVariantId, PluginSurfaceProps, PromptTarget, PromptVariant, RunId, VariantScore,
 } from '@prometheon/contracts';
 import {
   Button, Card, CardContent, CardFooter, CardHeader, CardTitle, ErrorBanner, Input, NativeSelect, PageHeader,
@@ -39,6 +39,7 @@ export interface PromptLabClient {
   readonly cancel: (id: LabExperimentId) => Promise<LabCancelResponse>;
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
   readonly putRubric: (id: LabExperimentId, rubric: LabRubric | null) => Promise<LabExperiment>;
+  readonly putLimits?: (id: LabExperimentId, limits: LabLimits) => Promise<LabExperiment>;
   readonly scores: (id: LabExperimentId) => Promise<readonly VariantScore[]>;
   readonly readOutput: (runId: RunId) => Promise<string>;
   readonly follow: (id: LabExperimentId, onEvent: (ev: LabRunEvent) => void, onClose: () => void) => () => void;
@@ -108,18 +109,35 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   const [pending, setPending] = useState<Pending | null>(null);
   const [live, setLive] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, paused: '' });
-  const [scores, setScores] = useState<{ readonly id: LabExperimentId; readonly rows: readonly VariantScore[] } | null>(null);
+  const [scoresState, setScoresState] = useState<{
+    readonly id: LabExperimentId; readonly status: 'loading' | 'ready' | 'error'; readonly rows: readonly VariantScore[]; readonly error: string | null;
+  } | null>(null);
+  const [limitsDraft, setLimitsDraft] = useState({ maxRuns: '12', maxTokens: '400000' });
+  const scoreSeqRef = useRef(0);
   const [historyKey, setHistoryKey] = useState(0);
 
   const attempt = (work: () => Promise<void>): void => {
     setError(null);
     work().catch((e: unknown) => { setError(message(e)); });
   };
-  // Scores are read again after each change that moves them: a load, a rubric save, a mark, a run's end.
-  const loadScores = (id: LabExperimentId): void => {
-    client.scores(id).then((rows) => { setScores({ id, rows }); }, (e: unknown) => { setError(message(e)); });
+  // Scores are read again after each change that moves them; newest response wins.
+  const loadScores = useCallback((expId: LabExperimentId): void => {
+    const seq = ++scoreSeqRef.current;
+    setScoresState((prev) => ({ id: expId, status: 'loading', rows: prev?.id === expId ? prev.rows : [], error: null }));
+    client.scores(expId).then(
+      (rows) => { if (seq === scoreSeqRef.current) setScoresState({ id: expId, status: 'ready', rows, error: null }); },
+      (e: unknown) => { if (seq === scoreSeqRef.current) setScoresState({ id: expId, status: 'error', rows: [], error: message(e) }); },
+    );
+  }, [client]);
+  const refresh = async (expId: LabExperimentId): Promise<void> => {
+    const next = await client.getExperiment(expId);
+    setView(next);
+    setLimitsDraft({
+      maxRuns: String(next.experiment.limits.max_runs),
+      maxTokens: next.experiment.limits.max_estimated_tokens == null ? '' : String(next.experiment.limits.max_estimated_tokens),
+    });
+    loadScores(expId);
   };
-  const refresh = async (id: LabExperimentId): Promise<void> => { setView(await client.getExperiment(id)); loadScores(id); };
 
   // A new host means another open project: read its experiments again.
   useEffect(() => {
@@ -148,7 +166,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
   useEffect(() => {
     if (id === null || !running) return undefined;
     const done = new Set<string>();
-    const reScore = (): void => { client.scores(id).then((rows) => { setScores({ id, rows }); }, (e: unknown) => { setError(message(e)); }); };
+    const reScore = (): void => { loadScores(id); };
     return client.follow(id, (ev) => {
       if (ev.kind === 'paused') {
         setProgress((p) => ({ ...p, paused: `Paused while the CLI is held (${ev.reason.replace('_', ' ')}); it goes on by itself.` }));
@@ -172,7 +190,7 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
       client.getExperiment(id).then(setView, (e: unknown) => { setError(message(e)); });
       reScore();
     });
-  }, [client, id, running]);
+  }, [client, id, running, loadScores]);
 
   const experiments = loaded?.host === host ? loaded.experiments : [];
   const targets = loaded?.host === host ? loaded.targets : [];
@@ -346,8 +364,37 @@ export function PromptLabPage(props: PromptLabPageProps): ReactElement {
               }}>Ask the judge</Button>
             </div>
           )}
-          <RubricEditor key={id} rubric={exp.rubric ?? null} disabled={busy} onSave={(r): void => { edit((eid) => client.putRubric(eid, r)); }} />
-          <ScoreSummary scores={scores?.id === id ? scores.rows : []} variants={exp.variants} rubric={exp.rubric ?? null} />
+          {client.putLimits !== undefined ? (
+            <section className="space-y-3" data-testid="lab-limits-editor">
+              <SectionHeading title="Limits" />
+              <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-3">
+                <Input type="number" ariaLabel="Edit most runs" min={1} value={limitsDraft.maxRuns} className="tabular-nums" disabled={busy}
+                  testId="lab-limits-max-runs" onChange={(e): void => { setLimitsDraft({ ...limitsDraft, maxRuns: e.target.value }); }} />
+                <Input type="number" ariaLabel="Edit most tokens" min={1} placeholder="No token cap" value={limitsDraft.maxTokens} className="tabular-nums" disabled={busy}
+                  testId="lab-limits-max-tokens" onChange={(e): void => { setLimitsDraft({ ...limitsDraft, maxTokens: e.target.value }); }} />
+                <Button variant="secondary" testId="lab-save-limits"
+                  disabled={busy || !Number.isInteger(Number(limitsDraft.maxRuns)) || Number(limitsDraft.maxRuns) < 1 || (limitsDraft.maxTokens.trim() !== '' && (!Number.isInteger(Number(limitsDraft.maxTokens)) || Number(limitsDraft.maxTokens) < 1))}
+                  onClick={(): void => {
+                    const putLimits = client.putLimits;
+                    if (putLimits === undefined) return;
+                    const maxTokens = limitsDraft.maxTokens.trim();
+                    edit((eid) => putLimits(eid, {
+                      ...exp.limits,
+                      max_runs: Number(limitsDraft.maxRuns),
+                      ...(maxTokens === '' ? { max_estimated_tokens: null } : { max_estimated_tokens: Number(maxTokens) }),
+                    }));
+                  }}>Save limits</Button>
+              </div>
+            </section>
+          ) : null}
+          <RubricEditor key={id} rubric={exp.rubric ?? null} disabled={busy} hasVerdicts={(view?.verdicts.length ?? 0) > 0} onSave={(r): void => { edit((eid) => client.putRubric(eid, r)); }} />
+          <ScoreSummary
+            scores={scoresState?.id === id ? scoresState.rows : []}
+            variants={exp.variants}
+            rubric={exp.rubric ?? null}
+            loading={scoresState?.id === id && scoresState.status === 'loading'}
+            error={scoresState?.id === id && scoresState.status === 'error' ? scoresState.error : null}
+          />
                     <ExperimentMatrix view={view ?? { experiment: exp, cells: [], marks: [], verdicts: [], running }} disabled={running} readOutput={client.readOutput} onAdopt={adopt}
             agentName={(who): string => targets.find((t) => t.agentId === who)?.agentName ?? who}
             onMark={(cell, mark): void => attempt(async () => {

@@ -734,7 +734,11 @@ async fn post_action(
     // A plugin being uninstalled cannot be held: 409, as for any other call it would race.
     let being_removed = || {
         let detail = "The plugin is being uninstalled.";
-        refused(StatusCode::CONFLICT, detail, PluginRefusal::RunInProgress)
+        refused(
+            StatusCode::CONFLICT,
+            detail,
+            PluginRefusal::PluginUninstalling,
+        )
     };
     let inflight = &st.tool_service.plugin_inflight;
     let hold = (inflight.hold(&PluginId::new(id.as_str()))).ok_or_else(being_removed)?;

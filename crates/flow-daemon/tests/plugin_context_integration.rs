@@ -222,6 +222,7 @@ fn apply(
         no_send_back: BTreeSet::new(),
         resume: None,
         breakpoints: None,
+        node_overrides: std::collections::BTreeMap::new(),
         owner_routes: Vec::new(),
         appetite: None,
         no_appetite: BTreeSet::new(),

@@ -252,6 +252,19 @@ impl Spec002ApiError {
     }
 
     #[must_use]
+    pub fn active_runs_conflict(detail: impl Into<String>) -> Self {
+        let message = detail.into();
+        Self::conflict(
+            message.clone(),
+            vec![FieldValidationError {
+                field: "runs".to_owned(),
+                code: "active_runs_conflict".to_owned(),
+                message,
+            }],
+        )
+    }
+
+    #[must_use]
     pub fn unprocessable(detail: impl Into<String>, fields: Vec<FieldValidationError>) -> Self {
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, detail, fields)
     }

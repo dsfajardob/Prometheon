@@ -275,7 +275,11 @@ async fn steps_progress_in_order_and_prerequisites_hold() -> TestResult {
     ];
     let (d, project) = boot(data.path(), ws.path(), flows).await?;
     let two = launch(&d, &project, "flw_two").await?;
-    let done = wait_turns(&d, &two, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    let done = wait_completed(&d, &two).await?;
+    assert_eq!(
+        done.turns.iter().map(|t| t.status).collect::<Vec<_>>(),
+        [TurnStatus::Done, TurnStatus::Done]
+    );
     let (events, cps) = log_and_checkpoints(&d, ws.path(), &two).await?;
     let order: Vec<String> = events
         .iter()
@@ -672,7 +676,7 @@ async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepte
     let flows = vec![flow("flw_one", &[("s1", "agt_ok", json!({}))])?];
     let (d, project) = boot(data.path(), ws.path(), flows).await?;
     let s = launch(&d, &project, "flw_one").await?;
-    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    wait_completed(&d, &s).await?;
     // Leave the store as a daemon stopped mid-step would: attempt 2 running, its turn too.
     let store = d.state().workspaces.open(ws.path()).await?;
     let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
@@ -720,7 +724,7 @@ async fn a_stopped_daemons_running_checkpoint_fails_at_boot_and_retry_is_accepte
         .find(|c| c.attempt.get() == 2)
         .ok_or("no attempt 2")?;
     assert_eq!(interrupted.state, CardExecutionState::Failed);
-    wait_turns(&d, &s, &[TurnStatus::Done]).await?;
+    wait_completed(&d, &s).await?;
     d.shutdown().await;
     Ok(())
 }

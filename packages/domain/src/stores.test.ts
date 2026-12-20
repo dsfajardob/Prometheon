@@ -12,6 +12,7 @@ import type {
   NodeKind,
   NodeRunStatus,
   RunEvent,
+  RunStatus,
   StoredEvent,
 } from '@prometheon/contracts';
 import {
@@ -19,8 +20,10 @@ import {
   FlowApiError,
   parseHandoffMode,
   parseRunEvent,
+  parseRunStatus,
   parseTalkDirection,
 } from './apiClient';
+import { createSpec002ApiClient } from './spec002ApiClient';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import { makeSession } from './testing';
 import { useFlowGraphStore } from './flowGraphStore';
@@ -804,5 +807,48 @@ describe('FlowApiClient', () => {
     const spec003Client = createSpec003ApiClient('http://127.0.0.1:4321');
     const session = await spec003Client.getSession('ses_1');
     expect(session.timeline[0]?.kind).toBe('InstructionUpdated');
+  });
+
+  it('parses Interrupted RunStatus across apiClient and spec002ApiClient', async () => {
+    const statuses: readonly RunStatus[] = [
+      'Queued',
+      'Running',
+      'Succeeded',
+      'Failed',
+      'Cancelled',
+      'Interrupted',
+    ];
+    for (const status of statuses) {
+      expect(parseRunStatus(status, 'status')).toBe(status);
+      const evt = parseRunEvent({
+        RunStateChanged: {
+          run_id: 'run_1',
+          status,
+          timestamp_unix_ms: 100,
+          error: status === 'Interrupted' ? 'daemon crashed' : null,
+        },
+      });
+      expect(evt).toEqual({
+        RunStateChanged: {
+          run_id: 'run_1',
+          status,
+          timestamp_unix_ms: 100,
+          error: status === 'Interrupted' ? 'daemon crashed' : null,
+        },
+      });
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({ run_id: 'run_int', flow_id: 'flw_1', status: 'Interrupted' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const spec002 = createSpec002ApiClient('http://127.0.0.1:4321');
+    const started = await spec002.runSingleAgentFlow('prj_1', { brief: 'check' }, 'flw_1');
+    expect(started.status).toBe('Interrupted');
   });
 });

@@ -50,6 +50,7 @@ pub fn effective_tool_grants(kind: InvocationKind, granted: &ToolGrantSet) -> To
                     | AgentToolName::SubmitOutput
                     | AgentToolName::SaveArtifact
                     | AgentToolName::StateSet
+                    | AgentToolName::ReportKpi
                     | AgentToolName::HostModuleTool
                     | AgentToolName::PluginTool => false,
                 })

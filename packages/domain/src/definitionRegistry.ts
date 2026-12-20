@@ -569,6 +569,7 @@ export function parseAndValidateFlowConfigJson(
     if (prereq.trim().length === 0) errors.push(`prerequisites[${String(idx)}] must not be empty.`);
   }
 
+  errors.push(...validateDefaultPins(config, turnIds));
   errors.push(...validateStepTransitionFields(parsed));
   // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
   errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));
@@ -598,6 +599,70 @@ export function parseAndValidateFlowConfigJson(
   }
 
   return { ok: true, config, graph };
+}
+
+function validateDefaultPins(
+  config: FlowConfigFile,
+  turnIds: ReadonlySet<string>,
+): string[] {
+  const pins = config.default_pins;
+  if (pins === undefined || pins === null) {
+    return [];
+  }
+  const producingNodeIds = new Set<string>([
+    ...config.agents.map((a) => a.node_id),
+    ...config.loops.map((l) => l.node_id),
+    ...(config.routers ?? []).map((r) => r.node_id),
+    ...(config.code_nodes ?? []).map((c) => c.node_id),
+  ]);
+  const seenNames = new Set<string>();
+  const errors: string[] = [];
+  for (let i = 0; i < pins.length; i += 1) {
+    const pin = pins[i];
+    if (pin === undefined) continue;
+    const name = pin.name.trim();
+    if (name.length === 0) {
+      errors.push(`default_pins[${String(i)}].name must not be empty.`);
+      continue;
+    }
+    if (seenNames.has(name)) {
+      errors.push(`Duplicate default_pins name "${name}".`);
+    } else {
+      seenNames.add(name);
+    }
+    if (pin.label !== undefined && pin.label !== null && pin.label.trim().length === 0) {
+      errors.push(`default_pins "${name}" label must not be empty.`);
+    }
+    if (pin.unit !== undefined && pin.unit !== null && pin.unit.trim().length === 0) {
+      errors.push(`default_pins "${name}" unit must not be empty.`);
+    }
+    switch (pin.source.kind) {
+      case 'kpi':
+        if (pin.source.kpi_name.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.kpi_name must not be empty.`);
+        }
+        break;
+      case 'step_output':
+        if (!turnIds.has(pin.source.step_id)) {
+          errors.push(`default_pins "${name}" references unknown step_id "${pin.source.step_id}".`);
+        }
+        if (pin.source.field_path.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.field_path must not be empty.`);
+        }
+        break;
+      case 'node_output':
+        if (!producingNodeIds.has(pin.source.node_id)) {
+          errors.push(`default_pins "${name}" references unknown node_id "${pin.source.node_id}".`);
+        }
+        if (pin.source.field_path.trim().length === 0) {
+          errors.push(`default_pins "${name}" source.field_path must not be empty.`);
+        }
+        break;
+      default:
+        throw new Error(`Unexpected default_pins source: ${String(pin.source satisfies never)}`);
+    }
+  }
+  return errors;
 }
 
 // Step transition fields. These rules match `scripts/sync-definitions.mjs` and the

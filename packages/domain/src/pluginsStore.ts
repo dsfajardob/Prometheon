@@ -29,6 +29,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 export function pluginErrorSentence(err: unknown): string {
   const refusal = err instanceof PluginsApiError ? err.refusal : null;
   if (refusal?.code === 'run_in_progress') return 'A run is using it; try again when it ends.';
+  if (refusal?.code === 'plugin_uninstalling') return 'The plugin is being uninstalled.';
   if (refusal?.code === 'in_use') {
     const templates = (refusal.session_templates ?? []).map((t) => `session template ${t}`);
     const users = [...refusal.agents.map((a) => `agent ${a}`), ...refusal.flows.map((f) => `flow ${f}`), ...templates];

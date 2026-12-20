@@ -341,13 +341,17 @@ export type AgentToolCall =
  *  Ask again for the answer to a question that was still pending. Allowed whenever
  *  `AskUser` or `AskAgent` is, and only for a question the same run asked.
  */
-{ tool: "get_answer"; question_id: QuestionId };
+{ tool: "get_answer"; question_id: QuestionId } | 
+/**  Report a named KPI value for the current session round. */
+{ tool: "report_kpi"; name: string; value: Value; unit?: string | null };
 
 /**
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
  *  flow, never decided by an agent's name or role.
  */
 export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
+/**  Report a named KPI for the current round's dashboard. */
+"report_kpi" | 
 /**
  *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
  *  where its plugin is on, not through a grant.
@@ -616,6 +620,46 @@ export type AvailableRoutesResponse = {
 	 *  checked and a card may go to any agent of the session.
 	 */
 	owners_checked?: boolean | null,
+};
+
+/**  One file entry inside a single-file BLAKE3-verified workspace backup archive. */
+export type BackupArchiveEntry = {
+	/**  Relative path inside `<workspace>/.prometheon/` (e.g. `store.db`, `settings.json`). */
+	path: string,
+	category: StorageUsageCategory,
+	blake3_hash: Blake3Hash,
+	size_bytes: number,
+};
+
+/**  Manifest header embedded in a single-file credential-free workspace backup archive (HC2). */
+export type BackupArchiveManifest = {
+	/**  Backup bundle format version ([`BACKUP_ARCHIVE_VERSION`]). */
+	archive_version: number,
+	/**  Workspace SQLite `store.db` schema version (`PRAGMA user_version`) at backup time. */
+	schema_version: number,
+	/**  Prometheon version that created this backup. */
+	app_version?: string | null,
+	created_at_utc_ms: number,
+	project_id?: ProjectId | null,
+	workspace_name?: string | null,
+	/**  BLAKE3 digest covering the archive payload bytes. */
+	payload_blake3: Blake3Hash,
+	/**  Total uncompressed bytes across all entries. */
+	total_bytes: number,
+	/**  Domain record counts captured inside the backup. */
+	counts: BackupContentCounts,
+	/**  Files packed into the archive, relative to `<workspace>/.prometheon/`. */
+	entries: BackupArchiveEntry[],
+};
+
+/**  Logical counts of records captured in a workspace backup or present in a workspace. */
+export type BackupContentCounts = {
+	sessions: number,
+	runs: number,
+	cards: number,
+	agents: number,
+	documents: number,
+	assets: number,
 };
 
 export type Blake3Hash = string;
@@ -1285,6 +1329,19 @@ export type CreateAgentProfileRequest = {
 	loop_guard?: LoopGuardConfig | null,
 };
 
+/**  Request body for `POST /api/storage/backup`. */
+export type CreateBackupRequest = {
+	project_id?: ProjectId | null,
+	workspace_root?: string | null,
+	destination?: string | null,
+};
+
+/**  Response body for `POST /api/storage/backup`. */
+export type CreateBackupResponse = {
+	archive_path: string,
+	manifest: BackupArchiveManifest,
+};
+
 export type CreateDirectoryRequest = {
 	parent_path: string,
 	name: string,
@@ -1447,7 +1504,43 @@ export type DaemonSettingsFile = {
 	 *  sets it and only turning triggers on again removes it.
 	 */
 	triggers_held_since_utc_ms?: number | null,
+	/**  Opt-in daily workspace backup schedule (`enabled` defaults to `false`). */
+	daily_backup?: DailyBackupSchedule | null,
 } & AppSettings;
+
+/**
+ *  Opt-in daily workspace backup schedule state.
+ * 
+ *  Disabled by default (`enabled: false`): no automatic backup runs until the user turns it on.
+ */
+export type DailyBackupSchedule = {
+	enabled?: boolean,
+	last_backup_at_utc_ms?: number | null,
+};
+
+/**  Where a declarative flow pin reads its value each round. */
+export type DashboardPinSource = 
+/**  A KPI reported by an agent via the `report_kpi` tool. */
+{ kind: "kpi"; kpi_name: string } | 
+/**  A field extracted from a step's output (dot path or JSON pointer). */
+{ kind: "step_output"; step_id: StepId; field_path: string } | 
+/**  A field extracted from a specific node's output (dot path or JSON pointer). */
+{ kind: "node_output"; node_id: NodeId; field_path: string };
+
+/**  One persisted round dashboard observation for a session (workspace store `dashboard_points`). */
+export type DashboardPointRecord = {
+	session_id: SessionId,
+	round: number,
+	pin_name: string,
+	value_json: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	recorded_at_utc_ms: number,
+};
+
+/**  Kind of value stored in a round dashboard point. */
+export type DashboardValueKind = "number" | "list" | "text" | "boolean" | "json";
 
 export type DataFieldDef = {
 	name: string,
@@ -2017,6 +2110,8 @@ export type FlowConfigFile = {
 	 *  `FlowAppetitePolicy::default()`.
 	 */
 	appetite?: FlowAppetitePolicy | null,
+	/**  Default round dashboard pins declared by this flow. */
+	default_pins?: FlowDefaultPinDef[] | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -2054,6 +2149,15 @@ export type FlowConnectionDef = {
 	fan_out?: boolean | null,
 	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
+};
+
+/**  One default pin declared on a flow so sessions chart or list it across rounds. */
+export type FlowDefaultPinDef = {
+	name: string,
+	label?: string | null,
+	source: DashboardPinSource,
+	value_kind?: DashboardValueKind | null,
+	unit?: string | null,
 };
 
 export type FlowEdge = {
@@ -2101,6 +2205,10 @@ export type FlowGraphUiMeta = {
 	sort_index?: number | null,
 	/**  What YOLO does by default for sessions of this flow. */
 	default_yolo?: YoloConfig | null,
+	/**  Imported flow nodes that requested `brain_write` and have not been approved yet. */
+	requested_brain_write_node_ids?: NodeId[] | null,
+	/**  Default round dashboard pins declared by this flow. */
+	default_pins?: FlowDefaultPinDef[] | null,
 };
 
 export type FlowId = string;
@@ -3892,6 +4000,47 @@ export type OpenGate = {
 	sends_back?: boolean | null,
 };
 
+/**  Pure classification of one open [`TrackedProcessRecord`] during a startup or periodic sweep. */
+export type OrphanSweepDecision = 
+/**  Process is actively owned by a live run or still launching in the current daemon. */
+{ decision: "keep_active" } | 
+/**
+ *  Pre-launch reservation never recorded a live PID or the process has already exited on the
+ *  OS: close the registry row without sending a signal.
+ */
+{ decision: "retire_already_exited" } | 
+/**
+ *  A live OS process occupies `pid`, but its [`OsProcessIdentity`] does not match the
+ *  recorded process (PID reuse): close the registry row without signaling.
+ */
+{ decision: "retire_identity_mismatch"; reason: string } | 
+/**
+ *  Verified leftover process or process group whose owner is gone: terminate the process
+ *  group (`pgid` on Unix) or process tree (`pid`) and close the registry row.
+ */
+{ decision: "terminate_orphan"; pid: number; pgid?: number | null; reason: string };
+
+/**
+ *  OS-reported identity of one process at a point in time, captured right after launch and
+ *  re-queried before an orphan sweep signals a process so a recycled PID is never killed.
+ * 
+ *  Holds no command-line arguments or environment values (hard constraint 2).
+ */
+export type OsProcessIdentity = {
+	pid: number,
+	/**  Unix process group ID (`PGID == pid` for isolated group leaders); absent on Windows. */
+	pgid?: number | null,
+	/**
+	 *  Opaque OS creation-time fingerprint (such as Unix `lstart` / `/proc/<pid>/stat` start ticks
+	 *  or Windows creation `FILETIME`) that distinguishes a reused PID.
+	 */
+	start_token?: string | null,
+	/**  Wall-clock process start time in UTC milliseconds when reported by the OS. */
+	started_at_utc_ms?: number | null,
+	/**  Executable basename or binary name reported by the OS (never arguments or env). */
+	executable?: string | null,
+};
+
 export type OutputCheckContext = {
 	contract: OutputContract,
 	/**  What the agent submitted. `None` when it submitted nothing. */
@@ -3984,6 +4133,13 @@ export type PermitBypassReason =
 "consultation" | 
 /**  A trial the user started and is watching; it answers now. */
 "trial";
+
+/**  Request body to pin a KPI or metric on a session's Round Dashboard. */
+export type PinDashboardMetricRequest = {
+	pin_name: string,
+	label?: string | null,
+	unit?: string | null,
+};
 
 export type PlanQuotaWindow = {
 	label: string,
@@ -4253,6 +4409,8 @@ session_templates?: string[] | null } | { code: "plugin_not_enabled" } | { code:
 { code: "data_file_too_large" } | 
 /**  A run, a plugin call or a session hook is using the plugin right now. */
 { code: "run_in_progress" } | 
+/**  The plugin is being uninstalled right now and accepts no new work. */
+{ code: "plugin_uninstalling" } | 
 /**  A known project's store cannot be opened, so the change cannot be made there. */
 { code: "project_unavailable"; workspace: string } | 
 /**  There is no earlier version to roll back to. */
@@ -4859,6 +5017,13 @@ export type ReportFact = {
 	tone: ReportTone,
 };
 
+/**  Arguments of the `report_kpi` tool. */
+export type ReportKpiToolArgs = {
+	name: string,
+	value: Value,
+	unit?: string | null,
+};
+
 /**  One bounded quantity of a command report, such as a subscription plan window. */
 export type ReportMeter = {
 	label: string,
@@ -4927,6 +5092,53 @@ export type ResolvedAgentSettings = {
 	runnable: boolean,
 	not_runnable_reason?: string | null,
 	provenance: { [key in string]: FieldProvenance },
+};
+
+/**  Request body for `POST /api/storage/restore/preview` and `POST /api/storage/restore`. */
+export type RestoreBackupRequest = {
+	project_id?: ProjectId | null,
+	workspace_root?: string | null,
+	archive_path: string,
+};
+
+/**  Response body for `POST /api/storage/restore`. */
+export type RestoreBackupResponse = {
+	preview: RestorePreview,
+	fallback_backup_path?: string | null,
+};
+
+/**  Pure, side-effect-free preview of what restoring a verified backup archive will replace. */
+export type RestorePreview = {
+	archive_version: number,
+	schema_version: number,
+	app_version?: string | null,
+	created_at_utc_ms: number,
+	project_id?: ProjectId | null,
+	workspace_name?: string | null,
+	payload_blake3: Blake3Hash,
+	total_bytes: number,
+	/**
+	 *  `true` when `schema_version` is older than the app's current workspace schema and will
+	 *  be upgraded on the next write open.
+	 */
+	needs_schema_upgrade: boolean,
+	/**  A safety fallback snapshot of the current workspace is taken before replacing files. */
+	creates_fallback_snapshot: boolean,
+	replacements: RestoreReplacementCounts,
+};
+
+/**  Exact file- and record-level replacement counts computed when previewing a backup restore. */
+export type RestoreReplacementCounts = {
+	/**  Existing workspace records that will be replaced by the restore. */
+	replaced: BackupContentCounts,
+	/**  Records from the backup archive that will be restored. */
+	incoming: BackupContentCounts,
+	/**  Existing `.prometheon/` files whose path also exists in the backup (overwritten). */
+	files_replaced: number,
+	/**  Files in the backup that do not currently exist in `.prometheon/` (created). */
+	files_added: number,
+	/**  Current `.prometheon/` files absent from the backup (removed on restore). */
+	files_removed: number,
 };
 
 /**
@@ -5165,7 +5377,7 @@ export type RunResultBranch = {
 	commit: string,
 };
 
-export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled";
+export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled" | "Interrupted";
 
 export type RunSummary = {
 	run_id: RunId,
@@ -5520,6 +5732,29 @@ dependency?: CardDependencyEdit | null } |
 /**  End every run of the session now. */
 { type: "stop_all" } | { type: "finish_session"; status: SessionStatus };
 
+/**
+ *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
+ *  or pinned interactively by the user).
+ */
+export type SessionDashboardPin = {
+	pin_name: string,
+	label?: string | null,
+	unit?: string | null,
+	is_default: boolean,
+	pinned_at_utc_ms: number,
+};
+
+/**
+ *  Round Dashboard payload for a session: active pins, recorded points across rounds, and
+ *  unpinned KPI names retained in the recent backfill window.
+ */
+export type SessionDashboardResponse = {
+	session_id: SessionId,
+	pins: SessionDashboardPin[],
+	points: DashboardPointRecord[],
+	available_unpinned_kpis?: string[],
+};
+
 /**  One document of a session that can be copied into a linked folder. */
 export type SessionDocumentItem = {
 	/**  Relative to the session's documents folder; what `CopySessionDocsRequest` names. */
@@ -5744,7 +5979,12 @@ attempt?: number | null } |
  *  says why the hold ended: the session was stopped, cancelled or finished, the
  *  breakpoint was removed while the session was paused, or the hold's run ended.
  */
-{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
+{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null } | 
+/**
+ *  A verified leftover work process or process group from a stopped or crashed run was
+ *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
+ */
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -6221,6 +6461,45 @@ export type StoppedSessionNotice = {
 	workspace?: string | null,
 };
 
+/**  Response body for `PATCH /api/storage/settings`. */
+export type StorageSettingsResponse = {
+	daily_backup: DailyBackupSchedule,
+};
+
+/**
+ *  Disk usage summary for one workspace's `.prometheon` folder.
+ * 
+ *  Workspace-scoped (HC8) and strictly credential-free (HC2).
+ */
+export type StorageUsageBreakdown = {
+	project_id?: ProjectId | null,
+	workspace_root: string,
+	total_bytes: number,
+	total_files: number,
+	categories: StorageUsageCategoryEntry[],
+	measured_at_utc_ms: number,
+};
+
+/**  High-level bucket of files stored inside `<workspace>/.prometheon/`. */
+export type StorageUsageCategory = "database" | "assets" | "runs" | "worktrees" | "documents" | "backups" | "other";
+
+/**  Disk usage for one category inside a workspace's `.prometheon` folder. */
+export type StorageUsageCategoryEntry = {
+	category: StorageUsageCategory,
+	bytes: number,
+	file_count: number,
+};
+
+/**  Aggregated and per-workspace disk usage returned by `GET /api/storage/usage`. */
+export type StorageUsageResponse = {
+	total_bytes: number,
+	total_files: number,
+	categories: StorageUsageCategoryEntry[],
+	workspaces: StorageUsageBreakdown[],
+	daily_backup: DailyBackupSchedule,
+	measured_at_utc_ms: number,
+};
+
 /**
  *  What wrote a stored file or database: a newer `schema_version` than the app knows is refused,
  *  an older one is upgraded.
@@ -6467,6 +6746,51 @@ export type ToolPermissions = {
 	web: boolean,
 	library_item_ids: string[],
 };
+
+/**
+ *  Durable workspace registry row (`<workspace>/.prometheon/store.db`) for one work process.
+ * 
+ *  Inserted in [`TrackedProcessState::Launching`] before the OS child is spawned, updated to
+ *  [`TrackedProcessState::Running`] with [`OsProcessIdentity`] right after spawn, and closed on
+ *  normal exit or orphan sweep. Never stores command-line arguments or environment values (HC2).
+ */
+export type TrackedProcessRecord = {
+	id: string,
+	/**  PID of the `flow-daemon` instance that registered this process. */
+	daemon_pid: number,
+	/**  Binary or executable name being launched (never arguments or env values). */
+	executable: string,
+	state: TrackedProcessState,
+	pid?: number | null,
+	pgid?: number | null,
+	os_identity?: OsProcessIdentity | null,
+	working_dir?: string | null,
+	run_id?: RunId | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	node_id?: NodeId | null,
+	agent_id?: AgentId | null,
+	harness_id?: HarnessId | null,
+	invocation_id?: string | null,
+	registered_at_utc_ms: number,
+	spawned_at_utc_ms?: number | null,
+	finished_at_utc_ms?: number | null,
+	resolution_note?: string | null,
+};
+
+/**  Lifecycle state of a work process row in `<workspace>/.prometheon/store.db`. */
+export type TrackedProcessState = 
+/**  Written to SQLite before `spawn()` so a crash during launch leaves a durable record. */
+"launching" | 
+/**  Spawned on the OS with `pid` (and `os_identity` when available) recorded. */
+"running" | 
+/**  Exited and reaped normally by its owning runner. */
+"exited" | 
+/**  Verified leftover process tree terminated by a startup or periodic orphan sweep. */
+"terminated_orphan" | 
+/**  Closed without signaling (never finished spawning, already gone on the OS, or PID reused). */
+"retired";
 
 /**  One line of an agent's trial history in one workspace. */
 export type TrialRunSummary = {
@@ -6785,6 +7109,11 @@ export type UpdateSessionTurnRequest = {
 /**  Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full. */
 export type UpdateSessionYoloRequest = {
 	yolo: YoloConfig,
+};
+
+/**  Request body for `PATCH /api/storage/settings`. */
+export type UpdateStorageSettingsRequest = {
+	daily_backup_enabled?: boolean | null,
 };
 
 /**  Marks files of a card's diff as viewed or not viewed. */
