@@ -1,0 +1,127 @@
+import type { ReactElement } from 'react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CardActual, CardEstimate, OpenGate, Session, SessionEstimate, SessionPlanResponse, SessionViewProps } from '@prometheon/contracts';
+import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import type { EstimateApiClient } from '@prometheon/domain';
+import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { PlanView } from './PlanView';
+import { SummaryView } from './SummaryView';
+import { EstimateClientContext } from './EstimateRanges';
+import { selectedTotal } from './estimateFormat';
+
+const S = 'ses_est';
+const est = (over: Partial<CardEstimate> = {}): CardEstimate => ({
+  size: 'S', duration_secs: { min: 120, max: 360 }, tokens: { min: 20_000, max: 80_000 }, usd: { min: 0.4, max: 1.2 },
+  provenance: { source: 'harness_defaults', harness_id: 'ClaudeCode' }, ...over,
+});
+const forecast = (over: Partial<SessionEstimate> = {}): SessionEstimate => ({
+  duration_secs: { min: 600, max: 1_500 }, tokens: { min: 20_000, max: 80_000 }, usd: { min: 0.4, max: 1.2 },
+  cards: { 'crd_C-2': est() }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 5, ...over,
+});
+const card = (code: string, column: 'Backlog' | 'Done') => makeCard({ id: `crd_${code}`, session_id: S, code, title: `Card ${code}`, column });
+const SESSION: Session = makeSession({
+  id: S, cards: [card('C-1', 'Done'), card('C-2', 'Backlog'), card('C-3', 'Backlog')],
+  current_estimate: forecast(), first_estimate: forecast({ cards: { 'crd_C-1': est(), 'crd_C-2': est() }, unestimated_card_ids: [] }),
+});
+const ACTUAL: CardActual = {
+  active_secs: 420, input_tokens: 30_000, output_tokens: 10_000, cache_read_tokens: 2_000, usd: null,
+  usd_missing: { reason: 'usage_missing', run_ids: ['run_a', 'run_b'] }, runs_missing_usage: ['run_a', 'run_b'],
+};
+const PLAN: SessionPlanResponse = {
+  session_id: S, waves: [{ number: 1, card_codes: ['C-2', 'C-3'] }], edges: [], critical_path_codes: [], max_parallel_cards: 2,
+  later_codes: [], waiting_on_blocked_codes: [], preselected_codes: ['C-2'],
+};
+const GATE: OpenGate = { gate_id: 'gt_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 };
+const store = {
+  ...createSpec003ApiClient('http://daemon'),
+  listAttention: vi.fn(async () => { throw new Error('offline'); }),
+  getSessionPlan: vi.fn(async () => PLAN),
+};
+const fake = (fails = false) => ({
+  preRun: vi.fn(() => Promise.reject(new Error('unused'))),
+  session: vi.fn(() => (fails ? Promise.reject(new Error('down')) : Promise.resolve({ estimate: forecast(), actuals: { 'crd_C-1': ACTUAL } }))),
+}) satisfies EstimateApiClient;
+const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'summary'], onAddTurn: () => {} });
+const view = (client: EstimateApiClient, el: ReactElement): ReactElement => <EstimateClientContext value={client}>{el}</EstimateClientContext>;
+const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
+const TOOK = 'Took 7 min 0 s · 42k tokens · No USD: 2 runs reported no usage';
+const RANGES = '2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults';
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  window.innerHeight = 900;
+  vi.clearAllMocks();
+  useSessionStore.getState().reset();
+  useSessionStore.setState({ sessions: [SESSION], client: store, gates: [GATE] });
+});
+afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+
+describe('Plan estimates (1440x900)', () => {
+  it('shows each card\'s ranges with provenance, a Done card\'s actual beside its first estimate, and the selected total', async () => {
+    render(view(fake(), <PlanView {...props(SESSION)} />));
+    await screen.findByTestId('plan-lane-wave-1');
+    expect(screen.getByTestId('plan-card-C-2').querySelector('[data-testid="estimate-ranges"]')?.textContent).toBe(RANGES);
+    expect(text('card-no-estimate-C-3')).toBe('No estimate');
+    expect(await screen.findByTestId('card-actual-C-1')).toHaveProperty('textContent', `${TOOK} · first said 2 to 6 min`);
+    // C-2 alone: tokens and USD summed, no time (cards run side by side), partial since C-3 has no estimate.
+    await waitFor(() => { expect(text('plan-selected-total')).toBe(' · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial'); });
+    fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
+    // Every card still to do is chosen: the session's own time is shown.
+    expect(text('plan-selected-total')).toBe(' · 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults · partial');
+  });
+
+  it.each([
+    ['sums tokens and USD', [est(), est({ tokens: { min: 10_000, max: 20_000 }, usd: { min: 1, max: 2 } })], false,
+      { text: '30k to 100k tokens · $1.40 to $3.20 · Rough, from the harness defaults', partial: false }],
+    ['names why USD is missing', [est(), est({ usd: null, usd_missing: { reason: 'no_price', model: 'm' }, provenance: { source: 'history', sample_count: 3 } })], false,
+      { text: '40k to 160k tokens · No price', partial: false }],
+    ['is partial when a card has no estimate', [est(), undefined], false, { text: `20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults`, partial: true }],
+    ['is partial when the session has unestimated cards', [est()], true, { text: '20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults', partial: true }],
+    ['says nothing without any estimate', [undefined], false, null],
+  ])('selected total %s', (_name, estimates, unestimated, want) => {
+    expect(selectedTotal(estimates, null, unestimated)).toEqual(want);
+  });
+});
+
+describe('first estimate, forecast and actuals', () => {
+  it('compares them in the drawer and the Summary, names runs with no usage and says gate waits are not counted', async () => {
+    const client = fake();
+    render(view(client, <PlanView {...props(SESSION)} />));
+    await screen.findByTestId('card-actual-C-1');
+    fireEvent.click(screen.getByTestId('plan-card-C-1'));
+    expect(text('card-estimate-first')).toBe(`First said ${RANGES}`);
+    expect(text('card-estimate-took')).toBe(TOOK);
+    expect(screen.getByTestId('card-estimate-missing-usage')).toHaveProperty('title', 'run_a, run_b');
+    expect(text('card-estimate-compare')).toContain('Waits at gates are not counted.');
+    fireEvent.click(screen.getByTestId('plan-card-C-2'));
+    expect(text('card-estimate-now')).toBe(`Now ${RANGES}`);
+    cleanup();
+
+    const { rerender } = render(view(client, <SummaryView {...props(SESSION)} />));
+    expect(await screen.findByTestId('card-actual-C-1')).toHaveProperty('textContent', `${TOOK} · first said 2 to 6 min`);
+    expect(text('summary-estimate-first')).toBe('First said 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20');
+    expect(text('summary-estimate-now')).toBe('Left now 10 to 25 min · 20k to 80k tokens · $0.40 to $1.20 · partial');
+    expect(text('summary-estimate-missing-usage')).toBe('2 runs reported no usage');
+    expect(text('summary-estimate')).toContain('Waits at gates are not counted.');
+    // A recomputed forecast reads the actuals again.
+    const reads = client.session.mock.calls.length;
+    rerender(view(client, <SummaryView {...props({ ...SESSION, current_estimate: forecast({ computed_at_utc_ms: 9 }) })} />));
+    await waitFor(() => { expect(client.session).toHaveBeenCalledTimes(reads + 1); });
+    cleanup();
+
+    // A failed read shows the estimates without actuals.
+    render(view(fake(true), <SummaryView {...props(SESSION)} />));
+    expect(text('summary-estimate-first')).toContain('First said');
+    await waitFor(() => { expect(screen.queryByTestId('card-actual-C-1')).toBeNull(); });
+  });
+
+  it('uses semantic tokens, tabular numbers and never a made-up 0', async () => {
+    const { container } = render(view(fake(), <PlanView {...props(SESSION)} />));
+    await screen.findByTestId('card-actual-C-1');
+    const html = container.innerHTML;
+    expect(html).not.toMatch(/#[0-9a-f]{3,8}\b|bg-(zinc|gray|slate|neutral|black|white)|dark:|transition-all/i);
+    expect(container.textContent).not.toMatch(/\$0\.00|\b0 tokens|0 to 0/);
+    for (const el of screen.getAllByTestId('estimate-ranges')) expect(el.querySelector('.tabular-nums')).not.toBeNull();
+  });
+});
