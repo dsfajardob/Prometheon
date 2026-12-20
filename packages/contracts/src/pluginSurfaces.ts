@@ -32,8 +32,9 @@ export type PluginSurfaceScope =
       readonly sessionId: SessionId;
       readonly view: PluginSessionView;
       readonly turnId?: string | undefined;
+      readonly runId?: string | undefined;
     }
-  | { readonly kind: 'inspector'; readonly workspace: string; readonly nodeId: NodeId }
+  | { readonly kind: 'inspector'; readonly workspace: string; readonly nodeId: NodeId; readonly runId?: string | undefined }
   | { readonly kind: 'agent'; readonly workspace: string | null; readonly agentId: AgentId };
 
 /**
