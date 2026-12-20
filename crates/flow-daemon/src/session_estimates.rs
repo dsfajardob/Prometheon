@@ -87,9 +87,11 @@ fn to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// Stores one row per invocation of the finished run `run_id` of `card_id`, unless the run's
-/// rows are already there (one statement: a repeat inserts nothing). A run cut before any agent
-/// started has no invocation and stores nothing. Returns the rows stored.
+/// Stores one row per invocation of the finished run `run_id` of `card_id`, and of the card's
+/// earlier runs that never finished (cut by a pause, a stop or a restart: the run that replaced
+/// them did not repeat their work, so it is the card's too). A run whose rows are already there
+/// adds nothing (one statement: a repeat inserts nothing), and a run still going is left for
+/// its own end. A run cut before any agent started has no invocation. Returns the rows stored.
 ///
 /// # Errors
 /// The store refused the write.
@@ -117,8 +119,9 @@ pub async fn insert_run_intervals(
          (SELECT COALESCE(SUM(u.cached_input_tokens), 0) FROM invocation_usage u \
           WHERE u.invocation_id = i.id), \
          i.input_tokens + i.output_tokens = 0, ?5, ?6, i.agent_id, ?7 \
-         FROM invocations i WHERE i.run_id = ?8 \
-         AND NOT EXISTS (SELECT 1 FROM card_run_intervals c WHERE c.run_id = ?8) \
+         FROM invocations i WHERE (i.run_id = ?8 OR (i.session_id = ?1 AND i.card_id = ?2 \
+          AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = i.run_id AND r.status IN (?9, ?10)))) \
+         AND NOT EXISTS (SELECT 1 FROM card_run_intervals c WHERE c.run_id = i.run_id) \
          ORDER BY i.started_at_utc_ms, i.id",
     )
     .bind(session.id.as_str())
@@ -129,6 +132,8 @@ pub async fn insert_run_intervals(
     .bind(session.flow_id.as_ref().map(FlowId::as_str))
     .bind(card.column == BoardColumn::Done)
     .bind(run_id.as_str())
+    .bind(crate::db::run_status_to_str(flow_contracts::RunStatus::Queued))
+    .bind(crate::db::run_status_to_str(flow_contracts::RunStatus::Running))
     .execute(pool)
     .await?;
     Ok(done.rows_affected())
@@ -572,6 +577,39 @@ mod tests {
         // Taken out of Done on the Board: no longer history.
         sync_card_done(pool, &session("InProgress")?).await?;
         assert!(load_history(pool).await?.is_empty());
+        // A run of the card that a pause cut never finishes: the card's next finished run takes
+        // its work along. A run of the card that is still going keeps its work for its own end.
+        for (id, run) in [
+            ("inv_cut", "run_cut"),
+            ("inv_live", "run_live"),
+            ("inv_next", "run_2"),
+        ] {
+            sqlx::query(
+                "INSERT INTO invocations (id, run_id, node_id, agent_id, session_id, card_id, \
+                 started_at_utc_ms, duration_ms) VALUES (?1, ?2, 'n', 'agt_dev', 'ses', 'crd', 9000, 500)",
+            )
+            .bind(id)
+            .bind(run)
+            .execute(pool)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO runs (id, flow_id, flow_snapshot_json, status, started_at_ms) \
+             VALUES ('run_live', 'flw', '{}', 'Running', 1)",
+        )
+        .execute(pool)
+        .await?;
+        let next = (&CardId::new("crd"), &RunId::new("run_2"));
+        assert_eq!(
+            insert_run_intervals(pool, &done, next, &harness_of).await?,
+            2
+        );
+        let runs: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT run_id FROM card_run_intervals ORDER BY run_id")
+                .fetch_all(pool)
+                .await?;
+        let runs: Vec<&str> = runs.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(runs, ["run_1", "run_2", "run_cut"]);
         Ok(())
     }
 }
