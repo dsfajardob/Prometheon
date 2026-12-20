@@ -979,3 +979,261 @@ async fn failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep() ->
     daemon.shutdown().await;
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+    let store = daemon.state().workspaces.open(&ws_dir).await?;
+
+    // First tracked orphan traps SIGTERM to hold the sweep in terminate_process_group's grace window.
+    let ready_file = tmp.path().join("del_barrier_ready");
+    let barrier_file = tmp.path().join("del_barrier_hit");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!(
+            "trap 'printf hit > \"{b}.tmp\" && mv \"{b}.tmp\" \"{b}\"' TERM; \
+             printf ready > \"{r}.tmp\" && mv \"{r}.tmp\" \"{r}\"; \
+             while :; do sleep 0.05; done",
+            r = ready_file.display(),
+            b = barrier_file.display(),
+        ),
+    ]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_process_group(&mut cmd);
+    let mut barrier_child = cmd.spawn()?;
+    let mut barrier_guard = ProcessTreeGuard::attach(&barrier_child)?;
+    let barrier_pid = barrier_child.id().ok_or("missing barrier pid")?;
+
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    while !ready_file.is_file() && Instant::now() < ready_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        ready_file.is_file(),
+        "barrier script failed to become ready"
+    );
+    let barrier_id = inspect_process_identity(barrier_pid).ok_or("missing barrier OS identity")?;
+
+    // Second tracked orphan is already queued in `open_processes` after `prc_barrier_first`,
+    // then deleted from SQLite (simulating normal exit) while the sweep is mid-flight.
+    let (mut second_child, mut second_guard, second_pid, second_id) = spawn_sleeper()?;
+
+    let barrier_run_id = RunId::from("run_barrier_first");
+    let finished_run_id = RunId::from("run_finished_mid_sweep");
+    let sid = SessionId::new("ses_deleted_mid_sweep");
+    let tid = TurnId::new("trn_deleted_mid_sweep");
+
+    store
+        .db()
+        .create_session(&sample_session(&sid, &tid, &finished_run_id))
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &barrier_run_id,
+            &sample_flow("flw_barrier_first"),
+            RunStatus::Running,
+            500,
+        )
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &finished_run_id,
+            &sample_flow("flw_finished_mid"),
+            RunStatus::Running,
+            600,
+        )
+        .await?;
+
+    let now = now_utc_ms();
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_barrier_first".to_owned(),
+            daemon_pid: 999_999,
+            executable: barrier_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sh".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(barrier_pid),
+            pgid: barrier_id.pgid,
+            os_identity: Some(barrier_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(barrier_run_id.clone()),
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now.saturating_sub(1_000),
+            spawned_at_utc_ms: Some(now.saturating_sub(1_000)),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_deleted_mid_sweep".to_owned(),
+            daemon_pid: 999_999,
+            executable: second_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sleep".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(second_pid),
+            pgid: second_id.pgid,
+            os_identity: Some(second_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(finished_run_id.clone()),
+            session_id: Some(sid.clone()),
+            turn_id: Some(tid.clone()),
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now,
+            spawned_at_utc_ms: Some(now),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+
+    let reaper = OrphanReaper::new(
+        daemon.state().db.clone(),
+        Arc::clone(&daemon.state().workspaces),
+        Arc::clone(&daemon.state().run_manager),
+    );
+    let sweep_task = tokio::spawn(async move { reaper.sweep_all().await });
+
+    let barrier_deadline = Instant::now() + Duration::from_secs(3);
+    while !barrier_file.is_file() && Instant::now() < barrier_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        barrier_file.is_file(),
+        "barrier script never received SIGTERM"
+    );
+
+    // Delete the second process row and mark its run Succeeded while sweep_all is mid-flight.
+    assert!(
+        store
+            .db()
+            .delete_tracked_process("prc_deleted_mid_sweep")
+            .await?
+    );
+    store
+        .db()
+        .update_run_terminal(
+            &finished_run_id,
+            RunStatus::Succeeded,
+            2_000,
+            TokenUsage::default(),
+            None,
+            None,
+        )
+        .await?;
+
+    let report = sweep_task.await?;
+    if tokio::time::timeout(Duration::from_secs(3), barrier_child.wait())
+        .await
+        .is_ok()
+    {
+        barrier_guard.disarm();
+    }
+    if tokio::time::timeout(Duration::from_secs(3), second_child.wait())
+        .await
+        .is_ok()
+    {
+        second_guard.disarm();
+    }
+
+    assert_eq!(
+        report.terminated_orphans, 1,
+        "already-deleted process row must not increment terminated_orphans"
+    );
+    assert_eq!(
+        report.interrupted_runs, 1,
+        "already-terminal run must not increment interrupted_runs"
+    );
+    assert_eq!(
+        store.db().get_run_status(&finished_run_id).await?,
+        Some(RunStatus::Succeeded)
+    );
+
+    let session_events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: Some(sid.clone()),
+                run_id: None,
+            },
+            0,
+            50,
+        )
+        .await?;
+    assert!(
+        !session_events.iter().any(|ev| matches!(
+            &ev.payload,
+            EventPayload::Session(SessionEvent::OrphanProcessTerminated { process_id, .. })
+                if process_id == "prc_deleted_mid_sweep"
+        )),
+        "already-deleted process row must not emit OrphanProcessTerminated"
+    );
+    let run_events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: None,
+                run_id: Some(finished_run_id.clone()),
+            },
+            0,
+            50,
+        )
+        .await?;
+    assert!(
+        !run_events.iter().any(|ev| matches!(
+            &ev.payload,
+            EventPayload::Run(RunEvent::RunStateChanged {
+                status: RunStatus::Interrupted,
+                ..
+            })
+        )),
+        "already-terminal run must not emit RunStateChanged::Interrupted"
+    );
+    let session = store
+        .db()
+        .get_session(&sid, None)
+        .await?
+        .ok_or("missing session")?;
+    assert!(
+        session.turns[0].activity.is_empty(),
+        "already-deleted process row must not append turn cleanup activity"
+    );
+
+    daemon.shutdown().await;
+    Ok(())
+}

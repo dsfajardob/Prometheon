@@ -463,14 +463,18 @@ async fn sweep_workspace_db_with_source(
 
     let open_processes = db.list_open_tracked_processes().await?;
     for record in open_processes {
-        let live_id = record.pid.and_then(inspect_process_identity);
         let active = active_source.read().await;
+        if record.daemon_pid == current_daemon_pid
+            && (record.state == TrackedProcessState::Launching
+                || record.run_id.as_ref().is_some_and(|id| active.contains(id)))
+        {
+            continue;
+        }
+        let live_id = record.pid.and_then(inspect_process_identity);
         // Protect live daemon processes with `run_id = None` unless OS liveness says dead.
         let decision = if record.daemon_pid == current_daemon_pid && record.run_id.is_none() {
-            match (record.state, record.pid, live_id.as_ref()) {
-                (TrackedProcessState::Launching, _, _) | (_, Some(_), Some(_)) => {
-                    OrphanSweepDecision::KeepActive
-                }
+            match (record.pid, live_id.as_ref()) {
+                (Some(_), Some(_)) => OrphanSweepDecision::KeepActive,
                 _ => OrphanSweepDecision::RetireAlreadyExited,
             }
         } else {
@@ -479,48 +483,55 @@ async fn sweep_workspace_db_with_source(
         match decision {
             OrphanSweepDecision::KeepActive => {}
             OrphanSweepDecision::RetireAlreadyExited => {
-                let _ = db
+                if db
                     .resolve_tracked_process(
                         &record,
                         TrackedProcessState::Retired,
                         now_utc_ms(),
                         Some("process already exited or never spawned"),
                     )
-                    .await?;
-                report.retired_exited += 1;
+                    .await?
+                {
+                    report.retired_exited += 1;
+                }
             }
             OrphanSweepDecision::RetireIdentityMismatch { reason } => {
                 tracing::warn!(process_id = %record.id, pid = ?record.pid, reason = %reason, "skipping process termination on OS identity mismatch");
-                let _ = db
+                if db
                     .resolve_tracked_process(
                         &record,
                         TrackedProcessState::Retired,
                         now_utc_ms(),
                         Some(&reason),
                     )
-                    .await?;
-                report.retired_mismatches += 1;
+                    .await?
+                {
+                    report.retired_mismatches += 1;
+                }
             }
             OrphanSweepDecision::TerminateOrphan { pid, pgid, reason } => {
                 match terminate_process_group(pgid.unwrap_or(pid), grace_ms).await {
                     Ok(()) => {
                         let now = now_utc_ms();
-                        let _ = db
+                        if db
                             .resolve_tracked_process(
                                 &record,
                                 TrackedProcessState::TerminatedOrphan,
                                 now,
                                 Some(&reason),
                             )
-                            .await?;
-                        if let Err(e) =
-                            record_orphan_terminated_activity(db, &record, pid, pgid, &reason, now)
-                                .await
+                            .await?
                         {
-                            tracing::warn!(process_id = %record.id, error = %e, "failed to record orphan termination activity");
+                            if let Err(e) = record_orphan_terminated_activity(
+                                db, &record, pid, pgid, &reason, now,
+                            )
+                            .await
+                            {
+                                tracing::warn!(process_id = %record.id, error = %e, "failed to record orphan termination activity");
+                            }
+                            tracing::info!(process_id = %record.id, pid, pgid = ?pgid, executable = %record.executable, "terminated verified orphan process group");
+                            report.terminated_orphans += 1;
                         }
-                        tracing::info!(process_id = %record.id, pid, pgid = ?pgid, executable = %record.executable, "terminated verified orphan process group");
-                        report.terminated_orphans += 1;
                     }
                     Err(e) => {
                         if let Some(rid) = &record.run_id {
@@ -609,26 +620,15 @@ async fn interrupt_crashed_runs_live(
         .fetch_one(db.pool())
         .await?;
         let sid = db.find_session_for_run(&run_id).await?;
-        if active_source.read().await.contains(&run_id)
-            || !matches!(
-                db.get_run_status(&run_id).await?,
-                Some(RunStatus::Queued | RunStatus::Running)
-            )
-            || active_source.read().await.contains(&run_id)
-        {
+        let Some(prev_status @ (RunStatus::Queued | RunStatus::Running)) =
+            db.get_run_status(&run_id).await?
+        else {
+            continue;
+        };
+        if active_source.read().await.contains(&run_id) {
             continue;
         }
         let finished_at_ms = now_unix_ms();
-        let event = RunEvent::RunStateChanged {
-            run_id: run_id.clone(),
-            status: RunStatus::Interrupted,
-            timestamp_unix_ms: finished_at_ms,
-            error: Some(reason.to_owned()),
-        };
-        db.event_store()
-            .append(NewEvent::run(run_id.clone(), sid, event))
-            .await
-            .map_err(DaemonError::Contract)?;
         let res = sqlx::query(
             "UPDATE runs
              SET status = ?1,
@@ -647,6 +647,28 @@ async fn interrupt_crashed_runs_live(
         .execute(db.pool())
         .await?;
         if res.rows_affected() > 0 {
+            let event = RunEvent::RunStateChanged {
+                run_id: run_id.clone(),
+                status: RunStatus::Interrupted,
+                timestamp_unix_ms: finished_at_ms,
+                error: Some(reason.to_owned()),
+            };
+            if let Err(err) = db
+                .event_store()
+                .append(NewEvent::run(run_id.clone(), sid, event))
+                .await
+            {
+                let _ = sqlx::query(
+                    "UPDATE runs SET status = ?1, finished_at_ms = NULL, error = NULL
+                     WHERE id = ?2 AND status = ?3",
+                )
+                .bind(run_status_to_str(prev_status))
+                .bind(run_id.as_str())
+                .bind(run_status_to_str(RunStatus::Interrupted))
+                .execute(db.pool())
+                .await;
+                return Err(DaemonError::Contract(err));
+            }
             interrupted += 1;
             if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
                 crate::session_storage::remove_run_docs(paths, &run_id).await;
