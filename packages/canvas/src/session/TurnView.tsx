@@ -42,9 +42,10 @@ function recordedName(): string {
 
 /**
  * How the daemon's one note that the work went past the appetite begins: written by
- * `appetite_warning` in `crates/flow-daemon/src/appetite_overrun.rs`.
+ * `appetite_warning` in `crates/flow-daemon/src/appetite_overrun.rs`. Both tests read
+ * `tests/fixtures/appetite-note.json`, so a reworded sentence fails one of them.
  */
-const APPETITE_NOTE_START = 'The cards have taken ';
+export const APPETITE_NOTE_START = 'The cards have taken ';
 
 /**
  * The daemon's one note that the work went past the appetite, written with its event (which this
