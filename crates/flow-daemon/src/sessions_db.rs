@@ -23,6 +23,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use crate::{
     db::{WorkspaceDb, asset_kind_to_str},
     error::DaemonError,
+    event_store::WorkspaceEventStore,
     projects_db::project_spec_status_to_str,
 };
 
@@ -866,6 +867,25 @@ impl WorkspaceDb {
         session: &Session,
         read_version: i64,
     ) -> Result<Option<Session>, DaemonError> {
+        self.update_session_logged(session, read_version, Vec::new())
+            .await
+    }
+
+    /// [`Self::update_session`] that appends `events` to the log in the same transaction: the
+    /// session and its events are written together or not at all (a version conflict leaves no
+    /// event behind). The events are broadcast after the commit.
+    pub async fn update_session_logged(
+        &self,
+        session: &Session,
+        read_version: i64,
+        events: Vec<NewEvent>,
+    ) -> Result<Option<Session>, DaemonError> {
+        let log = self.event_store();
+        let _writer = if events.is_empty() {
+            None
+        } else {
+            Some(log.lock_writes().await)
+        };
         let mut session = session.clone();
         session.updated_at_utc_ms = session
             .updated_at_utc_ms
@@ -912,8 +932,13 @@ impl WorkspaceDb {
                 }),
             };
         }
+        let mut stored = Vec::with_capacity(events.len());
+        for event in events {
+            stored.push(WorkspaceEventStore::insert(&mut tx, event).await?);
+        }
         close_stale_gates(&mut tx, &session).await?;
         tx.commit().await?;
+        stored.iter().for_each(|event| log.announce(event));
         Ok(Some(session))
     }
 
@@ -1593,6 +1618,55 @@ mod tests {
         assert_eq!(sf_after, 0);
         assert_eq!(db.get_session(&sid, None).await?, None);
 
+        Ok(())
+    }
+
+    /// The session and its events are written together or not at all: a write against a
+    /// version another write replaced leaves no event behind, and only a committed event is
+    /// broadcast.
+    #[tokio::test]
+    async fn a_logged_write_keeps_the_session_and_its_events_together()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let session: Session = serde_json::from_value(serde_json::json!({"id": "ses",
+            "project_name": "P", "title": "S", "brief": "", "status": "Running",
+            "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName", "turns": [],
+            "cards": [], "timeline": [], "assets": [], "created_at_utc_ms": 1,
+            "updated_at_utc_ms": 1}))?;
+        db.create_session(&session).await?;
+        let mut live = db.event_store().subscribe();
+        let event = |round| {
+            NewEvent::session(
+                session.id.clone(),
+                None,
+                SessionEvent::RoundStarted { round },
+            )
+        };
+        let written = db.update_session_logged(&session, 1, vec![event(1)]);
+        written.await?.ok_or("no session")?;
+        let filter = flow_contracts::EventFilter {
+            session_id: Some(session.id.clone()),
+            run_id: None,
+        };
+        let stored = db.event_store().replay(&filter, 0, 10).await?;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(live.try_recv().ok().as_ref(), stored.first());
+        let stale = db.update_session_logged(&session, 1, vec![event(2)]).await;
+        assert!(
+            matches!(stale, Err(DaemonError::Conflict { .. })),
+            "{stale:?}"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(db.pool())
+            .await?;
+        assert_eq!(count, 1);
+        assert!(
+            live.try_recv().is_err(),
+            "nothing broadcast for the refused write"
+        );
         Ok(())
     }
 }

@@ -14,8 +14,8 @@ use flow_contracts::{
     ContractError, ContractResult, EventFilter, EventPayload, EventStore, FlowSettings, NewEvent,
     RunEvent, RunId, SessionEvent, SessionId, StoredEvent, now_utc_ms,
 };
-use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
-use tokio::sync::{Mutex, broadcast};
+use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
+use tokio::sync::{Mutex, MutexGuard, broadcast};
 
 const EVENT_BROADCAST_CAPACITY: usize = 4096;
 
@@ -177,9 +177,19 @@ impl WorkspaceEventStore {
     }
 }
 
-#[async_trait]
-impl EventStore for WorkspaceEventStore {
-    async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent> {
+impl WorkspaceEventStore {
+    /// Takes the writer lock. Whoever appends inside a transaction of their own holds it from
+    /// before that transaction to after [`Self::announce`], so subscribers see `seq` in order.
+    pub(crate) async fn lock_writes(&self) -> MutexGuard<'_, ()> {
+        self.write_lock.lock().await
+    }
+
+    /// Inserts `event` on `conn` (inside the caller's transaction) and answers it as stored,
+    /// with its sequence number and time; nothing is broadcast.
+    pub(crate) async fn insert(
+        conn: &mut SqliteConnection,
+        event: NewEvent,
+    ) -> ContractResult<StoredEvent> {
         let session_id = event.session_id().cloned();
         let run_id = event.run_id().cloned();
         let payload = event.into_payload();
@@ -187,14 +197,6 @@ impl EventStore for WorkspaceEventStore {
         let payload_json = serde_json::to_string(&payload)
             .map_err(|err| ContractError::Database(format!("serialize event payload: {err}")))?;
         let ts_utc_ms = now_utc_ms();
-
-        let _guard = self.write_lock.lock().await;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-
         let insert_res = sqlx::query(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, kind, payload_json)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -204,27 +206,42 @@ impl EventStore for WorkspaceEventStore {
         .bind(run_id.as_ref().map(RunId::as_str))
         .bind(kind)
         .bind(&payload_json)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(|err| ContractError::Database(err.to_string()))?;
-
         let row_id = insert_res.last_insert_rowid();
         let seq = u64::try_from(row_id).map_err(|err| {
             ContractError::Database(format!("invalid event seq '{row_id}': {err}"))
         })?;
-
-        tx.commit()
-            .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-
-        let stored = StoredEvent {
+        Ok(StoredEvent {
             seq,
             ts_utc_ms,
             session_id,
             run_id,
             payload,
-        };
+        })
+    }
+
+    /// Broadcasts an event once its transaction committed.
+    pub(crate) fn announce(&self, stored: &StoredEvent) {
         let _ = self.broadcast_tx.send(stored.clone());
+    }
+}
+
+#[async_trait]
+impl EventStore for WorkspaceEventStore {
+    async fn append(&self, event: NewEvent) -> ContractResult<StoredEvent> {
+        let _guard = self.write_lock.lock().await;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        let stored = Self::insert(&mut tx, event).await?;
+        tx.commit()
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        self.announce(&stored);
         Ok(stored)
     }
 
