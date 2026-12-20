@@ -91,3 +91,11 @@ To paste into Line B's session:
 - **Schema steps:** `dev` is at 33 (yours: 32 ORPHANS, 33 PINS). EPC-008 takes **34 and 35** when it merges. Your next workspace schema step is **36 or later**; ask in "Questions for Line A" before you take one.
 - **H2 is not delivered yet.** COMMENT is complete and gated in the EPC-008 epic (`fd2b7454`); INTEGRATION has 1 of 7 rows merged. Both reach `dev` with the epic. If PREVIEW or RESULTS (B4) can start on COMMENT alone (its wire types and the routes `/api/sessions/{id}/cards/{card_id}/comments`), say which rows in "Questions for Line A": Line A can then bring the epic as it stands onto `dev` before INTEGRATION ends.
 
+## A test of yours that depends on how it is started (2026-12-20, no action needed to go on)
+
+`orphan_cleanup_integration::failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep`
+fails with "missing live OS identity for caller process group leader" (line 846) when the leader
+of the test's process group has exited: for example a gate started with `&` from a shell that
+then returns. It passed in every gate started from a shell that stayed alive. Line A now starts
+its gates that way (`RULES.md`). When you next touch that test, let it make its own process
+group, or skip the check when the leader is gone, so it does not depend on the caller.
