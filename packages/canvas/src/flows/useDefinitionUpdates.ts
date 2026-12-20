@@ -30,7 +30,7 @@ function messageOf(err: unknown, fallback: string): string {
 /**
  * Reads `GET /api/definition-updates` once when the page mounts and once more after an install or a
  * way back succeeded; never without a daemon client. Installing shows a toast whose action brings the
- * user's copy back (the revision just below the newest).
+ * user's copy back: the revision just below the newest when the install returned.
  */
 export function useDefinitionUpdates(
   client: HarnessConfigApiClient | undefined,
@@ -67,16 +67,11 @@ export function useDefinitionUpdates(
     await refresh();
   };
 
-  const bringBack = async (kind: DefinitionUpdateKind, id: string, name: string): Promise<void> => {
+  /** Restores exactly the revision that held the user's copy when the install returned. */
+  const bringBack = async (kind: DefinitionUpdateKind, id: string, name: string, revision: number): Promise<void> => {
     try {
-      const versions = kind === 'agent' ? await versionsClient?.listVersions('agent', id) : await client?.listFlowTemplateVersions?.(id);
-      const yourCopy = versions?.[1];
-      if (yourCopy === undefined) {
-        toast(`There is no earlier copy of ${name} to bring back.`);
-        return;
-      }
-      if (kind === 'agent') await versionsClient?.restoreVersion('agent', id, yourCopy.revision);
-      else await client?.restoreFlowTemplateVersion?.(id, yourCopy.revision);
+      if (kind === 'agent') await versionsClient?.restoreVersion('agent', id, revision);
+      else await client?.restoreFlowTemplateVersion?.(id, revision);
     } catch (err: unknown) {
       toast.error(messageOf(err, `Your copy of ${name} could not be brought back.`));
       return;
@@ -94,10 +89,24 @@ export function useDefinitionUpdates(
       toast.error(messageOf(err, `Version ${String(offer.available_version)} of ${name} could not be installed.`));
       return;
     }
+    // Read once, now: a save after the install adds a revision, and the user's copy must not move.
+    let yourCopy: number | undefined;
+    try {
+      const versions = kind === 'agent' ? await versionsClient?.listVersions('agent', offer.id) : await client?.listFlowTemplateVersions?.(offer.id);
+      yourCopy = versions?.[1]?.revision;
+    } catch {
+      yourCopy = undefined;
+    }
     await afterChange(kind, offer.id);
-    toast.success(`Version ${String(offer.available_version)} of ${name} installed`, {
+    const title = `Version ${String(offer.available_version)} of ${name} installed`;
+    if (yourCopy === undefined) {
+      toast.success(title);
+      return;
+    }
+    const revision = yourCopy;
+    toast.success(title, {
       durationMs: 10_000,
-      action: { label: 'Bring back my copy', onClick: (): void => { void bringBack(kind, offer.id, name); } },
+      action: { label: 'Bring back my copy', onClick: (): void => { void bringBack(kind, offer.id, name, revision); } },
     });
   };
 

@@ -79,7 +79,7 @@ export function FlowConfirmModal(
   const configFilePath =
     targetKind === 'template'
       ? `flow-templates/${targetId}.json`
-      : targetKind === 'agent' ? `agents/${targetId}.json` : `flows/${targetId}.json`;
+      : `flows/${targetId}.json`;
 
   return (
     <div

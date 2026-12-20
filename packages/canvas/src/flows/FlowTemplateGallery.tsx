@@ -119,7 +119,7 @@ export function FlowTemplateGallery(props: FlowTemplateGalleryProps): ReactEleme
                   <div className="flex min-w-0 items-center gap-2">
                     <h3 className="truncate text-sm font-semibold tracking-tight text-card-foreground">{tpl.name}</h3>
                     {offer !== undefined ? (
-                      <Badge variant="default" className="shrink-0" title={definitionUpdateLabel(offer)} testId={`flow-template-update-${tpl.id}`}>
+                      <Badge variant="secondary" className="h-5 shrink-0" title={definitionUpdateLabel(offer)} testId={`flow-template-update-${tpl.id}`}>
                         <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{definitionUpdateLabel(offer)}</span>
                       </Badge>
                     ) : null}

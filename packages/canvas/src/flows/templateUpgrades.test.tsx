@@ -15,7 +15,12 @@ const tplB: FlowGraph = { ...base, id: 'tpl_beta', name: 'Beta team' };
 const [agentA, agentB] = createStarterAgents();
 const OFFER: DefinitionUpdates = { flow_templates: [{ id: 'tpl_alpha', installed_version: 1, available_version: 2 }], agents: [{ id: agentA?.id ?? '', installed_version: 3, available_version: 4 }] };
 const NONE: DefinitionUpdates = { flow_templates: [], agents: [] };
-const versions: EntityVersionSummary[] = [{ revision: 5, saved_at_utc_ms: 2, summary: 'Shipped' }, { revision: 4, saved_at_utc_ms: 1, summary: 'Mine' }];
+const summary = (revision: number): EntityVersionSummary => ({ revision, saved_at_utc_ms: revision, summary: `Revision ${String(revision)}` });
+/** [7, 5, 4] when the install returns; anything read later answers [9, 8], so a second read would restore 8. */
+function versionsOnce(): () => Promise<EntityVersionSummary[]> {
+  let reads = 0;
+  return () => Promise.resolve((reads++ === 0 ? [7, 5, 4] : [9, 8]).map(summary));
+}
 const restored: EntityVersionDetail = { version: { revision: 6, saved_at_utc_ms: 3, summary: 'Restored' }, definition: null };
 
 /** Answers the offers in turn (the last one repeats); every call is a spy. */
@@ -28,7 +33,7 @@ function fakeClient(answers: readonly (DefinitionUpdates | Error)[], install?: E
     }),
     installFlowTemplateUpdate: vi.fn((_id: string): Promise<FlowConfigFileDocument> => (install !== undefined ? Promise.reject(install) : Promise.resolve(turnRoundFlowEngine.buildConfigFileDocument(tplA)))),
     installAgentUpdate: vi.fn((id: string): Promise<AgentConfigFileDocument> => Promise.resolve({ agent_id: id, backing_kind: 'ConfigFile', harness_class: 'ClaudeCodeHarness', raw_json: '{}' })),
-    listFlowTemplateVersions: vi.fn((_id: string): Promise<EntityVersionSummary[]> => Promise.resolve(versions)),
+    listFlowTemplateVersions: vi.fn(versionsOnce()),
     restoreFlowTemplateVersion: vi.fn((_id: string, _rev: number): Promise<EntityVersionDetail> => Promise.resolve(restored)),
   };
   const client: HarnessConfigApiClient = {
@@ -67,6 +72,7 @@ describe('Upgrade offers for shipped templates and agents (1440x900)', () => {
       const badge = await screen.findByTestId('flow-template-update-tpl_alpha');
       expect(badge.textContent).toContain('Version 2 is available (you have 1)');
       expect(badge.getAttribute('title')).toBe('Version 2 is available (you have 1)');
+      expect(badge.className.split(/\s+/)).toEqual(expect.arrayContaining(['bg-secondary', 'h-5']));
       expect(screen.queryByTestId('flow-template-update-tpl_beta'), name).toBeNull();
       openTemplateMenu('tpl_alpha');
       expect(screen.getByText('Install updated version')).toBeTruthy();
@@ -84,7 +90,7 @@ describe('Upgrade offers for shipped templates and agents (1440x900)', () => {
     expect(fake.getDefinitionUpdates).toHaveBeenCalledTimes(1);
   });
 
-  it('installs a template after one confirmation, reads the lists again, and brings the user copy back', async () => {
+  it('installs a template after one confirmation, reads the lists again, and brings back the revision below the newest when the install returned', async () => {
     const fake = fakeClient([OFFER, NONE, OFFER]);
     const onTemplatesChanged = vi.fn();
     renderFlows(fake.client, [tplA, tplB], onTemplatesChanged);
@@ -101,16 +107,18 @@ describe('Upgrade offers for shipped templates and agents (1440x900)', () => {
 
     fireEvent.click(screen.getByText('Bring back my copy'));
     await screen.findByTestId('flow-template-update-tpl_alpha');
-    expect(fake.restoreFlowTemplateVersion).toHaveBeenCalledWith('tpl_alpha', 4);
+    expect(fake.restoreFlowTemplateVersion).toHaveBeenCalledWith('tpl_alpha', 5);
+    expect(fake.listFlowTemplateVersions).toHaveBeenCalledTimes(1);
     expect(onTemplatesChanged).toHaveBeenCalledTimes(2);
     expect(fake.getDefinitionUpdates).toHaveBeenCalledTimes(3);
   });
 
-  it('installs an agent from its own menu and restores its kept revision', async () => {
+  it('installs an agent from its own menu and restores the revision below the newest when the install returned', async () => {
     const fake = fakeClient([OFFER, NONE]);
     const restoreVersion = vi.fn((): Promise<EntityVersionDetail> => Promise.resolve(restored));
+    const listVersions = vi.fn(versionsOnce());
     const versionsClient: VersionsApiClient = {
-      listVersions: () => Promise.resolve(versions), getVersion: () => Promise.resolve(restored), diffVersions: () => Promise.reject(new Error('unused')),
+      listVersions, getVersion: () => Promise.resolve(restored), diffVersions: () => Promise.reject(new Error('unused')),
       restoreVersion, listDeletedItems: () => Promise.resolve([]), restoreDeletedItem: () => Promise.reject(new Error('unused')), purgeDeletedItem: () => Promise.resolve(),
     };
     renderAgents(fake.client, versionsClient);
@@ -122,7 +130,8 @@ describe('Upgrade offers for shipped templates and agents (1440x900)', () => {
     await screen.findByText(`Version 4 of ${agentA?.name ?? ''} installed`);
     expect(fake.installAgentUpdate).toHaveBeenCalledWith(id);
     fireEvent.click(screen.getByText('Bring back my copy'));
-    await waitFor(() => { expect(restoreVersion).toHaveBeenCalledWith('agent', id, 4); });
+    await waitFor(() => { expect(restoreVersion).toHaveBeenCalledWith('agent', id, 5); });
+    expect(listVersions).toHaveBeenCalledTimes(1);
   });
 
   it('draws no badge and no error when the offers cannot be read', async () => {

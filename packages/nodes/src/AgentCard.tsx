@@ -712,7 +712,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
           <div className="flex min-w-0 items-center gap-2">
             {nameElement}
             {installOffer !== undefined ? (
-              <Badge variant="default" className="shrink-0" title={updateLabel} testId={`agent-update-badge-${agent.id}`}>
+              <Badge variant="secondary" className="h-5 shrink-0" title={updateLabel} testId={`agent-update-badge-${agent.id}`}>
                 <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{updateLabel}</span>
               </Badge>
             ) : null}
