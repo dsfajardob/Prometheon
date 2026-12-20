@@ -71,3 +71,16 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 
 ## Checkpoint findings
 - (none yet)
+
+## Shared machine rules for Line B (2026-12-20, user directive; `RULES.md` has the section)
+To paste into Line B's session:
+
+> Line A changed the shared build setup on `dev` (user directive 2026-12-20). It holds for Line B from now on:
+> 1. Run every gate as `/Users/davsatu313/Documents/Prometheon/scripts/orchestration/gate.sh <worktree> [--rust | --fast --task <ID>]`: the main checkout's copy, never a worktree's copy. It takes a lock: one full gate at a time across both lines (a second one prints `full gate lock: waiting for ...` and waits: do not stop it and do not start another), and at most two fast gates. Never set `GATE_NO_LOCK`.
+> 2. Start one full gate at a time yourself; a sub-agent never starts a full gate.
+> 3. Set no `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` or `GOMAXPROCS` for a gate: `gate.sh` caps its own threads (a full gate 8, a fast gate 4).
+> 4. Dispatch sub-agents only through the main checkout's `scripts/orchestration/dispatch.sh` or `agy-run.sh`: they run every Antigravity run niced, with 4 build jobs, from a target folder seeded with compiled third-party crates. `dispatch.sh` adds `scripts/orchestration/agy-shared-machine.md` to every brief; in a prompt you write by hand, paste that file with `{ROOT}` = `/Users/davsatu313/Documents/Prometheon` and `{TASK}` = the worktree's folder name.
+> 5. Sub-agents verify narrowly (their own test files and crates) and never run `gate.sh` or a workspace-wide `cargo` or `vitest` command; you run the gate.
+> 6. Keep `target/wt-<worktree folder name>` as `CARGO_TARGET_DIR` (the default of `gate.sh` and `agy-run.sh`). Never delete `target/wt-SEED`, never run `cargo clean`, never share one target folder between worktrees.
+> 7. Your next merge of `dev` into `lane-b` brings the same scripts into your worktree; rule 1 holds before and after it.
+

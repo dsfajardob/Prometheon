@@ -126,6 +126,12 @@ fi
 gate_flag=""
 [ "$full_gate" -eq 1 ] && gate_flag="--full-gate"
 
+# Every brief carries the shared-machine rules (docs/plan/RULES.md): the shared build settings,
+# narrow verification only, niced builds. Added after the micro-fix check: it is no fix note.
+if [ -f "$O/agy-shared-machine.md" ]; then
+  set -- "$@" --note "$(sed -e "s|{ROOT}|$ROOT|g" -e "s|{TASK}|$task|g" "$O/agy-shared-machine.md")"
+fi
+
 brief="$BRIEFDIR/$task.md"
 fallback_brief=""
 

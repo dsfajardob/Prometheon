@@ -240,19 +240,34 @@ fi
 cd "$cwd" || exit 2
 hard_timeout=$((timeout_secs + 120))
 
+# Shared machine (docs/plan/RULES.md): everything an Antigravity run starts inherits these.
+# Its builds use a quarter of the cores, run niced so that a gate keeps the priority, and
+# start from a target folder seeded with compiled third-party crates (target-seed.sh).
+ncpu="$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+agy_jobs=$((ncpu / 4)); [ "$agy_jobs" -ge 2 ] || agy_jobs=2
+agy_jobs="${AGY_BUILD_JOBS:-$agy_jobs}"
+agy_nice="${AGY_NICE:-10}"
+export CARGO_BUILD_JOBS="$agy_jobs" GOMAXPROCS="$agy_jobs"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$cwd")}"
+"$ROOT/scripts/orchestration/target-seed.sh" "$CARGO_TARGET_DIR" > /dev/null 2>&1 || true
+if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
+  export RUSTC_WRAPPER="sccache"
+fi
+
 run_once() {
   use_conv="$1"
   use_brief="$2"
   shift 2 # what is left in "$@" are the caller's extra agy arguments
   prompt_body="$(cat "$use_brief")"
   if [ -n "$agy_effort" ] && [ -n "$use_conv" ]; then
-    timeout "$hard_timeout" agy --prompt="$prompt_body" --model "$agy_model" --effort "$agy_effort" --conversation "$use_conv" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
+    timeout "$hard_timeout" nice -n "$agy_nice" agy --prompt="$prompt_body" --model "$agy_model" --effort "$agy_effort" --conversation "$use_conv" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
   elif [ -n "$agy_effort" ]; then
-    timeout "$hard_timeout" agy --prompt="$prompt_body" --model "$agy_model" --effort "$agy_effort" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
+    timeout "$hard_timeout" nice -n "$agy_nice" agy --prompt="$prompt_body" --model "$agy_model" --effort "$agy_effort" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
   elif [ -n "$use_conv" ]; then
-    timeout "$hard_timeout" agy --prompt="$prompt_body" --model "$agy_model" --conversation "$use_conv" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
+    timeout "$hard_timeout" nice -n "$agy_nice" agy --prompt="$prompt_body" --model "$agy_model" --conversation "$use_conv" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
   else
-    timeout "$hard_timeout" agy --prompt="$prompt_body" --model "$agy_model" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
+    timeout "$hard_timeout" nice -n "$agy_nice" agy --prompt="$prompt_body" --model "$agy_model" --mode auto --output-format json --print-timeout "${timeout_secs}s" "$@" < /dev/null > "$round_out" 2> "$round_err"
   fi
 }
 

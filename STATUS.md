@@ -15,6 +15,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
    fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
    merges (`RULES.md`, the 2026-12-20 section).
+6. **Shared machine (2026-12-20):** one full gate at a time across both lines (lock in
+   `gate.sh`), capped and niced builds, narrow verification in every agy brief (`RULES.md`).
+   **Line B's M1 is reviewed in the tab 3 session**, not here; then the rest of Line B starts.
 
 ## Line A now
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
@@ -32,16 +35,13 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
   they open.
-- **Feature branches** (each from the epic): in the epic (39ad549d, full gate green) are
-  BOARD 01 to 04 but 02D; WORK 01 to 04, 06 to 10; QA 01 to 08; DIFF 01 to 05B (schema 32);
-  REVIEW 01, 01B, 01C, 02, 03. Merged on their branch: QA-09, REVIEW-02B, REVIEW-05,
-  BOARD-02D; REVIEW-04 is in its gate. Then DIFF-06, WORK-05, REVIEW-02C. The gate fails
-  on a lint warning and runs every Rust test file.
+- **Feature branches** (each from the epic, 39ad549d): the full gate part 7 runs on
+  `sync/EPC-008-part7` (adds QA-09, REVIEW-02B, 04, 05, BOARD-02D). On Antigravity: WORK-05,
+  DIFF-06 (from the part 7 tree). Then REVIEW-02C; then COMMENT, ADVICE, INTEGRATION.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
-  build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail
-  beside a full gate: no full gate while a task's fast gate tests the daemon.
+  build (a guard test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
   are in the session scratchpad only. A full gate reads files no fast gate reads.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
@@ -79,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-389 of 661 plan rows done (59%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+390 of 661 plan rows done (59%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

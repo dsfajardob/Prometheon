@@ -28,6 +28,33 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
+# Shared machine (docs/plan/RULES.md): one full gate at a time across every checkout and both
+# lines of work, and at most two fast gates. The locks are kernel file locks (lockf), so a gate
+# that dies frees its lock; they live under the main checkout whichever copy of this script
+# runs. GATE_NO_LOCK=1 skips them.
+LOCKS="$ROOT/.worktrees/_orchestration/locks"
+case " $* " in *" --fast "*) gate_kind="fast" ;; *) gate_kind="full" ;; esac
+if [ -z "${GATE_LOCK_HELD:-}" ] && [ -z "${GATE_NO_LOCK:-}" ] && command -v lockf >/dev/null 2>&1; then
+  mkdir -p "$LOCKS"
+  if [ "$gate_kind" = "full" ]; then
+    if ! lockf -k -s -t 0 "$LOCKS/full-gate.lock" true; then
+      echo "== full gate lock: waiting for $(cat "$LOCKS/full-gate.holder" 2>/dev/null || echo 'another full gate')"
+    fi
+    export GATE_LOCK_HELD="full"
+    exec lockf -k "$LOCKS/full-gate.lock" /bin/sh "$0" "$@"
+  fi
+  waited=0
+  while :; do
+    for slot in 1 2; do
+      GATE_LOCK_HELD="fast-$slot" lockf -k -s -t 0 "$LOCKS/fast-gate.$slot.lock" /bin/sh "$0" "$@"
+      rc=$?
+      [ "$rc" -eq 75 ] || exit "$rc"
+    done
+    [ "$waited" -eq 1 ] || { echo "== fast gate lock: two fast gates are running; waiting for a slot"; waited=1; }
+    sleep 10
+  done
+fi
+
 dir="$1"; shift
 mode="ts"
 task_id="${GATE_TASK:-}"
@@ -42,6 +69,18 @@ while [ "$#" -gt 0 ]; do
     *) echo "gate.sh: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
+
+[ "${GATE_LOCK_HELD:-}" = "full" ] && echo "pid $$, $dir, since $(date '+%H:%M')" > "$LOCKS/full-gate.holder"
+
+# Each gate caps its own threads, so one full gate (half the cores) and two fast gates (a
+# quarter each) together stay at the core count. GATE_JOBS overrides.
+ncpu="$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+if [ "$mode" = "fast" ]; then gate_jobs=$((ncpu / 4)); else gate_jobs=$((ncpu / 2)); fi
+[ "$gate_jobs" -ge 2 ] || gate_jobs=2
+GATE_JOBS="${GATE_JOBS:-$gate_jobs}"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$GATE_JOBS}"
+export GOMAXPROCS="${GOMAXPROCS:-$GATE_JOBS}"
+ts_checkers=4; [ "$GATE_JOBS" -ge 4 ] || ts_checkers="$GATE_JOBS"
 
 cd "$dir" || exit 2
 BIN="$ROOT/node_modules/.bin"
@@ -299,14 +338,14 @@ fi
 #    oxlint runs with --deny-warnings: under an agent it prints one line per finding and no
 #    'Found N warnings' line, so the count test below alone let warnings through.
 if [ "$run_ts" -eq 1 ]; then
-  "$BIN/tsc" --build --checkers 4 > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
-  "$BIN/oxlint" --type-aware --deny-warnings > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
+  "$BIN/tsc" --build --checkers "$ts_checkers" > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
+  "$BIN/oxlint" --type-aware --deny-warnings --threads="$GATE_JOBS" > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
   if [ "$mode" = "fast" ] && [ "$broad_vitest" -eq 0 ] && [ -n "$merge_base" ]; then
-    "$BIN/vitest" run --changed "$merge_base" --passWithNoTests > "$tmp.vt" 2>&1 \
+    "$BIN/vitest" run --maxWorkers="$GATE_JOBS" --changed "$merge_base" --passWithNoTests > "$tmp.vt" 2>&1 \
       && echo "== vitest (--changed) ok: $(grep -E 'Tests |No test files found' "$tmp.vt" | tail -1 | tr -s ' ')" \
       || { fail=1; echo "== vitest (--changed) FAILED"; grep -vE "ECONNREFUSED|TCPConnectWrap|errno|  code:|syscall|address:|  port:|^\}$" "$tmp.vt" | tail -80; }
   else
-    "$BIN/vitest" run > "$tmp.vt" 2>&1 \
+    "$BIN/vitest" run --maxWorkers="$GATE_JOBS" > "$tmp.vt" 2>&1 \
       && echo "== vitest ok: $(grep -E 'Tests ' "$tmp.vt" | tr -s ' ')" \
       || { fail=1; echo "== vitest FAILED"; grep -vE "ECONNREFUSED|TCPConnectWrap|errno|  code:|syscall|address:|  port:|^\}$" "$tmp.vt" | tail -80; }
   fi
@@ -328,6 +367,7 @@ if [ "$mode" = "rust" ]; then
   # One target folder per worktree: parallel sub-agents sharing one replace artifacts mid-test.
   export PATH="$HOME/.cargo/bin:$PATH"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
+  "$O/target-seed.sh" "$CARGO_TARGET_DIR" || true
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
@@ -339,6 +379,7 @@ if [ "$mode" = "rust" ]; then
 elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$PWD")}"
+  "$O/target-seed.sh" "$CARGO_TARGET_DIR" || true
   if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
     export RUSTC_WRAPPER="sccache"
   fi
@@ -379,6 +420,11 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
     || { fail=1; echo "== cargo test ($pkg_args ) FAILED"; grep -E -A4 "FAILED|failed|panicked|error" "$tmp.ct" | tail -80; }
 elif [ "$mode" = "fast" ]; then
   echo "== rust skipped (--fast: no crates/ changes)"
+fi
+
+# A green Rust gate adds its compiled third-party crates to the shared seed (target-seed.sh).
+if [ "$fail" -eq 0 ] && [ "$mode" != "ts" ] && [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  "$O/target-seed.sh" --refresh-from "$CARGO_TARGET_DIR" || true
 fi
 
 exit "$fail"
