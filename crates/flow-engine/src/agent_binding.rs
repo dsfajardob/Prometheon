@@ -250,9 +250,11 @@ pub fn with_handed_text_slot(
         .filter(|port| port.data_type == PortDataType::Text)
         .find(|port| {
             (graph.edges.iter())
-                .filter(|e| e.kind == EdgeKind::Forward)
-                .filter(|e| e.target_node == node.id && e.target_port == port.id)
-                .last()
+                .rfind(|e| {
+                    e.kind == EdgeKind::Forward
+                        && e.target_node == node.id
+                        && e.target_port == port.id
+                })
                 .is_some_and(|edge| {
                     (graph.nodes.iter())
                         .any(|src| src.id == edge.source_node && !already_shown(src))
