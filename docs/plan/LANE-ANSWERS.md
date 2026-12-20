@@ -10,6 +10,17 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   dependency, a renamed test variable, a static field on a test class): no behavior changes.
   It is on `dev` as dca8105a (cherry-pick of e67c8e0d), so your next `dev` sync merges it
   without a conflict. `dev` now lints clean. Nothing more is needed from Line B on this.
+- **Q2 (three `react(exhaustive-effect-dependencies)` warnings after merging `dev`), answered
+  2026-12-20:** confirmed and fixed on `dev` at c1210a39 (commit cf3d7f12): the three effects in
+  `EstimateRanges.tsx`, `PlanDependencyOverlay.tsx` and `PlanView.tsx` keep their dependency (it
+  is the point: read or measure again) and carry the project's one-line exception with its
+  reason; the two `no-shadow` warnings in `scripts/sync-definitions.mjs` are fixed by a rename.
+  `oxlint --type-aware -f default` now says 0 warnings on `dev` and on the EPC-008 epic. Merge
+  `dev` again; nothing to change on `lane-b`.
+  Why Line A's gate did not show them: under Claude Code the linter prints one line per warning
+  and no `Found N warnings` line, which is what `gate.sh` read. Since 1be985a0 on `dev` the gate
+  runs the linter with `--deny-warnings`: a branch from before c1210a39 fails on these three
+  until it merges `dev`.
 
 ## Standing rulings (2026-12-19)
 - **No shipped prices (FND-12):** `definitions/harnesses/*.json` carry no `price_per_mtok`; a

@@ -12,6 +12,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 2. **Quota (2026-12-16):** no daily slices; pause only at 90% of a 5-hour window or 95% weekly.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
+5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
+   fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
+   merges (`RULES.md`, the 2026-12-20 section).
 
 ## Line A now
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
@@ -29,22 +32,20 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
   they open.
-- **Feature branches** (each from the epic): in the epic (7f778487, full gates green) are
-  BOARD 01, 02, 02B, 02C; WORK 01, 02, 03, 07 to 10; QA 01, 03, 04; DIFF 01 to 04 (schema 32);
-  REVIEW 01, 01B. Merged on their branches: BOARD-03 (UI; the epic merged in, screens seen),
-  REVIEW-01C, REVIEW-03, QA-05. In flight: QA-02 (fix run), BOARD-04 (review), QA-06.
+- **Feature branches** (each from the epic): in the epic (5bf46f27, gates green) are
+  BOARD 01 to 04 but 02D; WORK 01 to 04, 07 to 10; QA 01 to 05; DIFF 01 to 04 (schema 32);
+  REVIEW 01, 01B, 01C, 03. Merged on their branch: QA-06, QA-07, REVIEW-02, DIFF-05,
+  DIFF-05B, WORK-06 (a full gate, then the epic). On Antigravity: QA-08. The gate fails on a lint warning since 1be985a0.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
-  build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail beside a full gate (carried row of the trigger tick):
-  no full gate while a task's fast gate tests the daemon; read the next failure's two values.
+  build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail
+  beside a full gate: no full gate while a task's fast gate tests the daemon.
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
-  (`task-open.sh <id> --note`) are in the session scratchpad only.
+  are in the session scratchpad only. A full gate reads files no fast gate reads.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
   (`tests/fixtures/fake-standard-team.mjs`) plays every role once the driver points the
   `claude` and `codex` shims at it. The scratch workspace keeps its sessions between runs.
-- **A feature's full gate reads files no fast gate reads** (the TypeScript lint of
-  `tests/fixtures/*.mjs` when a task changes no UI package): expect a line or two there.
 
 ## Handoffs to Line B
 - **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
@@ -77,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-375 of 655 plan rows done (57%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+384 of 661 plan rows done (58%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

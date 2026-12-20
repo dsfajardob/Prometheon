@@ -50,6 +50,13 @@ Two lines run in parallel, as `docs/plan/PARALLEL-PLAN.md` sets out (the split, 
 - **Line B, a second harness (Antigravity intended):** its strongest model orchestrates and validates; Neon-class models (or Opus where offered) implement through `dispatch.sh` with `LANE_BASE=lane-b`. Its manual is `docs/plan/LANE-B.md`, its status `docs/plan/LANE-B-STATUS.md`. Line A's answers go in `docs/plan/LANE-ANSWERS.md`.
 - Each line runs at most 3 sub-agents at once and one full gate at a time; Line B's gates run under `nice -n 10`.
 
+## Who implements in Line A until the weekly Claude Code quota resets (user directive 2026-12-20)
+The weekly Claude Code quota stood at about 90% used. Until it resets, this section replaces the one below:
+- **New implementation and new fix runs of Line A go to Antigravity** through `dispatch.sh <task> --note …` (the tier from the row; a fix round with `--fresh --note …`). Up to **4** `agy` sessions at once for Line A, each free to use its own sub-agents. Opus runs that were already in flight finish.
+- **Claude is the quality gate only:** the gate from the shell (`gate.sh`, re-run by the orchestrator on every delivery, whatever the run reports), the orchestrator's own read of every diff, an Opus pass only for the engine, storage or core types, and every merge decision. No implementation on Claude beyond a fix under 25 lines across at most 2 files.
+- A daemon task's run does not run the whole fast gate itself (four of seven such runs hit the print timeout on 2026-12-20 while a build ran): it formats, runs clippy on its crate and its own test file, commits and stops; the orchestrator runs the fast gate. Such a run goes out with `--timeout 2400`.
+- Line B draws on the same Antigravity quota: the quota guard of `agy-run.sh` stays on, and exit 75 pauses Line A's dispatch, not Line B's.
+
 ## Who implements in Line A (user directive 2026-12-16 08:45, still in force for Line A)
 Line A does not use Antigravity: every Line A task is implemented by an **Opus sub-agent** (the `Agent` tool with `model: opus`) working in its task worktree from the brief `brief.py` prints; Fable orchestrates, writes contracts, applies fixes under 25 lines and merges. Worktrees come from `scripts/orchestration/wt-new.sh <task> task/<task> <feature branch>`; `dispatch.sh` and `agy-run.sh` are not called. Reviews stay as below (a different Opus agent reviews a feature than the ones that built it). The routing table that follows is kept for the record.
 

@@ -296,9 +296,11 @@ elif [ "$mode" = "fast" ]; then
 fi
 
 # 2. TypeScript build, type-aware oxlint, and Vitest.
+#    oxlint runs with --deny-warnings: under an agent it prints one line per finding and no
+#    'Found N warnings' line, so the count test below alone let warnings through.
 if [ "$run_ts" -eq 1 ]; then
   "$BIN/tsc" --build --checkers 4 > "$tmp.tsc" 2>&1 && echo "== tsc ok" || { fail=1; echo "== tsc FAILED"; tail -40 "$tmp.tsc"; }
-  "$BIN/oxlint" --type-aware > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
+  "$BIN/oxlint" --type-aware --deny-warnings > "$tmp.ox" 2>&1 && { grep -qE "Found [1-9][0-9]* (warning|error)" "$tmp.ox" && { fail=1; echo "== oxlint warnings/errors:"; tail -25 "$tmp.ox"; } || echo "== oxlint ok"; } || { fail=1; echo "== oxlint FAILED"; tail -40 "$tmp.ox"; }
   if [ "$mode" = "fast" ] && [ "$broad_vitest" -eq 0 ] && [ -n "$merge_base" ]; then
     "$BIN/vitest" run --changed "$merge_base" --passWithNoTests > "$tmp.vt" 2>&1 \
       && echo "== vitest (--changed) ok: $(grep -E 'Tests |No test files found' "$tmp.vt" | tail -1 | tr -s ' ')" \
