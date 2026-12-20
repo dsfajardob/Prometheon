@@ -156,6 +156,16 @@ function updateTraceForFusedHits(tracePath, safeRunId, qLower, fused, graphWasEm
   writeJsonAtomic(tracePath, { ...trace, updated_at_utc_ms: Date.now(), queries, entry_points_offered: offered, fallbacks });
 }
 
+function patchStatusVector(dataDir, vectorStatus) {
+  if (!dataDir) return;
+  const statusPath = path.join(dataDir, 'status.json');
+  if (!fs.existsSync(statusPath)) return;
+  try {
+    const cur = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+    if (cur && typeof cur === 'object') writeJsonAtomic(statusPath, { ...cur, mode: 'graph_and_vectors', vector_configured: true, vector_status: vectorStatus });
+  } catch { /* ignore unreadable status */ }
+}
+
 /** Inline-sync changed chunks (<= vector_inline_limit), query the user's vector store, and fuse with graph+keyword hits via RRF. */
 export async function searchWithVectors({
   workspaceRoot, pluginDataDir, runId = 'default', settings = {}, env = process.env, query = '', graphResult = { query: '', results: [] }, indexFile, pathFile, timeoutMs = 15_000,
@@ -170,6 +180,7 @@ export async function searchWithVectors({
   const tracePath = pathFile || path.join(dataDir, 'paths', `${safeRunId}.json`);
   const failWithFallback = (code, reason, detail = null, extra = {}) => {
     appendTraceFallback(tracePath, safeRunId, { kind: FALLBACK_KINDS[code] ?? 'vector_error', reason, detail });
+    patchStatusVector(dataDir, { ok: false, reason, ...(extra.vector_behind_by !== undefined ? { behind_by: extra.vector_behind_by } : {}) });
     return { ...graphResult, search_mode: 'graph_keyword', ...extra, fallback: { mode: 'graph_keyword', reason } };
   };
 
@@ -218,6 +229,7 @@ export async function searchWithVectors({
     const graphHits = Array.isArray(graphResult.results) ? graphResult.results : [];
     const fused = fuseReciprocalRank(graphHits, vectorHits, 60, 8);
     updateTraceForFusedHits(tracePath, safeRunId, qText.toLowerCase(), fused, graphHits.length === 0);
+    patchStatusVector(dataDir, { ok: true, behind_by: 0 });
     return { ...graphResult, results: fused, search_mode: 'hybrid_rrf' };
   } catch {
     return failWithFallback('vector_error', 'Vector retrieval failed unexpectedly.');
@@ -232,11 +244,11 @@ export async function buildVectorIndex({
   const emptyCounts = { embedded: 0, deleted: 0, skipped: 0, total_chunks: 0, collection: '', model: '', dimensions: 0, cancelled: false };
   if (vectorStore === 'none') return { status: 'disabled', reason: 'Vector store is disabled (vector_store is "none").', ...emptyCounts };
 
+  const workspaceRootReal = realRoot(workspaceRoot);
+  const dataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
   try {
     const envCheck = checkVectorEnv(raw, env);
-    if (!envCheck.ok) return { status: 'error', code: envCheck.code, reason: envCheck.message, ...emptyCounts };
-    const workspaceRootReal = realRoot(workspaceRoot);
-    const dataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
+    if (!envCheck.ok) { patchStatusVector(dataDir, { ok: false, reason: envCheck.message }); return { status: 'error', code: envCheck.code, reason: envCheck.message, ...emptyCounts }; }
     const { currentChunks } = loadNotesAndChunks(workspaceRootReal, dataDir, raw);
     const manifestFile = vectorManifestPath(dataDir, workspaceRootReal);
     const diff = diffChunks(currentChunks, loadVectorManifest(manifestFile, workspaceRootReal), workspaceRootReal, envCheck.model);
@@ -251,9 +263,11 @@ export async function buildVectorIndex({
     });
     const base = { embedded: res.embedded, deleted: res.deleted, skipped, total_chunks: currentChunks.size, collection: diff.collection, model: envCheck.model, dimensions: res.dimensions };
     if (res.cancelled) return { status: 'cancelled', ...base, cancelled: true };
-    if (!res.ok) return { status: 'error', code: res.code, reason: res.message, ...base, cancelled: false };
+    if (!res.ok) { patchStatusVector(dataDir, { ok: false, reason: res.message }); return { status: 'error', code: res.code, reason: res.message, ...base, cancelled: false }; }
+    patchStatusVector(dataDir, { ok: true, behind_by: 0 });
     return { status: 'ok', ...base, cancelled: false };
   } catch {
+    patchStatusVector(dataDir, { ok: false, reason: 'Vector index build failed unexpectedly.' });
     return { status: 'error', code: 'vector_error', reason: 'Vector index build failed unexpectedly.', ...emptyCounts };
   }
 }

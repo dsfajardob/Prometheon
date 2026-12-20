@@ -45,6 +45,7 @@ export function createMcpDispatcher(env = process.env) {
       pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
       runId: env.PROMETHEON_RUN_ID || 'default',
       settings: rawSettingsJson,
+      env,
     }));
   const brainTools = createBrainToolHandlers(env, { onTraceUpdated: () => session?.reconcileTraceFromDisk() });
   const brainNoteTools = createBrainNoteToolHandlers(env, { onTraceUpdated: () => session?.reconcileTraceFromDisk() });
