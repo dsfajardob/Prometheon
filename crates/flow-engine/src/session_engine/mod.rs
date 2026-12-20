@@ -16,6 +16,7 @@ pub mod delivery;
 pub mod estimates;
 pub mod first_version;
 pub mod gates;
+pub mod integration;
 pub mod launch;
 pub mod lifecycle;
 pub mod progress;

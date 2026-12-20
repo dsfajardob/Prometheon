@@ -1302,6 +1302,26 @@ pub enum SessionEvent {
         folder_id: String,
         files: Vec<String>,
     },
+    /// An Integration card was added for `round` to check and fix `related_card_ids` together
+    /// on its own branch. Follows that card's `CardCreated`.
+    IntegrationCardAdded {
+        card_id: CardId,
+        round: u32,
+        related_card_ids: Vec<CardId>,
+    },
+    /// A follow-up card was added to the Backlog from work or findings on `from_card_id`.
+    /// Follows that card's `CardCreated`.
+    FollowUpCardAdded {
+        card_id: CardId,
+        from_card_id: CardId,
+    },
+    /// A round's Integration card was not fixed and became a preselected Regression card for
+    /// the next round, carrying the unresolved `finding`.
+    CardBecameRegression {
+        card_id: CardId,
+        round: u32,
+        finding: String,
+    },
     /// App branches proven merged into the folder's target were deleted.
     BranchesTidied {
         folder_id: String,
@@ -2373,6 +2393,40 @@ mod tests {
         );
         assert_eq!(held.expected_output_kind, OutputKind::Code);
         assert!(!held.can_manual_replace && held.turn_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn integration_card_events_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let cases = [
+            (
+                r#"{"type":"integration_card_added","card_id":"crd_int","round":2,"related_card_ids":["crd_1","crd_2"]}"#,
+                SessionEvent::IntegrationCardAdded {
+                    card_id: CardId::new("crd_int"),
+                    round: 2,
+                    related_card_ids: vec![CardId::new("crd_1"), CardId::new("crd_2")],
+                },
+            ),
+            (
+                r#"{"type":"follow_up_card_added","card_id":"crd_fu","from_card_id":"crd_1"}"#,
+                SessionEvent::FollowUpCardAdded {
+                    card_id: CardId::new("crd_fu"),
+                    from_card_id: CardId::new("crd_1"),
+                },
+            ),
+            (
+                r#"{"type":"card_became_regression","card_id":"crd_int","round":2,"finding":"auth test failed"}"#,
+                SessionEvent::CardBecameRegression {
+                    card_id: CardId::new("crd_int"),
+                    round: 2,
+                    finding: "auth test failed".to_owned(),
+                },
+            ),
+        ];
+        for (raw, event) in cases {
+            assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
+            assert_eq!(serde_json::to_string(&event)?, raw);
+        }
         Ok(())
     }
 }

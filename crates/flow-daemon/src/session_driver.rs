@@ -15,10 +15,10 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardMoveReason,
-    CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver,
-    DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore,
-    FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
+    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
+    CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
+    DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
+    EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
     FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
     HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
     NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
@@ -7679,6 +7679,8 @@ async fn add_fix_card(
             preselected: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: Some(CardKind::ConflictFix),
+            related_card_ids: None,
         });
         Ok(true)
     })

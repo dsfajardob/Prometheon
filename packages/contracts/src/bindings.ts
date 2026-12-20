@@ -991,6 +991,9 @@ export type CardFolderCommits = {
 
 export type CardId = string;
 
+/**  What a card represents on the board. Absent [`SessionCard::kind`] means [`CardKind::Work`]. */
+export type CardKind = "work" | "integration" | "regression" | "conflict_fix" | "follow_up";
+
 /**  Why a card changed column (`SessionEvent::CardMoved`). */
 export type CardMoveReason = 
 /**
@@ -5633,6 +5636,13 @@ export type SessionCard = {
 	 *  Written only by the driver, by later tasks; kept in the workspace store.
 	 */
 	folder_commits?: CardFolderCommits[] | null,
+	/**  What kind of card this is; absent means [`CardKind::Work`]. Kept in the workspace store. */
+	kind?: CardKind | null,
+	/**
+	 *  Cards this card relates to (the round's cards for an Integration card, the source card
+	 *  for a follow-up, or the cards a regression covers). Kept in the workspace store.
+	 */
+	related_card_ids?: CardId[] | null,
 };
 
 /**
@@ -5901,6 +5911,21 @@ cards?: CardId[] | null } |
  *  its own branch. Follows that card's `CardCreated`.
  */
 { type: "conflict_fix_card_added"; card_id: CardId; folder_id: string; files: string[] } | 
+/**
+ *  An Integration card was added for `round` to check and fix `related_card_ids` together
+ *  on its own branch. Follows that card's `CardCreated`.
+ */
+{ type: "integration_card_added"; card_id: CardId; round: number; related_card_ids: CardId[] } | 
+/**
+ *  A follow-up card was added to the Backlog from work or findings on `from_card_id`.
+ *  Follows that card's `CardCreated`.
+ */
+{ type: "follow_up_card_added"; card_id: CardId; from_card_id: CardId } | 
+/**
+ *  A round's Integration card was not fixed and became a preselected Regression card for
+ *  the next round, carrying the unresolved `finding`.
+ */
+{ type: "card_became_regression"; card_id: CardId; round: number; finding: string } | 
 /**  App branches proven merged into the folder's target were deleted. */
 { type: "branches_tidied"; folder_id: string; deleted: string[] } | 
 /**
