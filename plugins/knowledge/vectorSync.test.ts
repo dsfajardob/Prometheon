@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fuseReciprocalRank } from './ranking.mjs';
-import { createMcpDispatcher } from './server.mjs';
+import { attachStdioServer, createMcpDispatcher } from './server.mjs';
 import { buildVectorIndex } from './vectorSync.mjs';
 import { collectionName, loadVectorManifest, vectorManifestPath } from './vectorStore.mjs';
 
@@ -173,5 +174,41 @@ describe('KNOW-06 vector sync, RRF fusion, batched build, fallbacks, and model c
     expect(serialized).not.toContain(secret);
     expect(serialized).not.toMatch(/\bat\s+\S+:\d+/);
     expect(JSON.parse(fs.readFileSync(path.join(data, 'paths', `fb-${expectedKind}.json`), 'utf8')).fallbacks).toContainEqual(expect.objectContaining({ kind: expectedKind, mode: 'graph_keyword', reason: expect.stringMatching(reasonMatch) }));
+  });
+
+  it('reconciles fused vector trace across subsequent same-session calls and guards throwing stdio writes', async () => {
+    const infra = await startFakeInfra(3);
+    const [ws, data] = [makeDir(), makeDir()];
+    writeNote(ws, 'Retries.md', '# Retries\nSystem resilience guide for transient failures.');
+    const env: Record<string, string> = {
+      PROMETHEON_WORKSPACE_ROOT: ws, PROMETHEON_PLUGIN_DATA_DIR: data, PROMETHEON_RUN_ID: 'reconcile-run',
+      KNOWLEDGE_EMBEDDINGS_URL: `${infra.baseUrl}/v1`, KNOWLEDGE_EMBEDDINGS_MODEL: 'embed-v1', KNOWLEDGE_VECTOR_URL: infra.baseUrl,
+      PROMETHEON_PLUGIN_SETTINGS_JSON: JSON.stringify({ vector_store: 'qdrant' }),
+    };
+    const dispatch = createMcpDispatcher(env);
+    const searchRes = await dispatch({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'brain_search', arguments: { query: 'semantic' } } });
+    expect(searchRes?.result?.structuredContent?.results.length).toBeGreaterThan(0);
+    dispatch({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'brain_open', arguments: { note: 'Retries.md' } } });
+
+    const trace = JSON.parse(fs.readFileSync(path.join(data, 'paths', 'reconcile-run.json'), 'utf8'));
+    expect(trace.queries.at(-1)?.result_count).toBeGreaterThan(0);
+    expect(trace.entry_points_offered.some((e: { location?: string }) => e.location === 'Retries.md')).toBe(true);
+    expect(trace.fallbacks.some((f: { kind?: string }) => f.kind === 'empty_search')).toBe(false);
+
+    const input = new PassThrough();
+    const written: string[] = [];
+    let failFirst = true;
+    const output = {
+      write(chunk: string) {
+        if (failFirst) { failFirst = false; throw new Error('broken pipe'); }
+        written.push(chunk);
+        return true;
+      },
+    };
+    attachStdioServer(input, output, env);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+    input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' })}\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(written.join('')).toContain('"id":2');
   });
 });

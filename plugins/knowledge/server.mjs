@@ -122,8 +122,8 @@ export function createMcpDispatcher(env = process.env) {
         if (resultOrPromise && typeof resultOrPromise.then === 'function') {
           if (controller) inflight.set(msg.id, controller);
           return resultOrPromise
-            .then(formatPayload)
-            .catch(formatError)
+            .then((res) => { if (toolName === 'brain_search') getSession().reconcileTraceFromDisk(); return formatPayload(res); })
+            .catch((err) => { if (toolName === 'brain_search') getSession().reconcileTraceFromDisk(); return formatError(err); })
             .finally(() => { if (controller) inflight.delete(msg.id); });
         }
         return formatPayload(resultOrPromise);
@@ -142,7 +142,9 @@ export function attachStdioServer(input = process.stdin, output = process.stdout
   const send = (obj, framing) => {
     const json = JSON.stringify(obj);
     const frame = framing === 'content-length' ? `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}` : `${json}\n`;
-    writeChain = writeChain.then(() => { output.write(frame); });
+    writeChain = writeChain.then(() => {
+      try { output.write(frame); } catch { /* ignore closed pipe */ }
+    });
   };
   const processRaw = (rawJson, framing) => {
     let parsed;

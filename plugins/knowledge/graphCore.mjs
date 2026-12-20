@@ -388,6 +388,15 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
 
   const tools = {
     getStats: () => ({ rebuildCount, parsedCount, openedCount: openedSet.size, noteLimit, tokensUsed, tokenBudget, indexFile, pathFile }),
+    reconcileTraceFromDisk() {
+      if (!fs.existsSync(pathFile)) return;
+      try {
+        const saved = JSON.parse(fs.readFileSync(pathFile, 'utf8'));
+        if (Array.isArray(saved?.queries)) { queries.length = 0; queries.push(...saved.queries); }
+        if (Array.isArray(saved?.entry_points_offered)) { entryPointsOffered.length = 0; entryPointsOffered.push(...saved.entry_points_offered); }
+        if (Array.isArray(saved?.fallbacks)) { fallbacks.length = 0; fallbacks.push(...saved.fallbacks); }
+      } catch { /* ignore unreadable trace */ }
+    },
     reindex() {
       const started = Date.now();
       const index = sync({ fresh: true });
