@@ -303,10 +303,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
   const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
   const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
+  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
+    session.active_turn_id ?? session.turns[0]?.id ?? null,
+  );
   const pluginScope = useMemo<PluginSurfaceScope | null>(
     () => (sessionWorkspace === null || activeView === undefined ? null
-      : { kind: 'session', workspace: sessionWorkspace, sessionId: session.id, view: activeView.id }),
-    [sessionWorkspace, activeView, session.id],
+      : {
+          kind: 'session',
+          workspace: sessionWorkspace,
+          sessionId: session.id,
+          view: activeView.id,
+          ...(selectedTurnId !== null ? { turnId: selectedTurnId } : {}),
+        }),
+    [sessionWorkspace, activeView, session.id, selectedTurnId],
   );
 
   useEffect(() => {
@@ -314,10 +323,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       onChangeTab(activeView.id);
     }
   }, [activeView, activeTab, onChangeTab]);
-
-  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
-    session.active_turn_id ?? session.turns[0]?.id ?? null,
-  );
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
