@@ -579,7 +579,15 @@ pub async fn fire(
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let offset = utc_offset_minutes(state, now).await;
-    Box::pin(fire_as(state, store, config, (key, None), ctx, (now, offset))).await
+    Box::pin(fire_as(
+        state,
+        store,
+        config,
+        (key, None),
+        ctx,
+        (now, offset),
+    ))
+    .await
 }
 
 /// [`fire`], where a firing its daily ceiling or its launch checks hold back is recorded under
@@ -777,7 +785,15 @@ async fn tick_schedule(
             ..TriggerRenderContext::default()
         };
         let key = slot_key(schedule, slot, offset);
-        Box::pin(fire_as(state, store, config, (key, None), &ctx, (now, offset_now))).await?;
+        Box::pin(fire_as(
+            state,
+            store,
+            config,
+            (key, None),
+            &ctx,
+            (now, offset_now),
+        ))
+        .await?;
     }
     Ok(())
 }
