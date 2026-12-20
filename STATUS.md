@@ -22,16 +22,22 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   checker node inside Spec, loops end on `approved == true`, Integration is an Any step (a
   Verdict step again is carried to EPC-008). A locked document is put back on every finding,
   and a check that cannot be made fails the unit.
-- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`): BOARD,
-  WORK, QA, DIFF, REVIEW, then COMMENT, ADVICE, INTEGRATION (H2 hands COMMENT and INTEGRATION
-  to Line B). **Its data model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a
-  card's state stays in the session record; one driver method moves a card and writes the card
-  and `CardMoved` in one transaction; the event log is the move history; only
-  `card_file_views` and `review_comments` become tables. Each feature's paragraph in the plan
-  has a "Reshape (2026-12-20)" note (what exists, what is missing, what not to build): rewrite
-  a feature's rows from it when the feature opens (BOARD is done: 01, 02, 02B, 03).
-- WORK-07 (the UI kept 21 of 41 keys of an agent file on import) is merged into
-  `feature/EPC-008-WORK`; that branch needs the epic merged in before WORK-01.
+- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`; nothing is
+  merged into it yet). **Its data model is ruled** (plan §5.1 row EPC-008, inlined in every
+  brief): a card's state stays in the session record; one driver method moves a card and writes
+  the card and `CardMoved` in one transaction; the event log is the move history; only
+  `card_file_views` and `review_comments` become tables. The rows of BOARD, WORK, QA, REVIEW and
+  DIFF are rewritten to it (the order is in FTR-WORK's paragraph); COMMENT, ADVICE and
+  INTEGRATION still name old ids and files: rewrite them when they open.
+- **Feature branches** (each from the epic branch): BOARD has 01 and 02; after 02B its daemon
+  part goes into the epic behind a full gate (`--rust`) and a review, so that WORK-01 and
+  DIFF-03 can start (they need the move path); then 02C and 03. DIFF has 01, 02, 04 (schema
+  32). QA has 03. WORK has 07. A branch merges the epic in before a task that needs BOARD.
+- **Found on the way, each with its row:** a card gate does not hold a card out of Done with
+  YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
+  (QA-01, QA-02, REVIEW-01); a text handed over on a connection is dropped when the prompt
+  names the brief (QA-04); the trigger tick holds a folder's lock for the daemon's life
+  (WORK-08).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
   (`task-open.sh <id> --note`) are in the session scratchpad only.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
