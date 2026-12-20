@@ -479,7 +479,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(git_exec(cwd, args, ceiling, envs, timeout, false)
+    Ok(git_exec(cwd, args, ceiling, envs, timeout, false, None)
         .await?
         .trimmed())
 }
@@ -511,7 +511,25 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git_exec(cwd, args, None, envs, GIT_TIMEOUT, false).await
+    git_exec(cwd, args, None, envs, GIT_TIMEOUT, false, None).await
+}
+
+/// [`git_bytes`] that reads at most `max` bytes of stdout: past that git is stopped and the
+/// answer is `None`, so a huge output is never held in memory.
+pub(crate) async fn git_bytes_capped<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+    max: usize,
+) -> ContractResult<Option<GitBytes>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    match git_exec(cwd, args, None, envs, GIT_TIMEOUT, false, Some(max)).await {
+        Err(ContractError::Io(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 /// The bytes of the file at `path` (a safe relative path) on branch `name` of `repo`, untouched,
@@ -579,7 +597,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(git_exec(cwd, args, None, envs, GIT_TIMEOUT, true)
+    Ok(git_exec(cwd, args, None, envs, GIT_TIMEOUT, true, None)
         .await?
         .trimmed())
 }
@@ -604,6 +622,7 @@ async fn git_exec<I, S>(
     envs: &[(&str, Option<&OsStr>)],
     timeout: Duration,
     own_group: bool,
+    stdout_cap: Option<usize>,
 ) -> ContractResult<GitBytes>
 where
     I: IntoIterator<Item = S>,
@@ -650,7 +669,13 @@ where
     #[cfg(not(unix))]
     let _ = own_group;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    let finished = async { tokio::try_join!(child.wait(), read_pipe(stdout), read_pipe(stderr)) };
+    let finished = async {
+        tokio::try_join!(
+            child.wait(),
+            read_pipe(stdout, stdout_cap),
+            read_pipe(stderr, None)
+        )
+    };
     let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
         #[cfg(unix)]
         if let Some(pid) = group.0 {
@@ -677,10 +702,21 @@ where
     })
 }
 
-async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> std::io::Result<Vec<u8>> {
+/// All of `pipe`, or with `cap` at most `cap + 1` bytes and a `FileTooLarge` error when there
+/// were more than `cap` (the error ends the wait, and the dropped child is killed).
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
+    pipe: Option<R>,
+    cap: Option<usize>,
+) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut buf).await?;
+    if let Some(pipe) = pipe {
+        let limit = cap.map_or(u64::MAX, |c| {
+            u64::try_from(c).unwrap_or(u64::MAX).saturating_add(1)
+        });
+        pipe.take(limit).read_to_end(&mut buf).await?;
+    }
+    if cap.is_some_and(|c| buf.len() > c) {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
     }
     Ok(buf)
 }

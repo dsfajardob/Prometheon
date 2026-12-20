@@ -16,17 +16,18 @@ use crate::{
     BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
     BuilderMessageId, BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission,
     BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse,
-    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CodeLanguage,
-    CodeNodeStdinPayload, CodeNodeTestRunRequest, CodeNodeTestRunResponse, CommitAuthorMode,
-    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
-    ContextMode, ConversationMode, CopySessionDocsRequest, CopySessionDocsResponse,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
-    DataPredicate, DeliverRequest, DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy,
-    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DisabledImpactSeverity,
-    DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
+    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile, CardDiffResponse,
+    CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
+    CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
+    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
+    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
+    CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, CutRunReason, DataPredicate, DeliverRequest, DeliverResponse,
+    DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus,
+    DiffHunk, DiffLinesResponse, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect,
+    DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
     EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
     ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
@@ -70,9 +71,9 @@ use crate::{
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest,
     UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest,
-    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
-    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
-    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -394,6 +395,12 @@ pub fn collect_types() -> Types {
         .register::<DiffFileStatus>()
         .register::<DiffFileStat>()
         .register::<DiffSummary>()
+        .register::<DiffHunk>()
+        .register::<CardDiffFile>()
+        .register::<CardDiffResponse>()
+        .register::<DiffLinesResponse>()
+        .register::<ViewedFile>()
+        .register::<UpdateViewedFilesRequest>()
         .register::<MergeCardRequest>()
         .register::<MergeOutcome>()
         .register::<DeliverRequest>()

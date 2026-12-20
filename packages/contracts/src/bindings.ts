@@ -837,6 +837,47 @@ export type CardDependencyEdit =
 /**  The card no longer waits for the card with this code. */
 { op: "remove"; code: string };
 
+/**  One file of a [`CardDiffResponse`]. */
+export type CardDiffFile = {
+	path: string,
+	/**  The path before a rename. */
+	old_path?: string | null,
+	status: DiffFileStatus,
+	insertions: number,
+	deletions: number,
+	is_binary: boolean,
+	is_image: boolean,
+	/**
+	 *  A lock file, a generated file or a patch too large to show: its hunks are left out until
+	 *  the user asks for them.
+	 */
+	is_large_or_generated: boolean,
+	/**
+	 *  BLAKE3 of the file's patch text (of a binary file, of its old and new blob ids); a viewed
+	 *  mark holds only while the patch is the same.
+	 */
+	patch_hash: Blake3Hash,
+	/**  The user marked this path viewed when its patch had this same `patch_hash`. */
+	viewed: boolean,
+	/**  Absent for a binary file and for a file whose hunks are left out. */
+	hunks?: DiffHunk[] | null,
+};
+
+/**  A card's change as the review screen reads it: the totals and one entry per file. */
+export type CardDiffResponse = {
+	base_sha: string,
+	head_sha: string,
+	/**  `base_sha` is the commit the card's last review saw, not the commit the card started from. */
+	since_last_review: boolean,
+	/**
+	 *  The card's worktree is gone (merged or tidied up), so this was read from the diff saved
+	 *  as an artifact rather than from Git.
+	 */
+	from_saved_artifact: boolean,
+	summary: DiffSummary,
+	files: CardDiffFile[],
+};
+
 /**  What one card of a size is expected to take, as labelled ranges. */
 export type CardEstimate = {
 	size: CardSize,
@@ -1583,6 +1624,27 @@ export type DiffFileStat = {
 };
 
 export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
+
+/**  One hunk of a file's patch, as in its `@@ -old_start,old_lines +new_start,new_lines @@` header. */
+export type DiffHunk = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	header: string,
+	lines: SpecDiffLine[],
+};
+
+/**  The unchanged lines of a file around a hunk, read when the user asks to see more lines. */
+export type DiffLinesResponse = {
+	path: string,
+	/**
+	 *  The 1-based line number of the first entry of `lines`, counted in the file at the head
+	 *  commit; every entry carries its own `new_line`.
+	 */
+	start_line: number,
+	lines: SpecDiffLine[],
+};
 
 /**  What changed between two commits, without the patch text. */
 export type DiffSummary = {
@@ -6635,6 +6697,11 @@ export type UpdateSessionYoloRequest = {
 	yolo: YoloConfig,
 };
 
+/**  Marks files of a card's diff as viewed or not viewed. */
+export type UpdateViewedFilesRequest = {
+	files: ViewedFile[],
+};
+
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */
 export type UpsertProjectAgentOverridesRequest = {
 	updates: ProjectAgentOverrideUpdate[],
@@ -6788,6 +6855,14 @@ export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; 
 { kind: "original" };
 
 export type VersionedEntityKind = "agent" | "flow";
+
+/**  One file of an [`UpdateViewedFilesRequest`]. */
+export type ViewedFile = {
+	path: string,
+	/**  The patch the user saw, so a mark does not survive a changed patch. */
+	patch_hash: Blake3Hash,
+	viewed: boolean,
+};
 
 /**  A day of the week, for a schedule that runs on some days only. */
 export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";

@@ -37,6 +37,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
+pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
 pub mod error;

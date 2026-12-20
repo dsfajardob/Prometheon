@@ -75,10 +75,12 @@ const MIGRATION_EPC009_GIT_DELIVERY: &str = include_str!("../migrations/epc009_g
 const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_first_version.sql");
 const MIGRATION_EPC007_CARD_RUN_INTERVALS: &str =
     include_str!("../migrations/epc007_card_run_intervals.sql");
+const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
+    include_str!("../migrations/epc008_card_file_views.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 31;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 32;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1240,6 +1242,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     // branch while `dev` took 30 for the Prompt Lab column: both are additive and run on every
     // store older than 31).
     apply_additive_migration(pool, MIGRATION_EPC007_CARD_RUN_INTERVALS).await?;
+    // The files of a card's diff marked viewed, with the patch hash seen (step 32).
+    apply_additive_migration(pool, MIGRATION_EPC008_CARD_FILE_VIEWS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2376,6 +2380,56 @@ mod tests {
                 "card_done",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_31_upgrades_to_32_with_card_file_views()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ws_tmp = TempDir::new()?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE card_file_views; PRAGMA user_version = 31")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (32, 32));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%card_file_views%' ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "card_file_views",
+                "idx_card_file_views_session",
+                "sqlite_autoindex_card_file_views_1",
+            ]
+        );
+        let columns: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, pk FROM pragma_table_info('card_file_views') ORDER BY cid",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected = [
+            ("session_id", 0),
+            ("card_id", 1),
+            ("folder_id", 2),
+            ("path", 3),
+            ("patch_hash", 0),
+            ("viewed_at_utc_ms", 0),
+        ]
+        .map(|(name, pk)| (name.to_owned(), pk));
+        assert_eq!(columns, expected);
         Ok(())
     }
 

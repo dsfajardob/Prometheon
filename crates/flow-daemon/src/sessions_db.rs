@@ -1037,16 +1037,76 @@ impl WorkspaceDb {
     /// Returns `true` if a row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
-        sqlx::query("DELETE FROM session_folders WHERE session_id = ?1")
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await?;
+        for statement in [
+            "DELETE FROM session_folders WHERE session_id = ?1",
+            "DELETE FROM card_file_views WHERE session_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
         let result = sqlx::query("DELETE FROM sessions WHERE id = ?1")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// The viewed marks of a card's files in one linked folder: path to the patch hash seen.
+    pub async fn card_file_views(
+        &self,
+        card_id: &CardId,
+        folder_id: &str,
+    ) -> Result<HashMap<String, String>, DaemonError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT path, patch_hash FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2",
+        )
+        .bind(card_id.as_str())
+        .bind(folder_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Sets (with the patch hash seen) and clears viewed marks of a card's files in one linked
+    /// folder, all in one transaction.
+    pub async fn set_card_file_views(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        folder_id: &str,
+        files: &[flow_contracts::ViewedFile],
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        for file in files {
+            sqlx::query(
+                "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
+            )
+            .bind(card_id.as_str())
+            .bind(folder_id)
+            .bind(&file.path)
+            .execute(&mut *tx)
+            .await?;
+            if file.viewed {
+                sqlx::query(
+                    "INSERT INTO card_file_views
+                        (session_id, card_id, folder_id, path, patch_hash, viewed_at_utc_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .bind(session_id.as_str())
+                .bind(card_id.as_str())
+                .bind(folder_id)
+                .bind(&file.path)
+                .bind(file.patch_hash.as_str())
+                .bind(now_utc_ms())
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
