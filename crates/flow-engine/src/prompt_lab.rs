@@ -1169,7 +1169,9 @@ mod tests {
             for hidden in ["var_hidden", "baseline", "variant", "lab_1", "c0"] {
                 assert!(!p.prompt.to_lowercase().contains(hidden), "{hidden}");
             }
-            assert!(p.prompt.contains("answer\n\n## Output B") && !p.prompt.contains("\n\n  new"));
+            assert!(
+                p.prompt.contains("answer\n```\n\n## Output B") && !p.prompt.contains("\n  new")
+            );
             baseline_first.push(p.order[0] == base);
         }
         assert!(baseline_first.contains(&true) && baseline_first.contains(&false));
