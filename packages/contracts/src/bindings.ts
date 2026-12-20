@@ -3494,6 +3494,47 @@ export type OpenGate = {
 	sends_back?: boolean | null,
 };
 
+/**  Pure classification of one open [`TrackedProcessRecord`] during a startup or periodic sweep. */
+export type OrphanSweepDecision = 
+/**  Process is actively owned by a live run or still launching in the current daemon. */
+{ decision: "keep_active" } | 
+/**
+ *  Pre-launch reservation never recorded a live PID or the process has already exited on the
+ *  OS: close the registry row without sending a signal.
+ */
+{ decision: "retire_already_exited" } | 
+/**
+ *  A live OS process occupies `pid`, but its [`OsProcessIdentity`] does not match the
+ *  recorded process (PID reuse): close the registry row without signaling.
+ */
+{ decision: "retire_identity_mismatch"; reason: string } | 
+/**
+ *  Verified leftover process or process group whose owner is gone: terminate the process
+ *  group (`pgid` on Unix) or process tree (`pid`) and close the registry row.
+ */
+{ decision: "terminate_orphan"; pid: number; pgid?: number | null; reason: string };
+
+/**
+ *  OS-reported identity of one process at a point in time, captured right after launch and
+ *  re-queried before an orphan sweep signals a process so a recycled PID is never killed.
+ * 
+ *  Holds no command-line arguments or environment values (hard constraint 2).
+ */
+export type OsProcessIdentity = {
+	pid: number,
+	/**  Unix process group ID (`PGID == pid` for isolated group leaders); absent on Windows. */
+	pgid?: number | null,
+	/**
+	 *  Opaque OS creation-time fingerprint (such as Unix `lstart` / `/proc/<pid>/stat` start ticks
+	 *  or Windows creation `FILETIME`) that distinguishes a reused PID.
+	 */
+	start_token?: string | null,
+	/**  Wall-clock process start time in UTC milliseconds when reported by the OS. */
+	started_at_utc_ms?: number | null,
+	/**  Executable basename or binary name reported by the OS (never arguments or env). */
+	executable?: string | null,
+};
+
 export type OutputCheckContext = {
 	contract: OutputContract,
 	/**  What the agent submitted. `None` when it submitted nothing. */
@@ -4604,7 +4645,7 @@ export type RunResultBranch = {
 	commit: string,
 };
 
-export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled";
+export type RunStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Cancelled" | "Interrupted";
 
 export type RunSummary = {
 	run_id: RunId,
@@ -5068,7 +5109,12 @@ attempt?: number | null } |
  *  says why the hold ended: the session was stopped, cancelled or finished, the
  *  breakpoint was removed while the session was paused, or the hold's run ended.
  */
-{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null };
+{ type: "breakpoint_resolved"; breakpoint_id: BreakpointId; run_id: RunId; node_id: NodeId; action?: BreakpointActionRequest | null; by: Actor; override_audit?: RunOverrideAudit | null; released?: BreakpointRelease | null } | 
+/**
+ *  A verified leftover work process or process group from a stopped or crashed run was
+ *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
+ */
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -5720,6 +5766,51 @@ export type ToolPermissions = {
 	web: boolean,
 	library_item_ids: string[],
 };
+
+/**
+ *  Durable workspace registry row (`<workspace>/.prometheon/store.db`) for one work process.
+ * 
+ *  Inserted in [`TrackedProcessState::Launching`] before the OS child is spawned, updated to
+ *  [`TrackedProcessState::Running`] with [`OsProcessIdentity`] right after spawn, and closed on
+ *  normal exit or orphan sweep. Never stores command-line arguments or environment values (HC2).
+ */
+export type TrackedProcessRecord = {
+	id: string,
+	/**  PID of the `flow-daemon` instance that registered this process. */
+	daemon_pid: number,
+	/**  Binary or executable name being launched (never arguments or env values). */
+	executable: string,
+	state: TrackedProcessState,
+	pid?: number | null,
+	pgid?: number | null,
+	os_identity?: OsProcessIdentity | null,
+	working_dir?: string | null,
+	run_id?: RunId | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	node_id?: NodeId | null,
+	agent_id?: AgentId | null,
+	harness_id?: HarnessId | null,
+	invocation_id?: string | null,
+	registered_at_utc_ms: number,
+	spawned_at_utc_ms?: number | null,
+	finished_at_utc_ms?: number | null,
+	resolution_note?: string | null,
+};
+
+/**  Lifecycle state of a work process row in `<workspace>/.prometheon/store.db`. */
+export type TrackedProcessState = 
+/**  Written to SQLite before `spawn()` so a crash during launch leaves a durable record. */
+"launching" | 
+/**  Spawned on the OS with `pid` (and `os_identity` when available) recorded. */
+"running" | 
+/**  Exited and reaped normally by its owning runner. */
+"exited" | 
+/**  Verified leftover process tree terminated by a startup or periodic orphan sweep. */
+"terminated_orphan" | 
+/**  Closed without signaling (never finished spawning, already gone on the OS, or PID reused). */
+"retired";
 
 /**  One line of an agent's trial history in one workspace. */
 export type TrialRunSummary = {

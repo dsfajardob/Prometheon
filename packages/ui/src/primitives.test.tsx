@@ -154,6 +154,7 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
       'Succeeded',
       'Failed',
       'Cancelled',
+      'Interrupted',
     ];
 
     render(
@@ -181,6 +182,9 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('run-status-Cancelled').textContent).toBe(
       'Cancelled',
     );
+    const interrupted = screen.getByTestId('run-status-Interrupted');
+    expect(interrupted.textContent).toBe('Interrupted');
+    expect(interrupted.className).toContain('text-status-warning');
   });
 
   it('renders QuotaStatusBadge for Healthy, Warning, and Exhausted with optional detail', () => {

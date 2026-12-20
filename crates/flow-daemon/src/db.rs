@@ -119,6 +119,7 @@ pub const fn run_status_to_str(status: RunStatus) -> &'static str {
         RunStatus::Succeeded => "Succeeded",
         RunStatus::Failed => "Failed",
         RunStatus::Cancelled => "Cancelled",
+        RunStatus::Interrupted => "Interrupted",
     }
 }
 
@@ -130,6 +131,7 @@ pub fn run_status_from_str(raw: &str) -> Result<RunStatus, DaemonError> {
         "Succeeded" => Ok(RunStatus::Succeeded),
         "Failed" => Ok(RunStatus::Failed),
         "Cancelled" => Ok(RunStatus::Cancelled),
+        "Interrupted" => Ok(RunStatus::Interrupted),
         other => Err(DaemonError::Database(format!(
             "unrecognized RunStatus in database: '{other}'"
         ))),
@@ -1568,6 +1570,7 @@ mod tests {
             RunStatus::Succeeded,
             RunStatus::Failed,
             RunStatus::Cancelled,
+            RunStatus::Interrupted,
         ] {
             assert_eq!(run_status_from_str(run_status_to_str(status))?, status);
         }
