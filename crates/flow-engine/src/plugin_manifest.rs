@@ -477,7 +477,18 @@ mod tests {
     use super::*;
     use PluginIncompatibility as Inc;
 
-    const V1: &str = include_str!("../../../plugins/graph-rag/prometheon-plugin.json");
+    const V1: &str = r#"{
+        "schema_version": 1, "plugin_id": "knowledge", "name": "Knowledge", "version": "1.0.0",
+        "description": "D", "capabilities": ["mcp_tools", "skill", "inspector_trace"],
+        "env_names": [],
+        "settings_schema": [{ "key": "note_limit", "label": "N", "field_type": "integer",
+                             "default_value": 15, "min": 1, "max": 100 }],
+        "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+                        "transport": "stdio" },
+        "skill_file": "SKILL.md",
+        "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
+    }"#;
+    const SHIPPED_KNOWLEDGE: &str = include_str!("../../../plugins/knowledge/prometheon-plugin.json");
 
     fn v2() -> Value {
         json!({
@@ -524,6 +535,7 @@ mod tests {
     #[test]
     fn v1_and_v2_fixtures_pass_and_every_rule_refuses_with_its_field() {
         assert!(validate_plugin_manifest(V1).is_ok());
+        assert!(validate_plugin_manifest(SHIPPED_KNOWLEDGE).is_ok());
         assert!(validate(&v2()).is_ok());
         let key = "sk-ant-api03-abcdefghijklmnop1234567890";
         let cases = [

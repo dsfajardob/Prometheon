@@ -1,13 +1,22 @@
 {
-  "schema_version": 1,
-  "plugin_id": "graph-rag",
-  "name": "Graph RAG Knowledge Navigator",
+  "schema_version": 2,
+  "plugin_id": "knowledge",
+  "name": "Knowledge",
   "version": "1.0.0",
   "description": "Opt-in wiki-style linked Markdown & project context graph navigator with link/backlink traversal, note budgets, and recorded Knowledge Paths.",
   "author": "Prometheon",
   "license": "MIT",
   "capabilities": ["mcp_tools", "skill", "inspector_trace"],
   "env_names": [],
+  "host_api": { "min": 1, "max": 1 },
+  "ui_module": "knowledge",
+  "permissions": {
+    "runs": ["node"],
+    "reads_env": [],
+    "writes": [".prometheon/plugins/knowledge"],
+    "network_hosts": [],
+    "uses_grants": ["brain_write", "knowledge_enabled"]
+  },
   "settings_schema": [
     {
       "key": "note_limit",
@@ -16,6 +25,7 @@
       "default_value": 15,
       "min": 1,
       "max": 100,
+      "scopes": ["app", "project", "agent"],
       "description": "Maximum distinct notes an agent run may open before stopping traversal."
     },
     {
@@ -23,6 +33,7 @@
       "label": "Knowledge folder (relative to workspace)",
       "field_type": "string",
       "default_value": ".",
+      "scopes": ["project"],
       "description": "Safe relative folder inside the workspace scanned for linked Markdown notes."
     }
   ],
@@ -31,6 +42,7 @@
     "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
     "transport": "stdio"
   },
+  "contributes": { "data_globs": ["paths/*.json"] },
   "skill_file": "SKILL.md",
   "inspector_trace": {
     "label": "Knowledge path",

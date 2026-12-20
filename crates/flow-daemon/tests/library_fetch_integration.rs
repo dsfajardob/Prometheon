@@ -89,7 +89,7 @@ fn symlink_escaping_outside_source_root_is_rejected() -> TestResult {
 }
 
 #[test]
-fn oversized_files_have_none_content_and_builtin_plugins_discover_graph_rag() -> TestResult {
+fn oversized_files_have_none_content_and_builtin_plugins_discover_knowledge() -> TestResult {
     let temp = TempDir::new()?;
     let source_dir = temp.path().join("source");
     std::fs::create_dir_all(&source_dir)?;
@@ -122,7 +122,7 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_graph_rag() ->
     assert!(!discovered.is_empty(), "expected built-in plugins in repo");
 
     let caps = test_capabilities();
-    let mut found_graph_rag = false;
+    let mut found_knowledge = false;
     for (record, dir) in &discovered {
         assert_eq!(record.kind, LibrarySourceKind::BuiltinPlugin);
         assert!(record.id.as_str().starts_with("src_builtin_"));
@@ -133,9 +133,9 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_graph_rag() ->
                 && item
                     .plugin_manifest
                     .as_ref()
-                    .is_some_and(|m| m.plugin_id == "graph-rag")
+                    .is_some_and(|m| m.plugin_id == "knowledge")
         }) {
-            found_graph_rag = true;
+            found_knowledge = true;
             let mut stored = record.clone();
             stored.enabled_item_ids.push(plugin.id.clone());
             store.upsert_source(stored)?;
@@ -149,8 +149,8 @@ fn oversized_files_have_none_content_and_builtin_plugins_discover_graph_rag() ->
         }
     }
     assert!(
-        found_graph_rag,
-        "expected plugins/graph-rag/prometheon-plugin.json to be discovered as Plugin"
+        found_knowledge,
+        "expected plugins/knowledge/prometheon-plugin.json to be discovered as Plugin"
     );
     Ok(())
 }
@@ -205,7 +205,7 @@ async fn git_fixture_preview_workspace_clone_diff_and_hc8_store() -> TestResult 
         enabled: true,
         one_at_a_time: None,
     })?;
-    store.set_plugin_settings("graph-rag", serde_json::json!({ "note_limit": 20 }))?;
+    store.set_plugin_settings("knowledge", serde_json::json!({ "note_limit": 20 }))?;
 
     let clone_dir =
         ensure_workspace_source_dir(&workspace_paths, &source, Some(&repo_override)).await?;
