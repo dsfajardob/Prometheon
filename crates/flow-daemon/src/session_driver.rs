@@ -211,7 +211,15 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    match drive(&store, (&runs, held, asks), &sid, &control, &mut ready).await {
+                    match Box::pin(drive(
+                        &store,
+                        (&runs, held, asks),
+                        &sid,
+                        &control,
+                        &mut ready,
+                    ))
+                    .await
+                    {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
@@ -560,11 +568,12 @@ async fn drive(
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, (runs, held, asks), sid, control).await? else {
+    let Some(mut d) = Box::pin(Driver::rebuild(store, (runs, held, asks), sid, control)).await?
+    else {
         asks.refuse("this session has no flow to drive");
         return Ok(false);
     };
-    let passed = d.pass(ready).await;
+    let passed = Box::pin(d.pass(ready)).await;
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
@@ -575,7 +584,7 @@ async fn drive(
 impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
-            self.serve().await;
+            Box::pin(self.serve()).await;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
@@ -597,7 +606,7 @@ impl Driver {
                 if self.merge_held && closes_round(&command) {
                     continue;
                 }
-                progressed |= self.exec(command).await?;
+                progressed |= Box::pin(self.exec(command)).await?;
                 if self.replan {
                     break;
                 }
@@ -623,7 +632,7 @@ impl Driver {
                 joined = self.running.join_next(), if !waits_check => joined,
                 Some(checked) = self.checking.join_next() => {
                     let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
-                    self.checked(checked).await?;
+                    Box::pin(self.checked(checked)).await?;
                     continue;
                 }
                 () = self.asks.wake.notified() => continue,
@@ -659,7 +668,7 @@ impl Driver {
                     let db = self.store.db();
                     release_run(&self.held, db, &self.sid, run_id).await;
                 }
-                self.finish_run(key.clone(), result).await?;
+                Box::pin(self.finish_run(key.clone(), result)).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
                 let open = unit
@@ -1607,7 +1616,7 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
-            self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
+            Box::pin(self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }]))
                 .await;
         }
         self.pick_up_requeued().await?;
@@ -1631,7 +1640,7 @@ impl Driver {
 
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
         match command {
-            EngineCommand::StartRound { round } => self.start_round(round).await?,
+            EngineCommand::StartRound { round } => Box::pin(self.start_round(round)).await?,
             EngineCommand::StartTurn {
                 key,
                 step_id,
@@ -1660,7 +1669,7 @@ impl Driver {
                     Some(repair) => Some(repair),
                     None => self.revision(&key).await?,
                 };
-                self.start_run(key, repair).await?;
+                Box::pin(self.start_run(key, repair)).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -1676,7 +1685,7 @@ impl Driver {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
                 })
                 .await?;
-                self.start_run(key, Some(message)).await?;
+                Box::pin(self.start_run(key, Some(message))).await?;
             }
             // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
@@ -1687,7 +1696,7 @@ impl Driver {
                         // A paused session starts no checker: it runs once the session resumes.
                         CheckPhase::Writing { .. } => {
                             if self.sync().await? != Some(Halt::Paused) {
-                                self.fold_check(&turn_id, CheckEvent::WritersFinished)
+                                Box::pin(self.fold_check(&turn_id, CheckEvent::WritersFinished))
                                     .await?;
                             }
                             return Ok(false);
@@ -1729,7 +1738,7 @@ impl Driver {
                 let moved = self.move_card(&card_id, finished, Mover::Run, None, None, |_| {});
                 if moved.await?.is_ok() {
                     let merged = DeliveryTrigger::CardMerged { regression: false };
-                    self.deliver_when_due(&[merged]).await;
+                    Box::pin(self.deliver_when_due(&[merged])).await;
                 }
             }
             EngineCommand::Hold { turn_id, reason } => {
@@ -1816,7 +1825,7 @@ impl Driver {
                 // (putting them back is refused once no round is left).
                 let more = round_left(&self.state);
                 if !self.finished && more && self.pick_up_requeued().await? {
-                    self.start_round(self.state.round.saturating_add(1)).await?;
+                    Box::pin(self.start_round(self.state.round.saturating_add(1))).await?;
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
@@ -1837,8 +1846,10 @@ impl Driver {
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
-                    self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted])
-                        .await;
+                    Box::pin(
+                        self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted]),
+                    )
+                    .await;
                 }
                 return Ok(false);
             }
@@ -1850,7 +1861,7 @@ impl Driver {
     /// (DELIVERY-02 rules). Until the flows have an Integration step, no card is a regression or
     /// verified. A failure is noted on the session and never stops the driver.
     async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
-        if let Err(err) = self.try_deliver_when_due(triggers).await {
+        if let Err(err) = Box::pin(self.try_deliver_when_due(triggers)).await {
             self.note(format!("The delivery could not be carried out: {err}"))
                 .await;
         }
@@ -1935,7 +1946,7 @@ impl Driver {
             if ask.reply.is_closed() {
                 continue;
             }
-            let answer = self.carry_out(ask.command).await;
+            let answer = Box::pin(self.carry_out(ask.command)).await;
             answered.push((ask.reply, answer));
         }
         if answered.is_empty() {
@@ -1989,7 +2000,9 @@ impl Driver {
                 self.deliver_folder(delivery_id, &folder_id).await?,
             ))
         } else if let SessionCommand::BringTargetIn { folder_id } = command {
-            Ok(Answer::BroughtIn(self.bring_target_in(&folder_id).await?))
+            Ok(Answer::BroughtIn(
+                Box::pin(self.bring_target_in(&folder_id)).await?,
+            ))
         } else if let SessionCommand::TidyBranches { folder_id } = command {
             let session = self.session().await?;
             let folder = delivery_folder(&self.store, &session, &folder_id).await?;
@@ -2015,8 +2028,7 @@ impl Driver {
         } else if let SessionCommand::ReturnCard { card_id, comment } = command {
             Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
         } else if let SessionCommand::DeliveryTimingChanged = command {
-            self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
-                .await;
+            Box::pin(self.deliver_when_due(&[DeliveryTrigger::TimingChanged])).await;
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
@@ -3069,8 +3081,9 @@ impl Driver {
         self.event(SessionEvent::RoundStarted { round }, None)
             .await?;
         for command in decide(&self.state) {
-            // Boxed: a reopen runs inside another command's `exec`, and two nested `exec`
-            // futures on one stack overflow a debug test thread.
+            // Boxed: a reopen runs inside a route's command (`serve` -> `carry_out`), not inside
+            // another `exec`; there is one `exec` on this path, but a debug build keeps a copy of
+            // a callee's future in each caller above it, so it is kept on the heap.
             Box::pin(self.exec(command)).await?;
         }
         Ok(())
@@ -4836,7 +4849,7 @@ impl Driver {
                 ..
             } => {
                 let started = self.start_checker(turn_id, &step, &checker_node_id, grants);
-                let (run_id, failed) = match started.await {
+                let (run_id, failed) = match Box::pin(started).await {
                     Ok(run_id) => (Some(run_id), String::new()),
                     Err(reason) => (None, reason),
                 };
@@ -5042,7 +5055,7 @@ impl Driver {
                 reason: clip_reason(reason),
             },
         };
-        self.fold_check(&turn_id, event).await
+        Box::pin(self.fold_check(&turn_id, event)).await
     }
 
     /// What a revised step's writers are asked to change, when no comment is waiting for
