@@ -15,8 +15,8 @@ use flow_contracts::{
     ReportKpiToolArgs, SessionDashboardPin, SessionDashboardResponse, SessionId,
 };
 use flow_engine::dashboard_pins::{
-    available_unpinned_kpis, min_retained_unpinned_round, pin_metric_with_backfill,
-    prune_unpinned_points,
+    ROUND_SECONDS_PIN, ROUND_TOKENS_PIN, available_unpinned_kpis, min_retained_unpinned_round,
+    pin_metric_with_backfill, prune_unpinned_points,
 };
 use serde_json::Value;
 use sqlx::{Row, Sqlite, SqliteExecutor, Transaction, sqlite::SqliteRow};
@@ -320,12 +320,51 @@ impl WorkspaceDb {
         .bind(i64::from(round))
         .fetch_all(self.pool())
         .await?;
-        let mut out = Vec::with_capacity(rows.len());
+
+        let tc_rows = sqlx::query(
+            "SELECT tc.args_json
+             FROM tool_calls tc
+             LEFT JOIN invocations i ON i.id = tc.invocation_id
+             WHERE tc.tool = 'report_kpi' AND tc.is_error = 0
+               AND (i.id IS NULL OR i.session_id = ?1)",
+        )
+        .bind(sid.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let mut tool_reported_names: HashSet<String> = HashSet::new();
+        for row in tc_rows {
+            let raw: String = row.try_get("args_json")?;
+            if let Ok(args) = serde_json::from_str::<ReportKpiToolArgs>(&raw) {
+                let trimmed = args.name.trim();
+                if !trimmed.is_empty() {
+                    tool_reported_names.insert(trimmed.to_owned());
+                }
+            }
+        }
+
+        let mut parsed: Vec<(String, String, Option<String>)> = Vec::with_capacity(rows.len());
+        let mut synthesis_ran = false;
         for row in rows {
             let name: String = row.try_get("name")?;
+            if name.trim() == ROUND_TOKENS_PIN {
+                synthesis_ran = true;
+            }
             let raw: String = row.try_get("value_json")?;
             let unit: Option<String> = row.try_get("unit")?;
-            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+            parsed.push((name, raw, unit));
+        }
+
+        let mut out = Vec::with_capacity(parsed.len());
+        for (name, raw, unit) in parsed {
+            let trimmed = name.trim();
+            let reported_by_tool = tool_reported_names.contains(trimmed);
+            let keep = if synthesis_ran {
+                reported_by_tool
+            } else {
+                let is_builtin = trimmed == ROUND_TOKENS_PIN || trimmed == ROUND_SECONDS_PIN;
+                !is_builtin || reported_by_tool
+            };
+            if keep && let Ok(value) = serde_json::from_str::<Value>(&raw) {
                 out.push(ReportKpiToolArgs { name, value, unit });
             }
         }

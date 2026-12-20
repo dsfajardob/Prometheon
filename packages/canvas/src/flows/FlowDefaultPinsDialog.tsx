@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DashboardPinSource, DashboardValueKind, FlowDefaultPinDef, FlowNode, FlowTurnDef } from '@prometheon/contracts';
+import { findSecretPatternMatches } from '@prometheon/domain';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, Field, FieldLabel, Input, Select, SelectItem,
@@ -52,6 +53,13 @@ function toDraft(pin: FlowDefaultPinDef, idx: number, stepId: string, nodeId: st
   };
 }
 
+const MAX_PIN_NAME_BYTES = 128;
+const MAX_PIN_LABEL_BYTES = 128;
+const MAX_PIN_KPI_NAME_BYTES = 128;
+const MAX_PIN_UNIT_BYTES = 64;
+const UTF8_ENCODER = new TextEncoder();
+const utf8ByteLength = (text: string): number => UTF8_ENCODER.encode(text).length;
+
 function validateAndConvert(
   drafts: readonly PinDraft[], stepIds: ReadonlySet<string>, nodeIds: ReadonlySet<string>,
 ): { readonly pins: FlowDefaultPinDef[]; readonly error: string | null } {
@@ -62,26 +70,36 @@ function validateAndConvert(
     if (d === undefined) continue;
     const name = d.name.trim();
     if (name.length === 0) return { pins: [], error: `Pin #${String(i + 1)} needs a name.` };
+    if (findSecretPatternMatches(name).length > 0) return { pins: [], error: `Pin #${String(i + 1)} name contains a forbidden secret pattern.` };
+    if (utf8ByteLength(name) > MAX_PIN_NAME_BYTES) return { pins: [], error: `Pin #${String(i + 1)} name exceeds ${String(MAX_PIN_NAME_BYTES)} bytes.` };
     if (seen.has(name)) return { pins: [], error: `Duplicate pin name "${name}".` };
     seen.add(name);
+    const label = d.label.trim();
+    if (label.length > 0 && findSecretPatternMatches(label).length > 0) return { pins: [], error: `Pin "${name}" label contains a forbidden secret pattern.` };
+    if (utf8ByteLength(label) > MAX_PIN_LABEL_BYTES) return { pins: [], error: `Pin "${name}" label exceeds ${String(MAX_PIN_LABEL_BYTES)} bytes.` };
+    const unit = d.unit.trim();
+    if (unit.length > 0 && findSecretPatternMatches(unit).length > 0) return { pins: [], error: `Pin "${name}" unit contains a forbidden secret pattern.` };
+    if (utf8ByteLength(unit) > MAX_PIN_UNIT_BYTES) return { pins: [], error: `Pin "${name}" unit exceeds ${String(MAX_PIN_UNIT_BYTES)} bytes.` };
     let source: DashboardPinSource;
     if (d.sourceKind === 'kpi') {
       const kpiName = d.kpiName.trim();
       if (kpiName.length === 0) return { pins: [], error: `Pin "${name}" needs a KPI name.` };
+      if (findSecretPatternMatches(kpiName).length > 0) return { pins: [], error: `Pin "${name}" KPI name contains a forbidden secret pattern.` };
+      if (utf8ByteLength(kpiName) > MAX_PIN_KPI_NAME_BYTES) return { pins: [], error: `Pin "${name}" KPI name exceeds ${String(MAX_PIN_KPI_NAME_BYTES)} bytes.` };
       source = { kind: 'kpi', kpi_name: kpiName };
     } else if (d.sourceKind === 'step_output') {
       if (!stepIds.has(d.stepId)) return { pins: [], error: `Pin "${name}" must select a step.` };
       const fieldPath = d.fieldPath.trim();
       if (fieldPath.length === 0) return { pins: [], error: `Pin "${name}" needs a field path.` };
+      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: `Pin "${name}" field path contains a forbidden secret pattern.` };
       source = { kind: 'step_output', step_id: d.stepId, field_path: fieldPath };
     } else {
       if (!nodeIds.has(d.nodeId)) return { pins: [], error: `Pin "${name}" must select a node.` };
       const fieldPath = d.fieldPath.trim();
       if (fieldPath.length === 0) return { pins: [], error: `Pin "${name}" needs a field path.` };
+      if (findSecretPatternMatches(fieldPath).length > 0) return { pins: [], error: `Pin "${name}" field path contains a forbidden secret pattern.` };
       source = { kind: 'node_output', node_id: d.nodeId, field_path: fieldPath };
     }
-    const label = d.label.trim();
-    const unit = d.unit.trim();
     pins.push({
       name, ...(label.length > 0 ? { label } : {}), source,
       ...(d.valueKind !== '' ? { value_kind: d.valueKind } : {}),

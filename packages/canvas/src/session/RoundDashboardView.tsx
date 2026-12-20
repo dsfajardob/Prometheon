@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import type { DashboardPointRecord, SessionDashboardPin, SessionDashboardResponse, SessionId } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
@@ -148,17 +148,34 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
   const canMutate = resolvedClient?.updateSessionPins !== undefined;
 
   const [loadState, setLoadState] = useState<{ readonly sessionId: SessionId; readonly data: SessionDashboardResponse | null; readonly error: string | null } | null>(null);
-  const [busyPin, setBusyPin] = useState<string | null>(null);
+  const [busyState, setBusyState] = useState<{ readonly sessionId: SessionId; readonly pin: string } | null>(null);
   const [popoverOpen, setPopoverOpen] = useState<boolean>(false);
   const [custom, setCustom] = useState<{ readonly name: string; readonly label: string; readonly unit: string }>({ name: '', label: '', unit: '' });
+  const activeSessionRef = useRef<SessionId>(sessionId);
+  const reqSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeSessionRef.current = sessionId;
+    reqSeqRef.current += 1;
+  }, [sessionId]);
 
   useEffect(() => {
     const fetchDashboard = resolvedClient?.getSessionDashboard;
     if (fetchDashboard === undefined) return undefined;
     let cancelled = false;
+    reqSeqRef.current += 1;
+    const reqSeq = reqSeqRef.current;
     void fetchDashboard(sessionId)
-      .then((res) => { if (!cancelled) setLoadState({ sessionId, data: res, error: null }); })
-      .catch((err: unknown) => { if (!cancelled) setLoadState({ sessionId, data: null, error: err instanceof Error ? err.message : 'Failed to load round dashboard.' }); });
+      .then((res) => {
+        if (!cancelled && activeSessionRef.current === sessionId && reqSeqRef.current === reqSeq) {
+          setLoadState({ sessionId, data: res, error: null });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled && activeSessionRef.current === sessionId && reqSeqRef.current === reqSeq) {
+          setLoadState({ sessionId, data: null, error: err instanceof Error ? err.message : 'Failed to load round dashboard.' });
+        }
+      });
     return (): void => { cancelled = true; };
   }, [resolvedClient, sessionId]);
 
@@ -166,19 +183,30 @@ export function RoundDashboardView(props: RoundDashboardViewProps): ReactElement
   const dashboard = currentLoad?.data ?? initialDashboard ?? null;
   const error = currentLoad?.error ?? null;
   const loading = hasLoader && currentLoad === null && dashboard === null;
+  const busyPin = busyState?.sessionId === sessionId ? busyState.pin : null;
 
   const mutatePins = useCallback(async (key: string, body: UpdateSessionPinsRequest): Promise<boolean> => {
     const updater = resolvedClient?.updateSessionPins;
     if (updater === undefined) return false;
-    setBusyPin(key);
+    reqSeqRef.current += 1;
+    const reqSeq = reqSeqRef.current;
+    setBusyState({ sessionId, pin: key });
     try {
-      setLoadState({ sessionId, data: await updater(sessionId, body), error: null });
+      const updated = await updater(sessionId, body);
+      if (activeSessionRef.current !== sessionId || reqSeqRef.current !== reqSeq) return false;
+      setLoadState({ sessionId, data: updated, error: null });
       return true;
     } catch (err: unknown) {
-      setLoadState((prev) => ({ sessionId, data: prev?.sessionId === sessionId ? prev.data : (initialDashboard ?? null), error: err instanceof Error ? err.message : 'Could not update pinned metrics.' }));
+      if (activeSessionRef.current === sessionId && reqSeqRef.current === reqSeq) {
+        setLoadState((prev) => ({ sessionId, data: prev?.sessionId === sessionId ? prev.data : (initialDashboard ?? null), error: err instanceof Error ? err.message : 'Could not update pinned metrics.' }));
+      }
       return false;
     } finally {
-      setBusyPin(null);
+      setBusyState((prev) =>
+        prev?.sessionId === sessionId && (reqSeqRef.current === reqSeq || activeSessionRef.current !== sessionId)
+          ? null
+          : prev,
+      );
     }
   }, [initialDashboard, resolvedClient, sessionId]);
 

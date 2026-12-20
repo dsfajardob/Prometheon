@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -16,16 +16,20 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, AgentToolName, CliProviderDetector, DashboardPointRecord, DashboardValueKind,
-    FlowConfigFile, FlowEngineBackend, FlowGraph, HarnessDetection, HarnessId, LoginState, NodeId,
-    OutputContract, Project, RunId, RunTicket, Session, SessionDashboardResponse, SessionId,
-    SessionStatus, ToolGrantSet, TurnId, WorkspacePaths,
+    EventStore, FlowConfigFile, FlowEngineBackend, FlowGraph, FlowTurnDef, FlowValue,
+    HarnessDetection, HarnessId, LoginState, NewEvent, NodeExecutionSnapshot, NodeId,
+    NodeRunStatus, OutputContract, PortId, Project, QuotaStatus, RunId, RunStatus, RunTicket,
+    Session, SessionDashboardResponse, SessionEvent, SessionId, SessionStatus, TokenUsage,
+    ToolGrantSet, TurnId, WorkspacePaths,
+    projects_agents::{DataFieldDef, DataFieldType},
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, ToolContext, WorkspaceDb,
-    agent_configs::persist_global_agent_profile_file_first, db::WORKSPACE_SCHEMA_VERSION,
+    DaemonConfig, DaemonError, RunningDaemon, ToolContext, WorkspaceDb,
+    agent_configs::persist_global_agent_profile_file_first,
+    dashboard_recorder::record_completed_round_dashboard, db::WORKSPACE_SCHEMA_VERSION,
     start_daemon_with_detector,
 };
-use flow_engine::TurnRoundFlowEngine;
+use flow_engine::{TurnRoundFlowEngine, session_engine::state::PlannedTurn};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -527,6 +531,244 @@ async fn dashboard_get_and_put_pins_support_dynamic_pin_unpin_with_backfill() ->
         .0,
         StatusCode::NOT_FOUND
     );
+
+    let invalid_bodies = [
+        json!({"pins": [], "pin_name": "a"}),
+        json!({"pins": [], "label": "L"}),
+        json!({"pins": [], "unit": "%"}),
+        json!({"pins": [], "pinned": true}),
+        json!({"pins": [], "pin": []}),
+        json!({"pins": [], "unpin": []}),
+        json!({"pin_name": "a", "pin": [{"pin_name": "b"}]}),
+        json!({"pin_name": "a", "unpin": ["b"]}),
+        json!({"pin_name": "a", "pinned": false, "label": "L"}),
+        json!({"pin_name": "a", "pinned": false, "unit": "%"}),
+        json!({"pin": [{"pin_name": "dup"}, {"pin_name": " dup "}]}),
+        json!({"pin_name": "a", "pinned": true, "label": "   "}),
+        json!({"pin_name": "a", "pinned": true, "unit": "\t"}),
+        json!({"pins": [{"pin_name": "a", "label": "  "}]}),
+        json!({"pin": [{"pin_name": "a", "unit": "  "}]}),
+        json!({"label": "orphan"}),
+    ];
+    for (idx, body) in invalid_bodies.into_iter().enumerate() {
+        let (st, res) = send(&d, Method::PUT, &pins_url, None, Some(body)).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "case {idx}: {res}");
+    }
+
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_kpis() -> TestResult
+{
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, session) = boot(data.path(), ws.path()).await?;
+    let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
+    let graph = pins_flow()?;
+    let step: FlowTurnDef = serde_json::from_value(json!({
+        "id": "work",
+        "order_index": 1,
+        "title": "Work",
+        "description": "",
+        "output_kind": "Any"
+    }))?;
+    let planned_turns = vec![PlannedTurn {
+        turn_id: TurnId::new("trn_work"),
+        step,
+    }];
+
+    // Clean any events from auto-started driver and set up deterministic multi-round events.
+    sqlx::query("DELETE FROM events WHERE session_id = ?1")
+        .bind(session.id.as_str())
+        .execute(ws_db.pool())
+        .await?;
+    sqlx::query("DELETE FROM dashboard_points WHERE session_id = ?1")
+        .bind(session.id.as_str())
+        .execute(ws_db.pool())
+        .await?;
+    sqlx::query("DELETE FROM unpinned_kpis WHERE session_id = ?1")
+        .bind(session.id.as_str())
+        .execute(ws_db.pool())
+        .await?;
+
+    let insert_run_with_data = |run_id: RunId, tokens: i64, json_out: String| {
+        let ws_db = ws_db.clone();
+        let graph = graph.clone();
+        let sid = session.id.clone();
+        async move {
+            ws_db
+                .insert_run(&run_id, &graph, RunStatus::Succeeded, 1_000)
+                .await?;
+            sqlx::query("UPDATE runs SET input_tokens = ?1, output_tokens = 0 WHERE id = ?2")
+                .bind(tokens)
+                .bind(run_id.as_str())
+                .execute(ws_db.pool())
+                .await?;
+            let mut outputs = BTreeMap::new();
+            outputs.insert(PortId::from("text"), FlowValue::Text(json_out));
+            ws_db
+                .upsert_node_run(
+                    &run_id,
+                    &NodeExecutionSnapshot {
+                        node_id: NodeId::new("a1"),
+                        status: NodeRunStatus::Succeeded,
+                        iteration: 1,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        break_reason: None,
+                        outputs,
+                        log_asset: None,
+                        error: None,
+                        composed_prompt: None,
+                    },
+                )
+                .await?;
+            let snap = json!({
+                "output_contract": OutputContract::Data {
+                    json_schema: None,
+                    fields: Some(vec![
+                        DataFieldDef {
+                            name: "score".to_owned(),
+                            field_type: DataFieldType::Number,
+                            required: true,
+                            description: None,
+                        },
+                        DataFieldDef {
+                            name: "flags".to_owned(),
+                            field_type: DataFieldType::List,
+                            required: false,
+                            description: None,
+                        },
+                    ]),
+                }
+            })
+            .to_string();
+            sqlx::query(
+                "INSERT INTO invocations (id, run_id, node_id, agent_id, iteration, started_at_utc_ms, kind, session_id, agent_snapshot_json)
+                 VALUES (?1, ?2, 'a1', 'agt_pins', 1, 1000, 'work', ?3, ?4)",
+            )
+            .bind(format!("inv_{}", run_id.as_str()))
+            .bind(run_id.as_str())
+            .bind(sid.as_str())
+            .bind(snap)
+            .execute(ws_db.pool())
+            .await?;
+            Ok::<_, DaemonError>(())
+        }
+    };
+
+    let run1 = RunId::new("run_r1");
+    let run2 = RunId::new("run_r2");
+    insert_run_with_data(
+        run1.clone(),
+        111,
+        r#"{"score": 88, "flags": ["ok"]}"#.to_owned(),
+    )
+    .await?;
+    insert_run_with_data(
+        run2.clone(),
+        222,
+        r#"{"score": 95, "flags": ["fast", "clean"]}"#.to_owned(),
+    )
+    .await?;
+
+    // Implicit round 1 (no RoundStarted{round:1}), then RoundStarted{round:2} + run2.
+    ws_db
+        .event_store()
+        .append(NewEvent::session(
+            session.id.clone(),
+            Some(run1.clone()),
+            SessionEvent::StepRunStarted {
+                turn_id: TurnId::new("trn_work"),
+                run_id: run1.clone(),
+            },
+        ))
+        .await?;
+    ws_db
+        .event_store()
+        .append(NewEvent::session(
+            session.id.clone(),
+            None,
+            SessionEvent::RoundStarted { round: 2 },
+        ))
+        .await?;
+    ws_db
+        .event_store()
+        .append(NewEvent::session(
+            session.id.clone(),
+            Some(run2.clone()),
+            SessionEvent::StepRunStarted {
+                turn_id: TurnId::new("trn_work"),
+                run_id: run2.clone(),
+            },
+        ))
+        .await?;
+
+    // Built-in round.seconds pre-seeded without a tool_call should be excluded before synthesis.
+    ws_db
+        .record_reported_kpi(&pt(&session.id, 1, "round.seconds", "999", Some("s")))
+        .await?;
+    ws_db
+        .record_reported_kpi(&pt(&session.id, 1, "custom_kpi", "42", None))
+        .await?;
+    let pre = ws_db.list_round_reported_kpis(&session.id, 1).await?;
+    assert_eq!(
+        pre.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+        vec!["custom_kpi"]
+    );
+
+    // Log one valid report_kpi tool_call and one failed report_kpi tool_call.
+    sqlx::query(
+        "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview, is_error, started_at_utc_ms, duration_ms)
+         VALUES ('tc_ok', 'inv_run_r1', 1, 'report_kpi', '{\"name\":\"custom_kpi\",\"value\":42}', '{}', 0, 1000, 5),
+                ('tc_err', 'inv_run_r1', 2, 'report_kpi', '{\"name\":\"score\",\"value\":1}', '{}', 1, 1001, 5)",
+    )
+    .execute(ws_db.pool())
+    .await?;
+
+    record_completed_round_dashboard(&ws_db, &session, &graph, &planned_turns, 1).await?;
+    record_completed_round_dashboard(&ws_db, &session, &graph, &planned_turns, 2).await?;
+    // Round 3 has no RoundStarted{round:3} -> round_runs must be empty (0 tokens).
+    record_completed_round_dashboard(&ws_db, &session, &graph, &planned_turns, 3).await?;
+
+    let dash = ws_db.get_session_dashboard(&session.id).await?;
+    let tok = |r: u32| {
+        dash.points
+            .iter()
+            .find(|p| p.pin_name == "round.tokens" && p.round == r)
+            .map(|p| p.value_json.as_str())
+    };
+    assert_eq!(tok(1), Some("111"));
+    assert_eq!(tok(2), Some("222"));
+    assert_eq!(tok(3), Some("0"));
+
+    // Declared OutputContract::Data fields from AgentSnapshot were forwarded and persisted.
+    let score_r2: (String, String) = sqlx::query_as(
+        "SELECT value_json, value_kind FROM unpinned_kpis WHERE session_id = ?1 AND round = 2 AND kpi_name = 'score'",
+    )
+    .bind(session.id.as_str())
+    .fetch_one(ws_db.pool())
+    .await?;
+    assert_eq!(score_r2, ("95".to_owned(), "number".to_owned()));
+    let flags_r2: (String, String) = sqlx::query_as(
+        "SELECT value_json, value_kind FROM unpinned_kpis WHERE session_id = ?1 AND round = 2 AND kpi_name = 'flags'",
+    )
+    .bind(session.id.as_str())
+    .fetch_one(ws_db.pool())
+    .await?;
+    assert_eq!(
+        flags_r2,
+        (r#"["fast","clean"]"#.to_owned(), "list".to_owned())
+    );
+
+    // After synthesis ran (round.tokens exists), list_round_reported_kpis returns only tool_calls (is_error=0) KPIs.
+    let post = ws_db.list_round_reported_kpis(&session.id, 1).await?;
+    assert_eq!(
+        post.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+        vec!["custom_kpi"]
+    );
+
     d.shutdown().await;
     Ok(())
 }

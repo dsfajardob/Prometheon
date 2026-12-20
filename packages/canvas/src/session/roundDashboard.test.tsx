@@ -12,6 +12,8 @@ import type { Spec003ApiClient, UpdateSessionPinsRequest } from '@prometheon/dom
 import { makeSession } from '@prometheon/domain/testing';
 import { createDefaultPluginRegistry } from '../registry';
 import { DedicatedFlowGraphView } from '../flows/DedicatedFlowGraphView';
+import { FlowDefaultPinsDialog } from '../flows/FlowDefaultPinsDialog';
+import { RoundDashboardView } from './RoundDashboardView';
 import { formatDateTimeStamp } from './sessionFormatters';
 import { STARTER_SESSION_VIEW_PLUGINS } from './sessionViews';
 import { SummaryView } from './SummaryView';
@@ -202,5 +204,113 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     const dashSrc = RAW_UI_SOURCES['./RoundDashboardView.tsx'] ?? '';
     expect(dashSrc).toContain('tabular-nums');
     expect(dashSrc).toContain('var(--primary)');
+  });
+
+  it('guards RoundDashboardView against stale GET responses and cross-session in-flight mutations', async () => {
+    let resolveSlowGet!: (val: SessionDashboardResponse) => void;
+    let resolveMutA!: (val: SessionDashboardResponse) => void;
+    const dashA = makeDashboard({ session_id: 'ses_a' });
+    const dashAMutated = makeDashboard({
+      session_id: 'ses_a',
+      pins: [...dashA.pins, { pin_name: 'latency_ms', label: 'Latency', unit: 'ms', is_default: false, pinned_at_utc_ms: T3 }],
+      available_unpinned_kpis: [],
+    });
+    const dashB: SessionDashboardResponse = {
+      session_id: 'ses_b',
+      pins: [{ pin_name: 'other_pin', label: 'Other', is_default: false, pinned_at_utc_ms: T1 }],
+      points: [{ session_id: 'ses_b', round: 1, pin_name: 'other_pin', value_json: '5', value_kind: 'number', recorded_at_utc_ms: T1 }],
+      available_unpinned_kpis: ['b_kpi'],
+    };
+
+    const getSessionDashboard = vi.fn((sid: string) =>
+      sid === 'ses_a'
+        ? new Promise<SessionDashboardResponse>((r) => { resolveSlowGet = r; })
+        : Promise.resolve(dashB),
+    );
+    const updateSessionPins = vi.fn((sid: string) =>
+      sid === 'ses_a'
+        ? new Promise<SessionDashboardResponse>((r) => { resolveMutA = r; })
+        : Promise.resolve(dashB),
+    );
+    const client = { getSessionDashboard, updateSessionPins };
+
+    const { rerender } = render(<RoundDashboardView sessionId="ses_a" client={client} initialDashboard={dashA} />);
+
+    // Start mutation on ses_a while initial GET is still pending, then switch to ses_b.
+    fireEvent.click(screen.getByTestId('dashboard-pin-kpi-latency_ms'));
+    expect(screen.getByTestId('dashboard-pin-kpi-latency_ms').hasAttribute('disabled')).toBe(true);
+
+    rerender(<RoundDashboardView sessionId="ses_b" client={client} />);
+    expect(await screen.findByTestId('dashboard-pin-card-other_pin')).toBeTruthy();
+    // Session B's pin button must not be disabled by session A's in-flight mutation.
+    expect(screen.getByTestId('dashboard-pin-kpi-b_kpi').hasAttribute('disabled')).toBe(false);
+
+    // Late resolution of session A's GET and mutation must not overwrite session B's view.
+    resolveSlowGet(dashA);
+    resolveMutA(dashAMutated);
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-pin-card-other_pin')).toBeTruthy();
+      expect(screen.queryByTestId('dashboard-pin-card-latency_ms')).toBeNull();
+    });
+
+    // Also verify monotonic reqSeqRef: on a single session, a slower GET settling after a faster mutation does not clobber it.
+    let resolveSlowGet2!: (val: SessionDashboardResponse) => void;
+    const singleClient = {
+      getSessionDashboard: vi.fn(() => new Promise<SessionDashboardResponse>((r) => { resolveSlowGet2 = r; })),
+      updateSessionPins: vi.fn(() => Promise.resolve(dashAMutated)),
+    };
+    rerender(<RoundDashboardView sessionId="ses_c" client={singleClient} initialDashboard={dashA} />);
+    fireEvent.click(screen.getByTestId('dashboard-pin-kpi-latency_ms'));
+    expect(await screen.findByTestId('dashboard-pin-card-latency_ms')).toBeTruthy();
+    resolveSlowGet2(dashA);
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-pin-card-latency_ms')).toBeTruthy();
+    });
+  });
+
+  it('rejects secrets and UTF-8 byte overflows inline in FlowDefaultPinsDialog', () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <FlowDefaultPinsDialog
+        isOpen
+        defaultPins={[]}
+        steps={[]}
+        nodes={[]}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+
+    const fakeKey = ['sk', '-', 'a1'.repeat(14)].join('');
+    fireEvent.click(screen.getByTestId('default-pins-add-btn'));
+
+    // Secret in label
+    fireEvent.change(screen.getByTestId('default-pin-name-0'), { target: { value: 'metric_a' } });
+    fireEvent.change(screen.getByTestId('default-pin-label-0'), { target: { value: fakeKey } });
+    fireEvent.change(screen.getByTestId('default-pin-kpi-name-0'), { target: { value: 'metric_a' } });
+    fireEvent.click(screen.getByTestId('default-pins-save-btn'));
+    expect(screen.getByTestId('default-pins-error').textContent).toContain('secret');
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Multi-byte UTF-8 overflow: 65 'é' characters = 130 UTF-8 bytes (> 128 cap) despite string.length === 65
+    fireEvent.change(screen.getByTestId('default-pin-label-0'), { target: { value: 'é'.repeat(65) } });
+    fireEvent.click(screen.getByTestId('default-pins-save-btn'));
+    expect(screen.getByTestId('default-pins-error').textContent).toContain('128 bytes');
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Unit overflow: 33 'é' characters = 66 UTF-8 bytes (> 64 cap)
+    fireEvent.change(screen.getByTestId('default-pin-label-0'), { target: { value: 'Clean' } });
+    fireEvent.change(screen.getByTestId('default-pin-unit-0'), { target: { value: 'é'.repeat(33) } });
+    fireEvent.click(screen.getByTestId('default-pins-save-btn'));
+    expect(screen.getByTestId('default-pins-error').textContent).toContain('64 bytes');
+    expect(onSave).not.toHaveBeenCalled();
+
+    // KPI name overflow (> 128 UTF-8 bytes)
+    fireEvent.change(screen.getByTestId('default-pin-unit-0'), { target: { value: '%' } });
+    fireEvent.change(screen.getByTestId('default-pin-kpi-name-0'), { target: { value: 'é'.repeat(65) } });
+    fireEvent.click(screen.getByTestId('default-pins-save-btn'));
+    expect(screen.getByTestId('default-pins-error').textContent).toContain('128 bytes');
+    expect(onSave).not.toHaveBeenCalled();
   });
 });
