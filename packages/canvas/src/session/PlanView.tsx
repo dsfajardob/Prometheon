@@ -180,7 +180,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
 
   const laterReason = (card: SessionCard): string | null => {
     if (!later.has(card.code)) return null;
-    if (card.later === true) return 'Put off for later because you chose to.';
+    // The person, the planner or the size limit put it off: the card does not record which.
+    if (card.later === true) return 'Put off for later.';
     const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
     return `Put off for later because it waits for ${waitsOn.join(', ')}, which is put off.`;
   };
