@@ -1,5 +1,5 @@
 import type {
-  AgentId, EntityVersionSummary, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabMark, LabPreflight, LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore, VersionOrigin,
+  AgentId, EntityVersionSummary, JudgeOutcome, JudgeVerdict, LabAdoptResponse, LabArm, LabCancelResponse, LabCase, LabCell, LabCellStatus, LabExperiment, LabExperimentId, LabExperimentSummary, LabExperimentView, LabJudgeRequest, LabLimitKind, LabLimits, LabMark, LabPreflight, LabRubric, LabRunEvent, LabRunRef, LabScoreCaution, LabStartRequest, LabStartResponse, LabStopReason, LabVariantId, LimitHoldReason, PluginOverride, ProjectId, PromptTarget, PromptVariant, RunId, TokenUsage, VariantScore, VersionOrigin,
 } from '@prometheon/contracts';
 import { createFlowApiClient, parseRunStatus } from './apiClient';
 import { parseJsonValue } from './libraryApiClient';
@@ -40,6 +40,8 @@ export interface LabApiClient {
   readonly putMark: (id: LabExperimentId, mark: LabMark) => Promise<LabMark>;
   /** Sets the rubric a judge scores (`null` removes it); a criteria change drops the verdicts. */
   readonly putRubric: (id: LabExperimentId, rubric: LabRubric | null) => Promise<LabExperiment>;
+  /** Updates the experiment's caps without dropping stored cells, marks or verdicts. */
+  readonly putLimits: (id: LabExperimentId, limits: LabLimits) => Promise<LabExperiment>;
   /** `score_experiment` over the stored cells, marks and verdicts: one row per arm, the baseline first. */
   readonly scores: (id: LabExperimentId) => Promise<readonly VariantScore[]>;
   /** A cell's output text, read through its trial run (`LabCell.output` stays empty). */
@@ -334,6 +336,7 @@ export function createLabApiClient(baseUrl: string, projectId: () => ProjectId |
     cancel: async (id) => send('POST', url(id, '/cancel'), {}, (v, f) => ({ cancelled: at(expectRecord(v, f), 'cancelled', expectBoolean, f) })),
     putMark: async (id, mark) => send('PUT', url(id, '/marks'), mark, parseMark),
     putRubric: async (id, rubric) => send('PUT', url(id, '/rubric'), rubric, parseExperiment),
+    putLimits: async (id, limits) => send('PUT', url(id, '/limits'), limits, parseExperiment),
     scores: async (id) => read(url(id, '/scores'), list(parseScore)),
     readOutput: async (runId) => {
       const view = await trials.getTrialRun(runId);

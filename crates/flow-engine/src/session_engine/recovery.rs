@@ -67,7 +67,10 @@ pub fn plan_startup_reconciliation(
     for run in runs {
         match run.status {
             RunStatus::Queued | RunStatus::Running => {}
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => continue,
+            RunStatus::Succeeded
+            | RunStatus::Failed
+            | RunStatus::Cancelled
+            | RunStatus::Interrupted => continue,
         }
         plan.stopped_runs.push(run.run_id.clone());
         let recorded = |node: &RunningNode| {

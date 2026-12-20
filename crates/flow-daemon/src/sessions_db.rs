@@ -952,6 +952,19 @@ impl WorkspaceDb {
             .execute(&mut *tx)
             .await?;
         }
+        if let Some(default_pins) = session
+            .launch_snapshot
+            .as_ref()
+            .and_then(|snap| snap.flow.default_pins.as_deref())
+        {
+            crate::dashboard_db::init_default_pins_in_tx(
+                &mut tx,
+                &session.id,
+                default_pins,
+                session.created_at_utc_ms,
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(session.clone())
     }
@@ -1819,6 +1832,8 @@ mod tests {
             stopped_by: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: None,
+            related_card_ids: None,
         }
     }
 

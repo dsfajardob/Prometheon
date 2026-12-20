@@ -1906,6 +1906,17 @@ pub(crate) async fn create_session_as(
         }
     };
     state.git_identity.record_started(&created.id, started_as);
+    if created.launch_snapshot.is_none()
+        && let Some(default_pins) = flow_graph
+            .as_ref()
+            .and_then(|graph| graph.ui_meta.as_ref())
+            .and_then(|meta| meta.default_pins.as_deref())
+    {
+        store
+            .db()
+            .init_session_pins(&created.id, default_pins, created.created_at_utc_ms)
+            .await?;
+    }
     if let (Some(l), Some(blobs)) = (&launch, blobs) {
         start_launched_session(&state, &store, &created, &l.flow, &req, &yolo, blobs).await;
     }
@@ -3237,6 +3248,8 @@ async fn create_session_card_once(
         stopped_by: None,
         conflict_retry_used: None,
         folder_commits: None,
+        kind: None,
+        related_card_ids: None,
     };
 
     let code = card.code.clone();
@@ -4359,6 +4372,8 @@ pub(crate) fn apply_card_drafts(
             stopped_by: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: None,
+            related_card_ids: None,
         });
     }
 

@@ -26,7 +26,10 @@ use flow_daemon::{
     DaemonConfig, DaemonError, DirLockError, LockOrigin, RunningDaemon, TAURI_APP_ORIGINS,
     start_daemon_as,
 };
-use tauri::{AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, RunEvent, Runtime, Url, WebviewUrl, WebviewWindowBuilder,
+    webview::DownloadEvent,
+};
 use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
 
 /// Default desktop window width matching the Prometheon 1440x900 UI baseline.
@@ -214,6 +217,57 @@ pub fn build_daemon_config(
         git_config_global: None,
         plugin_clone_dir: std::env::temp_dir(),
     }
+}
+
+/// Whether a WebView download URL is allowed: only in-memory `blob:` URLs or loopback `http:`/`https:` URLs.
+#[must_use]
+pub fn is_allowed_download_url(url: &Url) -> bool {
+    match url.scheme() {
+        "blob" => true,
+        "http" | "https" => matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        ),
+        _ => false,
+    }
+}
+
+/// Resolves a safe download path strictly inside `downloads_dir` using only the basename of
+/// `requested`, appending ` (1)`..` (999)` before the extension when a file already exists.
+#[must_use]
+pub fn resolve_download_destination(
+    downloads_dir: &Path,
+    requested: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    let raw_name = requested
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .unwrap_or("prometheon-download");
+    let candidate = downloads_dir.join(raw_name);
+    if !exists(&candidate) {
+        return candidate;
+    }
+    let name_path = Path::new(raw_name);
+    let stem = name_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_name);
+    let ext = name_path.extension().and_then(|e| e.to_str());
+    for n in 1..=999_u32 {
+        let next = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let path = downloads_dir.join(next);
+        if !exists(&path) {
+            return path;
+        }
+    }
+    candidate
 }
 
 /// Determines the initial WebView URL for the main window:
@@ -550,6 +604,33 @@ pub fn run() {
             .inner_size(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
             .resizable(true)
             .initialization_script(&init_script)
+            .on_download(|webview, event| {
+                #[allow(clippy::wildcard_enum_match_arm)]
+                match event {
+                    DownloadEvent::Requested { url, destination } => {
+                        if !is_allowed_download_url(&url) {
+                            tracing::warn!(url = %url, "blocked WebView download from disallowed URL");
+                            return false;
+                        }
+                        if let Ok(dir) = webview.app_handle().path().download_dir()
+                            && dir.is_absolute()
+                        {
+                            let _ = std::fs::create_dir_all(&dir);
+                            *destination = resolve_download_destination(&dir, destination, Path::exists);
+                        }
+                        true
+                    }
+                    DownloadEvent::Finished { url, path, success } => {
+                        if success {
+                            tracing::info!(url = %url, path = ?path, "WebView download finished");
+                        } else {
+                            tracing::warn!(url = %url, path = ?path, "WebView download failed");
+                        }
+                        true
+                    }
+                    _ => true,
+                }
+            })
             .build();
 
         if let Err(err) = window_result {
@@ -604,9 +685,9 @@ mod tests {
 
     use super::{
         DAEMON_ORIGIN_GLOBAL, LockRefusalMessage, build_daemon_config, build_origin_init_script,
-        lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
-        resolve_initial_webview_url, resolve_static_dir, startup_failure_message,
-        static_dir_candidates,
+        is_allowed_download_url, lock_refusal_message, render_lock_refusal_html, resolve_data_dir,
+        resolve_download_destination, resolve_initial_webview_url, resolve_static_dir,
+        startup_failure_message, static_dir_candidates,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -969,5 +1050,51 @@ mod tests {
         assert!(html.contains("state.db is a dangling symlink"));
         assert!(html.contains(r#"<dd class="path">/isolated/&lt;data&gt;</dd>"#));
         assert!(!html.contains("Running process"));
+    }
+
+    #[test]
+    fn resolve_download_destination_sanitizes_and_deduplicates() {
+        let dir = Path::new("/Users/tester/Downloads");
+        assert_eq!(
+            resolve_download_destination(dir, Path::new("../../evil.json"), |_| false),
+            dir.join("evil.json")
+        );
+        assert_eq!(
+            resolve_download_destination(dir, Path::new(".."), |_| false),
+            dir.join("prometheon-download")
+        );
+        assert_eq!(
+            resolve_download_destination(dir, Path::new("prometheon-settings.json"), |p| {
+                p == dir.join("prometheon-settings.json")
+            }),
+            dir.join("prometheon-settings (1).json")
+        );
+        assert_eq!(
+            resolve_download_destination(dir, Path::new("export"), |p| {
+                p == dir.join("export") || p == dir.join("export (1)")
+            }),
+            dir.join("export (2)")
+        );
+    }
+
+    #[test]
+    fn is_allowed_download_url_allows_only_blob_and_loopback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(is_allowed_download_url(&tauri::Url::parse(
+            "blob:http://127.0.0.1:41234/abc-123"
+        )?));
+        assert!(is_allowed_download_url(&tauri::Url::parse(
+            "http://127.0.0.1:41234/api/settings/export"
+        )?));
+        assert!(is_allowed_download_url(&tauri::Url::parse(
+            "https://localhost:8443/export"
+        )?));
+        assert!(!is_allowed_download_url(&tauri::Url::parse(
+            "https://evil.example/payload"
+        )?));
+        assert!(!is_allowed_download_url(&tauri::Url::parse(
+            "file:///etc/passwd"
+        )?));
+        Ok(())
     }
 }

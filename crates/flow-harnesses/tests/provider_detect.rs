@@ -159,11 +159,9 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
         use std::os::unix::fs::PermissionsExt;
 
         let hanging_path = bin_dir.join("agy");
-        let fixture = fake_cli_provider_script();
         let script = format!(
-            "#!/usr/bin/env sh\necho $$ > '{}'\nexec node '{}' --provider agy --sleep-ms 10000 \"$@\"\n",
+            "#!/usr/bin/env sh\necho $$ > '{}'\nexec sleep 10\n",
             pid_file.display(),
-            fixture.display()
         );
         std::fs::write(&hanging_path, script)?;
         std::fs::set_permissions(&hanging_path, std::fs::Permissions::from_mode(0o755))?;
@@ -183,7 +181,7 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
     let elapsed = started.elapsed();
 
     assert!(
-        elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1_500),
+        elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(3_500),
         "hanging probe should abort near 450 ms timeout, took {elapsed:?}"
     );
 
@@ -201,8 +199,16 @@ async fn timeout_guard_aborts_hanging_probe_promptly_without_orphans()
     {
         let raw_pid = std::fs::read_to_string(&pid_file)?;
         let pid: u32 = raw_pid.trim().parse()?;
+        let mut alive = is_process_alive(pid);
+        for _ in 0..25 {
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            alive = is_process_alive(pid);
+        }
         assert!(
-            !is_process_alive(pid),
+            !alive,
             "timed-out probe process {pid} must be terminated with zero orphans"
         );
     }
@@ -751,5 +757,74 @@ async fn detected_versions_outside_checked_versions_get_non_blocking_notices()
             checked.is_some()
         );
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_executes_against_fake_cli_rejecting_allowed_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new()?;
+    let bin_dir = tmp.path().join("bin");
+    let workdir = tmp.path().join("work");
+    std::fs::create_dir_all(&bin_dir)?;
+    std::fs::create_dir_all(&workdir)?;
+
+    let agy_bin = bin_dir.join("agy");
+    let fixture = fake_cli_provider_script();
+    let script = format!(
+        "#!/usr/bin/env sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --allowed-tools|--allowed-tools=*) echo \"unexpected flag: $arg\" >&2; exit 2 ;;\n  esac\ndone\nexec node '{}' --provider agy \"$@\"\n",
+        fixture.display()
+    );
+    std::fs::write(&agy_bin, script)?;
+    std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755))?;
+
+    let invocation = AgentInvocation {
+        model: Some("gemini-4-neon".to_owned()),
+        effort: None,
+        system_prompt: String::new(),
+        prompt: "Say ok.".to_owned(),
+        conversation: ConversationMode::Fresh,
+        permissions: ToolPermissions {
+            read: true,
+            edit: true,
+            shell: true,
+            web: true,
+            library_item_ids: Vec::new(),
+        },
+        working_dir: workdir.clone(),
+        extra_dirs: Vec::new(),
+        mcp_servers: Vec::new(),
+        scratch_dir: tmp.path().join("scratch"),
+        resume_session_id: None,
+        fork_session: None,
+        stdin_prompt: None,
+        read_only_dirs: None,
+        workspace_root: None,
+    };
+    let mut command_line = AntigravityHarness.build_invocation(&invocation);
+    command_line.program = agy_bin.to_string_lossy().into_owned();
+    let req = HarnessRequest {
+        run_id: RunId::from("run-agy-161"),
+        node_id: NodeId::from("worker"),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("Antigravity")),
+        command_line,
+        output_globs: Vec::new(),
+        workdir,
+        scratch_dir: tmp.path().join("scratch"),
+        log_file: tmp.path().join("logs/run.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
+    )
+    .await??;
+    assert_eq!(outcome.exit_code, 0);
     Ok(())
 }

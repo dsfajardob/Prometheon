@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
-  CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, FlowGraph,
-  FlowNode, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
+  AgentOverride, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse, FlowGraph,
+  FlowNode, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PortId, Value,
 } from '@prometheon/contracts';
 import { Badge, Button, DrawerShell, ErrorBanner, FIELD_CLASS, Panel, cn } from '@prometheon/ui';
-import { Lock, Play, Plus, ShieldAlert, X } from 'lucide-react';
+import { Lock, Play, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 
 export interface CodeNodeInspectorProps extends InspectorPanelProps {
@@ -82,7 +82,10 @@ function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
 }
 
 export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
-  const { node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode, onMarkCodeNodeReviewed, workspaceRoot } = props;
+  const {
+    node, apiBaseUrl, onClose, onUpdateNode, graph, onTestRunCodeNode,
+    onMarkCodeNodeReviewed, workspaceRoot, showBrainWriteGrant = false, showKnowledgeGrant = false,
+  } = props;
   const [envDraft, setEnvDraft] = useState<string>('');
   const [envError, setEnvError] = useState<string | null>(null);
   const [stdinDraft, setStdinDraft] = useState<string>(DEFAULT_SAMPLE_STDIN);
@@ -107,7 +110,26 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const envNames = code.env_names ?? [];
   const timeoutSecs = code.timeout_secs ?? 300;
   const writesCode = code.writes_code ?? false;
+  const overridePatch = node.ui_meta?.override_patch ?? null;
+  const brainWriteOverridden = overridePatch?.brain_write !== undefined && overridePatch?.brain_write !== null;
+  const brainWrite = brainWriteOverridden ? overridePatch.brain_write === true : false;
+  const knowledgeOverridden = overridePatch?.knowledge_enabled !== undefined && overridePatch?.knowledge_enabled !== null;
+  const knowledgeEnabled = knowledgeOverridden ? overridePatch.knowledge_enabled === true : true;
   const updateCode = (patch: Partial<CodeKindPayload>): void => { onUpdateNode?.({ ...node, kind: { Code: { ...code, ...patch } } }); };
+  const updateGrantOverride = (patch: Partial<Pick<AgentOverride, 'brain_write' | 'knowledge_enabled'>>): void => {
+    const nextPatch: AgentOverride = { ...(node.ui_meta?.override_patch ?? {}) };
+    if ('brain_write' in patch) {
+      if (patch.brain_write === undefined || patch.brain_write === null) delete nextPatch.brain_write;
+      else nextPatch.brain_write = patch.brain_write;
+    }
+    if ('knowledge_enabled' in patch) {
+      if (patch.knowledge_enabled === undefined || patch.knowledge_enabled === null) delete nextPatch.knowledge_enabled;
+      else nextPatch.knowledge_enabled = patch.knowledge_enabled;
+    }
+    const hasKeys = Object.values(nextPatch).some((v) => v !== undefined && v !== null);
+    const nextUiMeta: FlowNodeUiMeta = { ...(node.ui_meta ?? {}), override_patch: hasKeys ? nextPatch : null };
+    onUpdateNode?.({ ...node, ui_meta: nextUiMeta });
+  };
 
   const handleApproveReview = async (): Promise<void> => {
     setIsApproving(true);
@@ -199,6 +221,46 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             </label>
           </div>
         </Panel>
+
+        {showBrainWriteGrant || showKnowledgeGrant ? (
+          <Panel title="Plugin Permissions" testId="code-node-grants-panel">
+            <div className="space-y-2 text-xs">
+              {[
+                ...(showBrainWriteGrant ? [{
+                  id: `code-node-brain-write-${node.id}`, testId: 'code-node-brain-write-toggle', label: 'May write to the Brain',
+                  checked: brainWrite, overridden: brainWriteOverridden, provTestId: 'code-node-brain-write-provenance',
+                  resetTestId: 'code-node-brain-write-reset',
+                  onChange: (v: boolean): void => { updateGrantOverride({ brain_write: v }); },
+                  onReset: (): void => { updateGrantOverride({ brain_write: null }); },
+                }] : []),
+                ...(showKnowledgeGrant ? [{
+                  id: `code-node-knowledge-enabled-${node.id}`, testId: 'code-node-knowledge-enabled-toggle', label: 'Project knowledge',
+                  checked: knowledgeEnabled, overridden: knowledgeOverridden, provTestId: 'code-node-knowledge-enabled-provenance',
+                  resetTestId: 'code-node-knowledge-enabled-reset',
+                  onChange: (v: boolean): void => { updateGrantOverride({ knowledge_enabled: v }); },
+                  onReset: (): void => { updateGrantOverride({ knowledge_enabled: null }); },
+                }] : []),
+              ].map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                  <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2 text-foreground">
+                    <input id={row.id} type="checkbox" data-testid={row.testId} checked={row.checked}
+                      onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span className="font-medium">{row.label}</span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline" testId={row.provTestId}>{row.overridden ? 'Flow node' : 'Default'}</Badge>
+                    {row.overridden ? (
+                      <Button type="button" variant="link" size="xs" testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
+                        <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset</span>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+        ) : null}
 
         <Panel title="Environment Variables (Names Only)" testId="code-node-env-panel">
           <div className="space-y-2 text-xs">

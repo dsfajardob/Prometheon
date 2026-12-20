@@ -347,6 +347,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             // The graph carries neither the appetite policy nor the definition version; whoever
             // writes the file keeps them.
             appetite: None,
+            default_pins: graph_ui.and_then(|meta| meta.default_pins.clone()),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -580,6 +581,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             edges,
             ui_meta: Some(FlowGraphUiMeta {
                 default_yolo: flow_default_yolo(config),
+                requested_brain_write_node_ids: None,
                 turns: config.turns.clone(),
                 is_template: config.is_template,
                 template_badge: config.template_badge.clone(),
@@ -590,6 +592,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 talk_lines: config.talk_lines.clone(),
                 prerequisites: config.prerequisites.clone(),
                 sort_index: config.sort_index,
+                default_pins: config.default_pins.clone(),
             }),
         };
 
@@ -961,6 +964,7 @@ mod tests {
             ],
             ui_meta: Some(FlowGraphUiMeta {
                 default_yolo: None,
+                requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     allow_off_round_consults: None,
                     id: StepId::from("turn_1"),
@@ -1001,6 +1005,7 @@ mod tests {
                 talk_lines: None,
                 prerequisites: None,
                 sort_index: None,
+                default_pins: None,
             }),
         };
 
@@ -1096,6 +1101,7 @@ mod tests {
 
         let config = FlowConfigFile {
             appetite: None,
+            default_pins: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1368,6 +1374,7 @@ mod tests {
         let engine = default_flow_engine();
         let config = FlowConfigFile {
             appetite: None,
+            default_pins: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

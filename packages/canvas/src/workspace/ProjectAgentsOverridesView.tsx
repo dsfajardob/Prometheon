@@ -3,10 +3,10 @@ import type { ChangeEvent, DragEvent, ReactElement } from 'react';
 import type {
   AgentId, AgentOverride, AgentProfile, ContextMode, EffortId, FieldProvenance,
   HarnessId, HarnessOverview, LibraryItemId, LibraryScannedItem, OverrideLayer,
-  ProjectAgentOverrideRow, ProjectFlowView, ProjectId, ResolvedAgentSettings,
+  PluginListEntry, ProjectAgentOverrideRow, ProjectFlowView, ProjectId, ResolvedAgentSettings,
 } from '@prometheon/contracts';
 import {
-  OverridesConflictError, createOverridesApiClient, useLibraryStore, useOverridesStore,
+  OverridesConflictError, createOverridesApiClient, useLibraryStore, useOverridesStore, usePluginsStore,
 } from '@prometheon/domain';
 import type { LibraryApiClient, OverridesApiClient } from '@prometheon/domain';
 import { ModelControl, formatOverrideLayerLabel } from '@prometheon/nodes';
@@ -27,6 +27,27 @@ export interface ProjectAgentsOverridesViewProps {
   readonly onOpenLibrary?: (() => void) | undefined;
   readonly showLibraryPanel?: boolean | undefined;
   readonly className?: string | undefined;
+}
+
+export interface ActivePluginGrants {
+  readonly brainWrite: boolean;
+  readonly knowledgeEnabled: boolean;
+}
+
+function pluginUsesGrant(entry: PluginListEntry, grant: string): boolean {
+  if (entry.state !== 'on') return false;
+  return (
+    entry.trust_review.uses_grants.includes(grant) ||
+    entry.manifest.permissions?.uses_grants?.includes(grant) === true
+  );
+}
+
+/** Whether any currently enabled plugin declares each host grant. */
+export function deriveActivePluginGrants(installed: readonly PluginListEntry[]): ActivePluginGrants {
+  return {
+    brainWrite: installed.some((entry) => pluginUsesGrant(entry, 'brain_write')),
+    knowledgeEnabled: installed.some((entry) => pluginUsesGrant(entry, 'knowledge_enabled')),
+  };
 }
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -161,6 +182,16 @@ interface SharedFieldControlsProps {
   readonly onAttachLibraryItem: (itemId: LibraryItemId) => void;
   readonly onDetachLibraryItem: (itemId: LibraryItemId) => void;
   readonly onRestoreLibraryItem?: ((itemId: LibraryItemId) => void) | undefined;
+  readonly showBrainWriteGrant: boolean;
+  readonly showKnowledgeGrant: boolean;
+  readonly brainWrite: boolean;
+  readonly brainWriteProvenance: FieldProvenance;
+  readonly onChangeBrainWrite: (next: boolean) => void;
+  readonly onResetBrainWrite: () => void;
+  readonly knowledgeEnabled: boolean;
+  readonly knowledgeProvenance: FieldProvenance;
+  readonly onChangeKnowledgeEnabled: (next: boolean) => void;
+  readonly onResetKnowledgeEnabled: () => void;
 }
 
 function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
@@ -168,6 +199,9 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
     targetKey, boundLayer, contextMode, contextProvenance, envNames, envProvenance,
     attachedItems, removedItems, pickedItem, onChangeContextMode, onResetContextMode,
     onChangeEnvNames, onResetEnvNames, onAttachLibraryItem, onDetachLibraryItem, onRestoreLibraryItem,
+    showBrainWriteGrant, showKnowledgeGrant, brainWrite, brainWriteProvenance,
+    onChangeBrainWrite, onResetBrainWrite, knowledgeEnabled, knowledgeProvenance,
+    onChangeKnowledgeEnabled, onResetKnowledgeEnabled,
   } = props;
   const [envDraft, setEnvDraft] = useState<string>('');
   const [envError, setEnvError] = useState<string | null>(null);
@@ -243,6 +277,40 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
         ) : null}
       </div>
 
+      {showBrainWriteGrant ? (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+          <label htmlFor={`override-brain-write-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+            <input
+              id={`override-brain-write-${targetKey}`} type="checkbox" data-testid={`override-brain-write-toggle-${targetKey}`}
+              checked={brainWrite} onChange={(e): void => { onChangeBrainWrite(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+            />
+            <span className="font-medium">May write to the Brain</span>
+          </label>
+          <ProvenanceMeta
+            layer={brainWriteProvenance.layer} boundLayer={boundLayer}
+            badgeTestId={`override-brain-write-provenance-${targetKey}`} resetTestId={`override-brain-write-reset-${targetKey}`}
+            onReset={onResetBrainWrite}
+          />
+        </div>
+      ) : null}
+
+      {showKnowledgeGrant ? (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+          <label htmlFor={`override-knowledge-enabled-${targetKey}`} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+            <input
+              id={`override-knowledge-enabled-${targetKey}`} type="checkbox" data-testid={`override-knowledge-enabled-toggle-${targetKey}`}
+              checked={knowledgeEnabled} onChange={(e): void => { onChangeKnowledgeEnabled(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+            />
+            <span className="font-medium">Project knowledge</span>
+          </label>
+          <ProvenanceMeta
+            layer={knowledgeProvenance.layer} boundLayer={boundLayer}
+            badgeTestId={`override-knowledge-enabled-provenance-${targetKey}`} resetTestId={`override-knowledge-enabled-reset-${targetKey}`}
+            onReset={onResetKnowledgeEnabled}
+          />
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-1.5 md:col-span-2" data-testid={`override-library-row-${targetKey}`}>
         {attachedItems.map(({ item, layer }) => (
           <span key={item.id} data-testid={`override-lib-chip-${targetKey}-${item.id}`} className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
@@ -294,6 +362,8 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
   const libraryItems = useLibraryStore((s) => s.items);
   const pickedItemId = useLibraryStore((s) => s.pickedItemId);
   const setPickedItemId = useLibraryStore((s) => s.setPickedItemId);
+  const installedPlugins = usePluginsStore((s) => s.installed);
+  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
   const [showOtherAgents, setShowOtherAgents] = useState<boolean>(false);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
 
@@ -421,7 +491,13 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
     const contextProv = getProvenance(resolved, 'context_mode', patch.context_mode, allAgentsPatch.context_mode);
     const envProv = getProvenance(resolved, 'env_names', patch.env_names, allAgentsPatch.env_names, true);
     const enabledProv = getProvenance(resolved, 'enabled', patch.enabled, allAgentsPatch.enabled);
+    const brainWriteProv = getProvenance(resolved, 'brain_write', patch.brain_write, allAgentsPatch.brain_write);
+    const knowledgeProv = getProvenance(resolved, 'knowledge_enabled', patch.knowledge_enabled, allAgentsPatch.knowledge_enabled);
     const effectiveEnabled = resolved?.enabled ?? patch.enabled ?? allAgentsPatch.enabled ?? true;
+    const effectiveBrainWrite =
+      patch.brain_write ?? allAgentsPatch.brain_write ?? (brainWriteProv.layer !== 'agent' ? resolved?.brain_write : undefined) ?? agent.ui_meta?.brain_write ?? false;
+    const effectiveKnowledgeEnabled =
+      patch.knowledge_enabled ?? allAgentsPatch.knowledge_enabled ?? (knowledgeProv.layer !== 'agent' ? resolved?.knowledge_enabled : undefined) ?? true;
     const { attached, removed, inheritedSet } = resolveLibraryChips(base.libraryIds, allAgentsPatch, patch, resolved, libraryMap);
     const unsupported = Object.entries(resolved?.provenance ?? {}).filter(([, p]) => !p.supported && p.unsupported_reason != null);
 
@@ -497,6 +573,13 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
           onAttachLibraryItem={(id): void => { handleAttachAgent(agent.id, id); }}
           onDetachLibraryItem={(id): void => { handleDetachAgent(agent.id, id, inheritedSet); }}
           onRestoreLibraryItem={(id): void => { void savePatch(agent.id, { items_removed: (patch.items_removed ?? []).filter((x) => x !== id) }); }}
+          showBrainWriteGrant={activeGrants.brainWrite} showKnowledgeGrant={activeGrants.knowledgeEnabled}
+          brainWrite={effectiveBrainWrite} brainWriteProvenance={brainWriteProv}
+          onChangeBrainWrite={(next): void => { void savePatch(agent.id, { brain_write: next }); }}
+          onResetBrainWrite={(): void => { void resetFields(agent.id, row, ['brain_write']); }}
+          knowledgeEnabled={effectiveKnowledgeEnabled} knowledgeProvenance={knowledgeProv}
+          onChangeKnowledgeEnabled={(next): void => { void savePatch(agent.id, { knowledge_enabled: next }); }}
+          onResetKnowledgeEnabled={(): void => { void resetFields(agent.id, row, ['knowledge_enabled']); }}
         />
       </article>
     );
@@ -568,6 +651,15 @@ export function ProjectAgentsOverridesView(props: ProjectAgentsOverridesViewProp
                 onResetEnvNames={(): void => { void resetFields(null, allAgentsRow, ['env_names']); }}
                 onAttachLibraryItem={handleAttachAll}
                 onDetachLibraryItem={(id): void => { void savePatch(null, { items_added: (allAgentsPatch.items_added ?? []).filter((x) => x !== id) }); }}
+                showBrainWriteGrant={activeGrants.brainWrite} showKnowledgeGrant={activeGrants.knowledgeEnabled}
+                brainWrite={allAgentsPatch.brain_write ?? false}
+                brainWriteProvenance={{ layer: allAgentsPatch.brain_write != null ? 'project_all_agents' : 'agent', supported: true }}
+                onChangeBrainWrite={(next): void => { void savePatch(null, { brain_write: next }); }}
+                onResetBrainWrite={(): void => { void resetFields(null, allAgentsRow, ['brain_write']); }}
+                knowledgeEnabled={allAgentsPatch.knowledge_enabled ?? true}
+                knowledgeProvenance={{ layer: allAgentsPatch.knowledge_enabled != null ? 'project_all_agents' : 'agent', supported: true }}
+                onChangeKnowledgeEnabled={(next): void => { void savePatch(null, { knowledge_enabled: next }); }}
+                onResetKnowledgeEnabled={(): void => { void resetFields(null, allAgentsRow, ['knowledge_enabled']); }}
               />
             </article>
 

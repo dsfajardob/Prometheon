@@ -116,6 +116,10 @@ export interface InspectorPanelProps {
   readonly invocationId?: string | null | undefined;
   /** Reads an invocation's stored record (stuck details, fallback move); null fetches nothing. */
   readonly loadInvocation?: ((invocationId: string) => Promise<InvocationRecord>) | null | undefined;
+  /** True while an enabled plugin declares the `brain_write` host grant. */
+  readonly showBrainWriteGrant?: boolean | undefined;
+  /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
+  readonly showKnowledgeGrant?: boolean | undefined;
 }
 
 export interface InspectorPlugin {

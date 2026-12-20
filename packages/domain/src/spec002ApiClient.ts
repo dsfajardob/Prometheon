@@ -259,6 +259,7 @@ function parseRunStatus(value: unknown, field: string): RunStatus {
     case 'Succeeded':
     case 'Failed':
     case 'Cancelled':
+    case 'Interrupted':
       return value;
     default:
       throw new Error(`Invalid RunStatus for ${field}`);

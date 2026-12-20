@@ -614,6 +614,43 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
     expect(useProjectStore.getState().focusedTriggerId).toBe('trg_2');
   });
 
+  it('names dropped stored-file attachments when making a trigger from a session', async () => {
+    const infoSpy = vi.spyOn(await import('@prometheon/ui').then((m) => m.toast), 'info');
+    try {
+      const sessionToTrigger = vi.fn<NonNullable<Spec003ApiClient['sessionToTrigger']>>(async (_sessionId, req) => ({
+        id: 'trg_3', project_id: 'prj_01JCALCULADORA', name: req.name ?? '', enabled: false, kind: req.kind, overlap: 'queue',
+        daily_ceiling: req.daily_ceiling, created_at_utc_ms: 0, updated_at_utc_ms: 0,
+        launch: { project_id: 'prj_01JCALCULADORA', project_name: null, flow_id: 'flw_nightly', title: 'T', brief: '', yolo_enabled: false, turns: [] },
+      }));
+      const hash = 'a'.repeat(64);
+      const session = makeSession({
+        id: 'ses_att', project_id: 'prj_01JCALCULADORA', flow_id: 'flw_nightly', status: 'Completed',
+        launch_snapshot: {
+          flow: {
+            schema_version: 1, flow_id: 'flw_nightly', name: 'N', description: '', is_template: false,
+            engine_class: 'TurnRoundFlowEngine',
+            start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+            end_node: { node_id: 'end', label: 'End', position: { x: 9, y: 0 } },
+            turns: [], inputs: [], loops: [], agents: [], connections: [],
+          },
+          skipped_step_ids: [],
+          launched_at_utc_ms: 1,
+          attachments: [
+            { name: 'mock.png', path: `/api/assets/${hash}`, kind: 'Image', hash },
+            { name: 'note.txt', path: 'aGVsbG8=', kind: 'Text' },
+          ],
+        },
+      });
+      render(<SessionWorkspace session={session} activeTab="summary" agents={[]} spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), sessionToTrigger }} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('session-controls-trigger'));
+      fireEvent.click(screen.getByTestId('session-make-trigger'));
+      await waitFor(() => { expect(useProjectStore.getState().focusedTriggerId).toBe('trg_3'); });
+      expect(infoSpy).toHaveBeenCalledWith('Stored attachments were not copied to the trigger: mock.png');
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
   it('keeps held triggers from the one attention read: nav count, Home item, and Open trigger', async () => {
     const held: AttentionItem = {
       id: 'att_trigger_trg_1', trigger_id: 'trg_1', kind: 'BlockedTrigger', session_id: '', session_title: '', project_id: 'prj_01JCALCULADORA',

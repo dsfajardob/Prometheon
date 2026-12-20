@@ -19,14 +19,14 @@ use axum::{
     routing::{delete, get, post},
 };
 use flow_contracts::{
-    AgentConfigFile, AgentId, AgentProfile, FLOW_FILE_SCHEMA_VERSION, FieldValidationError,
-    FlowAppetitePolicy, FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph,
-    FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowSettings, FlowTemplateListEntry,
-    FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
-    MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PluginId,
-    ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse, ValidationError,
-    WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
+    AgentConfigFile, AgentId, AgentProfile, DashboardPinSource, FLOW_FILE_SCHEMA_VERSION,
+    FieldValidationError, FlowAppetitePolicy, FlowConfigFile, FlowConfigFileDocument,
+    FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowSettings,
+    FlowTemplateListEntry, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
+    ImportFlowResponse, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract,
+    OutputKind, PluginId, ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse,
+    ValidationError, WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
     generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
@@ -156,8 +156,106 @@ pub(crate) fn validate_flow_for_write(graph: &FlowGraph) -> Result<(), DaemonErr
                 || turn.forbid_protected_doc_edits.is_some()
         })
     });
-    if checked {
-        validate_step_checks(&TurnRoundFlowEngine.extract_config_file(graph, false)?)?;
+    let has_default_pins = graph
+        .ui_meta
+        .as_ref()
+        .and_then(|meta| meta.default_pins.as_ref())
+        .is_some();
+    if checked || has_default_pins {
+        let extracted = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+        if checked {
+            validate_step_checks(&extracted)?;
+        }
+        if has_default_pins {
+            validate_default_pins(&extracted)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates declarative `default_pins` on a flow config: unique non-empty names, non-blank
+/// optional label/unit, and valid KPI / step / node output sources.
+fn validate_default_pins(config: &FlowConfigFile) -> Result<(), DaemonError> {
+    let Some(pins) = &config.default_pins else {
+        return Ok(());
+    };
+    let turn_ids: HashSet<&str> = config.turns.iter().map(|t| t.id.as_str()).collect();
+    let producing_node_ids: HashSet<&str> = config
+        .agents
+        .iter()
+        .map(|a| a.node_id.as_str())
+        .chain(config.loops.iter().map(|l| l.node_id.as_str()))
+        .chain(config.routers.iter().flatten().map(|r| r.node_id.as_str()))
+        .chain(
+            config
+                .code_nodes
+                .iter()
+                .flatten()
+                .map(|c| c.node_id.as_str()),
+        )
+        .collect();
+    let mut seen_names: HashSet<&str> = HashSet::with_capacity(pins.len());
+    for (idx, pin) in pins.iter().enumerate() {
+        let name = pin.name.trim();
+        if name.is_empty() {
+            return Err(DaemonError::Unprocessable(format!(
+                "default_pins[{idx}].name must not be empty"
+            )));
+        }
+        if !seen_names.insert(name) {
+            return Err(DaemonError::Unprocessable(format!(
+                "Duplicate default_pins name '{name}'"
+            )));
+        }
+        if pin.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
+            return Err(DaemonError::Unprocessable(format!(
+                "default_pins '{name}' label must not be empty"
+            )));
+        }
+        if pin.unit.as_deref().is_some_and(|u| u.trim().is_empty()) {
+            return Err(DaemonError::Unprocessable(format!(
+                "default_pins '{name}' unit must not be empty"
+            )));
+        }
+        match &pin.source {
+            DashboardPinSource::Kpi { kpi_name } => {
+                if kpi_name.trim().is_empty() {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "default_pins '{name}' source.kpi_name must not be empty"
+                    )));
+                }
+            }
+            DashboardPinSource::StepOutput {
+                step_id,
+                field_path,
+            } => {
+                if !turn_ids.contains(step_id.as_str()) {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "default_pins '{name}' references unknown step_id '{step_id}'"
+                    )));
+                }
+                if field_path.trim().is_empty() {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "default_pins '{name}' source.field_path must not be empty"
+                    )));
+                }
+            }
+            DashboardPinSource::NodeOutput {
+                node_id,
+                field_path,
+            } => {
+                if !producing_node_ids.contains(node_id.as_str()) {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "default_pins '{name}' references unknown node_id '{node_id}'"
+                    )));
+                }
+                if field_path.trim().is_empty() {
+                    return Err(DaemonError::Unprocessable(format!(
+                        "default_pins '{name}' source.field_path must not be empty"
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -514,6 +612,7 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
         (None, Some(yolo)) => {
             graph.ui_meta = Some(FlowGraphUiMeta {
                 default_yolo: Some(yolo),
+                requested_brain_write_node_ids: None,
                 ..FlowGraphUiMeta::default()
             });
         }
@@ -1140,6 +1239,7 @@ fn validate_flow_config_structure(
         (config.routers.iter().flatten()).map(|r| (&r.node_id, r.routes.as_slice())),
     )?;
     validate_step_checks(config)?;
+    validate_default_pins(config)?;
     ensure_flow_config_cli_ids(config)?;
     Ok(())
 }
@@ -1709,9 +1809,15 @@ async fn prepare_imported_flow(
     report.missing_env_names = Some(missing_env_names);
 
     quarantined.is_template = is_template;
-    let graph = TurnRoundFlowEngine
+    let mut graph = TurnRoundFlowEngine
         .compile_config_to_graph(&quarantined)
         .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+    if !report.requested_brain_write_node_ids.is_empty() {
+        graph
+            .ui_meta
+            .get_or_insert_with(Default::default)
+            .requested_brain_write_node_ids = Some(report.requested_brain_write_node_ids.clone());
+    }
     if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
@@ -1885,6 +1991,7 @@ pub(crate) fn parse_create_flow_payload(
             let step_id = StepId::from("turn_1");
             Some(FlowGraphUiMeta {
                 default_yolo: None,
+                requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     allow_off_round_consults: None,
                     id: step_id.clone(),
@@ -1925,6 +2032,7 @@ pub(crate) fn parse_create_flow_payload(
                 talk_lines: None,
                 prerequisites: None,
                 sort_index: None,
+                default_pins: None,
             })
         }
     };
@@ -2196,6 +2304,7 @@ async fn instantiate_flow_template(
             &profile,
             &planned.config,
             false,
+            None,
             None,
             None,
         )
@@ -2805,6 +2914,88 @@ mod tests {
             .ok_or("missing tpl_override")?;
         assert_eq!(overridden.name, "User Override");
 
+        Ok(())
+    }
+
+    #[test]
+    fn default_pins_are_optional_and_validated_on_import_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = checked_flow();
+        // Existing v1 flow without default_pins loads cleanly and omits the key on serialization.
+        let (cfg, graph) = validate_and_compile_imported_flow(base.clone(), true, true)?;
+        assert!(cfg.default_pins.is_none());
+        assert!(!serde_json::to_string(&cfg)?.contains("default_pins"));
+        validate_flow_for_write(&graph)?;
+
+        // (default_pins JSON, expected error substring; None means accepted).
+        let cases: [(serde_json::Value, Option<&str>); 9] = [
+            (
+                serde_json::json!([
+                    { "name": "pass_rate", "label": "Pass Rate", "source": { "kind": "kpi", "kpi_name": "pass_rate" }, "value_kind": "number", "unit": "%" },
+                    { "name": "risks", "source": { "kind": "step_output", "step_id": "spec", "field_path": "risks" }, "value_kind": "list" },
+                    { "name": "qa_score", "source": { "kind": "node_output", "node_id": "agent-qa", "field_path": "/score" } }
+                ]),
+                None,
+            ),
+            (
+                serde_json::json!([{ "name": "  ", "source": { "kind": "kpi", "kpi_name": "x" } }]),
+                Some("default_pins[0].name must not be empty"),
+            ),
+            (
+                serde_json::json!([
+                    { "name": "dup", "source": { "kind": "kpi", "kpi_name": "a" } },
+                    { "name": "dup", "source": { "kind": "kpi", "kpi_name": "b" } }
+                ]),
+                Some("Duplicate default_pins name 'dup'"),
+            ),
+            (
+                serde_json::json!([{ "name": "k", "label": " ", "source": { "kind": "kpi", "kpi_name": "k" } }]),
+                Some("default_pins 'k' label must not be empty"),
+            ),
+            (
+                serde_json::json!([{ "name": "k", "unit": "", "source": { "kind": "kpi", "kpi_name": "k" } }]),
+                Some("default_pins 'k' unit must not be empty"),
+            ),
+            (
+                serde_json::json!([{ "name": "k", "source": { "kind": "kpi", "kpi_name": "" } }]),
+                Some("source.kpi_name must not be empty"),
+            ),
+            (
+                serde_json::json!([{ "name": "s", "source": { "kind": "step_output", "step_id": "missing_step", "field_path": "x" } }]),
+                Some("references unknown step_id 'missing_step'"),
+            ),
+            (
+                serde_json::json!([{ "name": "n", "source": { "kind": "node_output", "node_id": "end", "field_path": "x" } }]),
+                Some("references unknown node_id 'end'"),
+            ),
+            (
+                serde_json::json!([{ "name": "n", "source": { "kind": "node_output", "node_id": "agent-qa", "field_path": "  " } }]),
+                Some("source.field_path must not be empty"),
+            ),
+        ];
+
+        for (pins_json, expected_err) in cases {
+            let mut raw = base.clone();
+            raw["default_pins"] = pins_json;
+            let imported = validate_and_compile_imported_flow(raw.clone(), true, true);
+            match (expected_err, imported) {
+                (None, Ok((parsed_cfg, parsed_graph))) => {
+                    validate_flow_for_write(&parsed_graph)?;
+                    let extracted = TurnRoundFlowEngine.extract_config_file(&parsed_graph, true)?;
+                    assert_eq!(extracted.default_pins, parsed_cfg.default_pins);
+                }
+                (Some(want), Err(DaemonError::Unprocessable(msg))) => {
+                    assert!(msg.contains(want), "expected '{want}' in '{msg}'");
+                    let parsed_cfg: FlowConfigFile = serde_json::from_value(raw)?;
+                    let compiled = TurnRoundFlowEngine.compile_config_to_graph(&parsed_cfg)?;
+                    assert!(
+                        matches!(validate_flow_for_write(&compiled), Err(DaemonError::Unprocessable(m)) if m.contains(want)),
+                        "save path should also reject '{want}'"
+                    );
+                }
+                (want, got) => return Err(format!("case {want:?}: got {got:?}").into()),
+            }
+        }
         Ok(())
     }
 }

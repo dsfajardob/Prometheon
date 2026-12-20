@@ -31,8 +31,10 @@ export type PluginSurfaceScope =
       readonly workspace: string;
       readonly sessionId: SessionId;
       readonly view: PluginSessionView;
+      readonly turnId?: string | undefined;
+      readonly runId?: string | undefined;
     }
-  | { readonly kind: 'inspector'; readonly workspace: string; readonly nodeId: NodeId }
+  | { readonly kind: 'inspector'; readonly workspace: string; readonly nodeId: NodeId; readonly runId?: string | undefined }
   | { readonly kind: 'agent'; readonly workspace: string | null; readonly agentId: AgentId };
 
 /**
@@ -43,6 +45,10 @@ export type PluginSurfaceScope =
 export interface PluginHostApi {
   /** Reads a surface's data file. A read only: it never starts the plugin. */
   readonly loadData: (surface: PluginSurfaceDef) => Promise<PluginViewData>;
+  /** Reads a declared JSON data file (relative to plugin data dir); `null` when absent (404). */
+  readonly loadJson?: ((relPath: string) => Promise<Value | null>) | undefined;
+  /** Bumps when a project run finishes so compiled plugin panels can refresh read-only data. */
+  readonly refreshTick?: number | undefined;
   /** Runs a declared action on an explicit click; bounded and recorded by the host (D-078). */
   readonly runAction: (actionId: string, args: Value) => Promise<PluginToolResult>;
   /** Reads the plugin's trace for this scope (`inspector_trace`). */

@@ -7,6 +7,7 @@ import {
   createInvocationsApiClient,
   createLimitsApiClient,
   createPluginsApiClient,
+  createStorageApiClient,
   createWorkerApiClient,
   startDesktopNotifications,
   useAppSettingsStore,
@@ -41,6 +42,7 @@ createRoot(rootElement).render(
         catalogClient={createCatalogApiClient(resolveApiBaseUrl())}
         invocationsClient={createInvocationsApiClient(resolveApiBaseUrl())}
         limitsClient={createLimitsApiClient(resolveApiBaseUrl())}
+        storageClient={createStorageApiClient(resolveApiBaseUrl())}
         workerClient={workerClient}
       />
     </ConversationsClientContext>

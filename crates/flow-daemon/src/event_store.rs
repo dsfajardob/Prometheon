@@ -67,6 +67,9 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::DeliveryTakenBack { .. } => "session.delivery_taken_back",
             SessionEvent::TargetBroughtIn { .. } => "session.target_brought_in",
             SessionEvent::ConflictFixCardAdded { .. } => "session.conflict_fix_card_added",
+            SessionEvent::IntegrationCardAdded { .. } => "session.integration_card_added",
+            SessionEvent::FollowUpCardAdded { .. } => "session.follow_up_card_added",
+            SessionEvent::CardBecameRegression { .. } => "session.card_became_regression",
             SessionEvent::BranchesTidied { .. } => "session.branches_tidied",
             SessionEvent::CardGitUpdated { .. } => "session.card_git_updated",
             SessionEvent::FirstVersionDelivered { .. } => "session.first_version_delivered",
@@ -82,6 +85,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::NodeQueueAdmitted { .. } => "session.node_queue_admitted",
             SessionEvent::BreakpointReached { .. } => "session.breakpoint_reached",
             SessionEvent::BreakpointResolved { .. } => "session.breakpoint_resolved",
+            SessionEvent::OrphanProcessTerminated { .. } => "session.orphan_process_terminated",
         },
     }
 }
@@ -506,5 +510,39 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn integration_card_event_kinds_have_stable_labels() {
+        use flow_contracts::CardId;
+
+        let cases = [
+            (
+                SessionEvent::IntegrationCardAdded {
+                    card_id: CardId::new("crd_int"),
+                    round: 1,
+                    related_card_ids: vec![CardId::new("crd_1")],
+                },
+                "session.integration_card_added",
+            ),
+            (
+                SessionEvent::FollowUpCardAdded {
+                    card_id: CardId::new("crd_fu"),
+                    from_card_id: CardId::new("crd_1"),
+                },
+                "session.follow_up_card_added",
+            ),
+            (
+                SessionEvent::CardBecameRegression {
+                    card_id: CardId::new("crd_int"),
+                    round: 1,
+                    finding: "failed".to_owned(),
+                },
+                "session.card_became_regression",
+            ),
+        ];
+        for (event, want) in cases {
+            assert_eq!(event_kind_label(&EventPayload::Session(event)), want);
+        }
     }
 }

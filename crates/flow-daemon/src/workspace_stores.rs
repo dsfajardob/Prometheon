@@ -470,7 +470,7 @@ impl WorkspaceStores {
             .any(|root| root == workspace_root)
     }
 
-    fn active_run_ids(&self) -> HashSet<RunId> {
+    pub(crate) fn active_run_ids(&self) -> HashSet<RunId> {
         self.active_runs
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
