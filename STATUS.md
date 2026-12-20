@@ -28,7 +28,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   architect route in Implementation, loops end on `approved == true`, Integration is an Any
   step (a Verdict step after the per-card step reviews the whole round). Its review added
   07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
-  In work: 07C, 07D, TEAM-08 (fake-CLI suite). Then the cleanup rows TEAM-09 to 12 (every review leftover is a
+  07C is merged. In work: 07D, TEAM-08 (fake-CLI suite), TEAM-12. Then the cleanup rows TEAM-09 to 12 (every review leftover is a
   row or a "Carried over" line of epics 008, 013, 016), the full gate, the feature review.
 - **Known load-sensitive tests on EPC-007 branches** (fixed on `dev` by POOL-01 or to look at
   in the cleanup row): `triggers_integration::queued_launches_survive_a_restart...`, two in
@@ -73,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-340 of 637 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+341 of 637 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
