@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import type { CardKind } from '@prometheon/contracts';
+import { cardKindLabel, relatedCards } from './cardKinds';
+import { parseSession } from './spec003ApiClient';
+import { makeCard, makeSession } from './testing';
+
+function wireWithCard(extra: Record<string, unknown>): unknown {
+  return { ...makeSession({ id: 'ses_kind' }), cards: [{ ...makeCard({ id: 'crd_1', session_id: 'ses_kind', code: 'C-1' }), ...extra }] };
+}
+
+describe('parseSessionCard kind and related_card_ids', () => {
+  it.each<CardKind>(['work', 'integration', 'regression', 'conflict_fix', 'follow_up'])(
+    'reads CardKind %s and related_card_ids',
+    (kind) => {
+      const parsed = parseSession(wireWithCard({ kind, related_card_ids: ['crd_2', 'crd_3'] }));
+      expect(parsed.cards[0]?.kind).toBe(kind);
+      expect(parsed.cards[0]?.related_card_ids).toEqual(['crd_2', 'crd_3']);
+    },
+  );
+
+  it('rejects an unknown kind word and names the field', () => {
+    for (const bad of ['bug', 'Integration', '', 42]) {
+      expect(() => parseSession(wireWithCard({ kind: bad }))).toThrow('Session.cards[0].kind');
+    }
+    expect(() => parseSession(wireWithCard({ related_card_ids: [123] }))).toThrow('Session.cards[0].related_card_ids');
+  });
+
+  it('leaves kind and related_card_ids absent when omitted or null', () => {
+    const omitted = parseSession(wireWithCard({})).cards[0];
+    const nulled = parseSession(wireWithCard({ kind: null, related_card_ids: null })).cards[0];
+    expect(omitted !== undefined && 'kind' in omitted).toBe(false);
+    expect(omitted !== undefined && 'related_card_ids' in omitted).toBe(false);
+    expect(nulled !== undefined && 'kind' in nulled).toBe(false);
+    expect(nulled !== undefined && 'related_card_ids' in nulled).toBe(false);
+  });
+});
+
+describe('cardKinds domain rules', () => {
+  it.each<[CardKind | null | undefined, string | null]>([
+    ['integration', 'Integration'],
+    ['regression', 'Regression'],
+    ['conflict_fix', 'Conflict fix'],
+    ['follow_up', 'Follow-up'],
+    ['work', null],
+    [null, null],
+    [undefined, null],
+  ])('maps cardKindLabel(%s) -> %s', (kind, expected) => {
+    expect(cardKindLabel(kind)).toBe(expected);
+  });
+
+  it('resolves relatedCards in order named, skipping missing ids and duplicates', () => {
+    const c1 = makeCard({ id: 'crd_1', code: 'C-1' });
+    const c2 = makeCard({ id: 'crd_2', code: 'C-2' });
+    const intCard = makeCard({ id: 'crd_9', code: 'C-9', kind: 'integration', related_card_ids: ['crd_2', 'crd_gone', 'crd_1', 'crd_2'] });
+    expect(relatedCards(intCard, [c1, c2, intCard]).map((c) => c.code)).toEqual(['C-2', 'C-1']);
+    expect(relatedCards(makeCard({ id: 'crd_none', code: 'C-0' }), [c1, c2])).toEqual([]);
+    expect(relatedCards(makeCard({ id: 'crd_empty', code: 'C-0', related_card_ids: [] }), [c1, c2])).toEqual([]);
+  });
+});

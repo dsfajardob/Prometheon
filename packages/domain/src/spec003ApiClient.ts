@@ -18,6 +18,7 @@ import type {
   CardDiffResponse,
   CardFolderCommits,
   CardId,
+  CardKind,
   CardMoveReason,
   CardReviewEntry,
   CardsBy,
@@ -1122,6 +1123,19 @@ function parseSpecCheckAttempt(value: unknown, field: string): SpecCheckAttempt 
   };
 }
 
+function parseCardKind(value: unknown, field: string): CardKind {
+  switch (value) {
+    case 'work':
+    case 'integration':
+    case 'regression':
+    case 'conflict_fix':
+    case 'follow_up':
+      return value;
+    default:
+      throw new Error(`Invalid CardKind for ${field}`);
+  }
+}
+
 function parseSessionCard(value: unknown, field: string): SessionCard {
   const rec = expectRecord(value, field);
   return {
@@ -1185,6 +1199,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
     ...(rec['folder_commits'] != null ? { folder_commits: expectArray(rec['folder_commits'], `${field}.folder_commits`).map((c, i) => parseCardFolderCommits(c, `${field}.folder_commits[${String(i)}]`)) } : {}),
+    ...(rec['kind'] != null ? { kind: parseCardKind(rec['kind'], `${field}.kind`) } : {}),
+    ...(rec['related_card_ids'] != null ? { related_card_ids: expectStringArray(rec['related_card_ids'], `${field}.related_card_ids`) } : {}),
   };
 }
 
