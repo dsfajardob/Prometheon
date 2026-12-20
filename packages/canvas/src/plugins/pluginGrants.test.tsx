@@ -32,18 +32,16 @@ import {
 
 const HARNESS: HarnessOverview = {
   descriptor: {
-    schema_version: 1,
     harness_id: 'ClaudeCode',
     harness_class: 'ClaudeCodeHarness',
     display_name: 'Claude Code',
     binary_name: 'claude',
-    description: 'Claude CLI',
     default_model: 'claude-sonnet-4-6',
     models: [{ id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', efforts: ['medium', 'high'] }],
-    personalized_commands: [],
-    capabilities: { mcp: true, resume: true, effort: true, local_model_server: false },
+    commands: [],
+    capabilities: { mcp: true, resume: true, local_model_server: false },
   },
-  detection: { harness_id: 'ClaudeCode', installed: true, version: '1.0.0', binary_path: '/usr/bin/claude' },
+  detection: { harness_id: 'ClaudeCode', installed: true, version: '1.0.0', resolved_path: '/usr/bin/claude', login: 'signed_in' },
 };
 
 function makePlugin(state: PluginState, trustGrants: string[], manifestGrants: string[] = []): PluginListEntry {
@@ -154,7 +152,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
   });
 
   it('defaults brain_write to false for every agent category in agentConfigFileToProfile (HC1)', () => {
-    const categories: readonly AgentCategory[] = ['Dev', 'Product', 'QA', 'Research', 'Design', 'None'];
+    const categories: readonly AgentCategory[] = ['Dev', 'Product', 'Qa', 'Research', 'Artist', 'Writer', 'Cli', 'None'];
     for (const category of categories) {
       const cfg: AgentConfigFile = {
         schema_version: 1,
@@ -336,9 +334,11 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         return state;
       },
     );
+    const getSpy = vi.fn(async () => state);
     const client: OverridesApiClient = {
-      getProjectAgentOverrides: vi.fn(async () => state),
+      getProjectAgentOverrides: getSpy,
       upsertProjectAgentOverrides: upsertSpy,
+      getResolvedAgentSettings: vi.fn(),
       predictDisabledEffects: vi.fn(async () => []),
     };
 
@@ -352,7 +352,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         showLibraryPanel={false}
       />,
     );
-    await waitFor(() => { expect(client.getProjectAgentOverrides).toHaveBeenCalled(); });
+    await waitFor(() => { expect(getSpy).toHaveBeenCalled(); });
     expect(screen.queryByTestId(`override-brain-write-toggle-${agent.id}`)).toBeNull();
     expect(screen.queryByTestId(`override-knowledge-enabled-toggle-${agent.id}`)).toBeNull();
 
@@ -422,7 +422,6 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         defaultProjectId={project.id}
         agents={[agent]}
         flows={[flow]}
-        templates={[]}
         onClose={vi.fn()}
         onCreated={vi.fn()}
       />,
@@ -441,7 +440,6 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         defaultProjectId={project.id}
         agents={[agent]}
         flows={[flow]}
-        templates={[]}
         onClose={vi.fn()}
         onCreated={vi.fn()}
       />,
