@@ -29,10 +29,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   `card_file_views` and `review_comments` become tables. The rows of BOARD, WORK, QA, REVIEW and
   DIFF are rewritten to it (the order is in FTR-WORK's paragraph); COMMENT, ADVICE and
   INTEGRATION still name old ids and files: rewrite them when they open.
-- **Feature branches** (each from the epic branch): BOARD has 01, 02, 02B; its daemon part
-  goes into the epic behind a full gate (`--rust`, worktree BOARD-GATE) and a review, so that
-  WORK-01 and DIFF-03 can start (they need the move path); then 02C and 03. DIFF has 01, 02, 04 (schema
-  32). QA has 03. WORK has 07, 08, 09. A branch merges the epic in before a task that needs BOARD.
+- **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
+  the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
+  WORK has 07, 08, 09 and the epic; WORK-01 (card wire facts, with DIFF-03's two card fields)
+  opens DIFF-03, QA-01 and WORK-02. DIFF has 01, 02, 04 (schema 32). QA has 03, 04. No full
+  gate while a task's fast gate tests the daemon (two Git isolation tests fail under that load).
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01); a text handed over on a connection is dropped when the prompt
@@ -77,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-361 of 647 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+362 of 647 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
