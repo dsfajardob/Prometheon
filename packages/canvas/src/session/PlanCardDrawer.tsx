@@ -2,6 +2,8 @@ import type { ReactElement } from 'react';
 import type { SessionCard } from '@prometheon/contracts';
 import { Button, DrawerShell } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
+import { CardEstimateCompare } from './EstimateRanges';
+import type { CardNumbers } from './EstimateRanges';
 
 export interface PlanCardDrawerProps {
   readonly card: SessionCard;
@@ -16,11 +18,14 @@ export interface PlanCardDrawerProps {
   readonly laterReason: string | null;
   readonly onSetLater: (later: boolean) => void;
   readonly onClose: () => void;
+  /** Its forecast, first estimate and actual; `hasForecast` when the session has a forecast at all. */
+  readonly numbers: CardNumbers;
+  readonly hasForecast: boolean;
 }
 
 /** One card of the plan in full, with what it waits for and what waits for it. */
 export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
-  const { card, waitsFor, neededBy, missingCodes, onRemoveMissing, folderLabel, laterReason, onSetLater, onClose } = props;
+  const { card, waitsFor, neededBy, missingCodes, onRemoveMissing, folderLabel, laterReason, onSetLater, onClose, numbers, hasForecast } = props;
   const row = (label: string, value: string): ReactElement => (
     <div className="flex gap-3"><dt className="w-24 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 text-foreground">{value}</dd></div>
   );
@@ -40,6 +45,7 @@ export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
             {row('Size', card.size)}
             {row('Owner', card.assigned_agent_name ?? 'no owner')}
           </dl>
+          <CardEstimateCompare card={card} numbers={numbers} hasForecast={hasForecast} />
           {missingCodes.length > 0 ? (
             <div data-testid="plan-card-drawer-missing" className="space-y-1.5 text-xs">
               <p className="text-status-error">Waits for cards that no longer exist:</p>
