@@ -83,6 +83,7 @@ export function useSessionEstimateRead(session: Session): SessionEstimateRead {
       () => { if (!cancelled) setLoaded({ sessionId: session.id, read: NOTHING_READ }); },
     );
     return () => { cancelled = true; };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read again when the estimate is computed anew or a card goes Done
   }, [client, session.id, key]);
   return client !== null && loaded?.sessionId === session.id ? loaded.read : NOTHING_READ;
 }
