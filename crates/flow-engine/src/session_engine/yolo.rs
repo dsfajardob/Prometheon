@@ -252,7 +252,7 @@ mod tests {
     use flow_contracts::{SessionStatus, TurnId};
     use serde_json::json;
 
-    use super::super::decide::tests::{Res, card, key, opened, pass, run, sess, turn};
+    use super::super::decide::tests::{Res, card, card_opened, key, opened, pass, run, sess, turn};
     use super::*;
 
     fn yolo(kinds: &[GateKind]) -> YoloConfig {
@@ -490,7 +490,8 @@ mod tests {
         let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
         assert_eq!(out.decided.len(), 1);
         assert_eq!(out.commands, [hold(HoldReason::PlanLimit)]);
-        // An empty Backlog selects nothing, the empty review is skipped and the session ends.
+        // An empty Backlog selects nothing, the step that reviews each card opens no gate and
+        // completes, and the session ends.
         let plan = vec![
             turn("plan", 1, json!({ "gate": { "kind": "select_items" } }))?,
             turn(
@@ -505,14 +506,14 @@ mod tests {
             config: yolo(&[GateKind::SelectItems]),
             ..YoloContext::default()
         };
-        for gate in 1..=4 {
+        for gate in 1..=3 {
             let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
             s = out.state;
             let events: Vec<EngineEvent> = out
                 .commands
                 .iter()
                 .map(|c| {
-                    if let EngineCommand::OpenGate { turn_id, kind } = c {
+                    if let EngineCommand::OpenGate { turn_id, kind, .. } = c {
                         let turn = turn_id.0.strip_prefix("trn_").unwrap_or_default();
                         return opened(&format!("g{gate}"), turn, *kind);
                     }
@@ -558,16 +559,20 @@ mod tests {
         Ok(())
     }
 
+    /// One gate per card: YOLO approves the card QA passed and holds the other, which stays
+    /// off Done; the session blocks only once nothing but held cards is left.
     #[test]
     fn deadlock_blocks_with_sorted_card_ids_only_when_nothing_can_proceed() -> Res<()> {
-        // (QA passed, commands)
-        let blocked = EngineCommand::BlockSession {
-            blocked_by: ids(&["C1", "C2"]),
-        };
+        let blocked = |c: &[&str]| EngineCommand::BlockSession { blocked_by: ids(c) };
         let complete = EngineCommand::CompleteTurn {
             turn_id: TurnId::new("trn_impl"),
         };
-        for (qa, want) in [(&[][..], blocked), (&["C1", "C2"], complete)] {
+        // (QA passed, held in gate order, commands, commands once the approved cards are Done)
+        for (qa, held, want, then) in [
+            (&[][..], &["C2", "C1"][..], 1, blocked(&["C1", "C2"])),
+            (&["C1"], &["C2"], 2, blocked(&["C2"])),
+            (&["C1", "C2"], &[], 3, complete),
+        ] {
             let plan = vec![turn(
                 "impl",
                 1,
@@ -576,19 +581,38 @@ mod tests {
             let s = sess(plan, &[card("C2", &[]), card("C1", &[])])?;
             let s = pass(s, &key("impl", Some("C2"), 1)?)?;
             let s = pass(s, &key("impl", Some("C1"), 1)?)?;
-            let s = run(s, &[opened("g1", "impl", GateKind::ApproveCard)?])?;
+            let s = run(
+                s,
+                &[
+                    card_opened("g1", "impl", "C2")?,
+                    card_opened("g2", "impl", "C1")?,
+                ],
+            )?;
             let ctx = YoloContext {
                 config: yolo(&[GateKind::ApproveCard]),
                 qa_passed: ids(qa).into_iter().collect(),
                 ..YoloContext::default()
             };
             let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
-            assert_eq!(out.commands.last(), Some(&want), "qa {qa:?}");
-            assert_eq!(
-                out.commands.len() == 1,
-                qa.is_empty(),
-                "held cards stay off Done"
-            );
+            assert_eq!(out.held, ids(held), "qa {qa:?}");
+            let mut moved: Vec<_> = (out.commands.iter())
+                .filter_map(|c| {
+                    let EngineCommand::MoveCard { card_id, .. } = c else {
+                        return None;
+                    };
+                    Some(card_id.clone())
+                })
+                .collect();
+            moved.sort();
+            assert_eq!(moved, ids(qa), "held cards stay off Done");
+            assert_eq!(out.commands.len(), want, "qa {qa:?}: {:?}", out.commands);
+            let done = moved.into_iter().map(|card_id| EngineEvent::CardMoved {
+                card_id,
+                to: flow_contracts::BoardColumn::Done,
+            });
+            let s = run(out.state, &done.collect::<Vec<_>>())?;
+            let out = auto_decide(s, &ctx).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(out.commands.last(), Some(&then), "qa {qa:?}");
         }
         Ok(())
     }

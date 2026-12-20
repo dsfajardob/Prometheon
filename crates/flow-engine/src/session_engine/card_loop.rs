@@ -1,17 +1,16 @@
 //! A card's loop inside a per-card step, read from the flow's graph, and what each of its
 //! rounds and its end mean for the card (HC7, zero I/O). The loop is found by the graph's shape
 //! only: a checker is a member of the step with a `LoopBack` edge into the step's loop node,
-//! a writer any other agent member of the step.
+//! a writer any other agent member of the step that has no gate role.
 
 use std::num::NonZeroU32;
 
 use flow_contracts::{
     BoardColumn, BreakReason, CardId, CardMoveReason, EdgeKind, FlowGraph, FlowNode, FlowTurnDef,
     NodeExecutionSnapshot, NodeId, NodeKind, PortId, StepId, StepMode, ports,
-    session_runtime::GateKind,
 };
 
-use super::state::SessionState;
+use super::state::{PlannedTurn, SessionState};
 use crate::output_checks::answer_approval;
 
 /// The loop of one step.
@@ -23,7 +22,7 @@ pub struct CardLoop {
     pub max_iterations: u32,
     /// The members whose answer goes back into the loop node, in graph order.
     pub checkers: Vec<NodeId>,
-    /// The step's other agent members, in graph order.
+    /// The step's other agent members without a gate role, in graph order.
     pub writers: Vec<NodeId>,
 }
 
@@ -76,6 +75,7 @@ pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
         .collect();
     let writers = (members.iter())
         .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| n.ui_meta.as_ref().is_none_or(|m| m.gate_role.is_none()))
         .filter(|n| !checkers.contains(&n.id))
         .map(|n| n.id.clone())
         .collect();
@@ -180,21 +180,23 @@ pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> Lo
     }
 }
 
-/// The move of a card that left its per-card line: `passed_checks` when it passed its
-/// per-card steps and a later step still reviews it, `checks_not_passed` when it did not pass
-/// and a per-card step declares a card gate, else `next_round`. `None` when nothing still
-/// reviews it: it goes Done.
+/// The move of a card that left its per-card line: `passed_checks` when the checks of its
+/// per-card steps passed and a later step or a card gate still reviews it, `checks_not_passed`
+/// when they did not and a per-card step declares a card gate, else `next_round`. `None` when
+/// nothing still reviews it: it goes Done.
 #[must_use]
 pub fn left_line_move(state: &SessionState, card_id: &CardId) -> Option<CardMoveReason> {
     if state.card_approved(card_id) {
         return None;
     }
-    if state.passed(card_id) {
+    let per_card = state.turns.iter().filter(|t| t.per_card());
+    if per_card
+        .clone()
+        .all(|t| state.checks_passed(t, Some(card_id)))
+    {
         return Some(CardMoveReason::PassedChecks);
     }
-    let gated = (state.turns.iter()).any(|t| {
-        t.per_card() && (t.step.gate.as_ref()).is_some_and(|g| g.kind == GateKind::ApproveCard)
-    });
+    let gated = per_card.clone().any(PlannedTurn::gates_cards);
     Some(if gated {
         CardMoveReason::ChecksNotPassed
     } else {
@@ -267,6 +269,15 @@ mod tests {
         };
         assert_eq!(found, expected);
         assert_eq!(card_loop(&graph, &StepId::from("turn_1_spec")), None);
+        // A node with a gate role in the step is no writer.
+        let mut gated = graph;
+        let front = (gated.nodes.iter_mut()).find(|n| n.id.as_str() == "agent-frontend-dev");
+        let meta = front
+            .and_then(|n| n.ui_meta.as_mut())
+            .ok_or("no frontend dev")?;
+        meta.gate_role = Some(flow_contracts::FlowGateRole::HumanReview);
+        let found = card_loop(&gated, &StepId::from(IMPL)).ok_or("no loop")?;
+        assert_eq!(found.writers, ids(&["agent-backend-dev"]));
         Ok(())
     }
 
@@ -493,6 +504,9 @@ mod tests {
             (&per_card, true, None, Some(PassedChecks)),
             (&per_card, false, Some(false), Some(NextRound)),
             (&gate, false, Some(false), Some(ChecksNotPassed)),
+            // Its card gate still reviews a card that passed: it does not go Done yet.
+            (&gate, false, Some(true), Some(PassedChecks)),
+            (&gate, false, None, Some(PassedChecks)),
         ] {
             let mut turns = vec![turn("impl", 1, impl_step.clone())?];
             if reviewed {
