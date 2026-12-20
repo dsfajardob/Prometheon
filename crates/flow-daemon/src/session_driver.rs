@@ -88,7 +88,7 @@ use crate::{
         make_turn_activity_item, next_card_code,
     },
     sessions_routes::{apply_card_drafts, card_routing, load_probed_project_folders, owner_routes},
-    trial_runs::extract_value_and_cards,
+    trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
 
@@ -3367,7 +3367,7 @@ impl Driver {
                 .rev()
                 .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
         });
-        let value = out.and_then(|n| n.outputs.values().next().cloned());
+        let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
         // A Cards step's cards are read from its output and checked as evidence.
@@ -3529,7 +3529,11 @@ impl Driver {
         .await?;
         self.documents_out(&key, &label).await;
         if key.card_id.is_none() {
-            Box::pin(self.resolve_from_spec(&step, &value, step_branch.as_ref())).await;
+            // The Size line is read from the answer first, also when the value is a file.
+            let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
+            let text = out.and_then(|n| n.outputs.get(&port));
+            let spec = text.unwrap_or(&value);
+            Box::pin(self.resolve_from_spec(&step, spec, step_branch.as_ref())).await;
         }
         self.event(checked, None).await
     }
@@ -4716,7 +4720,7 @@ impl Driver {
                         reason: format!("the checker's CLI ({provider}) ran out of quota"),
                     },
                     None => CheckEvent::Checked {
-                        verdict: checker.and_then(|n| verdict_output(n.outputs)),
+                        verdict: checker.and_then(|n| step_value(OutputKind::Verdict, &n.outputs)),
                         checked_at_utc_ms: now_utc_ms(),
                     },
                 }
@@ -4912,14 +4916,6 @@ fn clip_reason(text: String) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     }
-}
-
-/// A verdict node's verdict: its structured result when it handed one in, else its text;
-/// never an asset or a workspace.
-fn verdict_output(mut outputs: BTreeMap<flow_contracts::PortId, FlowValue>) -> Option<FlowValue> {
-    let mut port = |id: &str| outputs.remove(&flow_contracts::PortId::from(id));
-    port(flow_contracts::ports::HARNESS_OUT_RESULT)
-        .or_else(|| port(flow_contracts::ports::HARNESS_OUT_TEXT))
 }
 
 /// The content hash of each document, by its path.
