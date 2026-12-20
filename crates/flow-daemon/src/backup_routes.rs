@@ -5,8 +5,8 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! HTTP routes for workspace disk usage inspection, single-file BLAKE3 backups, restore preview /
-//! execution (with active-run conflict guard), and opt-in daily backup scheduling (HC2, HC8).
+//! HTTP routes for workspace disk usage, single-file BLAKE3 backups, restore preview/execution
+//! (with active-run conflict guard), and opt-in daily backup scheduling (HC2, HC8).
 
 use std::{
     collections::BTreeMap,
@@ -104,20 +104,19 @@ fn require_absolute_path(path: &Path, field: &str) -> Result<(), Spec002ApiError
 
 async fn resolve_workspace(
     state: &AppState,
-    project_id: Option<&ProjectId>,
-    workspace_root: Option<&Path>,
+    pid: Option<&ProjectId>,
+    root: Option<&Path>,
 ) -> Result<(WorkspacePaths, Option<ProjectId>, Option<String>), Spec002ApiError> {
-    match (project_id, workspace_root) {
+    let data_dir = Some(state.data_dir.as_path());
+    match (pid, root) {
         (Some(pid), maybe_root) => {
             let entry =
                 state.db.get_workspace(pid).await?.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Project '{pid}' not found"))
                 })?;
-            let paths = validate_workspace_dir(&entry.root_path, Some(&state.data_dir)).await?;
+            let paths = validate_workspace_dir(&entry.root_path, data_dir).await?;
             if let Some(raw) = maybe_root
-                && validate_workspace_dir(raw, Some(&state.data_dir))
-                    .await?
-                    .workspace_root
+                && validate_workspace_dir(raw, data_dir).await?.workspace_root
                     != paths.workspace_root
             {
                 return Err(Spec002ApiError::bad_request(
@@ -127,10 +126,9 @@ async fn resolve_workspace(
             Ok((paths, Some(entry.id), Some(entry.name)))
         }
         (None, Some(raw)) => {
-            let paths = validate_workspace_dir(raw, Some(&state.data_dir)).await?;
+            let paths = validate_workspace_dir(raw, data_dir).await?;
             for entry in state.db.list_workspaces().await? {
-                if let Ok(known) =
-                    validate_workspace_dir(&entry.root_path, Some(&state.data_dir)).await
+                if let Ok(known) = validate_workspace_dir(&entry.root_path, data_dir).await
                     && known.workspace_root == paths.workspace_root
                 {
                     return Ok((paths, Some(entry.id), Some(entry.name)));
@@ -159,9 +157,9 @@ fn aggregate_usage(
         total_bytes = total_bytes.saturating_add(ws.total_bytes);
         total_files = total_files.saturating_add(ws.total_files);
         for item in &ws.categories {
-            if let Some((bytes, files)) = totals.get_mut(&item.category) {
-                *bytes = bytes.saturating_add(item.bytes);
-                *files = files.saturating_add(item.file_count);
+            if let Some((b, f)) = totals.get_mut(&item.category) {
+                *b = b.saturating_add(item.bytes);
+                *f = f.saturating_add(item.file_count);
             }
         }
     }
@@ -225,15 +223,12 @@ async fn create_backup(
         req.workspace_root.as_deref(),
     )
     .await?;
-    let created = create_workspace_backup(
-        &paths,
-        CreateBackupOptions {
-            project_id,
-            workspace_name,
-            destination: req.destination,
-        },
-    )
-    .await?;
+    let opts = CreateBackupOptions {
+        project_id,
+        workspace_name,
+        destination: req.destination,
+    };
+    let created = create_workspace_backup(&paths, opts).await?;
     Ok((
         StatusCode::CREATED,
         Json(CreateBackupResponse {
