@@ -158,6 +158,34 @@ describe('Data and storage and About sections (1440x900)', () => {
     await waitFor(() => { expect(screen.getByTestId('settings-data-export-error').textContent).toBe(`The export could not be saved here: ${reason}`); });
   });
 
+  it('attaches the export link to the document body and defers revoking the blob URL', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const createObjectURL = vi.fn(() => 'blob:http://127.0.0.1:41234/export-1');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    let attachedOnClick = false;
+    let downloadName = '';
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement): void {
+      attachedOnClick = document.body.contains(this);
+      downloadName = this.download;
+    });
+    try {
+      const { client } = setup();
+      renderData(client);
+      fireEvent.click(screen.getByTestId('settings-data-export-button'));
+      await waitFor(() => { expect(clickSpy).toHaveBeenCalledTimes(1); });
+      expect(attachedOnClick).toBe(true);
+      expect(downloadName).toBe('prometheon-settings.json');
+      expect(document.body.querySelector('a[download="prometheon-settings.json"]')).toBeNull();
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:http://127.0.0.1:41234/export-1');
+    } finally {
+      clickSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('resets only after the AlertDialog that names what is kept', async () => {
     const { client, getSettings, resetSettings } = setup();
     renderData(client);
