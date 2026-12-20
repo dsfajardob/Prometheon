@@ -1547,7 +1547,7 @@ pub(super) mod tests {
             s.units.get_mut(&slot).ok_or("unit")?.phase = UnitPhase::Retry;
         }
         let complete = EngineCommand::CompleteTurn { turn_id: impl_id };
-        assert_eq!(decide(&s), [complete.clone()]);
+        assert_eq!(decide(&s), std::slice::from_ref(&complete));
         let s = run(s, &[completed])?;
         let again = decide(&s);
         assert!(!again.contains(&complete), "completed twice: {again:?}");

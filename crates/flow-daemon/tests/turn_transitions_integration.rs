@@ -1488,7 +1488,7 @@ async fn a_send_back_after_a_card_went_done_reruns_only_open_cards_and_settles()
     let first = next_gate(&d, &s, &[]).await?;
     let (st, body) = decide(&first, json!({"decision": "approve"})).await?;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
-    let second = next_gate(&d, &s, &[first.clone()]).await?;
+    let second = next_gate(&d, &s, std::slice::from_ref(&first)).await?;
     let back = json!({"decision": "send_back", "note": "Again"});
     let (st, body) = decide(&second, back).await?;
     assert_eq!(st, StatusCode::ACCEPTED, "{body}");
