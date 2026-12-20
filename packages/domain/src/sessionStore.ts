@@ -78,6 +78,8 @@ interface SessionStoreData {
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
   readonly gateNotice: GateNotice | null;
+  /** The daemon's own sentence when the last gate decision was refused (including 409 conflicts). */
+  readonly lastGateError: string | null;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
   /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
@@ -562,6 +564,7 @@ function createInitialData(): SessionStoreData {
     daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
+    lastGateError: null,
     recoveryBanner: null,
     emergencyStopReport: null,
     yoloFlips: {},
@@ -1846,12 +1849,14 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     async decideGate(gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient?.decideGate === undefined || activeClient.selectGateCards === undefined) {
-        set({ errorMessage: 'Deciding a gate needs the Prometheon daemon.' });
+        const msg = 'Deciding a gate needs the Prometheon daemon.';
+        set({ errorMessage: msg, lastGateError: msg });
         return false;
       }
-      set({ errorMessage: null, gateNotice: null });
+      set({ errorMessage: null, gateNotice: null, lastGateError: null });
       const expected_version = gate.version;
       let ok = true;
+      let stale = false;
       try {
         if (decision.decision === 'select') {
           await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids });
@@ -1861,14 +1866,17 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       } catch (err: unknown) {
         ok = false;
         if (!(err instanceof GateConflictError) || err.conflict.reason === 'wrong_kind') {
-          set({ errorMessage: extractErrorMessage(err) });
+          const msg = extractErrorMessage(err);
+          set({ errorMessage: msg, lastGateError: msg });
           return false;
         }
-        if (err.conflict.reason === 'stale') {
-          set({ gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } });
-        }
+        stale = err.conflict.reason === 'stale';
+        set({
+          lastGateError: err.conflict.error,
+          ...(stale ? { gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } } : {}),
+        });
       }
-      set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
+      if (!stale) set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
       await get().loadGates(activeClient);
       try {
         const fresh = await activeClient.getSession(gate.session_id);
