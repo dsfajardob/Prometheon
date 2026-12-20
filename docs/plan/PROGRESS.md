@@ -129,6 +129,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | BOARD-02 | A | implementing (Opus) | — | — | task/BOARD-02 in .worktrees/BOARD-02 | 2026-12-20 |
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | merged: `card_diff`, `file_lines`, `file_raw` read Git objects only; nothing from the request or the repository's config becomes an option or starts a program; output capped while read; a stable patch hash | green (fast with Rust, both commits) | FIX, three required findings (a program `check-attr` could start, an unbounded read, an unstable hash), fixed in one run with a test for each, checked by the orchestrator | feature/EPC-008-DIFF | 2026-12-20 |
+| DIFF-04 | A | implementing (Opus): the diff viewer as a component that takes everything as props, so it needs no route; the client wiring moved to DIFF-05 | — | — | task/DIFF-04 in .worktrees/DIFF-04 | 2026-12-20 |
 | WORK, QA, REVIEW rows | A | design pass (Opus, read-only) running: rewrite the 14 rows of the three features to the ruling, from how a card runs, loops, is checked and merged today | — | — | dev (read-only); result in .worktrees/_orchestration/logs/EPC008-rows-WORK-QA-REVIEW.md | 2026-12-20 |
 
 ## 7. Waiting on the user
