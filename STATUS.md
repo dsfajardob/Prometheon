@@ -32,10 +32,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
   they open.
-- **Feature branches** (each from the epic): in the epic (5bf46f27, gates green) are
-  BOARD 01 to 04 but 02D; WORK 01 to 04, 07 to 10; QA 01 to 05; DIFF 01 to 04 (schema 32);
-  REVIEW 01, 01B, 01C, 03. Merged on their branch: QA-06, QA-07, REVIEW-02, DIFF-05,
-  DIFF-05B, WORK-06 (a full gate, then the epic). On Antigravity: QA-08. The gate fails on a lint warning since 1be985a0.
+- **Feature branches** (each from the epic): in the epic (39ad549d, full gate green) are
+  BOARD 01 to 04 but 02D; WORK 01 to 04, 06 to 10; QA 01 to 08; DIFF 01 to 05B (schema 32);
+  REVIEW 01, 01B, 01C, 02, 03. Merged on its branch: QA-09. On Antigravity: REVIEW-02B (fix
+  round), REVIEW-04, REVIEW-05, BOARD-02D. Then DIFF-06, WORK-05, REVIEW-02C. The gate fails
+  on a lint warning and runs every Rust test file.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
@@ -78,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-384 of 661 plan rows done (58%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+386 of 661 plan rows done (58%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
