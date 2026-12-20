@@ -23,6 +23,7 @@ pub mod conditions;
 pub mod consultations;
 pub mod coordinator;
 pub mod custom_program;
+pub mod dashboard_pins;
 pub mod default_cli;
 pub mod disabled_effects;
 pub mod disclaimer_rules;
@@ -111,6 +112,13 @@ pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,
     RESERVED_PROTOCOL_KEYS, detect_python_framework, has_breaking_contract_diff,
     is_valid_env_var_name, parse_custom_program_stdout, parse_python_agent_declaration,
+};
+pub use dashboard_pins::{
+    DashboardPinError, PinBackfillResult, ROUND_SECONDS_PIN, ROUND_TOKENS_PIN, RetentionResult,
+    RoundExtractionInput, RoundOutputSample, UNPINNED_KPI_RETENTION_ROUNDS,
+    available_unpinned_kpis, extract_round_dashboard_points, infer_value_kind,
+    min_retained_unpinned_round, pin_metric_with_backfill, prune_unpinned_points,
+    resolve_field_path, value_kind_for_data_field,
 };
 pub use default_cli::resolve_default_cli;
 pub use disabled_effects::{bypass_disabled_nodes, predict_disabled_node_effects};
