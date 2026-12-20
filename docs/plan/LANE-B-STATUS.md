@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- **CHECKPOINT M1 READY on `lane-b`! B0 (9/9), B1 (16/16), B2 (7/7), B3 (4/4) = 36/36 (100%) done!** Stopped for Line A review/merge.
-- Sub-agent: none.
+- **JOB 1 (`M1 FIX-1`, `FTR-ORPHANS`) in progress:** fixing live-run sweep race in `orphan_reaper.rs` (`open_for_run` live list + post-select re-check + failed-terminate guard). JOB 2 (`ORPHANS` & `PINS` module cleanups) queued right after.
+- Sub-agent: `ORPHANS-03` (`M1 FIX-1`, `--timeout 2400`).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -57,9 +57,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| (none — M1 ready) | — | — | — | — | lane-b | 2026-12-20 |
+| M1-FIX-1 (ORPHANS-03) | B | implementing | — | — | task/ORPHANS-03 | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 12:22 -05 (`agy usage`): Gemini W 92%, 5h 89%; Claude/GPT W 96%, 5h 100%.
 - 2026-12-20 13:59 -05 (`agy usage`): Gemini W 91%, 5h 82%; Claude/GPT W 96%, 5h 100%.
+- 2026-12-20 14:36 -05 (`agy usage`): Gemini W 89%, 5h 95%; Claude/GPT W 96%, 5h 100%.
 - Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03`, `BACKUP-01..04`, `PINS-01..04` 1 ea.
