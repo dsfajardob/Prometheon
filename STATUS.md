@@ -24,9 +24,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   `dev` until this epic merges).
 - **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. It holds the whole epic
   (392d67ad). TEAM-07 (the flow: version 2, "Standard product team") is in
-  review; rulings: one node per role per step, a QA checker node inside Spec, no architect
-  route in Implementation, loops end on `approved == true`. Then TEAM-08 (fake-CLI suite),
-  the full gate, the feature review with screenshots.
+  its fix run; rulings: one node per role per step, a QA checker node inside Spec, no
+  architect route in Implementation, loops end on `approved == true`, Integration is an Any
+  step (a Verdict step after the per-card step reviews the whole round). Its review added
+  07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
+  Then TEAM-08 (fake-CLI suite), the full gate, the feature review with screenshots.
 - **Known load-sensitive tests on EPC-007 branches** (fixed on `dev` by POOL-01 or to look at
   in the cleanup row): `triggers_integration::queued_launches_survive_a_restart...`, two in
   `owner_routing_integration`. A gate that fails only there is run again, never merged on.
@@ -70,6 +72,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-339 of 631 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+339 of 633 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
