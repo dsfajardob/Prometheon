@@ -91,6 +91,7 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
@@ -1249,6 +1250,8 @@ export function parseSession(
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
     ...(rec['first_version_at_utc_ms'] !== undefined ? { first_version_at_utc_ms: expectNullableNumber(rec['first_version_at_utc_ms'], `${field}.first_version_at_utc_ms`) } : {}),
+    ...(rec['first_estimate'] !== undefined ? { first_estimate: rec['first_estimate'] === null ? null : parseSessionEstimate(rec['first_estimate'], `${field}.first_estimate`) } : {}),
+    ...(rec['current_estimate'] !== undefined ? { current_estimate: rec['current_estimate'] === null ? null : parseSessionEstimate(rec['current_estimate'], `${field}.current_estimate`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),

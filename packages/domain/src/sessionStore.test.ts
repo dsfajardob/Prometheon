@@ -422,8 +422,8 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(overview.billedUsd).toBe(0);
     // No harness file prices the model: no cost is shown.
     expect(overview.apiEquivalentUsd).toBeNull();
-    const priceOf = (label: string) =>
-      label === 'test-model' ? { input: 3, output: 15 } : undefined;
+    const priceOf = (run: { readonly model_label: string }) =>
+      run.model_label === 'test-model' ? { input: 3, output: 15 } : undefined;
     expect(
       computeLast30DaysOverview(sessions, now, priceOf).apiEquivalentUsd,
     ).toBeGreaterThan(0);

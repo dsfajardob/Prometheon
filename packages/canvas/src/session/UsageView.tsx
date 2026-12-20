@@ -1,7 +1,12 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
-import { computeSessionUsage, useNavigationStore } from '@prometheon/domain';
+import {
+  buildRunPriceLookup,
+  computeSessionUsage,
+  useAgentRosterStore,
+  useNavigationStore,
+} from '@prometheon/domain';
 import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -17,7 +22,16 @@ export interface UsageViewProps {
 export function UsageView(props: UsageViewProps): ReactElement {
   const { session } = props;
 
-  const usage = useMemo(() => computeSessionUsage(session), [session]);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const agents = useAgentRosterStore((state) => state.agents);
+  const priceOf = useMemo(
+    () => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
+    [harnesses, agents],
+  );
+  const usage = useMemo(
+    () => computeSessionUsage(session, priceOf),
+    [session, priceOf],
+  );
   const totalTokens = usage.inputTokens + usage.outputTokens;
 
   return (

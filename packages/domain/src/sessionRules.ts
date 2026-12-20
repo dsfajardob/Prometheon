@@ -11,6 +11,8 @@ import type {
 } from '@prometheon/contracts';
 import { loadBuiltInStarterAgents } from './definitionRegistry';
 import { recomputeSessionStatus } from './kanbanRules';
+import { NO_RUN_PRICES } from './modelPrices';
+import type { RunPriceLookup } from './modelPrices';
 
 export { recomputeSessionStatus };
 
@@ -137,14 +139,6 @@ export interface ReplaySnapshot {
 }
 
 /**
- * The `price_per_mtok` of a model in its harness definition file, found by the model label a
- * run recorded. The shipped files carry no prices: only a user's harness file sets one.
- */
-export type ModelPriceLookup = (modelLabel: string) => ModelPrice | undefined;
-
-const NO_PRICES: ModelPriceLookup = () => undefined;
-
-/**
  * What the tokens would cost on the API at `price`, cached input tokens at the cached input
  * price; `null` when tokens were used and no price is known for the model.
  */
@@ -172,7 +166,7 @@ function addUsd(total: number | null, usd: number | null): number | null {
 
 function turnApiEquivalentUsd(
   turn: SessionTurn,
-  priceOf: ModelPriceLookup,
+  priceOf: RunPriceLookup,
 ): number | null {
   if (turn.agents.length === 0) {
     const { input_tokens, output_tokens } = turn.tokens;
@@ -186,7 +180,7 @@ function turnApiEquivalentUsd(
           exec.tokens.input_tokens,
           exec.tokens.output_tokens,
           exec.cached_tokens,
-          priceOf(exec.model_label),
+          priceOf(exec),
         ),
       ),
     0,
@@ -466,7 +460,7 @@ function formatDayIso(midnightMs: number): string {
 export function computeLast30DaysOverview(
   sessions: readonly Session[],
   nowUtcMs: number = Date.now(),
-  priceOf: ModelPriceLookup = NO_PRICES,
+  priceOf: RunPriceLookup = NO_RUN_PRICES,
 ): Last30DaysOverview {
   const todayMidnight = utcMidnightMs(nowUtcMs);
   const windowStart = todayMidnight - 29 * MS_PER_DAY;
@@ -792,7 +786,7 @@ interface AgentAccumulator {
 
 export function computeSessionUsage(
   session: Session,
-  priceOf: ModelPriceLookup = NO_PRICES,
+  priceOf: RunPriceLookup = NO_RUN_PRICES,
 ): SessionUsageSummary {
   let inputTokens = 0;
   let outputTokens = 0;
@@ -884,7 +878,7 @@ export function computeSessionUsage(
           exec.tokens.input_tokens,
           exec.tokens.output_tokens,
           exec.cached_tokens,
-          priceOf(exec.model_label),
+          priceOf(exec),
         ),
       );
       acc.durationMs += exec.duration_ms;

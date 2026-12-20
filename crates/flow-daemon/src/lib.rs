@@ -75,6 +75,7 @@ pub mod run_manager;
 pub mod secret_scan;
 pub mod security;
 pub mod session_driver;
+pub mod session_estimates;
 pub mod session_storage;
 pub mod session_ws_routes;
 pub mod sessions_db;
