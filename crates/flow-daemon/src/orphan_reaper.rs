@@ -16,8 +16,8 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunEvent,
-    RunId, RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
+    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunId,
+    RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
     TurnActivityItem, WorkspacePaths, WorktreeDriver, generate_prefixed_ulid, now_utc_ms,
     traits::ProcessRegistrySink,
 };
@@ -32,7 +32,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::{DaemonDb, PersistingAssetStore, WorkspaceDb, now_unix_ms, run_status_to_str},
+    db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::DaemonError,
     lock::{DirLockError, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock},
     run_manager::RunManager,
@@ -75,13 +75,15 @@ impl ProcessRegistrySink for WorkspaceDb {
     }
 }
 
+type ProcessDbCache = HashMap<String, (WorkspaceDb, Option<SessionId>)>;
+
 /// Routes every [`flow_harnesses::HeadlessHarnessAdapter`] launch/exit event into its owning
 /// workspace's `<workspace>/.prometheon/store.db` `processes` table (HC8).
 #[derive(Clone)]
 pub struct WorkspaceProcessRegistry {
     workspaces: Arc<WorkspaceStores>,
     run_manager: Arc<OnceLock<Weak<RunManager>>>,
-    process_dbs: Arc<Mutex<HashMap<String, WorkspaceDb>>>,
+    process_dbs: Arc<Mutex<ProcessDbCache>>,
 }
 
 impl WorkspaceProcessRegistry {
@@ -98,9 +100,28 @@ impl WorkspaceProcessRegistry {
         let _ = self.run_manager.set(Arc::downgrade(run_manager));
     }
 
+    async fn lookup_session_id(&self, db: &WorkspaceDb, rid: &RunId) -> Option<SessionId> {
+        if let Some(rm) = self.run_manager.get().and_then(Weak::upgrade)
+            && let Some((_, Some(sid))) = rm.active_run_context(rid).await
+        {
+            return Some(sid);
+        }
+        db.find_session_for_run(rid).await.ok().flatten()
+    }
+
     async fn resolve_db(&self, record: &mut TrackedProcessRecord) -> Option<WorkspaceDb> {
-        if let Some(cached) = self.process_dbs.lock().await.get(&record.id).cloned() {
-            return Some(cached);
+        if let Some((cached_db, cached_sid)) =
+            self.process_dbs.lock().await.get(&record.id).cloned()
+        {
+            if record.session_id.is_none() {
+                record.session_id = cached_sid;
+            }
+            if record.session_id.is_none()
+                && let Some(rid) = record.run_id.as_ref()
+            {
+                record.session_id = self.lookup_session_id(&cached_db, rid).await;
+            }
+            return Some(cached_db);
         }
         if let (Some(rm), Some(rid)) = (
             self.run_manager.get().and_then(Weak::upgrade),
@@ -109,6 +130,9 @@ impl WorkspaceProcessRegistry {
         {
             if record.session_id.is_none() {
                 record.session_id = sid;
+            }
+            if record.session_id.is_none() {
+                record.session_id = db.find_session_for_run(rid).await.ok().flatten();
             }
             return Some(db);
         }
@@ -119,6 +143,7 @@ impl WorkspaceProcessRegistry {
             .into_iter()
             .filter(|s| s.is_writable())
             .collect();
+        let mut found = None;
         if let Some(raw_wd) = record.working_dir.as_deref() {
             let wd = Path::new(raw_wd);
             let canon = tokio::fs::canonicalize(wd).await.ok();
@@ -130,17 +155,26 @@ impl WorkspaceProcessRegistry {
                 })
                 .max_by_key(|s| s.paths().workspace_root.components().count());
             if let Some(store) = hit {
-                return Some(store.db().clone());
+                found = Some(store.db().clone());
             }
         }
-        if let Some(rid) = record.run_id.as_ref() {
+        if found.is_none()
+            && let Some(rid) = record.run_id.as_ref()
+        {
             for store in writable {
                 if store.db().run_exists(rid).await.unwrap_or(false) {
-                    return Some(store.db().clone());
+                    found = Some(store.db().clone());
+                    break;
                 }
             }
         }
-        None
+        let db = found?;
+        if record.session_id.is_none()
+            && let Some(rid) = record.run_id.as_ref()
+        {
+            record.session_id = db.find_session_for_run(rid).await.ok().flatten();
+        }
+        Some(db)
     }
 }
 
@@ -157,17 +191,22 @@ impl ProcessRegistrySink for WorkspaceProcessRegistry {
         let Some(db) = self.resolve_db(&mut record).await else {
             return Ok(());
         };
-        self.process_dbs
-            .lock()
-            .await
-            .insert(record.id.clone(), db.clone());
+        {
+            let mut cache = self.process_dbs.lock().await;
+            let cached_sid = record.session_id.clone().or_else(|| {
+                cache
+                    .get(&record.id)
+                    .and_then(|(_, existing_sid)| existing_sid.clone())
+            });
+            cache.insert(record.id.clone(), (db.clone(), cached_sid));
+        }
         db.upsert_tracked_process(&record)
             .await
             .map_err(|e| ContractError::Database(e.to_string()))
     }
 
     async fn remove(&self, process_id: &str) -> ContractResult<()> {
-        if let Some(db) = self.process_dbs.lock().await.remove(process_id) {
+        if let Some((db, _)) = self.process_dbs.lock().await.remove(process_id) {
             return db
                 .delete_tracked_process(process_id)
                 .await
@@ -628,47 +667,17 @@ async fn interrupt_crashed_runs_live(
         if active_source.read().await.contains(&run_id) {
             continue;
         }
-        let finished_at_ms = now_unix_ms();
-        let res = sqlx::query(
-            "UPDATE runs
-             SET status = ?1,
-                 finished_at_ms = ?2,
-                 input_tokens = MAX(input_tokens, ?3),
-                 output_tokens = MAX(output_tokens, ?4),
-                 error = ?5
-             WHERE id = ?6 AND status IN ('Queued', 'Running')",
-        )
-        .bind(run_status_to_str(RunStatus::Interrupted))
-        .bind(i64::try_from(finished_at_ms).unwrap_or(i64::MAX))
-        .bind(run_in.max(node_in).max(0))
-        .bind(run_out.max(node_out).max(0))
-        .bind(reason)
-        .bind(run_id.as_str())
-        .execute(db.pool())
-        .await?;
-        if res.rows_affected() > 0 {
-            let event = RunEvent::RunStateChanged {
-                run_id: run_id.clone(),
-                status: RunStatus::Interrupted,
-                timestamp_unix_ms: finished_at_ms,
-                error: Some(reason.to_owned()),
-            };
-            if let Err(err) = db
-                .event_store()
-                .append(NewEvent::run(run_id.clone(), sid, event))
-                .await
-            {
-                let _ = sqlx::query(
-                    "UPDATE runs SET status = ?1, finished_at_ms = NULL, error = NULL
-                     WHERE id = ?2 AND status = ?3",
-                )
-                .bind(run_status_to_str(prev_status))
-                .bind(run_id.as_str())
-                .bind(run_status_to_str(RunStatus::Interrupted))
-                .execute(db.pool())
-                .await;
-                return Err(DaemonError::Contract(err));
-            }
+        if db
+            .interrupt_run_if_open(
+                &run_id,
+                prev_status,
+                sid,
+                run_in.max(node_in),
+                run_out.max(node_out),
+                reason,
+            )
+            .await?
+        {
             interrupted += 1;
             if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
                 crate::session_storage::remove_run_docs(paths, &run_id).await;
