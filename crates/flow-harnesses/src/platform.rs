@@ -18,6 +18,59 @@ pub fn configure_process_group(cmd: &mut Command) {
     }
 }
 
+pub(crate) fn extract_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).trim();
+    (!base.is_empty() && base != "." && base != "..").then(|| base.to_owned())
+}
+
+fn unknown_identity(pid: u32) -> flow_contracts::OsProcessIdentity {
+    flow_contracts::OsProcessIdentity {
+        pid,
+        pgid: None,
+        start_token: None,
+        started_at_utc_ms: None,
+        executable: None,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_proc_stat(
+    pid: u32,
+    stat_contents: &str,
+    exe_basename: Option<&str>,
+) -> Option<flow_contracts::OsProcessIdentity> {
+    let (open_paren, close_paren) = (stat_contents.find('(')?, stat_contents.rfind(')')?);
+    if close_paren <= open_paren || stat_contents[..open_paren].trim().parse::<u32>().ok()? != pid {
+        return None;
+    }
+    let comm = stat_contents[open_paren + 1..close_paren].trim();
+    let mut fields = stat_contents[close_paren + 1..].split_whitespace();
+    if matches!(fields.next()?, "Z" | "X" | "x") {
+        return None;
+    }
+    let _ppid = fields.next()?;
+    let pgid: u32 = fields.next()?.parse().ok()?;
+    let start_ticks = fields
+        .nth(16)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))?;
+    let executable = match (
+        extract_basename(comm),
+        exe_basename.and_then(extract_basename),
+    ) {
+        (Some(c), Some(exe)) if c.len() >= 15 && exe.starts_with(&c) => Some(exe),
+        (Some(c), _) => Some(c),
+        (None, exe) => exe,
+    };
+    Some(flow_contracts::OsProcessIdentity {
+        pid,
+        pgid: Some(pgid),
+        start_token: Some(start_ticks.to_owned()),
+        started_at_utc_ms: None,
+        executable,
+    })
+}
+
 #[cfg(unix)]
 mod imp {
     use std::time::Duration;
@@ -173,6 +226,147 @@ mod imp {
             std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn c_chars_to_basename(chars: &[libc::c_char]) -> Option<String> {
+        let bytes: Vec<u8> = chars
+            .iter()
+            .copied()
+            .take_while(|&c| c != 0)
+            .map(|c| c.to_ne_bytes()[0])
+            .collect();
+        super::extract_basename(&String::from_utf8_lossy(&bytes))
+    }
+
+    /// Reads OS process identity (`pid`, `pgid`, creation `start_token`, and executable basename)
+    /// without inspecting process arguments or environment variables (hard constraint 2).
+    #[must_use]
+    pub fn inspect_process_identity(pid: u32) -> Option<flow_contracts::OsProcessIdentity> {
+        let pid_t = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0)?;
+
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: `proc_bsdinfo` is a plain C POD struct initialized to zero bytes.
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let info_size =
+                libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+            // SAFETY: `info` has `info_size` writable bytes; `PROC_PIDTBSDINFO` reads kernel BSD
+            // metadata only and never touches `KERN_PROCARGS2`, CLI args, or process env.
+            let ret = unsafe {
+                libc::proc_pidinfo(
+                    pid_t,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    (&raw mut info).cast(),
+                    info_size,
+                )
+            };
+            if ret < info_size {
+                let is_eperm = std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                return is_eperm.then(|| super::unknown_identity(pid));
+            }
+            if info.pbi_status == 5 {
+                return None;
+            }
+            let mut path_buf = [0_u8; 4096];
+            // SAFETY: `path_buf` has 4096 writable bytes; queries executable vnode path only.
+            let path_len = unsafe { libc::proc_pidpath(pid_t, path_buf.as_mut_ptr().cast(), 4096) };
+            let executable = usize::try_from(path_len)
+                .ok()
+                .filter(|&len| len > 0)
+                .and_then(|len| {
+                    let slice = &path_buf[..len.min(path_buf.len())];
+                    let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
+                    super::extract_basename(&String::from_utf8_lossy(trimmed))
+                })
+                .or_else(|| c_chars_to_basename(&info.pbi_name))
+                .or_else(|| c_chars_to_basename(&info.pbi_comm));
+            let ms = info
+                .pbi_start_tvsec
+                .saturating_mul(1_000)
+                .saturating_add(info.pbi_start_tvusec / 1_000);
+            Some(flow_contracts::OsProcessIdentity {
+                pid,
+                pgid: Some(info.pbi_pgid),
+                start_token: Some(format!(
+                    "{}.{:06}",
+                    info.pbi_start_tvsec, info.pbi_start_tvusec
+                )),
+                started_at_utc_ms: i64::try_from(ms).ok(),
+                executable,
+            })
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let stat_contents = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(text) => text,
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return is_process_alive(pid).then(|| super::unknown_identity(pid));
+                }
+                Err(_) => return None,
+            };
+            let exe_name = std::fs::read_link(format!("/proc/{pid}/exe"))
+                .ok()
+                .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()));
+            super::parse_linux_proc_stat(pid, &stat_contents, exe_name.as_deref())
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            None
+        }
+    }
+
+    async fn await_group_exit(pgid: u32, pgid_t: libc::pid_t, timeout_ms: u64) {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while is_process_group_alive(pgid_t) && Instant::now() < deadline {
+            if inspect_process_identity(pgid).is_none() && send_signal_to_group(pgid_t, 0).is_err()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+        }
+    }
+
+    /// Terminates a verified Unix process group (`-pgid`) with `SIGTERM` followed by `SIGKILL`
+    /// after `grace_ms`, refusing reserved PGIDs and the caller's own process group.
+    pub async fn terminate_process_group(pgid: u32, grace_ms: u64) -> std::io::Result<()> {
+        let pgid_t = libc::pid_t::try_from(pgid)
+            .ok()
+            .filter(|&p| p > 1)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid pgid"))?;
+        // SAFETY: `getpgrp` has no preconditions and returns the caller's process group ID.
+        if pgid_t == unsafe { libc::getpgrp() } {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to terminate caller process group",
+            ));
+        }
+        if !is_process_group_alive(pgid_t) {
+            return Ok(());
+        }
+        let check_signal = |res: std::io::Result<()>| match res {
+            Ok(()) => Ok(true),
+            Err(e)
+                if e.raw_os_error() == Some(libc::EPERM)
+                    && inspect_process_identity(pgid).is_none() =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        };
+        if !check_signal(send_signal_to_group(pgid_t, libc::SIGTERM))? {
+            return Ok(());
+        }
+        await_group_exit(pgid, pgid_t, grace_ms).await;
+        if is_process_group_alive(pgid_t)
+            && check_signal(send_signal_to_group(pgid_t, libc::SIGKILL))?
+        {
+            await_group_exit(pgid, pgid_t, POST_KILL_SETTLE_MS).await;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -181,7 +375,7 @@ mod imp {
 
     use tokio::process::Child;
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, STILL_ACTIVE},
+        Foundation::{CloseHandle, FILETIME, HANDLE, STILL_ACTIVE},
         System::{
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -189,8 +383,9 @@ mod imp {
                 SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
-                GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-                PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+                GetExitCodeProcess, GetProcessTimes, OpenProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+                QueryFullProcessImageNameW, TerminateProcess,
             },
         },
     };
@@ -343,9 +538,95 @@ mod imp {
         }
         ok != 0 && exit_code == STILL_ACTIVE.cast_unsigned()
     }
+
+    #[must_use]
+    pub fn inspect_process_identity(pid: u32) -> Option<flow_contracts::OsProcessIdentity> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: Opens read-only limited process query handle and closes it before return.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut exit_code: u32 = 0;
+        let (mut creation, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let (mut name_buf, mut name_len) = ([0_u16; 2048], 2048_u32);
+        // SAFETY: `handle` is valid and all out-pointers reference initialized stack storage.
+        let (status_ok, times_ok, image_ok) = unsafe {
+            (
+                GetExitCodeProcess(handle, &raw mut exit_code),
+                GetProcessTimes(
+                    handle,
+                    &raw mut creation,
+                    &raw mut exited,
+                    &raw mut kernel,
+                    &raw mut user,
+                ),
+                QueryFullProcessImageNameW(handle, 0, name_buf.as_mut_ptr(), &raw mut name_len),
+            )
+        };
+        // SAFETY: `handle` is closed exactly once.
+        unsafe { CloseHandle(handle) };
+        if status_ok == 0 || exit_code != STILL_ACTIVE.cast_unsigned() || times_ok == 0 {
+            return None;
+        }
+        let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+        let started_at_utc_ms = ticks
+            .checked_sub(116_444_736_000_000_000)
+            .and_then(|ns| i64::try_from(ns / 10_000).ok());
+        let executable = (image_ok != 0 && name_len > 0).then(|| {
+            let len = usize::try_from(name_len).unwrap_or(0).min(name_buf.len());
+            String::from_utf16_lossy(&name_buf[..len])
+        });
+        Some(flow_contracts::OsProcessIdentity {
+            pid,
+            pgid: None,
+            start_token: Some(ticks.to_string()),
+            started_at_utc_ms,
+            executable: executable.as_deref().and_then(super::extract_basename),
+        })
+    }
+
+    pub async fn terminate_process_group(pid: u32, _grace_ms: u64) -> std::io::Result<()> {
+        if pid <= 4 || pid == std::process::id() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to terminate process {pid}"),
+            ));
+        }
+        // SAFETY: Opens target process strictly for termination and closes handle immediately.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            return if is_process_alive(pid) {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            };
+        }
+        // SAFETY: `handle` is valid and closed exactly once immediately after `TerminateProcess`.
+        let terminated = unsafe {
+            let ok = TerminateProcess(handle, 1);
+            let err = std::io::Error::last_os_error();
+            CloseHandle(handle);
+            (ok, err)
+        };
+        if terminated.0 == 0 && is_process_alive(pid) {
+            return Err(terminated.1);
+        }
+        Ok(())
+    }
 }
 
-pub use imp::{ProcessTreeGuard, is_process_alive, terminate_process_tree};
+pub use imp::{
+    ProcessTreeGuard, inspect_process_identity, is_process_alive, terminate_process_group,
+    terminate_process_tree,
+};
 
 /// Keeps the computer awake while it lives (`caffeinate` on macOS, `systemd-inhibit` on Linux),
 /// in its own process group. Both end by themselves when the daemon ends.
@@ -399,4 +680,148 @@ pub fn keep_awake() -> flow_contracts::ContractResult<Box<dyn flow_contracts::Ke
     }
     #[cfg(not(unix))]
     Err(unsupported())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{process::Stdio, time::Duration};
+    use tokio::time::{Instant, sleep};
+
+    #[test]
+    fn linux_proc_stat_parser_extracts_identity_and_ignores_zombies() {
+        let running = "4242 (my worker) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654321 1234 56\n";
+        let got = parse_linux_proc_stat(4242, running, None);
+        assert_eq!(
+            got,
+            Some(flow_contracts::OsProcessIdentity {
+                pid: 4242,
+                pgid: Some(4242),
+                start_token: Some("987654321".to_owned()),
+                started_at_utc_ms: None,
+                executable: Some("my worker".to_owned()),
+            })
+        );
+
+        let truncated = "77 (long-binary-nam) S 1 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 555 0 0\n";
+        assert_eq!(
+            parse_linux_proc_stat(77, truncated, Some("/opt/bin/long-binary-name-cli"))
+                .and_then(|id| id.executable),
+            Some("long-binary-name-cli".to_owned())
+        );
+
+        let zombie = "4242 (sh) Z 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987654321 0 0\n";
+        assert_eq!(parse_linux_proc_stat(4242, zombie, None), None);
+    }
+
+    #[tokio::test]
+    async fn process_identity_test() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let descendant_pid_file = tmp.path().join("descendant.pid");
+        let sentinel_env = "FLOW_IDENTITY_ENV_NEVER_INSPECTED_VALUE_9182";
+
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                &format!(
+                    "sleep 30 & echo $! > '{}' && wait",
+                    descendant_pid_file.display()
+                ),
+            ]);
+            c
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env("FLOW_IDENTITY_SENTINEL", sentinel_env);
+        configure_process_group(&mut cmd);
+
+        let mut child = cmd.spawn()?;
+        let leader_pid = child.id().ok_or("missing spawned child pid")?;
+
+        let mut descendant_pid = None;
+        if !cfg!(windows) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if let Ok(raw) = std::fs::read_to_string(&descendant_pid_file)
+                    && let Ok(parsed) = raw.trim().parse::<u32>()
+                {
+                    descendant_pid = Some(parsed);
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert!(descendant_pid.is_some(), "descendant pid was not recorded");
+        }
+
+        let identity =
+            inspect_process_identity(leader_pid).ok_or("expected live process identity")?;
+        assert_eq!(identity.pid, leader_pid);
+        assert!(
+            identity
+                .start_token
+                .as_deref()
+                .is_some_and(|tok| !tok.is_empty()),
+            "missing start_token: {identity:?}"
+        );
+        assert!(
+            identity
+                .executable
+                .as_deref()
+                .is_some_and(|exe| !exe.contains('/') && !exe.contains('\\')),
+            "expected command basename only, got: {identity:?}"
+        );
+        let serialized = serde_json::to_string(&identity)?;
+        assert!(
+            !serialized.contains(sentinel_env) && !serialized.contains("FLOW_IDENTITY_SENTINEL"),
+            "identity must never include environment data: {serialized}"
+        );
+        assert_eq!(inspect_process_identity(leader_pid), Some(identity.clone()));
+
+        #[cfg(unix)]
+        {
+            assert_eq!(identity.pgid, Some(leader_pid));
+            assert!(
+                matches!(
+                    identity.executable.as_deref(),
+                    Some("sh" | "bash" | "dash" | "zsh")
+                ),
+                "unexpected shell basename: {:?}",
+                identity.executable
+            );
+            if let Some(sub_pid) = descendant_pid {
+                let sub_id =
+                    inspect_process_identity(sub_pid).ok_or("expected descendant identity")?;
+                assert_eq!(sub_id.pgid, Some(leader_pid));
+                assert_ne!(sub_id.pgid, Some(sub_pid));
+                assert_eq!(sub_id.executable.as_deref(), Some("sleep"));
+            }
+            assert!(terminate_process_group(0, 50).await.is_err());
+            assert!(terminate_process_group(1, 50).await.is_err());
+            let own_pgrp = u32::try_from(unsafe { libc::getpgrp() })?;
+            assert!(terminate_process_group(own_pgrp, 50).await.is_err());
+        }
+
+        terminate_process_group(leader_pid, 100).await?;
+        let _ = child.wait().await;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while is_process_alive(leader_pid) && Instant::now() < deadline {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!is_process_alive(leader_pid));
+        assert_eq!(inspect_process_identity(leader_pid), None);
+        if let Some(sub_pid) = descendant_pid {
+            while is_process_alive(sub_pid) && Instant::now() < deadline {
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!is_process_alive(sub_pid), "descendant process leaked");
+        }
+        Ok(())
+    }
 }

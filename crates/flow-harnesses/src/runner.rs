@@ -12,7 +12,9 @@ use async_trait::async_trait;
 use flow_contracts::{
     CliHarnessBackend, ContractError, ContractResult, EnvChanges, HarnessAdapter, HarnessOutcome,
     HarnessRegistry, HarnessRequest, HarnessStreamEvent, LogStream, NodeId, QuotaStatus,
-    RawLogChunk, ScratchFile, StreamSource, TokenUsage, UsageScope, is_safe_relative_path,
+    RawLogChunk, ScratchFile, StreamSource, TokenUsage, TrackedProcessRecord, TrackedProcessState,
+    UsageScope, generate_prefixed_ulid, is_safe_relative_path, now_utc_ms,
+    traits::ProcessRegistrySink,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -27,7 +29,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     parser::{detect_tool_server_failure, merge_quota_status, parse_generic_stream_line},
-    platform::{ProcessTreeGuard, configure_process_group, terminate_process_tree},
+    platform::{
+        ProcessTreeGuard, configure_process_group, extract_basename, inspect_process_identity,
+        terminate_process_tree,
+    },
     registry::{DefaultHarnessRegistry, find_harness_by_binary},
 };
 
@@ -187,6 +192,7 @@ impl From<HarnessError> for ContractError {
 pub struct HeadlessHarnessAdapter {
     grace_period_ms: u64,
     registry: Arc<dyn HarnessRegistry>,
+    process_registry: Option<Arc<dyn ProcessRegistrySink>>,
 }
 
 impl fmt::Debug for HeadlessHarnessAdapter {
@@ -209,6 +215,7 @@ impl HeadlessHarnessAdapter {
         Self {
             grace_period_ms,
             registry: Arc::new(DefaultHarnessRegistry::default()),
+            process_registry: None,
         }
     }
 
@@ -217,12 +224,27 @@ impl HeadlessHarnessAdapter {
         Self {
             grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
             registry,
+            process_registry: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_process_registry(mut self, sink: Arc<dyn ProcessRegistrySink>) -> Self {
+        self.process_registry = Some(sink);
+        self
     }
 
     #[must_use]
     pub const fn grace_period_ms(&self) -> u64 {
         self.grace_period_ms
+    }
+
+    async fn remove_tracked_row(&self, record: Option<&TrackedProcessRecord>) {
+        if let (Some(sink), Some(rec)) = (self.process_registry.as_ref(), record)
+            && let Err(err) = sink.remove(&rec.id).await
+        {
+            tracing::warn!(process_id = %rec.id, error = %err, "failed to remove process row");
+        }
     }
 }
 
@@ -766,11 +788,78 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             "spawning headless harness"
         );
 
-        let mut child = cmd.spawn().map_err(|source| HarnessError::Spawn {
-            binary: program.clone(),
-            source,
-        })?;
-        let mut guard = ProcessTreeGuard::attach(&child).map_err(HarnessError::ProcessGuard)?;
+        let mut tracked_record = if let Some(sink) = self.process_registry.as_ref() {
+            let record = TrackedProcessRecord {
+                id: generate_prefixed_ulid("prc"),
+                daemon_pid: std::process::id(),
+                executable: extract_basename(&program).unwrap_or_else(|| program.clone()),
+                state: TrackedProcessState::Launching,
+                pid: None,
+                pgid: None,
+                os_identity: None,
+                working_dir: Some(req.workdir.to_string_lossy().into_owned()),
+                run_id: Some(req.run_id.clone()),
+                session_id: None,
+                turn_id: None,
+                card_id: None,
+                node_id: Some(req.node_id.clone()),
+                agent_id: None,
+                harness_id: req
+                    .harness_id
+                    .clone()
+                    .or_else(|| harness.as_ref().map(|b| b.harness_id())),
+                invocation_id: None,
+                registered_at_utc_ms: now_utc_ms(),
+                spawned_at_utc_ms: None,
+                finished_at_utc_ms: None,
+                resolution_note: None,
+            };
+            sink.upsert(record.clone()).await?;
+            Some(record)
+        } else {
+            None
+        };
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(source) => {
+                self.remove_tracked_row(tracked_record.as_ref()).await;
+                return Err(HarnessError::Spawn {
+                    binary: program,
+                    source,
+                }
+                .into());
+            }
+        };
+        let mut guard = match ProcessTreeGuard::attach(&child) {
+            Ok(guard) => guard,
+            Err(source) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                self.remove_tracked_row(tracked_record.as_ref()).await;
+                return Err(HarnessError::ProcessGuard(source).into());
+            }
+        };
+
+        if let (Some(sink), Some(record)) =
+            (self.process_registry.as_ref(), tracked_record.as_mut())
+        {
+            let child_pid = child.id();
+            let os_identity = child_pid.and_then(inspect_process_identity);
+            record.state = TrackedProcessState::Running;
+            record.pid = child_pid;
+            record.pgid = os_identity
+                .as_ref()
+                .and_then(|id| id.pgid)
+                .or(if cfg!(unix) { child_pid } else { None });
+            record.os_identity = os_identity;
+            record.spawned_at_utc_ms = Some(now_utc_ms());
+            if let Err(err) = sink.upsert(record.clone()).await {
+                terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
+                self.remove_tracked_row(Some(record)).await;
+                return Err(err);
+            }
+        }
 
         let stdin_task = child
             .stdin
@@ -845,6 +934,7 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             stderr_task,
         )
         .await;
+        self.remove_tracked_row(tracked_record.as_ref()).await;
 
         let cut_streams = match (stdout_cut_off, stderr_cut_off) {
             (true, true) => Some("stdout and stderr"),
@@ -1345,6 +1435,162 @@ mod tests {
             system_log.contains("[harness] output drain cut off"),
             "expected drain cutoff notice on live log channel, got:\n{system_log}"
         );
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordingProcessSink {
+        events: std::sync::Mutex<Vec<TrackedProcessRecord>>,
+        open: std::sync::Mutex<BTreeMap<String, TrackedProcessRecord>>,
+    }
+
+    #[async_trait]
+    impl ProcessRegistrySink for RecordingProcessSink {
+        async fn upsert(&self, record: TrackedProcessRecord) -> ContractResult<()> {
+            if let Ok(mut events) = self.events.lock() {
+                events.push(record.clone());
+            }
+            if let Ok(mut open) = self.open.lock() {
+                open.insert(record.id.clone(), record);
+            }
+            Ok(())
+        }
+
+        async fn remove(&self, process_id: &str) -> ContractResult<()> {
+            if let Ok(mut open) = self.open.lock() {
+                open.remove(process_id);
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn runner_registers_process_before_streaming_and_removes_on_exit_and_cancel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let workdir = tmp.path().join("workdir");
+        std::fs::create_dir_all(&workdir)?;
+
+        // 1. Normal exit: Launching + Running must be recorded BEFORE first streamed log chunk,
+        // and removed once execution finishes.
+        let sink = Arc::new(RecordingProcessSink::default());
+        let adapter = HeadlessHarnessAdapter::new(100).with_process_registry(sink.clone());
+        let req_exit = HarnessRequest {
+            run_id: RunId::from("run-reg-exit"),
+            node_id: NodeId::from("node-reg-exit"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine {
+                program: if cfg!(windows) { "cmd" } else { "/bin/sh" }.to_owned(),
+                args: if cfg!(windows) {
+                    vec!["/C".to_owned(), "echo streamed-ok".to_owned()]
+                } else {
+                    vec!["-c".to_owned(), "echo streamed-ok; sleep 0.05".to_owned()]
+                },
+                ..HarnessCommandLine::default()
+            },
+            output_globs: Vec::new(),
+            workdir: workdir.clone(),
+            scratch_dir: tmp.path().join("scratch-exit"),
+            log_file: tmp.path().join("logs/exit.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let (log_tx, mut log_rx) = mpsc::channel::<RawLogChunk>(16);
+        let sink_on_first_chunk = Arc::clone(&sink);
+        let first_chunk_snapshot = tokio::spawn(async move {
+            let first = log_rx.recv().await?;
+            while log_rx.recv().await.is_some() {}
+            let history = sink_on_first_chunk.events.lock().ok()?.clone();
+            Some((first, history))
+        });
+
+        let outcome = adapter
+            .execute(req_exit, log_tx, CancellationToken::new())
+            .await?;
+        assert_eq!(outcome.exit_code, 0);
+        assert!(outcome.stdout_text.contains("streamed-ok"));
+
+        let (first_chunk, history_at_stream) = first_chunk_snapshot
+            .await?
+            .ok_or("expected at least one streamed log chunk")?;
+        assert_eq!(first_chunk.stream, LogStream::Stdout);
+        assert_eq!(history_at_stream.len(), 2, "got {history_at_stream:?}");
+        assert_eq!(history_at_stream[0].state, TrackedProcessState::Launching);
+        assert_eq!(history_at_stream[0].pid, None);
+        assert_eq!(history_at_stream[1].state, TrackedProcessState::Running);
+        assert!(history_at_stream[1].pid.is_some());
+        assert!(history_at_stream[1].os_identity.is_some());
+        assert!(!history_at_stream[1].executable.contains('/'));
+        assert!(
+            sink.open.lock().map_err(|e| e.to_string())?.is_empty(),
+            "open registry row must be removed on normal exit"
+        );
+
+        // 2. Cancellation: row is present while streaming and removed upon cancellation.
+        let sink_cancel = Arc::new(RecordingProcessSink::default());
+        let adapter_cancel =
+            HeadlessHarnessAdapter::new(100).with_process_registry(sink_cancel.clone());
+        let req_cancel = HarnessRequest {
+            run_id: RunId::from("run-reg-cancel"),
+            node_id: NodeId::from("node-reg-cancel"),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine {
+                program: if cfg!(windows) { "cmd" } else { "sh" }.to_owned(),
+                args: if cfg!(windows) {
+                    vec![
+                        "/C".to_owned(),
+                        "echo ready && ping -n 30 127.0.0.1 >NUL".to_owned(),
+                    ]
+                } else {
+                    vec!["-c".to_owned(), "sleep 30 & echo ready; wait".to_owned()]
+                },
+                ..HarnessCommandLine::default()
+            },
+            output_globs: Vec::new(),
+            workdir,
+            scratch_dir: tmp.path().join("scratch-cancel"),
+            log_file: tmp.path().join("logs/cancel.log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        let cancel = CancellationToken::new();
+        let (cancel_log_tx, mut cancel_log_rx) = mpsc::channel::<RawLogChunk>(16);
+        let run_fut = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                adapter_cancel
+                    .execute(req_cancel, cancel_log_tx, cancel)
+                    .await
+            }
+        });
+
+        let ready_chunk = tokio::time::timeout(Duration::from_secs(3), cancel_log_rx.recv())
+            .await?
+            .ok_or("expected ready chunk before cancel")?;
+        assert!(String::from_utf8_lossy(&ready_chunk.bytes).contains("ready"));
+        let active_pid = {
+            let open = sink_cancel.open.lock().map_err(|e| e.to_string())?;
+            assert_eq!(open.len(), 1);
+            let rec = open.values().next().ok_or("missing open row")?;
+            assert_eq!(rec.state, TrackedProcessState::Running);
+            rec.pid.ok_or("missing running pid")?
+        };
+        assert!(crate::platform::is_process_alive(active_pid));
+
+        cancel.cancel();
+        let cancel_res = tokio::time::timeout(Duration::from_secs(5), run_fut).await??;
+        assert!(matches!(cancel_res, Err(ContractError::Cancelled)));
+        assert!(
+            sink_cancel
+                .open
+                .lock()
+                .map_err(|e| e.to_string())?
+                .is_empty(),
+            "open registry row must be removed on cancellation"
+        );
+        assert!(!crate::platform::is_process_alive(active_pid));
         Ok(())
     }
 }

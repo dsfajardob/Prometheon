@@ -42,6 +42,7 @@ pub mod library_scan;
 pub mod local_models;
 pub mod loop_eval;
 pub mod loop_guard;
+pub mod orphan_reaper;
 pub mod output_checks;
 pub mod overrides;
 pub mod plugin_enablement;
@@ -161,6 +162,7 @@ pub use loop_guard::{
     DEFAULT_CYCLE_REPEAT_THRESHOLD, GuardSignal, GuardVerdict, LoopGuardSettings, LoopGuardTracker,
     default_polling_tools,
 };
+pub use orphan_reaper::{classify_tracked_process, command_basename};
 pub use output_checks::{
     AnyOutputCheck, AssetOutputCheck, CardsOutputCheck, CodeOutputCheck, DataOutputCheck,
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,

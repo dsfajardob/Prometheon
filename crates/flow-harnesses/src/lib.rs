@@ -48,7 +48,8 @@ pub use registry::{
 pub use coalescer::{CoalescedLogFrame, LOG_COALESCE_INTERVAL_MS, spawn_log_coalescer};
 pub use parser::merge_quota_status;
 pub use platform::{
-    ProcessTreeGuard, configure_process_group, is_process_alive, terminate_process_tree,
+    ProcessTreeGuard, configure_process_group, inspect_process_identity, is_process_alive,
+    terminate_process_group, terminate_process_tree,
 };
 pub use plugin_tool_runner::{
     DEFAULT_PLUGIN_CALL_TIMEOUT, MAX_PLUGIN_CALL_TIMEOUT, MAX_PLUGIN_OUTPUT_BYTES,
