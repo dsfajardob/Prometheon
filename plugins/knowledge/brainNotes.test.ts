@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_NOTE_BYTES, createBrainNotesStore } from './brainNotes.mjs';
 import { BRAIN_WRITE_DENIED_MESSAGE } from './brainTools.mjs';
+import { scanWorkspaceFiles } from './graphCore.mjs';
 import { createMcpDispatcher } from './server.mjs';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -146,5 +147,34 @@ describe('Brain notes: grants, path safety, frontmatter, user-edit protection, u
     expect(manifest.contributes.actions.some((a: { id: string; tool: string }) => a.id === 'brain_undo_note' && a.tool === 'brain_undo_note')).toBe(true);
     const skill = fs.readFileSync(path.join(PLUGIN_DIR, 'SKILL.md'), 'utf8');
     expect(skill.slice(skill.indexOf('<!-- prometheon:grant:brain_write -->'), skill.indexOf('<!-- /prometheon:grant:brain_write -->'))).toContain('brain_write');
+  });
+
+  it('preserves brain write traces on knowledge_ground and rejects symlinked default brain notes dir', () => {
+    const extData = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prometheon-bn-ext-')));
+    tempDirs.push(extData);
+    const shared = makeWorkspace({
+      PROMETHEON_PLUGIN_DATA_DIR: extData,
+      PROMETHEON_PLUGIN_GRANTS_JSON: JSON.stringify({ knowledge_enabled: true, brain_write: true }),
+    });
+    const d = createMcpDispatcher(shared.env);
+    expect(callTool(d, 'brain_set', { name: 'ops.owner', value: 'platform' }).isError).toBe(false);
+    expect(callTool(d, 'brain_write', { path: 'ops/trace-check.md', content: '# Trace Check\nUnique nebula-marker-441.' }).isError).toBe(false);
+    const ground = callTool(d, 'knowledge_ground', { query: 'nebula-marker-441', budget_tokens: 400 });
+    expect(ground.structuredContent.pack).toContain('ops/trace-check.md');
+    const trace = JSON.parse(fs.readFileSync(path.join(extData, 'paths', `${shared.env.PROMETHEON_RUN_ID ?? 'default'}.json`), 'utf8'));
+    expect(trace.brain_writes).toHaveLength(1);
+    expect(trace.brain_note_writes).toHaveLength(1);
+    expect(trace.pinned_context.pack).toContain('ops/trace-check.md');
+
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'prometheon-bn-out-')));
+    tempDirs.push(outside);
+    fs.writeFileSync(path.join(outside, 'secret.md'), '# Secret\nShould never be indexed.\n', 'utf8');
+    const ws = makeWorkspace();
+    const defaultNotesDir = path.join(ws.workspaceRoot, '.prometheon', 'plugins', 'knowledge', 'notes');
+    fs.mkdirSync(path.dirname(defaultNotesDir), { recursive: true });
+    fs.symlinkSync(outside, defaultNotesDir);
+    const scan = scanWorkspaceFiles(ws.workspaceRoot, '.');
+    expect(scan.rejectedSymlinks).toContain('.prometheon/plugins/knowledge/notes');
+    expect(scan.files.some((f: { relPath: string }) => f.relPath.includes('secret.md'))).toBe(false);
   });
 });

@@ -126,9 +126,13 @@ export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits 
       : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge', 'notes');
     if (fs.existsSync(defaultBrainDir)) {
       try {
-        const brainReal = fs.realpathSync(defaultBrainDir);
-        if (isInsideRoot(brainReal, workspaceRootReal)) walk(defaultBrainDir, false, visited);
-        else walk(defaultBrainDir, false, visited, brainReal, '.prometheon/plugins/knowledge/notes');
+        if (fs.lstatSync(defaultBrainDir).isSymbolicLink()) {
+          rejectedSymlinks.push('.prometheon/plugins/knowledge/notes');
+        } else {
+          const brainReal = fs.realpathSync(defaultBrainDir);
+          if (isInsideRoot(brainReal, workspaceRootReal)) walk(defaultBrainDir, false, visited);
+          else walk(defaultBrainDir, false, visited, brainReal, '.prometheon/plugins/knowledge/notes');
+        }
       } catch { /* ignore unreadable brain notes dir */ }
     }
   }
