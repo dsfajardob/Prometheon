@@ -35,7 +35,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); INTEGRATION-07 still names old ids: rewrite it first.
 - **Feature branches** (epic fd2b7454, part 9 green: BOARD, WORK, QA, DIFF, REVIEW, COMMENT
-  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-03 and 06 (01, 02 merged). Part 10
+  complete; ADVICE 3/3 on its branch). On Antigravity: INTEGRATION-03 and 06 (01, 02 merged). Part 10
   (`dev` with M1 into the epic, its schema steps 34 and 35) is in its full gate.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
@@ -78,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-436 of 661 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+437 of 661 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
