@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 646 | 359 | **56%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 196 | 44 | 22% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 647 | 359 | **55%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 197 | 44 | 22% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 47 | 8 | 17% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 48 | 8 | 17% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
 | 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
@@ -63,7 +63,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A2 | 008 | BOARD (01, 02, 02B, 02C, 03) | 5 | 2 | 40% | BOARD-01 and 02 merged (26405961); 02B in progress (return to Backlog, no move by PATCH); after it the daemon part goes into the epic behind a full gate and a review, so that WORK-01 and DIFF-03 can start; then 02C and 03 | feature/EPC-008-BOARD | 2026-12-20 |
-| A2 | 008 | WORK (01-08) | 8 | 2 | 25% | WORK-07 and WORK-08 merged (3a526c02); rows 01-06 rewritten from the design pass, WORK-01 follows BOARD-02 in the epic | feature/EPC-008-WORK | 2026-12-20 |
+| A2 | 008 | WORK (01-09) | 9 | 2 | 22% | WORK-07 and WORK-08 merged (3a526c02); WORK-09 in progress (what WORK-07 left in the UI's parsers, a carried row); rows 01-06 rewritten from the design pass, WORK-01 follows BOARD-02 in the epic | feature/EPC-008-WORK | 2026-12-20 |
 | A2 | 008 | QA (01-04) | 4 | 1 | 25% | QA-03 merged (9b910133); QA-04 in progress (a text handed over on a connected port reaches a prompt that names the brief); QA-01 follows WORK-01 | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF | 5 | 3 | 60% | DIFF-01, 02 and 04 merged (33f24ad6); DIFF-03 (the routes) waits for BOARD-02B in the epic, DIFF-05 (the wiring) for DIFF-03 and BOARD-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | A2 | 008 | REVIEW (01-05) | 5 | 0 | 0% | rows rewritten (a review gate per card, Human Review, one conflict retry, the history, the team's Review step, the review panel) | — | 2026-12-20 |
@@ -134,6 +134,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | QA-03 | A | merged (9b910133): a value beats a Skip on one port; the team's developers hand their report to the checker and its prompt names it (flow version 3); one reader of a verdict in conditions, an approval pair with no readable answer takes its false branch | green (fast with Rust, on both commits; the daemon's whole suite on the first, its four team suites on the fix) | FIX (2 required: the report reached the port but not the command line; the pair fired on an empty port), fixed in one run and checked | feature/EPC-008-QA | 2026-12-20 |
 | QA-04 | A | in review (Opus): one binder rule (`with_handed_text_slot`) used by a whole-flow run and by a session; a Skip renders as nothing. In the shipped team the spec checker now gets the architect's text, the architect the spec writer's, the Plan step's PM the specification of the step before | green (fast with Rust; the daemon's whole suite: 85 binaries ok; +105 non-test lines) | running | task/QA-04 in .worktrees/QA-04 (09897304) | 2026-12-20 |
 | WORK-08 | A | merged (3a526c02): the tick reads outside the store cache, opens for writing only when something is due and lets go after; a workspace with no enabled trigger is skipped for a minute or until a trigger changes; the start-up card pass lets its writer go | green (fast with Rust, on both commits; +205 non-test lines; one failure of the first run in a test the task does not reach, recorded as load-sensitive) | SHIP: no required finding; one short run for two remarks, checked against the tick loop | feature/EPC-008-WORK | 2026-12-20 |
+| WORK-09 | A | implementing (Opus): `parseNodeKind` keeps four more keys of a bound node and drops `env` on purpose, the profile carries four more keys of an agent file, one `parsePluginOverrides`, unknown keys through a save if a save loses them | — | — | task/WORK-09 in .worktrees/WORK-09 | 2026-12-20 |
 
 ## 7. Waiting on the user
 
