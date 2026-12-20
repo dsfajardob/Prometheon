@@ -3290,6 +3290,11 @@ async fn update_session_card(
             "Session '{session_id}' not found"
         )));
     };
+    // A move on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    if req.column.is_some_and(|c| c != card_snapshot.column) {
+        let runs = &state.run_manager;
+        crate::session_estimates::refresh_session_estimate(&store, runs, &session_id, None).await;
+    }
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
