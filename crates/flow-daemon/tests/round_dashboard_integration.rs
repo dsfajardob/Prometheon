@@ -156,6 +156,17 @@ async fn boot(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, Session)> {
     Ok((d, serde_json::from_value(sess)?))
 }
 
+async fn wait_session_completed(d: &RunningDaemon, sid: &SessionId) -> TestResult {
+    for _ in 0..80 {
+        let (_, val) = send(d, Method::GET, &format!("/api/sessions/{sid}"), None, None).await?;
+        if serde_json::from_value::<Session>(val)?.status == SessionStatus::Completed {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(format!("session {sid} did not complete").into())
+}
+
 fn pt(
     sid: &SessionId,
     round: u32,
@@ -179,6 +190,7 @@ fn pt(
 async fn workspace_storage_default_pins_round_zero_guard_and_20_round_window() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, session) = boot(data.path(), ws.path()).await?;
+    wait_session_completed(&d, &session.id).await?;
 
     let app_tables: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('dashboard_points','session_pins','unpinned_kpis')",
@@ -253,24 +265,7 @@ async fn workspace_storage_default_pins_round_zero_guard_and_20_round_window() -
 async fn report_kpi_tool_and_session_driver_record_round_snapshots() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, session) = boot(data.path(), ws.path()).await?;
-
-    let mut done = false;
-    for _ in 0..80 {
-        let (_, val) = send(
-            &d,
-            Method::GET,
-            &format!("/api/sessions/{}", session.id),
-            None,
-            None,
-        )
-        .await?;
-        if serde_json::from_value::<Session>(val)?.status == SessionStatus::Completed {
-            done = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(done, "session did not complete");
+    wait_session_completed(&d, &session.id).await?;
     let (_, body) = send(
         &d,
         Method::GET,
@@ -414,6 +409,7 @@ async fn report_kpi_tool_and_session_driver_record_round_snapshots() -> TestResu
 async fn dashboard_get_and_put_pins_support_dynamic_pin_unpin_with_backfill() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, session) = boot(data.path(), ws.path()).await?;
+    wait_session_completed(&d, &session.id).await?;
     let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
     for r in 1..=25 {
         ws_db
@@ -564,6 +560,7 @@ async fn dashboard_recorder_uses_direct_sql_agent_snapshot_and_filters_reported_
 {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, session) = boot(data.path(), ws.path()).await?;
+    wait_session_completed(&d, &session.id).await?;
     let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(ws.path()).store_db).await?;
     let graph = pins_flow()?;
     let step: FlowTurnDef = serde_json::from_value(json!({
