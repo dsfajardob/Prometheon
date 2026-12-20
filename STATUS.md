@@ -31,7 +31,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   07C is merged. **TEAM-08 (the fake-CLI suite) found the shipped team cannot run a session**:
   a step's run keeps every talk line of the flow and is refused. Row TEAM-07E fixes it, a
   repaired plan on a Git branch, and adds the selection gate to Planning; then TEAM-08's
-  implementer goes on (b, c, d). 07D to 09, 11 and 12 to 12D are merged. In work: 10 (fixed, at its gate), the last row. Then TEAM-10, TEAM-11,
+  implementer goes on (b, c, d). All 21 TEAM rows are merged. Now: the feature's full gate and review. Then TEAM-10, TEAM-11,
   the full gate, the feature review with screenshots (the fake CLI of TEAM-08 drives them).
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
@@ -74,6 +74,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-350 of 641 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+351 of 641 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
