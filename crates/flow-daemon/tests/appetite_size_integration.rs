@@ -86,6 +86,8 @@ async fn launch(
     }
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n====\\n' \"$*\" >> '{dir}/prompts.log'\n\
+         case \"$*\" in *WRITE_FILE*) mkdir -p docs; printf 'Size: Large\\n# Spec\\n' > docs/spec.md\n\
+         echo 'The specification is in the file.'; exit 0 ;; esac\n\
          for m in WRITE_SPEC MAKE_CARDS MORE_CARDS; do case \"$*\" in *$m*)\n\
          case \"$*\" in *'Fix your last output'*) [ -f '{dir}/'$m.fix ] && exec cat '{dir}/'$m.fix ;; esac\n\
          exec cat '{dir}/'$m ;; esac; done\necho built\n"
@@ -114,6 +116,8 @@ async fn launch(
         if let (Some(t), Some(e)) = (turn.as_object_mut(), extra.as_object()) {
             t.extend(e.clone());
         }
+        // `output_globs` in `extra` belongs to the step's agent.
+        let globs = (turn.as_object_mut()).and_then(|t| t.remove("output_globs"));
         turns.push(turn);
         let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
         let profile = json!({"project_id": null, "name": format!("Size {step}"), "role": "Worker", "avatar_cas_hash": null,
@@ -122,7 +126,7 @@ async fn launch(
         let (status, body) = send(&d, Method::POST, "/api/agents", profile).await?;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let node = format!("n_{step}");
-        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "position": {"x": i + 1, "y": 0}}));
+        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "output_globs": globs.unwrap_or(json!([])), "position": {"x": i + 1, "y": 0}}));
         let port = if from == "start" { "out" } else { "text" };
         connections.push(json!({"id": format!("{from}-{node}"), "from_node": from, "from_port": port, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
         from = node;
@@ -226,9 +230,7 @@ async fn auto_takes_the_spec_size_and_a_plan_past_it_is_refused_once() -> TestRe
             .find(|p| p.contains("WRITE_SPEC"))
             .unwrap_or_default();
         assert!(
-            spec_prompt.contains(
-                "Start the specification with one line that names its size: `Size: Small`"
-            ),
+            spec_prompt.contains("Start your answer with one line `Size: Small`"),
             "{spec_prompt}"
         );
         let plan_prompt = prompts
@@ -320,5 +322,27 @@ async fn a_follow_up_card_must_name_its_size_and_a_persons_card_is_m() -> TestRe
         (StatusCode::CREATED, &json!("M")),
         "{body}"
     );
+    Ok(())
+}
+
+/// A spec agent that writes the specification to a file and answers with a short note: the
+/// size is read from the one file its node's `output_globs` match.
+#[tokio::test]
+async fn auto_reads_the_size_from_the_spec_file_when_the_answer_names_none() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let [_, plan, build] = spec_flow();
+    let spec = (
+        "spec",
+        "WRITE_FILE",
+        json!({"output_kind": "Text", "output_globs": ["docs/*.md"]}),
+    );
+    let (d, sid) = launch(&root, &[spec, plan, build], &[("MAKE_CARDS", L_CARDS)]).await?;
+    let s = at_select_gate(&d, &sid).await;
+    d.shutdown().await;
+    let s = s?;
+    let spec_file = std::fs::read_to_string(root.join("ws/docs/spec.md"))?;
+    assert!(spec_file.starts_with("Size: Large"), "{spec_file}");
+    assert_eq!(s.resolved_appetite, Some(AppetiteChoice::Large));
     Ok(())
 }

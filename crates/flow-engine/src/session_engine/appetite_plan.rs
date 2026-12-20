@@ -27,18 +27,21 @@ pub enum PlanRole {
     Planning,
 }
 
-/// The flow's spec step, by contract.
+/// The flow's spec step, by contract. With a Cards step, only the steps before the first one
+/// are considered.
 #[must_use]
 pub fn spec_step(steps: &[FlowTurnDef]) -> Option<&FlowTurnDef> {
     let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
     ordered.sort_by_key(|s| s.order_index);
+    let cards = (ordered.iter())
+        .find(|s| s.output_kind == Some(OutputKind::Cards))
+        .map(|s| s.order_index);
+    ordered.retain(|s| cards.is_none_or(|c| s.order_index < c));
     let find = |hit: &dyn Fn(&FlowTurnDef) -> bool| ordered.iter().copied().find(|s| hit(s));
-    let first_cards = find(&|s| s.output_kind == Some(OutputKind::Cards));
-    let before_cards = first_cards.and_then(|cards| {
-        (ordered.iter().copied())
-            .filter(|s| s.order_index < cards.order_index)
-            .rfind(|s| s.output_kind == Some(OutputKind::Text))
-    });
+    let last_text = || {
+        let text = |s: &&FlowTurnDef| s.output_kind == Some(OutputKind::Text);
+        cards.and_then(|_| ordered.iter().copied().rfind(text))
+    };
     find(&|s| s.skippable_when == Some(StepSkipCondition::InputIsSpec))
         .or_else(|| {
             find(&|s| {
@@ -47,7 +50,7 @@ pub fn spec_step(steps: &[FlowTurnDef]) -> Option<&FlowTurnDef> {
                     .is_some_and(|d| !d.is_empty())
             })
         })
-        .or(before_cards)
+        .or_else(last_text)
 }
 
 /// Whether `step` (one of `steps`) is a planning step, the spec step or neither.
@@ -75,6 +78,14 @@ const fn label(size: AppetiteChoice) -> &'static str {
         AppetiteChoice::Medium => "Medium",
         AppetiteChoice::Large => "Large",
     }
+}
+
+/// Minutes with at most one decimal and no trailing `.0`: `22.5`, `90`.
+#[must_use]
+pub fn round_minutes(minutes: f64) -> String {
+    let text = format!("{minutes:.1}");
+    text.strip_suffix(".0")
+        .map_or_else(|| text.clone(), str::to_owned)
 }
 
 /// A range of seconds in whole minutes, `5-12` (or `5` when both ends round alike).
@@ -105,9 +116,10 @@ pub fn appetite_part(
         (PlanRole::Spec, None) => {
             let _ = write!(
                 content,
-                "Judge how big this work is. Start the specification with one line that names \
-                 its size: `Size: Small` (about {} minutes of agent work), `Size: Medium` (about \
-                 {} minutes) or `Size: Large` (about {} minutes).",
+                "Judge how big this work is. Start your answer with one line `Size: Small` (about \
+                 {} minutes of agent work), `Size: Medium` (about {} minutes) or `Size: Large` \
+                 (about {} minutes). If you write the specification to a file, start that file \
+                 with the same line.",
                 policy.small_minutes, policy.medium_minutes, policy.large_minutes
             );
             return Some(part(content));
@@ -122,7 +134,7 @@ pub fn appetite_part(
     match role {
         PlanRole::Spec => content.push_str(" Keep the specification within it."),
         PlanRole::Planning => {
-            let limit = policy.overflow_ratio * f64::from(appetite);
+            let limit = round_minutes(policy.overflow_ratio * f64::from(appetite));
             let _ = write!(
                 content,
                 " The cards you plan may take at most {limit} minutes together."
@@ -158,11 +170,11 @@ fn part(content: String) -> ComposedPromptPart {
 #[must_use]
 pub fn plan_refusal(fit: &PlanFit, codes: &[&str]) -> String {
     format!(
-        "The plan is too big for the appetite: its cards take about {:.0} minutes and at most {} \
+        "The plan is too big for the appetite: its cards take about {} minutes and at most {} \
          minutes fit (an appetite of {} minutes). Mark these cards as later (\"later\": true), \
          keep them in the plan and hand it in again: {}.",
-        fit.planned_minutes,
-        fit.limit_minutes,
+        round_minutes(fit.planned_minutes),
+        round_minutes(fit.limit_minutes),
         fit.appetite_minutes,
         codes.join(", ")
     )
@@ -192,7 +204,7 @@ pub fn missing_sizes(board: &[SessionCard], drafts: &[StructuredCardDraft]) -> O
     })
 }
 
-/// The Backlog cards not put off for later, in the order they would be picked: the plan's
+/// The Backlog cards not put off for later (nor waiting on one), in the order they would be picked: the plan's
 /// waves, then the cards in no wave, in board order.
 #[must_use]
 pub fn pick_order(
@@ -201,8 +213,12 @@ pub fn pick_order(
     steps: &[FlowTurnDef],
     default_max_parallel_cards: Option<NonZeroU32>,
 ) -> Vec<CardId> {
-    let open = |c: &&SessionCard| c.column == BoardColumn::Backlog && c.later != Some(true);
     let plan = compute_waves(session_id.clone(), cards, steps, default_max_parallel_cards);
+    let open = |c: &&SessionCard| {
+        c.column == BoardColumn::Backlog
+            && c.later != Some(true)
+            && !plan.later_codes.contains(&c.code)
+    };
     let in_waves = (plan.waves.iter().flat_map(|w| &w.card_codes))
         .filter_map(|code| cards.iter().filter(open).find(|c| &c.code == code));
     let mut order: Vec<CardId> = Vec::new();
@@ -242,13 +258,15 @@ mod tests {
         let after = step("d", 4, text)?;
         let skippable = step("e", 5, json!({"skippable_when": "input_is_spec"}))?;
         let protected = step("f", 6, json!({"protected_documents": ["spec.md"]}))?;
-        let flows: [(Vec<FlowTurnDef>, &str); 3] = [
+        // A step after the first Cards step is never the spec step.
+        let flows: [(Vec<FlowTurnDef>, &str); 4] = [
             (
                 vec![brief.clone(), spec.clone(), plan.clone(), after.clone()],
                 "b",
             ),
-            (vec![spec.clone(), plan.clone(), protected.clone()], "f"),
-            (vec![protected, skippable, plan.clone()], "e"),
+            (vec![spec.clone(), plan.clone(), protected.clone()], "b"),
+            (vec![spec.clone(), protected.clone()], "f"),
+            (vec![protected, skippable], "e"),
         ];
         for (steps, want) in flows {
             assert_eq!(spec_step(&steps).map(|s| s.id.as_str()), Some(want));
@@ -275,7 +293,7 @@ mod tests {
             (
                 PlanRole::Spec,
                 None,
-                "Start the specification with one line that names its size: `Size: Small` (about 15 minutes",
+                "Start your answer with one line `Size: Small` (about 15 minutes",
             ),
             (
                 PlanRole::Spec,
@@ -297,6 +315,21 @@ mod tests {
             let part = appetite_part(role, held, &policy, Some(&defaults)).ok_or("part")?;
             assert!(part.content.contains(want), "{}", part.content);
         }
+        let odd = FlowAppetitePolicy {
+            medium_minutes: 45,
+            overflow_ratio: 1.1,
+            ..policy
+        };
+        let part = appetite_part(PlanRole::Planning, None, &odd, None).ok_or("part")?;
+        assert!(
+            part.content.contains("at most 49.5 minutes"),
+            "{}",
+            part.content
+        );
+        assert_eq!(
+            (round_minutes(22.5), round_minutes(90.0)),
+            ("22.5".to_owned(), "90".to_owned())
+        );
         Ok(())
     }
 
@@ -343,7 +376,13 @@ mod tests {
             later: Some(true),
             ..card.clone()
         };
-        let order = pick_order(&SessionId::new("ses"), &[later, card], &[], None);
+        let waiting = SessionCard {
+            id: CardId::new("crd_3"),
+            code: "K-3".to_owned(),
+            depends_on_codes: vec!["K-2".to_owned()],
+            ..card.clone()
+        };
+        let order = pick_order(&SessionId::new("ses"), &[later, waiting, card], &[], None);
         assert_eq!(order, [CardId::new("crd")]);
         Ok(())
     }

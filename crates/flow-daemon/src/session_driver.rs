@@ -3310,6 +3310,8 @@ impl Driver {
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
         let mut git = None;
+        let step_branch = (branch.as_ref().and_then(Option::as_ref))
+            .map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -3525,7 +3527,7 @@ impl Driver {
         .await?;
         self.documents_out(&key, &label).await;
         if key.card_id.is_none() {
-            Box::pin(self.resolve_from_spec(&step.id, &value)).await;
+            Box::pin(self.resolve_from_spec(&step, &value, step_branch.as_ref())).await;
         }
         self.event(checked, None).await
     }
@@ -3874,7 +3876,7 @@ impl Driver {
         // Codes of deleted cards are never issued again (read once; it only grows).
         let issued = db.card_code_high(&self.sid).await;
         let issued = issued.map_err(|e| e.to_string())?;
-        let history = session_estimates::load_history(db.pool()).await;
+        let history = Box::pin(session_estimates::load_history(db.pool())).await;
         let history = history.unwrap_or_else(|err| {
             tracing::warn!(session = %self.sid, error = %err, "estimate history not read");
             Vec::new()
@@ -3933,15 +3935,39 @@ impl Driver {
     }
 
     /// With the spec step's output in: the size it names becomes the session's when the
-    /// session is held to none yet (Medium when it names none). A failure is only logged.
-    async fn resolve_from_spec(&self, step_id: &StepId, value: &FlowValue) {
-        let text = if let FlowValue::Text(text) = value {
-            Some(text.as_str())
-        } else {
-            None
+    /// session is held to none yet (Medium when it names none). An answer that names no size
+    /// sends the driver to the specification document. A failure is only logged.
+    async fn resolve_from_spec(
+        &self,
+        step: &FlowTurnDef,
+        value: &FlowValue,
+        branch: Option<&crate::appetite_planning::StepBranch>,
+    ) {
+        use crate::appetite_planning::{awaits_size, size_in_documents};
+        let mut size = match value {
+            FlowValue::Text(text) => flow_engine::session_engine::appetite::parse_size_header(text),
+            FlowValue::Asset(_)
+            | FlowValue::Json(_)
+            | FlowValue::Workspace(_)
+            | FlowValue::Skip => None,
         };
+        if size.is_none() && (self.session().await).is_ok_and(|s| awaits_size(&s, &step.id)) {
+            let known = async {
+                let declared =
+                    documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+                let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+                Ok::<_, String>((declared, storage.read_docs().await?))
+            };
+            let (declared, docs) = Box::pin(known).await.unwrap_or_else(|why| {
+                tracing::warn!(session = %self.sid, error = %why, "the documents were not read");
+                (Vec::new(), BTreeMap::new())
+            });
+            let root = &self.store.paths().workspace_root;
+            let read = size_in_documents(step, &self.graph, &declared, &docs, root, branch);
+            size = Box::pin(read).await;
+        }
         let stored = self.try_edit(|s| {
-            Ok(crate::appetite_planning::resolve_from_spec(s, step_id, text).is_some())
+            Ok(crate::appetite_planning::resolve_from_spec(s, &step.id, size).is_some())
         });
         if let Err(err) = Box::pin(stored).await {
             tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
@@ -6557,7 +6583,7 @@ async fn git_out(
 }
 
 /// [`git_out`] with no ceiling: its output, or why it failed.
-async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_out(dir, args, None).await? {
         (true, out, _) => Ok(out),
         (false, _, err) => Err(err),
