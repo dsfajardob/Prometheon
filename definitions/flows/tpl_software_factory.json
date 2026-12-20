@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "definition_version": 2,
+  "definition_version": 3,
   "flow_id": "tpl_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
@@ -580,6 +580,24 @@
       "from_port": "workspace",
       "to_node": "agent-qa",
       "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-backend-report-qa",
+      "from_node": "agent-backend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-frontend-report-qa",
+      "from_node": "agent-frontend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },

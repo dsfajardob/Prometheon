@@ -3,7 +3,7 @@ use std::{cmp::Ordering, collections::BTreeMap};
 use flow_contracts::{FlowValue, NodeId, PortId, ports};
 use serde_json::{Value, json};
 
-use crate::output_checks::answer_approval;
+use crate::output_checks::{answer_approval, verdict_approval};
 
 /// Whitelisted top-level root identifiers permitted in safe flow expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -570,6 +570,15 @@ fn eval_value(expr: &Expr, ctx: &Value) -> Value {
 }
 
 fn eval_binary(op: BinaryOp, left: &Expr, right: &Expr, ctx: &Value) -> Value {
+    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+        && let Some(want) = approval_test(left, right)
+    {
+        let holds = ctx
+            .get(ExprRoot::Approved.as_key())
+            .and_then(Value::as_bool)
+            == Some(want);
+        return Value::Bool(holds == (op == BinaryOp::Eq));
+    }
     match op {
         BinaryOp::Or => {
             if is_truthy(&eval_value(left, ctx)) {
@@ -612,6 +621,53 @@ fn eval_binary(op: BinaryOp, left: &Expr, right: &Expr, ctx: &Value) -> Value {
         BinaryOp::In => Value::Bool(eval_in(&eval_value(left, ctx), &eval_value(right, ctx))),
         BinaryOp::Contains => Value::Bool(eval_in(&eval_value(right, ctx), &eval_value(left, ctx))),
     }
+}
+
+/// What a comparison asks of the answer's approval, in either order of the operands:
+/// `approved == true|false`, or `verdict == '<word>'` whose word is itself a verdict
+/// (`'approved'`, `'rejected'`, ...) as [`verdict_approval`] reads it. Both are answered from
+/// the context's `approved`, the one reading of a verdict; `None` is any other comparison.
+fn approval_test(left: &Expr, right: &Expr) -> Option<bool> {
+    let read = |path: &Expr, literal: &Expr| {
+        if let (Expr::Path { root, fields }, Expr::Literal(value)) = (path, literal)
+            && fields.is_empty()
+        {
+            return match (root, value) {
+                (ExprRoot::Approved, Value::Bool(b)) => Some(*b),
+                (ExprRoot::Verdict, Value::String(word)) => {
+                    verdict_approval(&FlowValue::Text(word.clone()))
+                }
+                (_, _) => None,
+            };
+        }
+        None
+    };
+    read(left, right).or_else(|| read(right, left))
+}
+
+/// Which branches of a group take their value when none of their conditions held (`whens`,
+/// `None` for a branch with no condition). Only a pair whose every condition asks the answer's
+/// approval ([`approval_test`]) and that asks both answers takes one: its false branches, as an
+/// answer that cannot be read is never an approval. Any other group takes none.
+#[must_use]
+pub(crate) fn unread_approval_branches(whens: &[Option<&str>]) -> Vec<bool> {
+    let read = |raw: &str| match parse_expr(raw) {
+        Ok(Expr::Binary {
+            op: BinaryOp::Eq,
+            left,
+            right,
+        }) => approval_test(&left, &right),
+        Ok(_) | Err(_) => None,
+    };
+    let reads: Vec<Option<Option<bool>>> = whens.iter().map(|w| w.map(read)).collect();
+    let asked: Vec<Option<bool>> = reads.iter().flatten().copied().collect();
+    let pair = asked.iter().all(Option::is_some)
+        && asked.contains(&Some(true))
+        && asked.contains(&Some(false));
+    reads
+        .iter()
+        .map(|r| pair && *r == Some(Some(false)))
+        .collect()
 }
 
 fn lookup_path<'a>(ctx: &'a Value, root: ExprRoot, fields: &[String]) -> &'a Value {
@@ -864,6 +920,7 @@ mod tests {
             "iteration": 2,
             "context": { "ready": true },
             "verdict": "approved",
+            "approved": true,
         });
 
         assert!(eval_when("output.verdict == \"approved\"", &ctx)?);
@@ -881,6 +938,61 @@ mod tests {
         assert!(eval_when("output.missing != 'foo'", &ctx)?);
         assert!(!eval_when("output.missing", &ctx)?);
         assert!(!eval_when("output.missing < 5", &ctx)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_verdict_is_read_as_approved_is_and_an_unread_approval_pair_takes_its_false_branch()
+    -> Result<(), String> {
+        let text = |s: &str| {
+            let port = PortId::from(ports::HARNESS_OUT_TEXT);
+            BTreeMap::from([(port, FlowValue::Text(s.to_owned()))])
+        };
+        // (the answer's ports, what it reads as): approved, rejected, unreadable, missing.
+        for (outputs, read) in [
+            (text("Approved: all 12 tests pass"), Some(true)),
+            (text("rejected: the login test fails"), Some(false)),
+            (text("Looks fine to me"), None),
+            (BTreeMap::new(), None),
+        ] {
+            let primary = outputs.values().next().cloned().unwrap_or(FlowValue::Skip);
+            let ctx = build_eval_context(&primary, Some(&outputs), None, 1, None);
+            for (raw, want) in [
+                ("approved == true", read == Some(true)),
+                ("verdict == 'approved'", read == Some(true)),
+                ("'approved' == verdict", read == Some(true)),
+                ("verdict == \"rejected\"", read == Some(false)),
+                ("approved == false", read == Some(false)),
+                ("verdict != 'approved'", read != Some(true)),
+            ] {
+                assert_eq!(eval_when(raw, &ctx)?, want, "{raw} on {outputs:?}");
+            }
+        }
+        for (whens, want) in [
+            (
+                &[Some("approved == true"), Some("approved == false")][..],
+                &[false, true][..],
+            ),
+            (
+                &[
+                    Some("verdict == 'rejected'"),
+                    None,
+                    Some("verdict == 'approved'"),
+                ],
+                &[true, false, false],
+            ),
+            (&[Some("approved == true")], &[false]),
+            (
+                &[Some("approved == true"), Some("tag == 'x'")],
+                &[false, false],
+            ),
+            (
+                &[Some("verdict == 'needs_fix'"), Some("approved == false")],
+                &[false, false],
+            ),
+        ] {
+            assert_eq!(unread_approval_branches(whens), want, "{whens:?}");
+        }
         Ok(())
     }
 
