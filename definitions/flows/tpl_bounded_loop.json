@@ -1,9 +1,10 @@
 {
   "schema_version": 1,
+  "definition_version": 2,
   "flow_id": "tpl_bounded_loop",
   "sort_index": 70,
   "name": "Iterative Verification Rounds",
-  "description": "Runs iterative implementation rounds until /tests_passed is truthy or round limits break, then writes an exit summary.",
+  "description": "Runs iterative implementation rounds until a round approves or round limits break, then writes an exit summary.",
   "is_template": true,
   "template_badge": "2-Step DAG · Fix Rounds",
   "engine_class": "TurnRoundFlowEngine",
@@ -84,7 +85,7 @@
       "agent_id": "agt_starter_backend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Iterate on fixes until tests_passed is true in the JSON result output."
+        "main_prompt": "Iterate on fixes until the checks pass. Start with the bare word approved or rejected on its own line, approved only when they pass, then give your evidence."
       },
       "turn_id": "turn_1_iterate",
       "round_id": null,
@@ -134,14 +135,8 @@
         "max_loop_tokens": 50000,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
-        "until_data": [
-          {
-            "JsonPointerTruthy": {
-              "port": "feedback",
-              "pointer": "/tests_passed"
-            }
-          }
-        ]
+        "until_data": [],
+        "exit_when": "approved == true"
       },
       "position": {
         "x": 472,
@@ -198,7 +193,7 @@
     {
       "id": "edge-loop-feedback",
       "from_node": "harness-loop-body",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "loop-controller",
       "to_port": "feedback",
       "kind": "LoopBack",

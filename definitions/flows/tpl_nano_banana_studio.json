@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "definition_version": 2,
   "flow_id": "tpl_nano_banana_studio",
   "sort_index": 20,
   "name": "Nano Banana Asset Studio",
@@ -144,7 +145,7 @@
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Validate asset resolution, contrast, and MIME conformance; emit /tests_passed verdict."
+        "main_prompt": "Validate asset resolution, contrast, and MIME conformance. Start with the bare word approved or rejected on its own line, then give your evidence."
       },
       "turn_id": "turn_2_studio",
       "round_id": null,
@@ -197,14 +198,8 @@
         "max_loop_tokens": 120000,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
-        "until_data": [
-          {
-            "JsonPointerTruthy": {
-              "port": "feedback",
-              "pointer": "/tests_passed"
-            }
-          }
-        ]
+        "until_data": [],
+        "exit_when": "approved == true"
       },
       "position": {
         "x": 824,
@@ -288,7 +283,7 @@
     {
       "id": "edge-nb-qa-loopback",
       "from_node": "agent-qa",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "asset-loop",
       "to_port": "feedback",
       "kind": "LoopBack",

@@ -318,7 +318,7 @@
     },
     {
       "source_node": "agent-qa",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "dev-loop",
       "target_port": "feedback",
       "kind": "LoopBack",
@@ -334,7 +334,7 @@
     },
     {
       "source_node": "agent-qa-int",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "int-loop",
       "target_port": "feedback",
       "kind": "LoopBack",
