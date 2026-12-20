@@ -788,7 +788,12 @@ async fn save_draft(
         validate_flow_for_write(&g)?;
         let path = flow_config_path(&st.data_dir, &g.id);
         let stored = tokio::fs::read_to_string(&path).await.ok();
-        let (cfg, body) = builder_flow_file_for_save(&mut g, f.config.settings, stored.as_deref())?;
+        let (cfg, body) = builder_flow_file_for_save(
+            &mut g,
+            f.config.settings,
+            f.config.appetite,
+            stored.as_deref(),
+        )?;
         let hash = flow_index_hash(&body);
         flows.push(SavedFlowWrite {
             graph: g,

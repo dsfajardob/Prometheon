@@ -1577,6 +1577,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'ModelRemoved':
         case 'BreakpointReached':
         case 'BlockedTrigger':
+        case 'AppetiteExceeded':
           return;
         default: {
           const unreachable: never = item.kind;

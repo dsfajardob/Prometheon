@@ -130,7 +130,7 @@ pub use session_runtime::{
     SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
-    AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
+    AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
     CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
     CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
@@ -1035,10 +1035,95 @@ pub struct FlowConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// The minutes of each appetite and how far a plan may go past it; missing means
+    /// `FlowAppetitePolicy::default()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<FlowAppetitePolicy>,
     /// Keys this version does not know, kept as they were (Rust-only).
     #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
     #[specta(skip)]
     pub extra: crate::storage::UnknownKeys,
+}
+
+/// `appetite` of a flow file: the minutes of active work each appetite allows, and the ratio a
+/// plan's preselected cards may reach before the plan is refused. Checked when the file is
+/// read: minutes above 0 and ascending (small, medium, large), `overflow_ratio` at least 1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Type)]
+pub struct FlowAppetitePolicy {
+    pub small_minutes: u32,
+    pub medium_minutes: u32,
+    pub large_minutes: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub overflow_ratio: f64,
+}
+
+impl Default for FlowAppetitePolicy {
+    fn default() -> Self {
+        Self {
+            small_minutes: 15,
+            medium_minutes: 60,
+            large_minutes: 240,
+            overflow_ratio: 1.5,
+        }
+    }
+}
+
+impl FlowAppetitePolicy {
+    /// # Errors
+    /// Minutes of 0 or not ascending, or an `overflow_ratio` below 1 (or not a number).
+    pub fn validate(&self) -> Result<(), String> {
+        let (s, m, l) = (self.small_minutes, self.medium_minutes, self.large_minutes);
+        if s == 0 || s >= m || m >= l {
+            return Err(format!(
+                "appetite: minutes must be above 0 and ascending, got {s}, {m}, {l}"
+            ));
+        }
+        if !(self.overflow_ratio >= 1.0 && self.overflow_ratio.is_finite()) {
+            return Err(format!(
+                "appetite.overflow_ratio: {} is below 1",
+                self.overflow_ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for FlowAppetitePolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A key left out takes its default; the whole policy is checked after.
+        fn small() -> u32 {
+            FlowAppetitePolicy::default().small_minutes
+        }
+        fn medium() -> u32 {
+            FlowAppetitePolicy::default().medium_minutes
+        }
+        fn large() -> u32 {
+            FlowAppetitePolicy::default().large_minutes
+        }
+        fn ratio() -> f64 {
+            FlowAppetitePolicy::default().overflow_ratio
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default = "small")]
+            small_minutes: u32,
+            #[serde(default = "medium")]
+            medium_minutes: u32,
+            #[serde(default = "large")]
+            large_minutes: u32,
+            #[serde(default = "ratio")]
+            overflow_ratio: f64,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let policy = Self {
+            small_minutes: raw.small_minutes,
+            medium_minutes: raw.medium_minutes,
+            large_minutes: raw.large_minutes,
+            overflow_ratio: raw.overflow_ratio,
+        };
+        policy.validate().map_err(serde::de::Error::custom)?;
+        Ok(policy)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1745,6 +1830,7 @@ mod tests {
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
+            appetite: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_multi_turn_router"),

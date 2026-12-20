@@ -324,6 +324,18 @@ pub enum CardSize {
     L,
 }
 
+/// How much active work the user means a session to take. The minutes of each size are the
+/// flow's `FlowAppetitePolicy`; `Auto` takes the size the specification's first line names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AppetiteChoice {
+    #[default]
+    Auto,
+    Small,
+    Medium,
+    Large,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SessionCard {
     pub id: CardId,
@@ -744,6 +756,16 @@ pub struct Session {
     /// The latest estimate, recomputed as cards finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_estimate: Option<crate::session_runtime::SessionEstimate>,
+    /// The appetite the user chose; missing means `Auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<AppetiteChoice>,
+    /// The size the session is held to: the chosen one, or for `Auto` the one the
+    /// specification's `Size:` line names. Never `Auto`; missing until it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_appetite: Option<AppetiteChoice>,
+    /// Active work went past the appetite and the user was told, once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_warned: Option<bool>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -770,6 +792,8 @@ pub enum AttentionKind {
     BreakpointReached,
     /// A trigger fired but did not start its session (failed checks or its daily ceiling).
     BlockedTrigger,
+    /// A session's active work went past its appetite. Work goes on; the user is told once.
+    AppetiteExceeded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

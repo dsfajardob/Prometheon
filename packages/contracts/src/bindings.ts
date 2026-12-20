@@ -483,6 +483,12 @@ export type AppearancePreferences = {
 	motion?: MotionPreference | null,
 };
 
+/**
+ *  How much active work the user means a session to take. The minutes of each size are the
+ *  flow's `FlowAppetitePolicy`; `Auto` takes the size the specification's first line names.
+ */
+export type AppetiteChoice = "auto" | "small" | "medium" | "large";
+
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
 	session_id?: SessionId | null,
@@ -575,7 +581,9 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  A session holds at a breakpoint before a node runs. */
 "BreakpointReached" | 
 /**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
-"BlockedTrigger";
+"BlockedTrigger" | 
+/**  A session's active work went past its appetite. Work goes on; the user is told once. */
+"AppetiteExceeded";
 
 /**
  *  The owners a card in one folder of a session may get, computed from the flow's router edges
@@ -1737,6 +1745,18 @@ export type FlowAgentBindingDef = {
 	owned_paths?: string[] | null,
 };
 
+/**
+ *  `appetite` of a flow file: the minutes of active work each appetite allows, and the ratio a
+ *  plan's preselected cards may reach before the plan is refused. Checked when the file is
+ *  read: minutes above 0 and ascending (small, medium, large), `overflow_ratio` at least 1.
+ */
+export type FlowAppetitePolicy = {
+	small_minutes: number,
+	medium_minutes: number,
+	large_minutes: number,
+	overflow_ratio: number,
+};
+
 export type FlowCodeBindingDef = {
 	node_id: NodeId,
 	label: string,
@@ -1777,6 +1797,11 @@ export type FlowConfigFile = {
 	settings?: FlowSettings | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
+	/**
+	 *  The minutes of each appetite and how far a plan may go past it; missing means
+	 *  `FlowAppetitePolicy::default()`.
+	 */
+	appetite?: FlowAppetitePolicy | null,
 };
 
 export type FlowConfigFileDocument = {
@@ -4643,6 +4668,15 @@ export type Session = {
 	first_estimate?: SessionEstimate | null,
 	/**  The latest estimate, recomputed as cards finish. */
 	current_estimate?: SessionEstimate | null,
+	/**  The appetite the user chose; missing means `Auto`. */
+	appetite?: AppetiteChoice | null,
+	/**
+	 *  The size the session is held to: the chosen one, or for `Auto` the one the
+	 *  specification's `Size:` line names. Never `Auto`; missing until it is known.
+	 */
+	resolved_appetite?: AppetiteChoice | null,
+	/**  Active work went past the appetite and the user was told, once. */
+	appetite_warned?: boolean | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -4981,6 +5015,10 @@ cards?: CardId[] | null } |
  *  logged is the session's `first_estimate`; the latest is its `current_estimate`.
  */
 { type: "plan_estimated"; estimate: SessionEstimate } | 
+/**  The session's active work went past its appetite. Logged once; work goes on. */
+{ type: "appetite_exceeded"; 
+/**  The resolved size, never `Auto`. */
+appetite: AppetiteChoice; appetite_minutes: number; active_secs: number } | 
 /**
  *  Git commits as someone else in this folder than when the session started (compared in
  *  memory); the merge went ahead with the identity from `source`. Stored in the session's

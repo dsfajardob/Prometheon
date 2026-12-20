@@ -19,13 +19,14 @@ use axum::{
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AgentProfile, FLOW_FILE_SCHEMA_VERSION, FieldValidationError,
-    FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph, FlowGraphUiMeta, FlowId,
-    FlowNode, FlowRoundDef, FlowSettings, FlowTemplateListEntry, FlowTurnDef, FlowValue,
-    HarnessDescriptor, HarnessId, ImportFlowResponse, ImportQuarantineReport,
-    InstantiateTemplateRequest, InstantiateTemplateResponse, MAX_CHECK_RETRIES, NodeId, NodeKind,
-    NodePosition, OutputContract, OutputKind, PluginId, ProjectSettingsFile, RouterBranchRule,
-    StepId, ValidateFlowResponse, ValidationError, WorkspacePaths, YoloConfig,
-    default_ports_for_kind, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
+    FlowAppetitePolicy, FlowConfigFile, FlowConfigFileDocument, FlowEngineBackend, FlowGraph,
+    FlowGraphUiMeta, FlowId, FlowNode, FlowRoundDef, FlowSettings, FlowTemplateListEntry,
+    FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId, ImportFlowResponse,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
+    MAX_CHECK_RETRIES, NodeId, NodeKind, NodePosition, OutputContract, OutputKind, PluginId,
+    ProjectSettingsFile, RouterBranchRule, StepId, ValidateFlowResponse, ValidationError,
+    WorkspacePaths, YoloConfig, default_ports_for_kind, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
@@ -429,6 +430,41 @@ pub(crate) fn stored_flow_settings(stored_file: Option<&str>) -> Option<FlowSett
         .and_then(|value| serde_json::from_value::<FlowSettings>(value).ok())
 }
 
+/// The appetite policy of a stored flow file (its current text, if any); None when it has none.
+/// It travels with the file like its settings: the graph does not carry it.
+pub(crate) fn stored_flow_appetite(stored_file: Option<&str>) -> Option<FlowAppetitePolicy> {
+    stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| value.get_mut("appetite").map(serde_json::Value::take))
+        .and_then(|value| serde_json::from_value::<FlowAppetitePolicy>(value).ok())
+}
+
+/// What a flow file carries that its graph does not: the settings beyond the YOLO part, and the
+/// appetite policy. Taken from the file a flow is made from (import, duplicate, template,
+/// restored version), or else from the stored file being written over.
+pub(crate) struct FlowFileSource {
+    pub(crate) settings: Option<FlowSettings>,
+    pub(crate) appetite: Option<FlowAppetitePolicy>,
+}
+
+impl FlowFileSource {
+    /// The settings (whole) and the appetite policy of `config`.
+    pub(crate) fn of(config: &FlowConfigFile) -> Self {
+        Self {
+            settings: Some(config.settings.clone().unwrap_or_default()),
+            appetite: config.appetite,
+        }
+    }
+
+    /// The settings and the appetite policy of a stored flow file's text.
+    pub(crate) fn stored(stored_file: Option<&str>) -> Self {
+        Self {
+            settings: stored_flow_settings(stored_file),
+            appetite: stored_flow_appetite(stored_file),
+        }
+    }
+}
+
 /// Raise when what the `flows` index keeps of a flow file changes (`2`: the graph carries the
 /// flow's default YOLO switches). It is mixed into the hash stored with each row, so a row indexed
 /// before the change no longer matches its file and is brought up to date once at start.
@@ -463,12 +499,14 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
 /// The flow file to write for `graph`. A graph carries only the YOLO part of the flow's
 /// settings, so the other settings (rounds cap, delivery, commit author) come from `base`: the
 /// stored file being written over, or the file a flow is imported or duplicated from. The YOLO
-/// switches are the graph's.
+/// switches are the graph's. The appetite policy is `appetite`, from the same place as `base`.
 pub(crate) fn flow_config_for_save(
     graph: &FlowGraph,
     base: Option<FlowSettings>,
+    appetite: Option<FlowAppetitePolicy>,
 ) -> Result<FlowConfigFile, DaemonError> {
     let mut config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
+    config.appetite = appetite;
     if let Some(base) = base {
         let from_graph = config.settings.take().unwrap_or_default();
         let merged = FlowSettings {
@@ -484,9 +522,11 @@ pub(crate) fn flow_config_for_save(
 /// The flow file a builder draft saves for `graph`. Settings the draft writes (`written`) are
 /// taken as written: its graph carries the same YOLO part. A draft without settings keeps the
 /// stored file's settings (`stored_file`) whole, YOLO included, and `graph` gets that YOLO part.
+/// The appetite policy likewise: the draft's (`written_appetite`), or else the stored file's.
 pub(crate) fn builder_flow_config_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
+    written_appetite: Option<FlowAppetitePolicy>,
     stored_file: Option<&str>,
 ) -> Result<FlowConfigFile, DaemonError> {
     let settings = match written {
@@ -497,7 +537,8 @@ pub(crate) fn builder_flow_config_for_save(
             kept
         }
     };
-    flow_config_for_save(graph, Some(settings))
+    let appetite = written_appetite.or_else(|| stored_flow_appetite(stored_file));
+    flow_config_for_save(graph, Some(settings), appetite)
 }
 
 /// [`builder_flow_config_for_save`] and the text to write over the stored file `stored_file`
@@ -505,9 +546,10 @@ pub(crate) fn builder_flow_config_for_save(
 pub(crate) fn builder_flow_file_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
+    written_appetite: Option<FlowAppetitePolicy>,
     stored_file: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
-    let config = builder_flow_config_for_save(graph, written, stored_file)?;
+    let config = builder_flow_config_for_save(graph, written, written_appetite, stored_file)?;
     let body = flow_file_body(&config, stored_file)?;
     Ok((config, body))
 }
@@ -530,24 +572,28 @@ pub(crate) fn flow_file_body(
 /// `stored` is the text of the file being written over (see [`flow_file_body`]).
 fn build_flow_config(
     graph: &FlowGraph,
-    base: Option<FlowSettings>,
+    source: FlowFileSource,
     stored: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = flow_config_for_save(graph, base)?;
+    let config = flow_config_for_save(graph, source.settings, source.appetite)?;
     let body = flow_file_body(&config, stored)?;
     Ok((config, body))
 }
 
 fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
-    Ok(build_flow_config(graph, None, None)?.1)
+    let source = FlowFileSource {
+        settings: None,
+        appetite: None,
+    };
+    Ok(build_flow_config(graph, source, None)?.1)
 }
 
 /// Writes `{data_dir}/flows/{flow_id}.json` first, upserts the SQLite index row (rolling back on
 /// DB failure), and records an immutable version in `{data_dir}/flows/.history/{flow_id}/`.
-/// The settings the graph does not carry stay as the stored file has them.
+/// The settings and the appetite policy the graph does not carry stay as the stored file has them.
 pub async fn persist_flow_file_first(
     db: &DaemonDb,
     data_dir: &Path,
@@ -558,19 +604,19 @@ pub async fn persist_flow_file_first(
 }
 
 /// [`persist_flow_file_first`] for a flow made from another file (import, duplicate, template,
-/// restored version): the settings the graph does not carry come from `source` instead of the
-/// stored file.
+/// restored version): the settings and the appetite policy the graph does not carry come from
+/// `source` instead of the stored file.
 pub(crate) async fn persist_flow_file_with_settings(
     db: &DaemonDb,
     data_dir: &Path,
     graph: &FlowGraph,
     restored_from: Option<u32>,
-    source: Option<FlowSettings>,
+    source: Option<FlowFileSource>,
 ) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
-    let base = source.or_else(|| stored_flow_settings(previous.as_deref()));
-    let (config, body) = build_flow_config(graph, base, previous.as_deref())?;
+    let source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
+    let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
     if let Err(err) = db.upsert_flow_with_hash(graph, &hash).await {
@@ -1587,7 +1633,7 @@ async fn import_flow(
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     let (config, graph, report) = prepare_imported_flow(&state, raw_value, false).await?;
-    let source = config.settings.unwrap_or_default();
+    let source = FlowFileSource::of(&config);
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
     Ok(import_flow_http_response(
         graph,
@@ -1904,7 +1950,11 @@ async fn duplicate_flow(
             .await
             .ok(),
     };
-    let source = stored_flow_settings(source_file.as_deref()).unwrap_or_default();
+    let source = FlowFileSource::stored(source_file.as_deref());
+    let source = FlowFileSource {
+        settings: Some(source.settings.unwrap_or_default()),
+        ..source
+    };
     persist_flow_file_with_settings(&state.db, &state.data_dir, &graph, None, Some(source)).await?;
 
     Ok((StatusCode::CREATED, Json(graph)))
@@ -2035,14 +2085,14 @@ async fn instantiate_flow_template(
         created_profiles.push(saved);
     }
 
-    // The template's settings come along whole, not only the YOLO part its graph carries.
-    let template_settings = template_config.settings.clone().unwrap_or_default();
+    // The template's settings come along whole, not only the YOLO part its graph carries, and
+    // so does its appetite policy.
     persist_flow_file_with_settings(
         &state.db,
         &state.data_dir,
         &plan.flow,
         None,
-        Some(template_settings),
+        Some(FlowFileSource::of(&template_config)),
     )
     .await
     .map_err(Spec002ApiError::from)?;
@@ -2226,7 +2276,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut graph =
             (preconfigured_flow_graph_templates().into_iter().next()).ok_or("no template")?;
-        let (config, body) = builder_flow_file_for_save(&mut graph, None, None)?;
+        let (config, body) = builder_flow_file_for_save(&mut graph, None, None, None)?;
         let mut stored: serde_json::Value = serde_json::from_str(&body)?;
         let future = serde_json::json!({ "nested": [1, "two"] });
         stored["future_key"] = future.clone();
@@ -2246,8 +2296,12 @@ mod tests {
         stored[cleared] = old;
         stored["description"] = serde_json::json!("old");
         for written in [None, Some(FlowSettings::default())] {
-            let (_, saved) =
-                builder_flow_file_for_save(&mut graph.clone(), written, Some(&stored.to_string()))?;
+            let (_, saved) = builder_flow_file_for_save(
+                &mut graph.clone(),
+                written,
+                None,
+                Some(&stored.to_string()),
+            )?;
             let saved: serde_json::Value = serde_json::from_str(&saved)?;
             assert_eq!(saved.get("future_key"), Some(&future));
             assert_eq!(saved.get(cleared), None);
@@ -2257,14 +2311,18 @@ mod tests {
         let mut with_secret = stored.clone();
         with_secret["future_key"] =
             serde_json::json!({ "token": format!("sk-{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6") });
-        let leaked =
-            builder_flow_file_for_save(&mut graph.clone(), None, Some(&with_secret.to_string()));
+        let leaked = builder_flow_file_for_save(
+            &mut graph.clone(),
+            None,
+            None,
+            Some(&with_secret.to_string()),
+        );
         assert!(
             leaked.is_err(),
             "a kept secret was written back: {leaked:?}"
         );
         stored["schema_version"] = serde_json::json!(2);
-        let refused = builder_flow_file_for_save(&mut graph, None, Some(&stored.to_string()));
+        let refused = builder_flow_file_for_save(&mut graph, None, None, Some(&stored.to_string()));
         assert!(matches!(refused, Err(DaemonError::NewerStore(_))));
         Ok(())
     }
@@ -2316,20 +2374,42 @@ mod tests {
 
         let draft = file(serde_json::to_value(&written)?)?;
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
-        let saved =
-            builder_flow_config_for_save(&mut graph, draft.settings.clone(), Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(
+            &mut graph,
+            draft.settings.clone(),
+            None,
+            Some(&stored_text),
+        )?;
         assert_eq!(saved.settings, Some(written));
 
         let mut draft = file(serde_json::Value::Null)?;
         draft.settings = None;
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
-        let saved = builder_flow_config_for_save(&mut graph, None, Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, Some(&stored_text))?;
         assert_eq!(saved.settings, Some(stored));
-        let yolo = graph.ui_meta.and_then(|m| m.default_yolo);
+        let yolo = graph.ui_meta.clone().and_then(|m| m.default_yolo);
         assert_eq!(
             yolo.and_then(|y| y.auto_resolve_gates),
             Some(vec![flow_contracts::GateKind::ApproveCard])
         );
+
+        // The appetite policy likewise: the draft's when it has one, else the stored file's.
+        let kept = FlowAppetitePolicy {
+            large_minutes: 480,
+            ..FlowAppetitePolicy::default()
+        };
+        let mut with_policy = file(serde_json::Value::Null)?;
+        with_policy.appetite = Some(kept);
+        let stored_text = serde_json::to_string(&with_policy)?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, Some(&stored_text))?;
+        assert_eq!(saved.appetite, Some(kept));
+        let drafted = FlowAppetitePolicy {
+            overflow_ratio: 2.0,
+            ..kept
+        };
+        let saved =
+            builder_flow_config_for_save(&mut graph, None, Some(drafted), Some(&stored_text))?;
+        assert_eq!(saved.appetite, Some(drafted));
         Ok(())
     }
 

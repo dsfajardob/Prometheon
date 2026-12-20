@@ -105,10 +105,10 @@ describe('session breakpoints', () => {
       ['Data', () => { fireEvent.click(screen.getByTestId('breakpoint-skip-toggle')); fireEvent.change(screen.getByTestId('breakpoint-output'), { target: { value: 'not json' } }); fireEvent.click(screen.getByTestId('breakpoint-skip-send')); }, null, 'not valid JSON'],
       ['Data', (onResolve) => { onResolve.mockResolvedValue('The manual output does not meet the Data output contract'); fireEvent.click(screen.getByTestId('breakpoint-skip-toggle')); fireEvent.change(screen.getByTestId('breakpoint-output'), { target: { value: '{}' } }); fireEvent.click(screen.getByTestId('breakpoint-skip-send')); }, { action: 'skip_with_manual_output', output: { Json: {} } }, 'does not meet the Data output contract'],
     ];
-    for (const [kind, act, sent, error] of cases) {
+    for (const [kind, trigger, sent, error] of cases) {
       const onResolve = vi.fn().mockResolvedValue(null);
       render(<BreakpointInspectorDrawer held={heldAt(kind)} label="Dev" notice={null} onResolve={onResolve} onClose={vi.fn()} />);
-      act(onResolve);
+      trigger(onResolve);
       if (sent !== null) await waitFor(() => { expect(onResolve).toHaveBeenCalledWith(sent); });
       else expect(onResolve).not.toHaveBeenCalled();
       if (error !== null) expect((await screen.findByTestId('breakpoint-error')).textContent).toContain(error);
