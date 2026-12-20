@@ -207,6 +207,23 @@
         "view": "table",
         "data_file": "brain/history.json",
         "actions": ["brain_undo"]
+      },
+      {
+        "id": "knowledge_path",
+        "title": "Knowledge path",
+        "slot": "inspector_panel",
+        "view": "trace",
+        "data_file": "paths/default.json",
+        "actions": ["brain_undo", "brain_undo_note"]
+      },
+      {
+        "id": "turn_knowledge_line",
+        "title": "Knowledge used",
+        "slot": "session_view_section",
+        "session_view": "turn",
+        "view": "text",
+        "data_file": "paths/default.json",
+        "actions": []
       }
     ],
     "agents": [
