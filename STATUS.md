@@ -37,7 +37,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   from the rows and this file if it is gone.
 - **Left over from the reviews:** nothing lives only in the scratchpad now. In the epic:
   rows TEAM-09 (one reading of an answer), TEAM-10 (locked documents, templates), TEAM-11 (UI
-  import and size wording), TEAM-12 (tests that fail under load). Later: the "Carried over"
+  import and size wording), TEAM-12 and 12B (tests that fail under load: the cause of two is a
+  daemon race, card routes answering 409 with no version sent). Later: the "Carried over"
   lines of EPC-008 (QA loop, Integration, whole-flow runs), EPC-013 (prices), EPC-016 (Home).
 - **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
   step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
@@ -73,6 +74,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-342 of 638 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+342 of 639 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
