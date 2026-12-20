@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { AgentProfile } from '@prometheon/contracts';
 import {
   findSecretPatternMatches,
   loadBuiltInFlowConfigDefinitions,
@@ -9,7 +10,7 @@ import {
   validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
-import { BUNDLED_FLOW_DEFINITION_FILES } from './generatedDefinitions';
+import { BUNDLED_AGENT_DEFINITION_FILES, BUNDLED_FLOW_DEFINITION_FILES } from './generatedDefinitions';
 
 describe('definitionRegistry secret scanning', () => {
   it('flags sk-live-, sk-test-, sk-ant-, ghp_, AIza, AKIA, xoxb-, Bearer, and KEY=VALUE while allowing bare env names', () => {
@@ -73,6 +74,38 @@ describe('definitionRegistry secret scanning', () => {
   });
 });
 
+describe('definitionRegistry definition_version', () => {
+  it('keeps a version of 1 or more, accepts files without one and refuses any other value', () => {
+    const files = [
+      [BUNDLED_FLOW_DEFINITION_FILES[0], parseAndValidateFlowConfigJson],
+      [BUNDLED_AGENT_DEFINITION_FILES[0], parseAndValidateAgentConfigJson],
+    ] as const;
+    const cases: readonly (readonly [unknown, number | null | 'refused'])[] = [
+      [undefined, null], [null, null], [1, 1], [7, 7],
+      [0, 'refused'], [-1, 'refused'], [1.5, 'refused'], ['2', 'refused'],
+    ];
+    for (const [entry, parse] of files) {
+      if (entry === undefined) throw new Error('bundled definition missing');
+      for (const [version, expected] of cases) {
+        const parsed: unknown = JSON.parse(entry.rawJson);
+        if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+        const raw: Record<string, unknown> = { ...parsed };
+        if (version === undefined) delete raw['definition_version'];
+        else raw['definition_version'] = version;
+        const result = parse(JSON.stringify(raw));
+        const label = `${entry.fileName} ${String(version)}`;
+        if (expected === 'refused') {
+          expect(result.ok, label).toBe(false);
+          if (!result.ok) expect(result.errors.join(' '), label).toContain('definition_version');
+        } else {
+          expect(result.ok, label).toBe(true);
+          if (result.ok) expect(result.config.definition_version ?? null, label).toBe(expected);
+        }
+      }
+    }
+  });
+});
+
 describe('definitionRegistry step transition fields', () => {
   const step = (id: string, order: number, output: string, extra: object = {}): object => ({
     id, order_index: order, title: id, description: '', output_name: output, ...extra,
@@ -127,10 +160,49 @@ describe('definitionRegistry step transition fields', () => {
   });
 });
 
+/**
+ * A small flow of its own for the step check cases: one step whose nodes are a writer declaring
+ * `docs/architecture.md` (Text), a planner (Cards) capturing `docs/product-spec.md` by an exact
+ * path and `notes/*.md` by a pattern, and a checker; with its agents.
+ */
+function checkedFlow(): { readonly rawJson: string; readonly agents: readonly AgentProfile[] } {
+  const link = (id: string, from: string, port: string, to: string): object => ({
+    id, from_node: from, from_port: port, to_node: to, to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff',
+  });
+  const node = (id: string, agent: string, y: number, more: object = {}): object => ({
+    node_id: id, label: id, agent_id: agent, turn_id: 'spec', position: { x: 300, y }, ...more,
+  });
+  const flow = {
+    schema_version: 1, flow_id: 'flw_checked', name: 'Checked', description: '', is_template: true,
+    engine_class: 'TurnRoundFlowEngine',
+    start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+    end_node: { node_id: 'end', label: 'End', position: { x: 900, y: 0 } },
+    turns: [{ id: 'spec', order_index: 1, title: 'Spec', description: '', output_kind: 'Text' }],
+    agents: [
+      node('agent-architect', 'agt_architect', 0),
+      node('agent-pm', 'agt_pm', 200, { output_globs: ['docs/product-spec.md', 'notes/*.md'] }),
+      node('agent-qa', 'agt_qa', 400, { output_kind: 'Verdict' }),
+    ],
+    connections: [
+      link('e1', 'start', 'out', 'agent-architect'),
+      link('e2', 'agent-architect', 'text', 'agent-pm'),
+      link('e3', 'agent-pm', 'text', 'agent-qa'),
+    ],
+    inputs: [], loops: [],
+  };
+  const [base] = loadBuiltInStarterAgents();
+  if (base === undefined) throw new Error('no agent');
+  const agents: AgentProfile[] = [
+    { ...base, id: 'agt_architect', output_contract: { kind: 'text', expected_files: ['docs/architecture.md'] } },
+    { ...base, id: 'agt_pm', output_contract: { kind: 'cards' } },
+    { ...base, id: 'agt_qa', output_contract: { kind: 'verdict' } },
+  ];
+  return { rawJson: JSON.stringify(flow), agents };
+}
+
 describe('definitionRegistry step check fields', () => {
   it('keeps valid check fields and names each one that points nowhere', () => {
-    const shipped = BUNDLED_FLOW_DEFINITION_FILES.find((e) => e.fileName === 'flows/tpl_software_factory.json');
-    if (shipped === undefined) throw new Error('shipped flow missing');
+    const shipped = checkedFlow();
     const withFirstStep = (fields: object): string => {
       const flow: unknown = JSON.parse(shipped.rawJson);
       if (typeof flow !== 'object' || flow === null || !('turns' in flow) || !Array.isArray(flow.turns)) {
@@ -159,9 +231,12 @@ describe('definitionRegistry step check fields', () => {
       [{ ...qa, protected_documents: ['docs/*.md'] }, 'not a pattern'],
       [{ ...qa, protected_documents: ['docs/spec.md'] }, '"docs/spec.md" is not a document of record this step declares'],
       [{ ...qa, protected_documents: 'docs/architecture.md' }, 'protected_documents must be a list of paths'],
+      // A path a node of the step captures by a pattern only, or by nobody.
+      [{ ...qa, protected_documents: ['notes/a.md'] }, '"notes/a.md" is not a document of record this step declares'],
+      [{ ...qa, protected_documents: ['docs/other.md'] }, '"docs/other.md" is not a document of record this step declares'],
     ];
     for (const [fields, expected] of cases) {
-      const result = parseAndValidateFlowConfigJson(withFirstStep(fields), { knownAgents: loadBuiltInStarterAgents() });
+      const result = parseAndValidateFlowConfigJson(withFirstStep(fields), { knownAgents: shipped.agents });
       if (expected === null) {
         expect(result.ok, JSON.stringify(fields)).toBe(true);
         if (result.ok) expect(result.config.turns[0]).toMatchObject({ ...fields, ...('protected_documents' in fields ? valid : {}) });
@@ -169,6 +244,11 @@ describe('definitionRegistry step check fields', () => {
         expect(result.ok ? '' : result.errors.join(' '), expected).toContain(expected);
       }
     }
+    // A path a node of the step captures exactly.
+    const captured = parseAndValidateFlowConfigJson(withFirstStep({ ...qa, protected_documents: ['docs/product-spec.md'] }), {
+      knownAgents: shipped.agents,
+    });
+    expect(captured.ok ? captured.config.turns[0]?.protected_documents : captured.errors).toEqual(['docs/product-spec.md']);
     // With no agent list (the import modal before agents load), which documents a step declares
     // is left to the daemon, as unknown agent ids are; the path's shape is still checked.
     expect(parseAndValidateFlowConfigJson(withFirstStep({ ...qa, protected_documents: ['docs/spec.md'] })).ok).toBe(true);

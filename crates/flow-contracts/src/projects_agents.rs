@@ -801,8 +801,20 @@ pub struct AgentConfigFile {
     /// The agent's loop guard. [`LoopGuardConfig::default`] when missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard: Option<LoopGuardConfig>,
+    /// The version of this definition, raised by whoever ships a new one; missing means 1.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::deserialize_definition_version"
+    )]
+    #[specta(type = Option<NonZeroU32>)]
+    pub definition_version: Option<NonZeroU32>,
     /// Keys this version does not know, kept as they were (Rust-only).
-    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[serde(
+        flatten,
+        skip_serializing_if = "crate::storage::UnknownKeys::is_empty",
+        deserialize_with = "crate::deserialize_definition_extra"
+    )]
     #[specta(skip)]
     pub extra: crate::storage::UnknownKeys,
     /// Plugins this agent turns on or off, or whose settings it changes, by plugin id.
@@ -820,6 +832,10 @@ pub struct AgentConfigFileDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<AgentConfigFile>,
     pub raw_json: String,
+    /// A newer shipped version of this definition, when there is one. Worked out when the file is
+    /// read, never stored in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available_version: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

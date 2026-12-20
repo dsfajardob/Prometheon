@@ -34,7 +34,7 @@ use crate::{
     workspace_stores::WorkspaceSearch,
 };
 
-const HISTORY_DIR: &str = ".history";
+pub(crate) const HISTORY_DIR: &str = ".history";
 static DEFINITION_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) async fn lock_definition_writes() -> tokio::sync::MutexGuard<'static, ()> {
@@ -65,7 +65,7 @@ pub(crate) fn etag_header(rev: u32) -> HeaderMap {
         .unwrap_or_default()
 }
 
-fn summary_at(
+pub(crate) fn summary_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     idx: usize,
@@ -377,7 +377,7 @@ pub(crate) fn map_path_err(err: std::io::Error) -> DaemonError {
     }
 }
 
-fn detail_at(
+pub(crate) fn detail_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     rev: u32,
@@ -389,10 +389,26 @@ fn detail_at(
     })
 }
 
-fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
+pub(crate) fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
     read_versions_ascending(dir)
         .into_iter()
         .find(|v| v.revision == rev)
+}
+
+/// The `definition_version` that revision `rev` of the global agent `agent_id` recorded: the
+/// file a restore of it writes carries it (as a flow restore carries its revision's), not the
+/// current file's. None when the revision recorded none.
+pub(crate) fn restored_agent_version(
+    data_dir: &Path,
+    agent_id: &AgentId,
+    rev: u32,
+) -> Option<std::num::NonZeroU32> {
+    let dir = agent_history_dir_for(data_dir, None, agent_id).ok()?;
+    let mut target = stored_version(&dir, rev)?;
+    let version = target.definition.get_mut("definition_version")?.take();
+    flow_contracts::deserialize_definition_version(version)
+        .ok()
+        .flatten()
 }
 
 async fn restore_agent_version(

@@ -122,6 +122,20 @@ function isSafeDefinitionId(id: string): boolean {
   return SAFE_DEFINITION_ID_REGEX.test(trimmed);
 }
 
+/**
+ * The `definition_version` rule for flow and agent files (the same in the daemon and in
+ * `scripts/sync-definitions.mjs`): missing or null means version 1, anything else must be an
+ * integer of 1 or more.
+ */
+export function definitionVersionError(version: number | null | undefined): string | null {
+  if (version === undefined || version === null) {
+    return null;
+  }
+  return Number.isInteger(version) && version >= 1 && version <= 4294967295
+    ? null
+    : `definition_version must be an integer of 1 or more, got ${String(version)}.`;
+}
+
 function parseJsonUnknown(rawJson: string): unknown {
   const parsed: unknown = JSON.parse(rawJson);
   return parsed;
@@ -294,6 +308,10 @@ export function parseAndValidateAgentConfigJson(
       `Unsupported agent schema_version ${String(config.schema_version)} (expected 1).`,
     );
   }
+  const agentVersionError = definitionVersionError(config.definition_version);
+  if (agentVersionError !== null) {
+    errors.push(agentVersionError);
+  }
   if (!isSafeDefinitionId(config.agent_id)) {
     errors.push(
       `Invalid agent_id "${config.agent_id}": must be a non-empty safe identifier without path separators.`,
@@ -384,6 +402,10 @@ export function parseAndValidateFlowConfigJson(
     errors.push(
       `Unsupported flow schema_version ${String(config.schema_version)} (expected 1).`,
     );
+  }
+  const flowVersionError = definitionVersionError(config.definition_version);
+  if (flowVersionError !== null) {
+    errors.push(flowVersionError);
   }
   if (!isSafeDefinitionId(config.flow_id)) {
     errors.push(
@@ -580,7 +602,7 @@ const STEP_SKIP_CONDITIONS: ReadonlySet<unknown> = new Set(['input_is_spec', 'us
 const STEP_MODES: ReadonlySet<unknown> = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
 const CONDITION_WORDS: ReadonlySet<string> = new Set([
-  'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null',
+  'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null',
 ]);
 const CONDITION_KEYWORDS: ReadonlySet<string> = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS: ReadonlySet<string> = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
@@ -718,28 +740,37 @@ function isDocumentOfRecordPath(path: string): boolean {
   return !/[*?[{]/.test(path) && isSafeRelativePath(path);
 }
 
-/** The documents of record a step's own agents declare in their Text output contracts. */
-function stepDocumentsOfRecord(
+/**
+ * A protected document is a safe relative file path that an agent bound to the step declares
+ * in its Text contract's expected files, or that an agent node of the step lists in its
+ * `output_globs` as an exact path (no `*`, `?`, `[` or `{`).
+ *
+ * The documents a step may protect; the rule of Rust `protectable_documents`.
+ */
+function stepProtectableDocuments(
   stepId: unknown,
   bindings: readonly Record<string, unknown>[],
   agents: readonly AgentProfile[],
 ): Set<string> {
-  const declared = new Set<string>();
+  const may = new Set<string>();
   for (const binding of bindings.filter((b) => b['turn_id'] === stepId)) {
     const contract = agents.find((a) => a.id === binding['agent_id'])?.output_contract;
-    if (contract?.kind !== 'text') continue;
-    for (const file of contract.expected_files.map((f) => f.trim())) {
-      if (isDocumentOfRecordPath(file)) declared.add(file);
+    const declared = contract?.kind === 'text' ? contract.expected_files : [];
+    const globs = binding['output_globs'];
+    const captured = Array.isArray(globs) ? globs.filter((g): g is string => typeof g === 'string') : [];
+    for (const file of [...declared, ...captured].map((f) => f.trim())) {
+      if (isDocumentOfRecordPath(file)) may.add(file);
     }
   }
-  return declared;
+  return may;
 }
 
 /**
  * Checks the optional step fields `check_by`, `max_check_retries`, `protected_documents` and
  * `forbid_protected_doc_edits` on a raw flow definition: the checker must be an agent node of the
  * flow that outputs a Verdict, the other fields need it, and a protected document must be one
- * file (relative to the session's documents folder) that the step's own agents declare.
+ * file (relative to the session's documents folder) that the step's own agents declare or
+ * capture by an exact path (`stepProtectableDocuments`).
  * `agents` gives the known agents, read only when a step protects documents.
  */
 export function validateStepCheckFields(raw: unknown, agents: readonly AgentProfile[] | null): string[] {
@@ -772,13 +803,13 @@ export function validateStepCheckFields(raw: unknown, agents: readonly AgentProf
     if (isSet(docs) && !Array.isArray(docs)) {
       errors.push(`Turn "${id}" protected_documents must be a list of paths.`);
     } else if (Array.isArray(docs)) {
-      const declared = agents === null ? null : stepDocumentsOfRecord(turn['id'], bindings, agents);
+      const declared = agents === null ? null : stepProtectableDocuments(turn['id'], bindings, agents);
       for (const doc of docs) {
         const path = typeof doc === 'string' ? doc.trim() : null;
         if (path === null || !isDocumentOfRecordPath(path)) {
           errors.push(`Turn "${id}" protected_documents path ${JSON.stringify(doc)} must name one file inside the documents folder, not a pattern.`);
         } else if (declared !== null && !declared.has(path)) {
-          errors.push(`Turn "${id}" protected_documents path "${path}" is not a document of record this step declares.`);
+          errors.push(`Turn "${id}" protected_documents path "${path}" is not a document of record this step declares or captures by an exact path.`);
         }
       }
     }

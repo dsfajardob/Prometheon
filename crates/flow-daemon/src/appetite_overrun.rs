@@ -5,30 +5,18 @@
 //! default policy). The session is held to its resolved appetite, else the one chosen, and an
 //! `Auto` still unresolved counts as Medium. Nothing here pauses or stops a session.
 
-use flow_contracts::{
-    AppetiteChoice, AttentionItem, AttentionKind, FlowAppetitePolicy, Session, SessionEvent,
-};
+use flow_contracts::{AppetiteChoice, AttentionItem, AttentionKind, Session, SessionEvent};
 use flow_engine::session_engine::{
     appetite::{appetite_minutes, appetite_overrun},
+    appetite_plan::size_label,
     lifecycle::is_ended,
 };
 use sqlx::SqlitePool;
 
-use crate::{appetite_planning::held, session_estimates::session_active_secs};
-
-fn policy(session: &Session) -> FlowAppetitePolicy {
-    let snap = session.launch_snapshot.as_ref();
-    snap.and_then(|s| s.flow.appetite).unwrap_or_default()
-}
-
-const fn label(appetite: AppetiteChoice) -> &'static str {
-    match appetite {
-        AppetiteChoice::Auto => "Auto",
-        AppetiteChoice::Small => "Small",
-        AppetiteChoice::Medium => "Medium",
-        AppetiteChoice::Large => "Large",
-    }
-}
+use crate::{
+    appetite_planning::{held, policy_of},
+    session_estimates::session_active_secs,
+};
 
 /// `minutes` as people say them: `15 min`, `4 h`, `1 h 30 min`.
 fn duration(minutes: u64) -> String {
@@ -60,14 +48,14 @@ pub(crate) async fn appetite_warning(
             appetite_minutes,
             active_secs,
         },
-    ) = appetite_overrun(&policy(session), held, active, false)
+    ) = appetite_overrun(&policy_of(session), held, active, false)
     else {
         return Ok(None);
     };
     let line = format!(
         "The cards have taken {} of active work, past the {} appetite of {}. Work goes on.",
         duration(active_secs.div_ceil(60)),
-        label(appetite),
+        size_label(appetite),
         duration(u64::from(appetite_minutes)),
     );
     Ok(Some((event, line)))
@@ -82,7 +70,7 @@ pub(crate) fn appetite_attention_items(sessions: &[Session]) -> Vec<AttentionIte
             .appetite_warned_at_utc_ms
             .filter(|_| !is_ended(s.status))?;
         let held = held(s).unwrap_or(AppetiteChoice::Medium);
-        let minutes = appetite_minutes(&policy(s), held)?;
+        let minutes = appetite_minutes(&policy_of(s), held)?;
         Some(AttentionItem {
             id: format!("att_appetite_{}", s.id),
             kind: AttentionKind::AppetiteExceeded,
@@ -94,7 +82,7 @@ pub(crate) fn appetite_attention_items(sessions: &[Session]) -> Vec<AttentionIte
             card_code: None,
             sentence: format!(
                 "The work has taken more than its {} appetite of {}; it goes on.",
-                label(held),
+                size_label(held),
                 duration(u64::from(minutes)),
             ),
             action_label: "Open session".to_owned(),
@@ -114,12 +102,19 @@ mod tests {
 
     use super::appetite_warning;
 
+    /// The first words of the warning line; the Turn view's test reads the same file.
+    const NOTE_FIXTURE: &str = include_str!("../../../tests/fixtures/appetite-note.json");
+
     /// A Small session with 16 minutes of active work: warned while it runs, never once it has
-    /// ended. The Turn view gives the warning tone to the note that starts with "The cards
-    /// have taken ": a reworded line must change the screen too.
+    /// ended. The Turn view gives the warning tone to the note that starts with the fixture's
+    /// `warning_start`: a reworded line must change the fixture, and so the screen, too.
     #[tokio::test]
     async fn the_warning_line_keeps_its_first_words_and_an_ended_session_gets_none()
     -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: serde_json::Value = serde_json::from_str(NOTE_FIXTURE)?;
+        let start = fixture["warning_start"]
+            .as_str()
+            .ok_or("appetite-note.json has no warning_start")?;
         let one = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
         let pool = one.connect("sqlite::memory:").await?;
         sqlx::query(
@@ -149,11 +144,7 @@ mod tests {
         for (status, warned) in cases {
             let due = appetite_warning(&pool, &session(status)?).await?;
             let line = due.map(|(_, line)| line).unwrap_or_default();
-            assert_eq!(
-                line.starts_with("The cards have taken "),
-                warned,
-                "{status:?}: {line}"
-            );
+            assert_eq!(line.starts_with(start), warned, "{status:?}: {line}");
         }
         Ok(())
     }

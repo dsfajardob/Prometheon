@@ -3,8 +3,15 @@ import type {
   AgentConfigFileDocument,
   AgentId,
   AgentProfile,
+  DefinitionUpdate,
+  DefinitionUpdates,
+  DeliveryPolicy,
+  EntityVersionDetail,
+  EntityVersionSummary,
   ExportSecretWarning,
   FlowAgentBindingDef,
+  FlowAppetitePolicy,
+  FlowCodeBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowConnectionDef,
@@ -66,6 +73,7 @@ import {
   parseOutputContract,
   parseToolPermissions,
 } from './spec002ApiClient';
+import { parseEntityVersionDetail, parseEntityVersionSummary } from './versionsApiClient';
 import {
   expectArray,
   expectBoolean,
@@ -81,6 +89,7 @@ import {
   normalizeBaseUrl,
   parseHarnessModelDef,
   parseNullableOutputKind,
+  parseOutputKind,
   Spec002ApiError,
 } from './wireHelpers';
 
@@ -140,6 +149,14 @@ export interface HarnessConfigApiClient {
   ) => Promise<FlowConfigFile>;
   readonly importAgentConfig?: (config: AgentConfigFile) => Promise<AgentProfile>;
   readonly exportAgentConfig?: (agentId: AgentId) => Promise<AgentConfigFile>;
+  /** Shipped flow templates and agents newer than the user's copy; an empty list is the normal case. */
+  readonly getDefinitionUpdates?: () => Promise<DefinitionUpdates>;
+  /** Installs the shipped version; the user's copy is kept in the template's history. */
+  readonly installFlowTemplateUpdate?: (templateId: string) => Promise<FlowConfigFileDocument>;
+  readonly installAgentUpdate?: (agentId: string) => Promise<AgentConfigFileDocument>;
+  /** The kept revisions of a flow template, newest first. */
+  readonly listFlowTemplateVersions?: (templateId: string) => Promise<EntityVersionSummary[]>;
+  readonly restoreFlowTemplateVersion?: (templateId: string, revision: number) => Promise<EntityVersionDetail>;
 }
 
 export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
@@ -173,6 +190,30 @@ export interface FullHarnessConfigApiClient extends HarnessConfigApiClient {
   ): Promise<FlowConfigFile>;
   importAgentConfig(config: AgentConfigFile): Promise<AgentProfile>;
   exportAgentConfig(agentId: AgentId): Promise<AgentConfigFile>;
+  getDefinitionUpdates(): Promise<DefinitionUpdates>;
+  installFlowTemplateUpdate(templateId: string): Promise<FlowConfigFileDocument>;
+  installAgentUpdate(agentId: string): Promise<AgentConfigFileDocument>;
+  listFlowTemplateVersions(templateId: string): Promise<EntityVersionSummary[]>;
+  restoreFlowTemplateVersion(templateId: string, revision: number): Promise<EntityVersionDetail>;
+}
+
+function parseDefinitionUpdateList(value: unknown, field: string): DefinitionUpdate[] {
+  return expectArray(value, field).map((item, idx) => {
+    const r = expectRecord(item, `${field}[${String(idx)}]`);
+    return {
+      id: expectString(r['id'], `${field}[${String(idx)}].id`),
+      installed_version: expectNumber(r['installed_version'], `${field}[${String(idx)}].installed_version`),
+      available_version: expectNumber(r['available_version'], `${field}[${String(idx)}].available_version`),
+    };
+  });
+}
+
+export function parseDefinitionUpdates(value: unknown, field: string): DefinitionUpdates {
+  const r = expectRecord(value, field);
+  return {
+    flow_templates: parseDefinitionUpdateList(r['flow_templates'], `${field}.flow_templates`),
+    agents: parseDefinitionUpdateList(r['agents'], `${field}.agents`),
+  };
 }
 
 /** A flow template, with the plugin it comes from while that plugin is on (missing otherwise). */
@@ -446,6 +487,14 @@ export function parseAgentConfigFile(
           ),
         }
       : {}),
+    ...(rec['definition_version'] !== undefined
+      ? {
+          definition_version: expectNullableNumber(
+            rec['definition_version'],
+            `${field}.definition_version`,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -468,6 +517,14 @@ function parseAgentConfigFileDocument(
         ? null
         : parseAgentConfigFile(rawConfig, `${field}.config`),
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+    ...(rec['update_available_version'] !== undefined
+      ? {
+          update_available_version: expectNullableNumber(
+            rec['update_available_version'],
+            `${field}.update_available_version`,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -750,6 +807,15 @@ function parseFlowConnectionDef(
   };
 }
 
+/** Every delivery policy, keyed so the compiler refuses this list when the union changes. */
+const DELIVERY_POLICIES: { readonly [K in DeliveryPolicy]: true } = {
+  AfterEachCard: true, AfterEachRoundIntegration: true, AfterFinalTurn: true, Manual: true,
+};
+
+function isDeliveryPolicy(value: string): value is DeliveryPolicy {
+  return Object.hasOwn(DELIVERY_POLICIES, value);
+}
+
 function parseFlowSettings(value: unknown, field: string): FlowSettings {
   const rec = expectRecord(value, field);
   const maxRounds = rec['max_rounds'];
@@ -761,7 +827,7 @@ function parseFlowSettings(value: unknown, field: string): FlowSettings {
     ...(delivery !== undefined
       ? {
           delivery_policy:
-            delivery === null || delivery === 'AfterEachRoundIntegration' || delivery === 'AfterFinalTurn' || delivery === 'Manual'
+            delivery === null || (typeof delivery === 'string' && isDeliveryPolicy(delivery))
               ? delivery
               : invalid(`DeliveryPolicy for ${field}.delivery_policy`),
         }
@@ -781,6 +847,41 @@ function invalid(what: string): never {
   throw new Error(`Invalid ${what}`);
 }
 
+function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBindingDef {
+  const rec = expectRecord(value, field);
+  const language = rec['language'];
+  const enabled = rec['enabled'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    language: language === 'Python' || language === 'Shell' ? language : invalid(`CodeLanguage for ${field}.language`),
+    script: expectString(rec['script'], `${field}.script`),
+    output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
+    ...(rec['writes_code'] !== undefined ? { writes_code: expectBoolean(rec['writes_code'], `${field}.writes_code`) } : {}),
+    ...(rec['timeout_secs'] !== undefined ? { timeout_secs: expectNumber(rec['timeout_secs'], `${field}.timeout_secs`) } : {}),
+    ...(rec['env_names'] !== undefined ? { env_names: expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
+    ...(rec['reviewed'] !== undefined ? { reviewed: expectBoolean(rec['reviewed'], `${field}.reviewed`) } : {}),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
+    ...(rec['parent_loop_id'] !== undefined
+      ? { parent_loop_id: expectNullableString(rec['parent_loop_id'], `${field}.parent_loop_id`) }
+      : {}),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+    ...(enabled !== undefined ? { enabled: enabled === null ? null : expectBoolean(enabled, `${field}.enabled`) } : {}),
+  };
+}
+
+/** The UI's type holds an appetite only with all four numbers (the daemon fills a missing one). */
+function parseFlowFileAppetite(value: unknown, field: string): FlowAppetitePolicy {
+  const rec = expectRecord(value, field);
+  for (const key of ['small_minutes', 'medium_minutes', 'large_minutes', 'overflow_ratio']) {
+    if (rec[key] === undefined) {
+      throw new Error(`Missing ${field}.${key}: give all four numbers of the appetite`);
+    }
+  }
+  return parseFlowAppetitePolicy(rec, field);
+}
+
 export function parseFlowConfigFile(
   value: unknown,
   field: string = 'FlowConfigFile',
@@ -792,6 +893,7 @@ export function parseFlowConfigFile(
   const rawSortIndex = rec['sort_index'];
   const rawSettings = rec['settings'];
   const rawAppetite = rec['appetite'];
+  const rawCodeNodes = rec['code_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -830,6 +932,16 @@ export function parseFlowConfigFile(
                 ),
         }
       : {}),
+    ...(rawCodeNodes !== undefined
+      ? {
+          code_nodes:
+            rawCodeNodes === null
+              ? null
+              : expectArray(rawCodeNodes, `${field}.code_nodes`).map((item, idx) =>
+                  parseFlowCodeBindingDef(item, `${field}.code_nodes[${String(idx)}]`),
+                ),
+        }
+      : {}),
     connections: expectArray(rec['connections'], `${field}.connections`).map(
       (item, idx) => parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
     ),
@@ -850,9 +962,12 @@ export function parseFlowConfigFile(
     ...(rawSettings !== undefined
       ? { settings: rawSettings === null ? null : parseFlowSettings(rawSettings, `${field}.settings`) }
       : {}),
+    ...(rec['definition_version'] !== undefined
+      ? { definition_version: expectNullableNumber(rec['definition_version'], `${field}.definition_version`) }
+      : {}),
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined
-      ? { appetite: rawAppetite === null ? null : parseFlowAppetitePolicy(rawAppetite, `${field}.appetite`) }
+      ? { appetite: rawAppetite === null ? null : parseFlowFileAppetite(rawAppetite, `${field}.appetite`) }
       : {}),
   };
 }
@@ -1019,6 +1134,9 @@ export function parseFlowConfigFileDocument(
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
     ...(rawWarnings !== undefined && rawWarnings !== null
       ? { secret_warnings: expectArray(rawWarnings, `${field}.secret_warnings`).map((item, idx) => parseExportSecretWarning(item, `${field}.secret_warnings[${String(idx)}]`)) }
+      : {}),
+    ...(rec['update_available_version'] !== undefined
+      ? { update_available_version: expectNullableNumber(rec['update_available_version'], `${field}.update_available_version`) }
       : {}),
   };
 }
@@ -1276,6 +1394,47 @@ export function createHarnessConfigApiClient(
           }
           return doc.config;
         },
+      );
+    },
+
+    getDefinitionUpdates(): Promise<DefinitionUpdates> {
+      return fetchJson(`${normalizedBase}/api/definition-updates`, { method: 'GET' }, (raw) =>
+        parseDefinitionUpdates(raw, 'DefinitionUpdates'),
+      );
+    },
+
+    installFlowTemplateUpdate(templateId: string): Promise<FlowConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/install-update`,
+        { method: 'POST' },
+        (raw) => parseFlowConfigFileDocument(raw, 'FlowConfigFileDocument'),
+      );
+    },
+
+    installAgentUpdate(agentId: string): Promise<AgentConfigFileDocument> {
+      return fetchJson(
+        `${normalizedBase}/api/agents/${encodeURIComponent(agentId)}/install-update`,
+        { method: 'POST' },
+        (raw) => parseAgentConfigFileDocument(raw, 'AgentConfigFileDocument'),
+      );
+    },
+
+    listFlowTemplateVersions(templateId: string): Promise<EntityVersionSummary[]> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/versions`,
+        { method: 'GET' },
+        (raw) =>
+          expectArray(raw, 'EntityVersionSummary[]').map((item, idx) =>
+            parseEntityVersionSummary(item, `versions[${String(idx)}]`),
+          ),
+      );
+    },
+
+    restoreFlowTemplateVersion(templateId: string, revision: number): Promise<EntityVersionDetail> {
+      return fetchJson(
+        `${normalizedBase}/api/flow-graph-templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(String(revision))}/restore`,
+        { method: 'POST' },
+        (raw) => parseEntityVersionDetail(raw, 'EntityVersionDetail'),
       );
     },
   };

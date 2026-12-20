@@ -79,7 +79,7 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
-import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatMinutes } from './estimateFormat';
+import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatAppetiteMinutes } from './estimateFormat';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -1684,7 +1684,7 @@ function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly o
   const policy = typeof preRun === 'object' && preRun !== null ? preRun.appetite_policy ?? null : null;
   return (
     <div>
-      <span className={LABEL_CLASS}>Appetite</span>
+      <span className={`block ${LABEL_CLASS}`}>Appetite</span>
       <ToggleGroup
         value={value}
         onValueChange={(next) => { onChange(next === 'small' || next === 'medium' || next === 'large' ? next : 'auto'); }}
@@ -1697,7 +1697,7 @@ function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly o
           <ToggleGroupItem key={size} value={size} testId={`new-session-appetite-${size}`}>
             {appetiteLabel(size)}
             <span className="ml-1.5 inline-block min-w-12 text-left tabular-nums text-muted-foreground">
-              {policy !== null ? formatMinutes(appetiteMinutes(policy, size) * 60) : ''}
+              {policy !== null ? formatAppetiteMinutes(appetiteMinutes(policy, size)) : ''}
             </span>
           </ToggleGroupItem>
         ))}

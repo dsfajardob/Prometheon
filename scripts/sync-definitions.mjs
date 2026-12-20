@@ -34,12 +34,32 @@ function validateOptionalSortIndex(fileName, data, errors) {
   }
 }
 
+// `definition_version` of an agent or flow file (not `schema_version`): missing or null means
+// version 1, anything else must be an integer of 1 or more, as in the daemon and the UI.
+function validateOptionalDefinitionVersion(fileName, data, errors) {
+  const version = data.definition_version;
+  if (version === undefined || version === null) {
+    return;
+  }
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_U32) {
+    errors.push(
+      `${fileName}: definition_version must be an integer of 1 or more when present (got ${JSON.stringify(version)})`,
+    );
+  }
+}
+
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
     return { width: 96, height: 38 };
   }
   if (role === 'input') {
     return { width: 204, height: 84 };
+  }
+  if (role === 'router') {
+    return { width: 180, height: 88 };
+  }
+  if (role === 'code') {
+    return { width: 212, height: 96 };
   }
   const gateRole = node.gate_role ?? null;
   if (gateRole === 'AutoDecision' || gateRole === 'LoopRouter') {
@@ -108,6 +128,7 @@ function validateAgents(agentEntries, errors) {
       );
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
   }
   return knownAgentIds;
 }
@@ -128,7 +149,7 @@ function hasValidPosition(node) {
 const STEP_SKIP_CONDITIONS = new Set(['input_is_spec', 'user_authored_cards']);
 const STEP_MODES = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
-const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null']);
+const CONDITION_WORDS = new Set(['output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null']);
 const CONDITION_KEYWORDS = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
 
@@ -200,17 +221,22 @@ function isDocumentOfRecordPath(path) {
   return !/[*?[{]/.test(path) && isSafeRelativePath(path);
 }
 
-// The documents of record a step's own agents declare in their Text output contracts.
-function stepDocumentsOfRecord(stepId, agents, agentContracts) {
-  const declared = new Set();
+// A protected document is a safe relative file path that an agent bound to the step declares
+// in its Text contract's expected files, or that an agent node of the step lists in its
+// `output_globs` as an exact path (no `*`, `?`, `[` or `{`).
+//
+// The documents a step may protect; the rule of Rust `protectable_documents`.
+function stepProtectableDocuments(stepId, agents, agentContracts) {
+  const may = new Set();
   for (const binding of agents.filter((a) => isNonNullObject(a) && a.turn_id === stepId)) {
     const contract = agentContracts.get(binding.agent_id);
-    if (contract?.kind !== 'text' || !Array.isArray(contract.expected_files)) continue;
-    for (const file of contract.expected_files.map((f) => String(f).trim())) {
-      if (isDocumentOfRecordPath(file)) declared.add(file);
+    const declared = contract?.kind === 'text' && Array.isArray(contract.expected_files) ? contract.expected_files : [];
+    const captured = Array.isArray(binding.output_globs) ? binding.output_globs.filter((g) => typeof g === 'string') : [];
+    for (const file of [...declared, ...captured].map((f) => String(f).trim())) {
+      if (isDocumentOfRecordPath(file)) may.add(file);
     }
   }
-  return declared;
+  return may;
 }
 
 function validateStepCheckFields(fileName, turns, agents, agentContracts, errors) {
@@ -234,13 +260,13 @@ function validateStepCheckFields(fileName, turns, agents, agentContracts, errors
     if (docs != null && !Array.isArray(docs)) {
       errors.push(`${fileName}: turn '${id}' protected_documents must be a list of paths`);
     } else if (Array.isArray(docs)) {
-      const declared = stepDocumentsOfRecord(turn.id, agents, agentContracts);
+      const declared = stepProtectableDocuments(turn.id, agents, agentContracts);
       for (const doc of docs) {
         const path = typeof doc === 'string' ? doc.trim() : null;
         if (path === null || !isDocumentOfRecordPath(path)) {
           errors.push(`${fileName}: turn '${id}' protected_documents path '${String(doc)}' must name one file inside the documents folder, not a pattern`);
         } else if (!declared.has(path)) {
-          errors.push(`${fileName}: turn '${id}' protected_documents path '${path}' is not a document of record this step declares`);
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${path}' is not a document of record this step declares or captures by an exact path`);
         }
       }
     }
@@ -315,12 +341,15 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       knownFlowById.set(data.flow_id, data);
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
 
     const rounds = Array.isArray(data.rounds) ? data.rounds : [];
     const turns = Array.isArray(data.turns) ? data.turns : [];
     const inputs = Array.isArray(data.inputs) ? data.inputs : [];
     const agents = Array.isArray(data.agents) ? data.agents : [];
     const loops = Array.isArray(data.loops) ? data.loops : [];
+    const routers = Array.isArray(data.routers) ? data.routers : [];
+    const codeNodes = Array.isArray(data.code_nodes) ? data.code_nodes : [];
     const connections = Array.isArray(data.connections) ? data.connections : [];
 
     if (!Array.isArray(data.rounds)) errors.push(`${fileName}: rounds must be an array`);
@@ -415,7 +444,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       allNodeIds.add(endNode.node_id);
     }
 
-    for (const groupNode of [...inputs, ...agents, ...loops]) {
+    for (const groupNode of [...inputs, ...agents, ...loops, ...routers, ...codeNodes]) {
       if (isNonNullObject(groupNode) && typeof groupNode.node_id === 'string') {
         if (allNodeIds.has(groupNode.node_id)) {
           errors.push(`${fileName}: duplicate node_id '${groupNode.node_id}'`);
@@ -532,6 +561,8 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       ...(hasValidPosition(endNode) ? [{ node: endNode, role: 'endpoint' }] : []),
       ...inputs.filter(hasValidPosition).map((node) => ({ node, role: 'input' })),
       ...agents.filter(hasValidPosition).map((node) => ({ node, role: 'agent' })),
+      ...routers.filter(hasValidPosition).map((node) => ({ node, role: 'router' })),
+      ...codeNodes.filter(hasValidPosition).map((node) => ({ node, role: 'code' })),
     ];
     for (let i = 0; i < nonLoopNodes.length; i += 1) {
       const entryA = nonLoopNodes[i];

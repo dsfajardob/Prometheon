@@ -194,12 +194,16 @@ fn parse_codex_json(
             if is_error {
                 events.extend(error_events(map, trimmed));
             } else if source == StreamSource::Stdout {
-                events.push(HarnessStreamEvent::Final {
-                    text: first_non_empty_str(map, &["result", "text"])
-                        .unwrap_or_default()
-                        .to_owned(),
-                    json: Some(Value::Object(map.clone())),
+                // The turn's end carries usage and no answer: never the `result` port's value.
+                // Its `Result` says the turn succeeded, which clears an error it recovered from.
+                let text = first_non_empty_str(map, &["result", "text"])
+                    .unwrap_or_default()
+                    .to_owned();
+                events.push(HarnessStreamEvent::Result {
+                    text: text.clone(),
+                    json: None,
                 });
+                events.push(HarnessStreamEvent::Final { text, json: None });
             }
             events
         }
@@ -424,5 +428,86 @@ mod tests {
                 raw: Some(r#"{"type":"codex.ping"}"#.to_owned()),
             }]
         );
+    }
+
+    /// Folds a stream as the runner does, and keeps the usage events it read.
+    fn fold(lines: &[&str]) -> (crate::runner::StreamSummary, Vec<HarnessStreamEvent>) {
+        let mut summary = crate::runner::StreamSummary::default();
+        let mut usage = Vec::new();
+        for line in lines {
+            let events = CodexHarness.parse_stream_line(line, StreamSource::Stdout);
+            usage.extend(
+                (events.iter())
+                    .filter(|e| matches!(e, HarnessStreamEvent::Usage { .. }))
+                    .cloned(),
+            );
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        (summary, usage)
+    }
+
+    #[test]
+    fn codex_recorded_stream_gives_its_answer_and_no_result_object() {
+        let stream = include_str!("../../../../tests/fixtures/streams/codex.jsonl");
+        let (summary, usage) = fold(&stream.lines().collect::<Vec<_>>());
+        assert_eq!(
+            (
+                summary.text.as_str(),
+                summary.result_json,
+                summary.stream_error
+            ),
+            ("All tests green.", None, None)
+        );
+        let tokens = TokenUsage {
+            input_tokens: 200,
+            output_tokens: 90,
+        };
+        assert_eq!(summary.token_usage, tokens.clone());
+        assert_eq!(
+            usage,
+            vec![HarnessStreamEvent::Usage {
+                usage: tokens,
+                scope: UsageScope::Delta,
+                model: None,
+                cache_write_tokens: None,
+                cached_input_tokens: Some(120),
+                reasoning_tokens: None,
+                cost_usd: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_codex_turn_that_recovers_from_an_error_succeeds() {
+        let answer =
+            r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Done."}}"#;
+        let end = r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}"#;
+        for error in [
+            r#"{"type":"error","message":"Reconnecting... 1/5"}"#,
+            r#"{"type":"item.completed","item":{"id":"e1","type":"error","message":"Retrying"}}"#,
+        ] {
+            let (summary, _) = fold(&[error, answer, end]);
+            assert_eq!(
+                (
+                    summary.text.as_str(),
+                    summary.result_json,
+                    summary.stream_error
+                ),
+                ("Done.", None, None),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_error_with_no_successful_end_still_fails() {
+        let answer = r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Partial."}}"#;
+        for error in [
+            r#"{"type":"error","message":"stream disconnected"}"#,
+            r#"{"type":"item.completed","item":{"id":"e1","type":"error","message":"Retrying"}}"#,
+        ] {
+            let (summary, _) = fold(&[error, answer]);
+            assert!(summary.stream_error.is_some(), "{error}");
+        }
     }
 }

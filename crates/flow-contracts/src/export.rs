@@ -87,6 +87,7 @@ use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
 };
+use crate::{DefinitionUpdate, DefinitionUpdates};
 
 #[must_use]
 pub fn collect_types() -> Types {
@@ -469,6 +470,8 @@ pub fn collect_types() -> Types {
         .register::<ImportQuarantineReport>()
         .register::<ImportFlowResponse>()
         .register::<FlowConfigFileDocument>()
+        .register::<DefinitionUpdate>()
+        .register::<DefinitionUpdates>()
         .register::<FlowTemplateListEntry>()
         .register::<InstantiateTemplateRequest>()
         .register::<InstantiateTemplateResponse>()

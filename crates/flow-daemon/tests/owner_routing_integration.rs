@@ -310,18 +310,24 @@ async fn routes_are_read_per_folder_and_unroutable_cards_are_refused() -> TestRe
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&root.join("ws")).await? else {
         return Err("workspace not open".into());
     };
-    let mut stale = store
-        .db()
-        .get_session(&s.id, None)
-        .await?
-        .ok_or("no session")?;
-    for c in &mut stale.cards {
-        c.assigned_agent_name = Some("docs".to_owned());
+    // The driver still finishes the session after K-1 is Done (its estimate, step and status
+    // are written then), so a version bump between this read and write is read again.
+    let mut written = None;
+    for _ in 0..20 {
+        let db = store.db();
+        let mut stale = db.get_session(&s.id, None).await?.ok_or("no session")?;
+        for c in &mut stale.cards {
+            c.assigned_agent_name = Some("docs".to_owned());
+        }
+        match db.update_session(&stale, stale.updated_at_utc_ms).await {
+            Err(flow_daemon::DaemonError::Conflict { .. }) => {}
+            other => {
+                written = other?;
+                break;
+            }
+        }
     }
-    store
-        .db()
-        .update_session(&stale, stale.updated_at_utc_ms)
-        .await?;
+    written.ok_or("the session kept changing")?;
     let new_card = |owner: &str| json!({"title": "T", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [], "assigned_agent_name": owner});
     // (method, uri, body, answer): the routes above take a card to web_dev only.
     for (method, uri, body, want) in [

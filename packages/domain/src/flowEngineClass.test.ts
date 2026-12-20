@@ -5,19 +5,26 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
+  AgentOverride,
   AgentProfile,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
+  FlowAgentBindingDef,
   FlowCodeBindingDef,
   FlowConfigFile,
+  FlowConnectionDef,
   FlowGraph,
   FlowNode,
   FlowOverviewResponse,
+  FlowRouterBindingDef,
+  FlowSettings,
   FlowSummary,
+  FlowTalkLineDef,
+  FlowTurnDef,
   NodeAgentState,
   OutputKind,
 } from '@prometheon/contracts';
-import { createFlowApiClient } from './apiClient';
+import { createFlowApiClient, parseFlowGraph } from './apiClient';
 import { parseAndValidateFlowConfigJson } from './definitionRegistry';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
@@ -131,11 +138,31 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(config.turns).toHaveLength(5);
     expect(config.turns[0]?.output_name).toBe('spec');
     expect(config.turns[0]?.output_kind).toBe('Text');
-    expect(config.turns[0]?.conversation_turns).toBe(4);
+    expect(config.turns[0]?.check_by).toBe('agent-qa-spec');
+    expect(config.turns[0]?.max_check_retries).toBe(2);
+    expect(config.turns[0]?.protected_documents).toEqual([
+      'docs/product-spec.md',
+      'docs/architecture.md',
+    ]);
     expect(config.turns[1]?.output_name).toBe('cards');
     expect(config.turns[1]?.output_kind).toBe('Cards');
-    expect(config.loops).toHaveLength(1);
+    expect(config.loops).toHaveLength(2);
     expect(config.loops[0]?.node_id).toBe('dev-loop');
+    expect(config.loops[1]?.node_id).toBe('int-loop');
+    // The shipped flow talks along talk lines only, so a step's conversation turns are
+    // round-tripped on a copy whose Spec step declares four.
+    const talking: FlowGraph = {
+      ...sf,
+      ui_meta: {
+        ...sf.ui_meta!,
+        turns: sf.ui_meta!.turns.map((t, i) =>
+          i === 0 ? { ...t, conversation_turns: 4 } : t,
+        ),
+      },
+    };
+    expect(
+      turnRoundFlowEngine.extractConfigFile(talking).turns[0]?.conversation_turns,
+    ).toBe(4);
     expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
 
     const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
@@ -159,11 +186,33 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
-    const sf = findBuiltInFlowGraphTemplate(
+    const shipped = findBuiltInFlowGraphTemplate(
       'tpl_software_factory',
       '/tmp/prometheon-repo',
     );
+    // The shipped flow declares talk lines, which draw no consult footer: every step has none.
+    expect(
+      turnRoundFlowEngine
+        .computeTurnGroupContainers(shipped)
+        .map((c) => c.consultAgentNames),
+    ).toEqual([[], [], [], [], []]);
+    // Its developers consult the Architect and the PM by name on a copy, in both loop steps.
+    const consulting = new Set([
+      'agent-backend-dev',
+      'agent-frontend-dev',
+      'agent-backend-int',
+      'agent-frontend-int',
+    ]);
+    const sf: FlowGraph = {
+      ...shipped,
+      nodes: shipped.nodes.map((n) =>
+        consulting.has(n.id) && n.ui_meta !== undefined && n.ui_meta !== null
+          ? { ...n, ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] } }
+          : n,
+      ),
+    };
     const containers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
+    const plain = turnRoundFlowEngine.computeTurnGroupContainers(shipped);
 
     expect(containers).toHaveLength(5);
     expect(containers.map((c) => c.turn.id)).toEqual([
@@ -196,13 +245,18 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
     expect(turn2.height).toBe(TURN_GROUP_MIN_HEIGHT);
     expect(turn4.height).toBe(TURN_GROUP_MIN_HEIGHT);
+    // Integration is one row of loop members: the loop's header lane (80), a card (96) and
+    // the loop's bottom padding (44), then the footer.
     expect(turn5.height).toBe(
       TURN_GROUP_PAD_TOP +
+        80 +
         96 +
+        44 +
         TURN_GROUP_PAD_BOTTOM +
         TURN_GROUP_CONSULT_FOOTER_HEIGHT,
     );
-    expect(turn5.height - turn4.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
+    expect(turn5.height - plain[4]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
+    expect(turn3.height - plain[2]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
@@ -316,7 +370,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const copy = turnRoundFlowEngine.duplicateFlowGraph(sf);
 
     expect(copy.id).not.toBe(sf.id);
-    expect(copy.name).toBe('Software Factory Copy');
+    expect(copy.name).toBe('Standard product team Copy');
     expect(copy.ui_meta?.is_template).toBe(false);
     expect(copy.ui_meta?.active_round_id).toBeNull();
     expect(copy.ui_meta?.turns[0]?.output_name).toBe('spec');
@@ -375,7 +429,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       'cards · Cards',
       'implementation · Code',
       'review_verdict · Verdict',
-      'release_docs · Text',
+      'integration · Any',
     ]);
     expect(deriveDefaultStepOutputName('2 Planning & Cards', 2)).toBe(
       'planning_cards',
@@ -795,8 +849,8 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       detectLoopExecutionGroups(
         useFlowGraphStore.getState().nodes,
         useFlowGraphStore.getState().edges,
-      ),
-    ).toHaveLength(1);
+      ).map((g) => g.loopNodeId),
+    ).toEqual(['dev-loop', 'int-loop']);
     expect(validateFlowGraph(useFlowGraphStore.getState().toFlowGraph())).toEqual(
       [],
     );
@@ -843,8 +897,86 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(imported.ok ? imported.config.appetite : imported.errors).toEqual(appetite);
     expect(parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: null })) as unknown).appetite).toBeNull();
     expect(() =>
-      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { small_minutes: 'x' } })) as unknown),
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { ...appetite, small_minutes: 'x' } })) as unknown),
     ).toThrow(/appetite\.small_minutes/);
+    // The UI's type cannot hold a partial policy: the error names the number left out.
+    expect(() =>
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { small_minutes: 30 } })) as unknown),
+    ).toThrow(/Missing FlowConfigFile\.appetite\.medium_minutes/);
+  });
+
+  it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    const codeNode: Required<FlowCodeBindingDef> = {
+      node_id: 'code_1', label: 'Lint', language: 'Shell', script: 'echo ok', output_kind: 'Text',
+      writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
+      turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
+    };
+    // Every nested value Required too: a field the parser drops fails the deep equality below.
+    const overrides: Required<AgentOverride> = {
+      provider: 'codex', model: 'gpt-5', effort: 'high', temperature: 0.2, system_prompt: 'Be brief.', main_prompt: 'Review it.',
+      tools: { read: true, edit: false, shell: true, web: false, library_item_ids: ['lib_a'] }, sub_agents: true,
+      items_added: ['lib_b'], items_removed: ['lib_c'], knowledge_enabled: true, brain_write: false,
+      budgets: { timeout_secs: 600, max_turns: 4, max_consults: 2 }, fallback_models: ['gpt-5-mini'],
+      fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',
+      env_names: ['HOME'], enabled: true,
+      plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'] } },
+    };
+    const agent: Required<FlowAgentBindingDef> = {
+      node_id: 'agent_1', label: 'Reviewer', agent_id: 'agt_reviewer', output_kind: 'Verdict', turn_id: 'turn_1', round_id: 'round_1',
+      parent_loop_id: 'loop_1', gate_role: 'HumanReview', consult_agent_names: ['Writer'], output_globs: ['docs/**'], position: { x: 3, y: 4 },
+      overrides, override_patch: { ...overrides, model: 'gpt-5-mini' }, enabled: true,
+      turn_tasks: [{ turn_id: 'turn_1', task_prompt: 'Check', output_kind: 'Text', position: { x: 5, y: 6 }, parent_loop_id: 'loop_1' }],
+      owned_paths: ['docs/review.md'],
+    };
+    const turn: Required<FlowTurnDef> = {
+      id: 'turn_1', order_index: 0, title: 'Review', description: 'Check the work', output_name: 'verdict', output_kind: 'Verdict',
+      conversation_turns: 2, gate: { kind: 'approve_output', prompt: 'Ship it?' }, requires: ['turn_0'],
+      app_tools: ['ask_agent', 'host_module_tool', 'plugin_tool'], optional: true, parallel_fan_out: false, conversations_allowed: true,
+      skippable_when: 'input_is_spec', step_mode: 'standard', prerequisite_outputs: ['spec'], max_parallel_cards: 2, check_by: 'agent_1',
+      max_check_retries: 1, protected_documents: ['docs/spec.md'], forbid_protected_doc_edits: true, allow_off_round_consults: true,
+    };
+    const settings: Required<FlowSettings> = {
+      auto_resolve_gates: ['approve_card'], auto_answer_questions: true, max_rounds: 2, delivery_policy: 'AfterEachCard', commit_author_mode: 'UseGitConfig',
+    };
+    const talkLine: Required<FlowTalkLineDef> = {
+      id: 'tl_1', from_node: 'agent_1', to_node: 'agent_2', direction: 'two_way', turn_id: 'turn_1', enabled: true, max_messages: 3,
+      purpose: 'Ask about the spec', step_overrides: [{ turn_id: 'turn_1', enabled: false, max_messages: 1 }],
+    };
+    const connection: Required<FlowConnectionDef> = {
+      id: 'e_1', from_node: 'agent_1', from_port: 'out', to_node: 'router_1', to_port: 'in', kind: 'Forward', interaction: 'OutputHandoff',
+      when: 'approved', is_default: false, fan_out: true, handoff_mode: 'summary',
+    };
+    const router: Required<FlowRouterBindingDef> = {
+      node_id: 'router_1', label: 'Route', turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: 'loop_1', route_field: 'verdict',
+      routes: [{ id: 'r_1', label: 'Yes', when: 'approved', is_default: true, target_port: 'yes' }], position: { x: 7, y: 8 }, enabled: true,
+    };
+    // Typed Required: a field added to the generated type fails to compile until it is given here.
+    const full: Required<FlowConfigFile> = {
+      ...base,
+      template_badge: 'Team',
+      rounds: [],
+      turns: [turn],
+      agents: [agent],
+      routers: [router],
+      code_nodes: [codeNode],
+      connections: [connection],
+      talk_lines: [talkLine],
+      prerequisites: ['git'],
+      settings,
+      sort_index: 3,
+      appetite: { small_minutes: 30, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.25 },
+      definition_version: 2,
+    };
+    const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
+    expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
+    expect(parsed).toEqual(full);
+
+    // The read path: a graph as the daemon sends it keeps a node's provider override.
+    const graph = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
+    const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
+    expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
   });
 
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {

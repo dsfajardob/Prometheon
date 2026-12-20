@@ -8,10 +8,11 @@ use std::{
 
 use flow_contracts::{
     AppetiteChoice, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowGraph, FlowTurnDef,
-    HarnessRegistry, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
+    FlowValue, HarnessRegistry, NodeId, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
     is_safe_relative_path,
 };
 use flow_engine::project_rules::apply_slot_assignments;
+use flow_engine::prompt_composer::writers_fed_in_step;
 use flow_engine::session_engine::{
     appetite::{check_plan_fit, parse_size_header},
     appetite_plan::{
@@ -25,8 +26,9 @@ use flow_engine::session_engine::{
 use flow_harnesses::runner::collect_output_globs;
 use glob::Pattern;
 
+use flow_git_cas::delivery::{branch_changed_paths, read_branch_file};
+
 use crate::{
-    session_driver::git_text,
     session_estimates::{AgentClis, estimate_cards, node_agent},
     session_storage::checked,
 };
@@ -43,7 +45,8 @@ fn steps_of(session: &Session) -> &[FlowTurnDef] {
     snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default()
 }
 
-fn policy_of(session: &Session) -> FlowAppetitePolicy {
+/// The appetite policy of the flow `session` was launched with, else the default one.
+pub(crate) fn policy_of(session: &Session) -> FlowAppetitePolicy {
     let snap = session.launch_snapshot.as_ref();
     snap.and_then(|s| s.flow.appetite).unwrap_or_default()
 }
@@ -92,6 +95,50 @@ pub(crate) fn step_appetite(
     (part, store)
 }
 
+/// Whether `step` is the spec or the planning step of `session`: only such a step hears the
+/// appetite ([`step_appetite`]).
+pub(crate) fn sizes_or_plans(session: &Session, step: &FlowTurnDef) -> bool {
+    plan_role(steps_of(session), step).is_some()
+}
+
+/// The writers of `step` not told the appetite: while the spec step still awaits the size,
+/// those another of its writers feeds, so only the first of a chain names it; once the session
+/// is held to a size every writer hears the limit; in any other step none.
+pub(crate) fn appetite_skipped(
+    session: &Session,
+    step: &FlowTurnDef,
+    graph: &FlowGraph,
+) -> BTreeSet<NodeId> {
+    match plan_role(steps_of(session), step) {
+        Some(PlanRole::Spec) if held(session).is_none() => writers_fed_in_step(graph, &step.id),
+        Some(PlanRole::Spec | PlanRole::Planning) | None => BTreeSet::new(),
+    }
+}
+
+/// The answer whose Size line decides the size: the step value's (`value`) when it names one,
+/// else the first, in run order, of the step's `answers` by a node that was asked for the line
+/// (not in `skipped`) and names one; else `value`, and the documents decide.
+pub(crate) fn size_answer<'a>(
+    value: &'a FlowValue,
+    answers: impl IntoIterator<Item = (&'a NodeId, &'a FlowValue)>,
+    skipped: &BTreeSet<NodeId>,
+) -> &'a FlowValue {
+    let names = |v: &FlowValue| {
+        let FlowValue::Text(text) = v else {
+            return false;
+        };
+        parse_size_header(text).is_some()
+    };
+    if names(value) {
+        return value;
+    }
+    (answers.into_iter())
+        .filter(|(id, _)| !skipped.contains(*id))
+        .map(|(_, v)| v)
+        .find(|v| names(v))
+        .unwrap_or(value)
+}
+
 /// Whether `step_id` is the spec step of a session held to no size yet.
 pub(crate) fn awaits_size(session: &Session, step_id: &StepId) -> bool {
     spec_step(steps_of(session)).is_some_and(|s| &s.id == step_id) && held(session).is_none()
@@ -119,7 +166,9 @@ pub(crate) type StepBranch = (PathBuf, String, String);
 /// The most of a file parsed for its Size line.
 const SIZE_READ_BYTES: usize = 64 * 1024;
 /// The largest blob on a step's branch that is read (Git hands a blob over whole).
-const BLOB_READ_BYTES: usize = 4 * 1024 * 1024;
+const BLOB_READ_BYTES: u64 = 4 * 1024 * 1024;
+/// The most folder files an output glob lists before those older than the step are left out.
+const FOLDER_GLOB_FILES: usize = 64;
 
 /// The size the spec step's specification document names, when its answer named none: its
 /// first protected document, else its first document of record (`declared`), else the one
@@ -129,7 +178,9 @@ const BLOB_READ_BYTES: usize = 4 * 1024 * 1024;
 /// (`captured`; also what an earlier attempt of the step wrote) whose text differs from the
 /// folder's copy (an untouched declared document is captured too). Any other file is skipped,
 /// so a Size line an earlier session left (also one the document sync copied into the
-/// session's documents) never decides. A failed read is logged and names no size.
+/// session's documents) never decides. In a folder that is not a Git repository (no branch)
+/// a file counts only if it changed since the step `started` (its modification time; any file
+/// when the start is not known). A failed read is logged and names no size.
 pub(crate) async fn size_in_documents(
     step: &FlowTurnDef,
     graph: &FlowGraph,
@@ -137,19 +188,18 @@ pub(crate) async fn size_in_documents(
     docs: &BTreeMap<String, Vec<u8>>,
     root: &Path,
     branch: Option<&StepBranch>,
+    started: Option<i64>,
 ) -> Option<AppetiteChoice> {
-    // The files the step changed on its branch (`-z`: paths as they are, never quoted).
+    // The files the step changed on its branch.
     let changed: Option<BTreeSet<String>> = match branch {
-        Some((repo, name, base)) => {
-            let head = format!("refs/heads/{name}");
-            let args = ["diff", "--name-only", "-z", base, &head, "--"];
-            let out = git_text(repo, &args).await.unwrap_or_else(|why| {
-                tracing::warn!(error = %why, "the step's changed files were not listed");
-                String::new()
-            });
-            let paths = out.split('\0').filter(|p| !p.is_empty());
-            Some(paths.map(str::to_owned).collect())
-        }
+        Some((repo, name, base)) => Some(
+            branch_changed_paths(repo, base, name)
+                .await
+                .unwrap_or_else(|why| {
+                    tracing::warn!(error = %why, "the step's changed files were not listed");
+                    BTreeSet::new()
+                }),
+        ),
         None => None,
     };
     // On a branch a session document counts only when this turn captured it.
@@ -160,7 +210,10 @@ pub(crate) async fn size_in_documents(
     let protected = step.protected_documents.as_deref().unwrap_or_default();
     for path in protected.first().into_iter().chain(declared.first()) {
         let fresh = match &changed {
-            None => true,
+            None => match started {
+                Some(t) => modified_since(root, path, t).await,
+                None => true,
+            },
             Some(changed) if changed.contains(path) => true,
             Some(_) => match own(path) {
                 Some(doc) => match checked(root, path).await {
@@ -208,22 +261,27 @@ pub(crate) async fn size_in_documents(
         None => {
             let root = root.to_path_buf();
             let found = tokio::task::spawn_blocking(move || {
-                // A glob that fails is skipped; the others still count.
+                // A glob that fails is skipped; the others still count. Only a file changed
+                // since the step started counts.
                 let mut found = BTreeSet::new();
                 for glob in &globs {
-                    if found.len() >= 2 {
+                    if found.len() >= FOLDER_GLOB_FILES {
                         break;
                     }
-                    match collect_output_globs(&root, std::slice::from_ref(glob), 2) {
+                    match collect_output_globs(&root, std::slice::from_ref(glob), FOLDER_GLOB_FILES)
+                    {
                         Ok(paths) => found.extend(paths),
                         Err(why) => {
                             tracing::warn!(glob, error = %why, "an output glob was skipped")
                         }
                     }
                 }
-                let relative = found.iter().filter_map(|p| p.strip_prefix(&root).ok());
+                let fresh = |p: &&PathBuf| started.is_none_or(|t| changed_since(p, t));
+                let relative =
+                    (found.iter().filter(fresh)).filter_map(|p| p.strip_prefix(&root).ok());
                 relative
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .take(2)
                     .collect()
             });
             found.await.map_err(|e| e.to_string())
@@ -255,20 +313,12 @@ async fn read_size(
         None => match (checked(root, path).await, branch) {
             (Err(why), _) => Err(why),
             (Ok(_), Some((repo, name, _))) => {
-                let at = format!("refs/heads/{name}:{path}");
-                let size = git_text(repo, &["cat-file", "-s", &at]).await;
-                match size.map(|s| s.trim().parse::<usize>()) {
-                    Ok(Ok(n)) if n <= BLOB_READ_BYTES => {
-                        let blob = git_text(repo, &["show", &at]).await.map(String::into_bytes);
-                        blob.map(|mut b| {
-                            b.truncate(SIZE_READ_BYTES);
-                            b
-                        })
-                    }
-                    Ok(Ok(n)) => Err(format!("{n} bytes, past {BLOB_READ_BYTES}")),
-                    Ok(Err(e)) => Err(e.to_string()),
-                    Err(why) => Err(why),
-                }
+                let blob = read_branch_file(repo, name, path, BLOB_READ_BYTES).await;
+                blob.map(|mut b| {
+                    b.truncate(SIZE_READ_BYTES);
+                    b
+                })
+                .ok_or_else(|| format!("not a file of at most {BLOB_READ_BYTES} bytes"))
             }
             (Ok(at), None) => read_head(&at).await,
         },
@@ -280,6 +330,23 @@ async fn read_size(
             None
         }
     }
+}
+
+/// Whether the folder file `path` changed since `since_ms` (its modification time, against the
+/// start floored to the second, as some file systems keep whole seconds).
+async fn modified_since(root: &Path, path: &str, since_ms: i64) -> bool {
+    checked(root, path)
+        .await
+        .is_ok_and(|at| changed_since(&at, since_ms))
+}
+
+fn changed_since(at: &Path, since_ms: i64) -> bool {
+    let modified = std::fs::symlink_metadata(at).and_then(|m| m.modified());
+    let ms = modified
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    ms.and_then(|d| i64::try_from(d.as_millis()).ok())
+        .is_some_and(|ms| ms >= since_ms - since_ms.rem_euclid(1000))
 }
 
 /// The first [`SIZE_READ_BYTES`] of the file at `at`.
@@ -352,9 +419,30 @@ mod tests {
     use flow_contracts::{AppetiteChoice, FlowGraph, FlowTurnDef};
     use serde_json::json;
 
-    use super::size_in_documents;
+    use super::{size_answer, size_in_documents};
 
     type Res = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_first_asked_answer_that_names_a_size_decides() {
+        use flow_contracts::{FlowValue, NodeId};
+        let text = |t: &str| FlowValue::Text(t.to_owned());
+        let (a, b, c) = (NodeId::from("a"), NodeId::from("b"), NodeId::from("c"));
+        let (sized, plain, small) = (text("Size: L\n# Spec"), text("refined"), text("Size: S"));
+        let skip_b: BTreeSet<NodeId> = [b.clone()].into_iter().collect();
+        let none = BTreeSet::new();
+        // (the step value, answers in run order, skipped, the answer that decides)
+        let cases = [
+            (&small, vec![(&a, &sized)], &none, &small),
+            (&plain, vec![(&a, &sized), (&b, &plain)], &skip_b, &sized),
+            (&plain, vec![(&b, &small), (&a, &sized)], &skip_b, &sized),
+            (&plain, vec![(&a, &plain), (&c, &small)], &none, &small),
+            (&plain, vec![(&b, &small)], &skip_b, &plain),
+        ];
+        for (value, answers, skipped, decides) in cases {
+            assert_eq!(size_answer(value, answers, skipped), decides);
+        }
+    }
 
     fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
         let out = Command::new("git")
@@ -423,8 +511,57 @@ mod tests {
                 .collect();
             let captured: BTreeSet<String> = captured.then(|| spec.clone()).into_iter().collect();
             let known = (std::slice::from_ref(&spec), &captured);
-            let got = size_in_documents(&step, &graph, known, &docs, &repo, Some(&branch)).await;
-            assert_eq!(got, want, "{changed:?} {doc:?} {captured:?}");
+            let got = size_in_documents(&step, &graph, known, &docs, &repo, Some(&branch), None);
+            assert_eq!(got.await, want, "{changed:?} {doc:?} {captured:?}");
+        }
+        Ok(())
+    }
+
+    /// In a folder that is not a Git repository a `Size:` line counts only in a file changed
+    /// since the step started: a declared document or the one file a glob matches.
+    #[tokio::test]
+    async fn in_a_plain_folder_only_a_file_changed_since_the_step_started_names_the_size() -> Res {
+        let graph: FlowGraph = serde_json::from_value(json!({"id": "flw", "name": "f",
+            "description": "", "edges": [], "nodes": [{"id": "n", "label": "n", "position": {"x": 0.0,
+            "y": 0.0}, "inputs": [], "outputs": [], "kind": {"Agent": {"output_globs": ["docs/*.md"]}},
+            "ui_meta": {"turn_id": "spec"}}]}))?;
+        let step: FlowTurnDef = serde_json::from_value(json!({"id": "spec", "order_index": 1,
+            "title": "spec", "description": "", "output_kind": "Text"}))?;
+        let started = flow_contracts::now_utc_ms();
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        // (declared, stale, the size named)
+        for (declared, stale, want) in [
+            (true, true, None),
+            (true, false, Some(AppetiteChoice::Large)),
+            (false, true, None),
+            (false, false, Some(AppetiteChoice::Large)),
+        ] {
+            let tmp = tempfile::TempDir::new()?;
+            let root = std::fs::canonicalize(tmp.path())?;
+            std::fs::create_dir_all(root.join("docs"))?;
+            let spec = root.join("docs/spec.md");
+            std::fs::write(&spec, "Size: Large\n# Spec\n")?;
+            if stale {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&spec)?
+                    .set_modified(old)?;
+            }
+            let names: Vec<String> = declared
+                .then(|| "docs/spec.md".to_owned())
+                .into_iter()
+                .collect();
+            let (captured, docs) = (BTreeSet::new(), BTreeMap::new());
+            let read = size_in_documents(
+                &step,
+                &graph,
+                (&names, &captured),
+                &docs,
+                &root,
+                None,
+                Some(started),
+            );
+            assert_eq!(read.await, want, "{declared} {stale}");
         }
         Ok(())
     }

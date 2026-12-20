@@ -840,6 +840,7 @@ mod tests {
 
     fn sample_agent_config(id: &str, name: &str) -> AgentConfigFile {
         AgentConfigFile {
+            definition_version: None,
             extra: Default::default(),
             plugins: None,
             schema_version: 1,
@@ -899,6 +900,7 @@ mod tests {
     fn sample_flow_config(flow_id: &str, name: &str, agent_id: Option<&str>) -> FlowConfigFile {
         FlowConfigFile {
             appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new(flow_id),

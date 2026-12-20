@@ -1026,6 +1026,13 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
 
 describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)', () => {
   beforeEach(() => {
+    // This test passes no git identity, estimate, disclaimer or take-back client, so the
+    // workbench builds them from apiBaseUrl (FlowWorkbench.tsx). Their requests are now refused
+    // at once, as a refused connection would be, without the network. The one 5 s overrun of
+    // this journey was seen once under load and has not been reproduced since.
+    vi.stubGlobal('fetch', (input: RequestInfo | URL): Promise<Response> =>
+      Promise.reject(new TypeError(`no daemon in this test: ${input instanceof Request ? input.url : String(input)}`)),
+    );
     defaultDefinitionRegistry.reset();
     useNavigationStore.getState().resetNavigation();
     useProjectStore.getState().reset();
@@ -1038,6 +1045,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     defaultDefinitionRegistry.reset();
     useNavigationStore.getState().resetNavigation();
     useProjectStore.getState().reset();
@@ -1374,7 +1382,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
       'new-session-template-select',
     );
     await waitFor(() => {
-      expect(templateSelectA.textContent).toContain('Software Factory Session');
+      expect(templateSelectA.textContent).toContain('Standard product team');
     });
     expect(
       within(modalA).getByTestId(

@@ -813,9 +813,9 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       />,
     );
 
-    // Renders declarative templates in a select; only Software Factory has Kanban Board badge
+    // Renders declarative templates in a select; only Standard product team has Kanban Board badge
     const templateSelect = screen.getByTestId('new-session-template-select');
-    expect(templateSelect.textContent).toContain('Software Factory Session');
+    expect(templateSelect.textContent).toContain('Standard product team');
     expect(templateSelect.textContent).toContain('Discovery & Verification Session');
     expect(templateSelect.textContent).toContain('Direct CLI Harness');
     expect(
