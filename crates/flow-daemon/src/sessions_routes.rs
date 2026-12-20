@@ -1690,12 +1690,25 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    // The appetite: Auto unless one is chosen. A chosen size holds as it is; Auto takes the
+    // size a brief that is the specification names (Medium when it names none), else it waits
+    // for the specification step.
+    use flow_contracts::AppetiteChoice;
+    let appetite = req.appetite.unwrap_or_default();
+    let resolved_appetite = match appetite {
+        AppetiteChoice::Auto if req.input_is_spec == Some(true) => Some(
+            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(&req.brief))
+                .unwrap_or(AppetiteChoice::Medium),
+        ),
+        AppetiteChoice::Auto => None,
+        AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large => Some(appetite),
+    };
     let mut session = Session {
         round_team: None,
         first_estimate: None,
         current_estimate: None,
-        appetite: None,
-        resolved_appetite: None,
+        appetite: Some(appetite),
+        resolved_appetite,
         appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
@@ -4532,6 +4545,7 @@ async fn list_attention_items(
     attach_open_gates(&mut items, &sessions, gates);
     let held = &state.session_drivers.held;
     items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
+    items.extend(crate::appetite_overrun::appetite_attention_items(&sessions));
     items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {

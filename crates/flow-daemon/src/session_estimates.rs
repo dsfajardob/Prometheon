@@ -160,6 +160,27 @@ pub async fn sync_card_done(pool: &SqlitePool, session: &Session) -> Result<(), 
     .map(|_| ())
 }
 
+/// The session's active work in seconds: the spans of all its rows, Done or not, with work side
+/// by side counted once.
+///
+/// # Errors
+/// The store could not be read.
+pub(crate) async fn session_active_secs(
+    pool: &SqlitePool,
+    session_id: &SessionId,
+) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT started_at_utc_ms, ended_at_utc_ms FROM card_run_intervals WHERE session_id = ?1",
+    )
+    .bind(session_id.as_str())
+    .fetch_all(pool)
+    .await?;
+    let spans: Vec<Span> = (rows.into_iter())
+        .map(|(start_ms, end_ms)| Span { start_ms, end_ms })
+        .collect();
+    Ok(merge_overlapping_intervals(&spans, &[]) / 1_000)
+}
+
 /// This workspace's Done cards as estimate history.
 ///
 /// # Errors

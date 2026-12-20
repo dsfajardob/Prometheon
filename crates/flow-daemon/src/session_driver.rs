@@ -4240,6 +4240,38 @@ impl Driver {
         }
         session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
             .await;
+        Box::pin(self.warn_appetite()).await;
+    }
+
+    /// Tells the session once that its active work passed its appetite (FTR-SIZE): the warned
+    /// time is set only while it is unset, so of two runs ending together only one warns. Work
+    /// goes on; a failure is only logged.
+    async fn warn_appetite(&self) {
+        let warned = async {
+            let session = self.session().await?;
+            let pool = self.store.db().pool();
+            let due = crate::appetite_overrun::appetite_warning(pool, &session).await?;
+            let Some((event, line)) = due else {
+                return Ok(());
+            };
+            let (now, mut claimed) = (now_utc_ms(), false);
+            self.try_edit(|s| {
+                claimed = s.appetite_warned_at_utc_ms.is_none();
+                if claimed {
+                    s.appetite_warned_at_utc_ms = Some(now);
+                }
+                Ok(claimed)
+            })
+            .await?;
+            if claimed {
+                self.event(event, None).await?;
+                self.note(line).await;
+            }
+            Ok::<(), DaemonError>(())
+        };
+        if let Err(err) = warned.await {
+            tracing::warn!(session = %self.sid, error = %err, "appetite warning not kept");
+        }
     }
 
     async fn refresh_estimate(&self) {
