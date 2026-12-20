@@ -1987,7 +1987,7 @@ impl Driver {
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
             let may_retry = refusal.agents && (!is_conflict || !retry_used);
-            if may_retry && Box::pin(self.send_card_back(card_id, &refusal, &merges)).await? {
+            if may_retry && Box::pin(self.send_card_back(card_id, from, &refusal, &merges)).await? {
                 self.replan = true;
                 return Ok(true);
             }
@@ -4535,14 +4535,17 @@ impl Driver {
     }
 
     /// Sends an approved card whose work its agent must fix back to work: in one store write
-    /// moves it to In progress (`sent_back_to_fix`), marks `conflict_retry_used` when it was a
-    /// conflict, reopens its per-card turns, and commits the merge events. Spends the round's
-    /// card-gate approval in engine state (so a new card gate opens once its steps pass again,
-    /// while the stored gate decision stays closed) and gives the conflict brief to its builder
-    /// through `feedback`. `false` when it has no per-card unit to rerun.
+    /// moves it to In progress (`sent_back_to_fix`) when `from` allows that move—otherwise
+    /// updates the session without a move—marks `conflict_retry_used` when it was a conflict,
+    /// reopens its per-card turns, and commits the merge events. Spends the round's card-gate
+    /// approval in engine state (so a new card gate opens once its steps pass again, while the
+    /// stored gate decision stays closed) and gives the conflict brief to its builder through
+    /// `feedback` (or `merge_repairs` when no gate was spent). `false` when it has no per-card
+    /// unit to rerun or the store write is refused.
     async fn send_card_back(
         &mut self,
         card_id: &CardId,
+        from: BoardColumn,
         refusal: &MergeRefusal,
         merges: &[SessionEvent],
     ) -> Result<bool, DaemonError> {
@@ -4567,13 +4570,9 @@ impl Driver {
             refusal.why
         );
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
-        let sid = &self.sid;
-        let along = Along {
-            events: (merges.iter())
-                .map(|e| NewEvent::session(sid.clone(), None, e.clone()))
-                .collect(),
-            ..Along::default()
-        };
+        let events: Vec<NewEvent> = (merges.iter())
+            .map(|e| NewEvent::session(self.sid.clone(), None, e.clone()))
+            .collect();
         let update = |s: &mut Session| {
             let now = now_utc_ms();
             if is_conflict && let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
@@ -4591,11 +4590,38 @@ impl Driver {
             }
         };
         let back = CardMoveReason::SentBackToFix;
-        let moved = self
-            .move_card_with(card_id, back, Mover::Run, brief.clone(), update, along)
-            .await?;
-        if moved.is_err() && merges.is_empty() {
-            self.edit(update).await?;
+        if check_move(back, Mover::Run, from).is_ok() {
+            let along = Along {
+                events,
+                ..Along::default()
+            };
+            let moved = self
+                .move_card_with(card_id, back, Mover::Run, brief.clone(), update, along)
+                .await?;
+            if moved.is_err() {
+                return Ok(false);
+            }
+        } else {
+            let mut found = false;
+            let written = edit_session_logged(
+                self.store.db(),
+                &self.sid,
+                self.ended,
+                Some(&self.blocked),
+                (!self.finished, None),
+                |s| {
+                    found = s.cards.iter().any(|c| &c.id == card_id);
+                    if !found {
+                        return Ok(None);
+                    }
+                    update(s);
+                    Ok(Some(events.clone()))
+                },
+            );
+            written.await?;
+            if !found {
+                return Ok(false);
+            }
         }
         for turn_id in &reopened {
             self.state.completed.remove(turn_id);
