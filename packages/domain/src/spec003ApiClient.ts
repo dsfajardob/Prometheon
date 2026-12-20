@@ -12,6 +12,7 @@ import type {
   BreakpointTarget,
   BrowseDirectoryResponse,
   CardId,
+  CardMoveReason,
   CardsBy,
   CardSize,
   CheckDirectoryResponse,
@@ -129,6 +130,48 @@ export interface SessionEventFrame {
   readonly identityChanged?: { readonly folderId: string; readonly source: GitIdentitySource } | undefined;
   /** Set on `card_git_updated`: these cards' stored Git state (branch gone, commits) changed. */
   readonly cardGitUpdated?: readonly CardId[] | undefined;
+  /** Set on `card_moved`: which card changed column, why, and what the person who moved it wrote. */
+  readonly cardMoved?: CardMove | undefined;
+}
+
+/** One `SessionEvent::CardMoved` as the Board reads it, with the time the log stored it. */
+export interface CardMove {
+  readonly cardId: CardId;
+  readonly from: BoardColumn;
+  readonly to: BoardColumn;
+  /** `null` on a move logged before reasons existed. */
+  readonly reason: CardMoveReason | null;
+  readonly comment: string | null;
+  readonly atUtcMs: number;
+}
+
+const CARD_MOVED = 'card_moved' satisfies SessionEvent['type'];
+
+function parseCardMoveReason(value: unknown, field: string): CardMoveReason | null {
+  switch (value) {
+    case undefined:
+    case null:
+      return null;
+    case 'finished': case 'requeued': case 'sent_back_to_fix': case 'merge_blocked': case 'returned':
+    case 'started': case 'checking': case 'findings_returned': case 'passed_checks': case 'checks_not_passed':
+    case 'next_round': case 'failed': case 'sent_back': case 'prerequisite_blocked':
+      return value;
+    default:
+      throw new Error(`Invalid CardMoveReason for ${field}`);
+  }
+}
+
+function parseCardMoved(type: string, event: Record<string, unknown>, ts: unknown): CardMove | undefined {
+  if (type !== CARD_MOVED) return undefined;
+  const at = 'StoredEvent.payload.event';
+  return {
+    cardId: expectString(event['card_id'], `${at}.card_id`),
+    from: parseBoardColumn(event['from'], `${at}.from`),
+    to: parseBoardColumn(event['to'], `${at}.to`),
+    reason: parseCardMoveReason(event['reason'], `${at}.reason`),
+    comment: expectNullableString(event['comment'], `${at}.comment`),
+    atUtcMs: expectNumber(ts, 'StoredEvent.ts_utc_ms'),
+  };
 }
 
 /** The event after which the session's cards show new Git state; checked against the wire union. */
@@ -224,6 +267,10 @@ export interface Spec003ApiClient {
   ): Promise<Session>;
   /** `confirmDeleteCommits`: the user agreed to lose the card's commits and uncommitted work. */
   deleteSessionCard(sessionId: SessionId, cardId: CardId, confirmDeleteCommits?: boolean): Promise<Session>;
+  /** Returns the card to the Backlog (`POST …/cards/{card_id}/return`), with the person's comment on its move. */
+  returnSessionCard?: (sessionId: SessionId, cardId: CardId, comment: string | null) => Promise<Session>;
+  /** Tries the merge of a card a failed merge left in Blocked again; 409 `not_blocked_by_merge` otherwise. */
+  retryCardMerge?: (sessionId: SessionId, cardId: CardId) => Promise<Session>;
   syncTurnCards(
     sessionId: SessionId,
     turnId: TurnId,
@@ -317,11 +364,13 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
   const identityChanged = stream === 'session' ? parseIdentityChanged(type, event) : null;
   const cardGitUpdated = stream === 'session' ? parseCardGitUpdated(type, event) : undefined;
+  const cardMoved = stream === 'session' ? parseCardMoved(type, event, rec['ts_utc_ms']) : undefined;
   return {
     seq, stream, type,
     ...(queue === undefined ? {} : { queue }),
     ...(identityChanged === null ? {} : { identityChanged }),
     ...(cardGitUpdated === undefined ? {} : { cardGitUpdated }),
+    ...(cardMoved === undefined ? {} : { cardMoved }),
   };
 }
 
@@ -861,6 +910,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
+    ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
   };
 }
 
@@ -1793,6 +1843,22 @@ export function createSpec003ApiClient(
       return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}${confirmDeleteCommits === true ? '?confirm_delete_commits=true' : ''}`,
         { method: 'DELETE' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    returnSessionCard(sessionId: SessionId, cardId: CardId, comment: string | null): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/return`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(comment === null ? {} : { comment }) },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    retryCardMerge(sessionId: SessionId, cardId: CardId): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/retry-merge`,
+        { method: 'POST' },
         (raw) => parseSession(raw, 'Session'),
       );
     },
