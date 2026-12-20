@@ -2088,6 +2088,65 @@ async fn a_patch_hash_changes_when_the_patch_changes_and_only_then() -> TestResu
     assert!(at_head.0.is_some() && at_head.1.is_some());
     assert_ne!(after.0, at_head.0, "a text patch that changed");
     assert_ne!(after.1, at_head.1, "a binary file that changed");
+    // The repository's abbreviation length is not part of the patch.
+    run_git_test(repo, &["config", "core.abbrev", "12"]).await?;
+    let diff = card_diff(repo, DiffFrom::Commit(&base), &changed).await?;
+    assert_eq!(
+        hashes(diff.files),
+        after,
+        "the same patch under core.abbrev=12"
+    );
+    // A mode-only change (made executable) of a text file and of a binary file.
+    run_git_test(repo, &["config", "core.fileMode", "false"]).await?;
+    let chmod = ["update-index", "--chmod=+x", "modified.txt", "image.png"];
+    run_git_test(repo, &chmod).await?;
+    let modes = commit_files(repo, &[], "modes").await?;
+    let moded = hashes(
+        card_diff(repo, DiffFrom::Commit(&base), &modes)
+            .await?
+            .files,
+    );
+    assert_ne!(moded.0, after.0, "a text file whose mode changed");
+    assert_ne!(moded.1, after.1, "a binary file whose mode changed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_diff_end_must_be_a_commit_sharing_history_with_the_other() -> TestResult {
+    let (dir, base, _, head, _) = card_diff_repo().await?;
+    let repo = dir.path();
+    let tree = run_git_test(repo, &["rev-parse", &format!("{head}^{{tree}}")]).await?;
+    let blob = run_git_test(repo, &["rev-parse", &format!("{head}:modified.txt")]).await?;
+    let id = ["-c", "user.name=T", "-c", "user.email=t@local"];
+    run_git_test(
+        repo,
+        &[&id[..], &["tag", "-a", "-m", "t", "v1", &head]].concat(),
+    )
+    .await?;
+    let tag = run_git_test(repo, &["rev-parse", "v1"]).await?;
+    for id in [&tree, &blob, &tag] {
+        let refused = card_diff(repo, DiffFrom::Commit(&base), id).await;
+        assert!(
+            matches!(refused, Err(ContractError::InvalidInput(_))),
+            "{id}"
+        );
+        let refused = file_raw(repo, id, "modified.txt").await;
+        assert!(
+            matches!(refused, Err(ContractError::InvalidInput(_))),
+            "{id}"
+        );
+    }
+    let tree_arg = format!("{head}^{{tree}}");
+    let orphan = run_git_test(
+        repo,
+        &[&id[..], &["commit-tree", &tree_arg, "-m", "o"]].concat(),
+    )
+    .await?;
+    let unrelated = card_diff(repo, DiffFrom::MergeBaseWith(&orphan), &head).await;
+    assert!(
+        matches!(&unrelated, Err(ContractError::InvalidInput(m)) if m.contains("share no history")),
+        "{unrelated:?}"
+    );
     Ok(())
 }
 
@@ -2110,6 +2169,7 @@ async fn diff_input_never_becomes_an_option_or_runs_a_program() -> TestResult {
         ("diff.external", &script),
         ("diff.evil.textconv", &script),
         ("diff.evil.command", &script),
+        ("core.fsmonitor", &script),
     ] {
         run_git_test(repo, &["config", key, value]).await?;
     }

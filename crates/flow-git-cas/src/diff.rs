@@ -1,24 +1,28 @@
 //! A card's diff for the review screen (DIFF-02), read from Git objects only.
 //!
 //! Text from outside never becomes a Git option and never starts a program: a commit is a full
-//! hexadecimal object id or is refused before Git starts, a path passes
-//! [`is_safe_relative_path`] and is only ever named after a commit id (`<id>:<path>`) or after
-//! `--`, and every diff runs with external diff drivers, text conversion, colour, pagers and the
-//! file system monitor off. Both sides of a diff are commits, so the working tree is never read.
+//! hexadecimal id of a commit or is refused, a path passes [`is_safe_relative_path`] and is only
+//! ever named after a commit id (`<id>:<path>`) or after `--`, every git of this module runs with
+//! the file system monitor off and no remote reachable, and every diff with external diff
+//! drivers, text conversion and colour off. Both sides of a diff are commits, so the working
+//! tree is never read. What one git may print is capped while it is read.
 
-use std::{collections::BTreeSet, ffi::OsStr, path::Path};
+use std::{borrow::Cow, collections::BTreeSet, ffi::OsStr, path::Path};
 
 use flow_contracts::{
     Blake3Hash, CardDiffFile, ContractError, ContractResult, DiffFileStatus, DiffHunk,
     DiffLinesResponse, SpecDiffLine, SpecDiffLineKind, is_safe_relative_path,
 };
 
-use crate::delivery::git_bytes;
+use crate::delivery::{GitBytes, git_bytes_capped};
 
 /// A file with more changed lines than this is large: its hunks are left out.
 pub const LARGE_FILE_CHANGED_LINES: u32 = 1_000;
 /// A file whose patch text is longer than this (bytes) is large: its hunks are left out.
 pub const LARGE_PATCH_BYTES: usize = 256 * 1024;
+/// The most bytes one git of [`card_diff`] may print (the whole patch above all); past it the
+/// diff is refused as too large to show.
+pub const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
 /// The most lines one [`file_lines`] window holds.
 pub const MAX_WINDOW_LINES: u32 = 500;
 /// The largest file (bytes) [`file_raw`] and [`file_lines`] read.
@@ -26,22 +30,18 @@ pub const MAX_RAW_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Extensions (lowercase) that make a binary file an image.
 const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "avif"];
 
-/// The start of every diff: no pager, no file system monitor, no external diff driver, no text
-/// conversion, no colour, paths from the top of the repository, submodules as one line, rename
-/// detection and three lines of context whatever the repository's config says.
-const DIFF: [&str; 12] = [
-    "--no-pager",
-    "-c",
-    "core.fsmonitor=false",
+/// The start of every diff: no external diff driver, no text conversion, no colour, paths from
+/// the top of the repository, submodules as one line, full blob ids in the patch (so its text,
+/// and its hash, never depend on `core.abbrev`) and rename detection, whatever the config says.
+const DIFF: [&str; 8] = [
     "diff",
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
     "--no-relative",
     "--submodule=short",
-    "--no-abbrev",
+    "--full-index",
     "-M",
-    "-U3",
 ];
 
 /// Where a card's diff starts.
@@ -61,41 +61,61 @@ pub struct CardDiffFiles {
     pub files: Vec<CardDiffFile>,
 }
 
-/// The environment of every git this module runs: nothing from the daemon's environment can add
-/// config or an external diff, and a missing object is never fetched from a remote.
+/// The environment of every git this module runs: no config from the daemon's environment, no
+/// replaced objects or grafts, and no remote: a missing object is never fetched
+/// (`GIT_NO_LAZY_FETCH`, Git 2.44+) and no transport is allowed (`GIT_ALLOW_PROTOCOL`, which
+/// beats the repository's own `protocol.<name>.allow`, unlike `-c protocol.allow=never`), so
+/// `core.sshCommand` or an `ext::` remote never starts, on an older Git too.
 fn quiet_env() -> [(&'static str, Option<&'static OsStr>); 5] {
     [
-        ("GIT_EXTERNAL_DIFF", None),
-        ("GIT_DIFF_OPTS", None),
         ("GIT_CONFIG_PARAMETERS", None),
         ("GIT_CONFIG_COUNT", None),
         ("GIT_NO_LAZY_FETCH", Some(OsStr::new("1"))),
+        ("GIT_NO_REPLACE_OBJECTS", Some(OsStr::new("1"))),
+        ("GIT_ALLOW_PROTOCOL", Some(OsStr::new("none"))),
     ]
 }
 
-async fn run(repo: &Path, args: &[&str]) -> ContractResult<Vec<u8>> {
-    let out = git_bytes(repo, args, &quiet_env()).await?;
+/// The one way this module runs git: `core.fsmonitor` off (reading the index, as `check-attr`
+/// does, would start that program), [`quiet_env`], and at most `cap` bytes of output read.
+async fn exec(repo: &Path, args: &[&str], cap: usize) -> ContractResult<GitBytes> {
+    let args = [&["-c", "core.fsmonitor=false"][..], args].concat();
+    git_bytes_capped(repo, &args, &quiet_env(), cap)
+        .await?
+        .ok_or_else(|| {
+            ContractError::InvalidInput(format!(
+                "the diff is too large to show (more than {cap} bytes)"
+            ))
+        })
+}
+
+/// [`exec`] that answers its output when git exits 0, an error otherwise.
+async fn run(repo: &Path, args: &[&str], cap: usize) -> ContractResult<Vec<u8>> {
+    let out = exec(repo, args, cap).await?;
     if out.code == Some(0) {
         return Ok(out.stdout);
     }
     Err(ContractError::Git(format!(
         "git {} in '{}' failed (status {:?}): {}",
-        args.iter()
-            .find(|a| !a.starts_with('-') && !a.contains('='))
-            .unwrap_or(&""),
+        args.join(" "),
         repo.display(),
         out.code,
         out.stderr
     )))
 }
 
-fn check_commit(id: &str) -> ContractResult<&str> {
-    if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+/// `id` when it is a full hexadecimal id (40 or 64 characters) of a commit of `repo`; a tree,
+/// blob or tag id is refused like a malformed one, and a malformed one before Git starts.
+async fn commit_id<'a>(repo: &Path, id: &'a str) -> ContractResult<&'a str> {
+    let refused = || ContractError::InvalidInput(format!("'{id}' is not a full commit id"));
+    if !(matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(refused());
+    }
+    let out = exec(repo, &["cat-file", "-t", id], 64).await?;
+    if out.code == Some(0) && out.stdout.trim_ascii() == b"commit" {
         return Ok(id);
     }
-    Err(ContractError::InvalidInput(format!(
-        "'{id}' is not a full commit id"
-    )))
+    Err(refused())
 }
 
 fn check_path(path: &str) -> ContractResult<&str> {
@@ -111,28 +131,54 @@ fn check_path(path: &str) -> ContractResult<&str> {
 /// hash and (unless binary, large or generated) hunks. `viewed` is always false here.
 ///
 /// # Errors
-/// A commit that is not a full hexadecimal id, or Git failing.
+/// A commit that is not a full commit id, two commits with no shared history, a diff over
+/// [`MAX_PATCH_BYTES`], or Git failing.
 pub async fn card_diff(
     repo: &Path,
     from: DiffFrom<'_>,
     head: &str,
 ) -> ContractResult<CardDiffFiles> {
-    let head = check_commit(head)?;
+    card_diff_within(repo, from, head, MAX_PATCH_BYTES).await
+}
+
+async fn card_diff_within(
+    repo: &Path,
+    from: DiffFrom<'_>,
+    head: &str,
+    cap: usize,
+) -> ContractResult<CardDiffFiles> {
+    let head = commit_id(repo, head).await?;
     let base = match from {
         DiffFrom::MergeBaseWith(other) => {
-            let out = run(repo, &["merge-base", check_commit(other)?, head]).await?;
-            String::from_utf8_lossy(&out).trim().to_owned()
+            let other = commit_id(repo, other).await?;
+            let out = exec(repo, &["merge-base", other, head], 1024).await?;
+            match out.code {
+                Some(0) => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                Some(1) => {
+                    return Err(ContractError::InvalidInput(
+                        "the two commits share no history".to_owned(),
+                    ));
+                }
+                code => {
+                    return Err(ContractError::Git(format!(
+                        "git merge-base failed (status {code:?}): {}",
+                        out.stderr
+                    )));
+                }
+            }
         }
-        DiffFrom::Commit(commit) => check_commit(commit)?.to_owned(),
+        DiffFrom::Commit(commit) => commit_id(repo, commit).await?.to_owned(),
     };
     let range = [base.as_str(), head, "--"];
-    let listed = run(
+    let listing = [&DIFF[..], &["--raw", "--numstat", "-z"], &range].concat();
+    let listed = run(repo, &listing, cap).await?;
+    let entries = parse_listing(&String::from_utf8_lossy(&listed))?;
+    let patch = run(
         repo,
-        &[&DIFF[..], &["--raw", "--numstat", "-z"], &range].concat(),
+        &[&DIFF[..], &["--patch", "-U3"], &range].concat(),
+        cap,
     )
     .await?;
-    let entries = parse_listing(&String::from_utf8_lossy(&listed))?;
-    let patch = run(repo, &[&DIFF[..], &["--patch"], &range].concat()).await?;
     let sections = split_sections(&patch);
     let wanted: usize = entries
         .iter()
@@ -144,24 +190,21 @@ pub async fn card_diff(
             sections.len()
         )));
     }
-    let generated = generated_paths(repo, head, &entries).await?;
+    let generated = generated_paths(repo, head, &entries, cap).await?;
     let mut sections = sections.into_iter();
     let mut files = Vec::with_capacity(entries.len());
     for entry in entries {
-        let mut text: Vec<u8> = sections.next().unwrap_or_default().to_vec();
-        if entry.typechange {
-            text.extend_from_slice(sections.next().unwrap_or_default());
-        }
+        let first = sections.next().unwrap_or_default();
+        let text: Cow<'_, [u8]> = if entry.typechange {
+            Cow::Owned([first, sections.next().unwrap_or_default()].concat())
+        } else {
+            Cow::Borrowed(first)
+        };
         let is_binary = entry.counts.is_none();
         let (insertions, deletions) = entry.counts.unwrap_or((0, 0));
         let is_large_or_generated = generated.contains(&entry.path)
             || insertions.saturating_add(deletions) > LARGE_FILE_CHANGED_LINES
             || text.len() > LARGE_PATCH_BYTES;
-        let hashed = if is_binary {
-            blake3::hash(format!("{} {}", entry.old_blob, entry.new_blob).as_bytes())
-        } else {
-            blake3::hash(&text)
-        };
         let is_image = is_binary
             && Path::new(&entry.path)
                 .extension()
@@ -170,6 +213,8 @@ pub async fn card_diff(
         files.push(CardDiffFile {
             hunks: (!is_binary && !is_large_or_generated)
                 .then(|| parse_hunks(&String::from_utf8_lossy(&text))),
+            // The section holds the full blob ids and any mode lines, binary files included.
+            patch_hash: Blake3Hash::new(blake3::hash(&text).to_hex().to_string()),
             path: entry.path,
             old_path: entry.old_path,
             status: entry.status,
@@ -178,7 +223,6 @@ pub async fn card_diff(
             is_binary,
             is_image,
             is_large_or_generated,
-            patch_hash: Blake3Hash::new(hashed.to_hex().to_string()),
             viewed: false,
         });
     }
@@ -235,18 +279,24 @@ pub async fn file_lines(
 /// # Errors
 /// A bad commit or path, a larger file, a path that is not a file at `commit`, or Git failing.
 pub async fn file_raw(repo: &Path, commit: &str, path: &str) -> ContractResult<Vec<u8>> {
-    let object = format!("{}:{}", check_commit(commit)?, check_path(path)?);
-    let size = run(repo, &["cat-file", "-s", object.as_str()]).await?;
+    blob_within(repo, commit, path, MAX_RAW_FILE_BYTES).await
+}
+
+async fn blob_within(repo: &Path, commit: &str, path: &str, max: u64) -> ContractResult<Vec<u8>> {
+    let path = check_path(path)?;
+    let object = format!("{}:{path}", commit_id(repo, commit).await?);
+    let size = run(repo, &["cat-file", "-s", object.as_str()], 64).await?;
     let size: u64 = String::from_utf8_lossy(&size)
         .trim()
         .parse()
         .map_err(|_| ContractError::Git(format!("no size for '{path}'")))?;
-    if size > MAX_RAW_FILE_BYTES {
+    if size > max {
         return Err(ContractError::InvalidInput(format!(
-            "'{path}' is {size} bytes, more than the {MAX_RAW_FILE_BYTES} bytes shown"
+            "'{path}' is {size} bytes, more than the {max} bytes shown"
         )));
     }
-    run(repo, &["cat-file", "blob", object.as_str()]).await
+    let cap = usize::try_from(max).unwrap_or(usize::MAX);
+    run(repo, &["cat-file", "blob", object.as_str()], cap).await
 }
 
 /// The paths among `entries` that Git's `linguist-generated` attribute marks, read from the
@@ -255,6 +305,7 @@ async fn generated_paths(
     repo: &Path,
     head: &str,
     entries: &[Entry],
+    cap: usize,
 ) -> ContractResult<BTreeSet<String>> {
     let source = format!("--source={head}");
     let mut generated = BTreeSet::new();
@@ -267,7 +318,7 @@ async fn generated_paths(
             "--",
         ];
         args.extend(chunk.iter().map(|e| e.path.as_str()));
-        let out = String::from_utf8_lossy(&run(repo, &args).await?).into_owned();
+        let out = String::from_utf8_lossy(&run(repo, &args, cap).await?).into_owned();
         let fields: Vec<&str> = out.split('\0').collect();
         for triple in fields.as_chunks::<3>().0 {
             if let [path, _, "set" | "true"] = triple {
@@ -284,8 +335,6 @@ struct Entry {
     path: String,
     old_path: Option<String>,
     status: DiffFileStatus,
-    old_blob: String,
-    new_blob: String,
     /// A file became a symlink or the reverse: Git prints it as two patches.
     typechange: bool,
     /// `None` for a binary file.
@@ -300,7 +349,7 @@ fn parse_listing(out: &str) -> ContractResult<Vec<Entry>> {
     let mut entries = Vec::new();
     while let Some(record) = tokens.next_if(|t| t.starts_with(':')) {
         let fields: Vec<&str> = record.split_whitespace().collect();
-        let [_, _, old_blob, new_blob, code] = fields[..] else {
+        let [_, _, _, _, code] = fields[..] else {
             return Err(bad());
         };
         let first = tokens.next().ok_or_else(bad)?.to_owned();
@@ -323,8 +372,6 @@ fn parse_listing(out: &str) -> ContractResult<Vec<Entry>> {
             path,
             old_path,
             status,
-            old_blob: old_blob.to_owned(),
-            new_blob: new_blob.to_owned(),
             typechange: code == "T",
             counts: None,
         });
@@ -475,5 +522,64 @@ mod tests {
         assert_eq!(kinds(&hunks[0]), vec![(Removed, "x", Some(1), None)]);
         assert_eq!(kinds(&hunks[1]), vec![(Added, "t", None, Some(1))]);
         assert_eq!(split_sections(typechange.as_bytes()).len(), 2);
+    }
+
+    /// Runs git in `repo` for the test's own setup and answers its trimmed stdout.
+    fn git(repo: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let id = [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@local",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(id)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_patch_or_a_file_over_its_cap_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::TempDir::new()?;
+        let repo = dir.path();
+        git(repo, &["init", "-q", "-b", "main"])?;
+        let lines = |word: &str| {
+            (1..=100)
+                .map(|n| format!("{word} {n}\n"))
+                .collect::<String>()
+        };
+        std::fs::write(repo.join("a.txt"), lines("old"))?;
+        git(repo, &["add", "-A"])?;
+        git(repo, &["commit", "-q", "-m", "1"])?;
+        let base = git(repo, &["rev-parse", "HEAD"])?;
+        std::fs::write(repo.join("a.txt"), lines("new"))?;
+        git(repo, &["commit", "-q", "-am", "2"])?;
+        let head = git(repo, &["rev-parse", "HEAD"])?;
+        let too_large = |r: ContractResult<_>| matches!(r, Err(ContractError::InvalidInput(m)) if m.contains("too large to show"));
+        assert!(too_large(
+            card_diff_within(repo, DiffFrom::Commit(&base), &head, 200).await
+        ));
+        let whole = card_diff_within(repo, DiffFrom::Commit(&base), &head, MAX_PATCH_BYTES).await?;
+        assert_eq!(whole.files.len(), 1);
+        let refused = blob_within(repo, &head, "a.txt", 100).await;
+        assert!(
+            matches!(refused, Err(ContractError::InvalidInput(m)) if m.contains("bytes shown"))
+        );
+        assert_eq!(
+            blob_within(repo, &head, "a.txt", 10_000).await?,
+            lines("new").into_bytes()
+        );
+        Ok(())
     }
 }
