@@ -315,11 +315,12 @@ pub fn node_prompt_variables<'a>(
     vars
 }
 
-/// A node's prompt from its template, without the blank lines an empty value leaves at its
-/// ends; an empty render falls back to the prompt input.
+/// A node's prompt from its template, without the line breaks an empty value leaves at its
+/// ends (indents and spaces stay); an empty render falls back to the prompt input.
 #[must_use]
 pub fn render_node_prompt(template: &str, vars: &HashMap<&str, String>) -> String {
-    let rendered = render_agent_main_prompt(template, vars).trim().to_owned();
+    let rendered = render_agent_main_prompt(template, vars);
+    let rendered = rendered.trim_matches(['\r', '\n']).to_owned();
     match vars.get(ports::HARNESS_IN_PROMPT) {
         Some(prompt) if rendered.is_empty() => prompt.clone(),
         Some(_) | None => rendered,

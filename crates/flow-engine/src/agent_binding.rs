@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, FlowValue,
+    AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FlowGraph, FlowNode, FlowValue,
     HarnessDetection, HarnessId, HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer,
     PortDataType, PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError,
     is_safe_relative_path, ports,
@@ -207,8 +207,11 @@ pub fn ensure_prompt_input_placeholder(
 /// ([`crate::project_rules::node_prompt_variables`]); and a connection from the Start node does
 /// not count, nor one from the flow's own text input while the prompt names a brief that is
 /// set: an Input the author placed (it carries its media kind, which an Input standing in for
-/// an earlier step's output does not), or one whose text is that brief. An empty template stays
-/// empty. The binder applies it, and a session again once its own brief is in `vars`.
+/// an earlier step's output does not), or one whose text is that brief. A port is judged by its
+/// last forward connection, whose value a run keeps. An empty template stays empty. The binder
+/// applies it, and a session again once its own brief is in `vars`. Not guarded: when the
+/// handing node is skipped at run time the port falls back to an earlier connection's value,
+/// which may be the brief again (a flow with conditional edges).
 #[must_use]
 pub fn with_handed_text_slot(
     graph: &FlowGraph,
@@ -242,15 +245,18 @@ pub fn with_handed_text_slot(
         | NodeKind::Router { .. }
         | NodeKind::End {} => false,
     };
+    // A run keeps the last value delivered on a port, by the order of the forward edges.
     let handed = (node.inputs.iter())
         .filter(|port| port.data_type == PortDataType::Text)
         .find(|port| {
-            graph.edges.iter().any(|edge| {
-                edge.target_node == node.id
-                    && edge.target_port == port.id
-                    && (graph.nodes.iter())
+            (graph.edges.iter())
+                .filter(|e| e.kind == EdgeKind::Forward)
+                .filter(|e| e.target_node == node.id && e.target_port == port.id)
+                .last()
+                .is_some_and(|edge| {
+                    (graph.nodes.iter())
                         .any(|src| src.id == edge.source_node && !already_shown(src))
-            })
+                })
         });
     let Some(port) = handed.map(|p| p.id.as_str()) else {
         return template.to_owned();
@@ -1019,6 +1025,24 @@ mod tests {
             ("Check it. {{brief}}", &["input"], Some("Other"), slot),
             (
                 "Check it. {{brief}}",
+                &["arch", "input"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["input", "arch"],
+                Some("Ship it"),
+                slot,
+            ),
+            (
+                "Check it. {{brief}}",
+                &["arch", "start"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
                 &["authored"],
                 Some("Other"),
                 "Check it. {{brief}}",
@@ -1045,10 +1069,11 @@ mod tests {
                 .map(|src| match *src {
                     "arch" => "ARCH-1",
                     "authored" => "Launch value",
+                    "start" => "start",
                     _ => "Ship it",
                 })
                 .unwrap_or_default();
-            let inputs = (!sources.is_empty() && sources != ["start"]).then(|| {
+            let inputs = (!sources.is_empty()).then(|| {
                 (
                     PortId::from(ports::HARNESS_IN_PROMPT),
                     FlowValue::Text(handed.into()),
@@ -1062,9 +1087,10 @@ mod tests {
             }
             assert_eq!(
                 shown.contains("ARCH-1"),
-                sources.contains(&"arch"),
+                sources.last() == Some(&"arch"),
                 "{shown:?}"
             );
+            assert!(!shown.contains("start"), "{shown:?}");
         }
     }
 
@@ -1073,9 +1099,16 @@ mod tests {
         let statics = BTreeMap::from([("brief".to_owned(), "Ship it".to_owned())]);
         let inputs = BTreeMap::from([(PortId::from(ports::HARNESS_IN_PROMPT), FlowValue::Skip)]);
         let vars = crate::project_rules::node_prompt_variables(Some(&statics), &inputs);
-        let shown =
-            crate::project_rules::render_node_prompt("Check it. {{brief}}\n\n{{prompt}}", &vars);
-        assert_eq!(shown, "Check it. Ship it");
+        for (template, expected) in [
+            ("Check it. {{brief}}\n\n{{prompt}}", "Check it. Ship it"),
+            (
+                "{{prompt}}\r\n\r\n  Check it. {{brief}}  ",
+                "  Check it. Ship it  ",
+            ),
+        ] {
+            let shown = crate::project_rules::render_node_prompt(template, &vars);
+            assert_eq!(shown, expected);
+        }
     }
 
     #[test]
