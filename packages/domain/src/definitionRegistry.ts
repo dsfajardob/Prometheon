@@ -122,6 +122,20 @@ function isSafeDefinitionId(id: string): boolean {
   return SAFE_DEFINITION_ID_REGEX.test(trimmed);
 }
 
+/**
+ * The `definition_version` rule for flow and agent files (the same in the daemon and in
+ * `scripts/sync-definitions.mjs`): missing or null means version 1, anything else must be an
+ * integer of 1 or more.
+ */
+export function definitionVersionError(version: number | null | undefined): string | null {
+  if (version === undefined || version === null) {
+    return null;
+  }
+  return Number.isInteger(version) && version >= 1 && version <= 4294967295
+    ? null
+    : `definition_version must be an integer of 1 or more, got ${String(version)}.`;
+}
+
 function parseJsonUnknown(rawJson: string): unknown {
   const parsed: unknown = JSON.parse(rawJson);
   return parsed;
@@ -294,6 +308,10 @@ export function parseAndValidateAgentConfigJson(
       `Unsupported agent schema_version ${String(config.schema_version)} (expected 1).`,
     );
   }
+  const agentVersionError = definitionVersionError(config.definition_version);
+  if (agentVersionError !== null) {
+    errors.push(agentVersionError);
+  }
   if (!isSafeDefinitionId(config.agent_id)) {
     errors.push(
       `Invalid agent_id "${config.agent_id}": must be a non-empty safe identifier without path separators.`,
@@ -384,6 +402,10 @@ export function parseAndValidateFlowConfigJson(
     errors.push(
       `Unsupported flow schema_version ${String(config.schema_version)} (expected 1).`,
     );
+  }
+  const flowVersionError = definitionVersionError(config.definition_version);
+  if (flowVersionError !== null) {
+    errors.push(flowVersionError);
   }
   if (!isSafeDefinitionId(config.flow_id)) {
     errors.push(

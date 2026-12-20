@@ -115,6 +115,8 @@ export type AgentConfigFile = {
 	declared_outputs?: CustomAgentContractOutput[] | null,
 	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
+	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
@@ -126,6 +128,11 @@ export type AgentConfigFileDocument = {
 	file_path?: string | null,
 	config?: AgentConfigFile | null,
 	raw_json: string,
+	/**
+	 *  A newer shipped version of this definition, when there is one. Worked out when the file is
+	 *  read, never stored in it.
+	 */
+	update_available_version?: number | null,
 };
 
 export type AgentId = string;
@@ -1804,6 +1811,8 @@ export type FlowConfigFile = {
 	 *  `FlowAppetitePolicy::default()`.
 	 */
 	appetite?: FlowAppetitePolicy | null,
+	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
+	definition_version?: number | null,
 };
 
 export type FlowConfigFileDocument = {
@@ -1819,6 +1828,11 @@ export type FlowConfigFileDocument = {
 	 *  missing for shipped and user templates (a user file with the same id wins).
 	 */
 	source_plugin_id?: PluginId | null,
+	/**
+	 *  A newer shipped version of this definition, when there is one. Worked out when the file is
+	 *  read, never stored in it.
+	 */
+	update_available_version?: number | null,
 };
 
 export type FlowConnectionDef = {

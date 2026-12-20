@@ -9,7 +9,7 @@ import {
   validateStepCheckFields,
   validateStepTransitionFields,
 } from './definitionRegistry';
-import { BUNDLED_FLOW_DEFINITION_FILES } from './generatedDefinitions';
+import { BUNDLED_AGENT_DEFINITION_FILES, BUNDLED_FLOW_DEFINITION_FILES } from './generatedDefinitions';
 
 describe('definitionRegistry secret scanning', () => {
   it('flags sk-live-, sk-test-, sk-ant-, ghp_, AIza, AKIA, xoxb-, Bearer, and KEY=VALUE while allowing bare env names', () => {
@@ -69,6 +69,37 @@ describe('definitionRegistry secret scanning', () => {
     expect(skLiveAgent.ok).toBe(false);
     if (!skLiveAgent.ok) {
       expect(skLiveAgent.errors[0]).toContain('sk-*');
+    }
+  });
+});
+
+describe('definitionRegistry definition_version', () => {
+  it('keeps a version of 1 or more, accepts files without one and refuses any other value', () => {
+    const files = [
+      [BUNDLED_FLOW_DEFINITION_FILES[0], parseAndValidateFlowConfigJson],
+      [BUNDLED_AGENT_DEFINITION_FILES[0], parseAndValidateAgentConfigJson],
+    ] as const;
+    const cases: readonly (readonly [unknown, number | null | 'refused'])[] = [
+      [undefined, null], [null, null], [1, 1], [7, 7],
+      [0, 'refused'], [-1, 'refused'], [1.5, 'refused'], ['2', 'refused'],
+    ];
+    for (const [entry, parse] of files) {
+      if (entry === undefined) throw new Error('bundled definition missing');
+      for (const [version, expected] of cases) {
+        const parsed: unknown = JSON.parse(entry.rawJson);
+        if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object');
+        const raw: Record<string, unknown> = { ...parsed };
+        if (version !== undefined) raw['definition_version'] = version;
+        const result = parse(JSON.stringify(raw));
+        const label = `${entry.fileName} ${String(version)}`;
+        if (expected === 'refused') {
+          expect(result.ok, label).toBe(false);
+          if (!result.ok) expect(result.errors.join(' '), label).toContain('definition_version');
+        } else {
+          expect(result.ok, label).toBe(true);
+          if (result.ok) expect(result.config.definition_version ?? null, label).toBe(expected);
+        }
+      }
     }
   });
 });

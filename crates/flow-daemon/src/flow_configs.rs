@@ -7,6 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
@@ -439,28 +440,45 @@ pub(crate) fn stored_flow_appetite(stored_file: Option<&str>) -> Option<FlowAppe
         .and_then(|value| serde_json::from_value::<FlowAppetitePolicy>(value).ok())
 }
 
-/// What a flow file carries that its graph does not: the settings beyond the YOLO part, and the
-/// appetite policy. Taken from the file a flow is made from (import, duplicate, template,
-/// restored version), or else from the stored file being written over.
+/// The `definition_version` of a stored flow or agent file (its current text, if any); None when
+/// it has none. A write whose config carries no version keeps this one.
+pub(crate) fn stored_definition_version(stored_file: Option<&str>) -> Option<NonZeroU32> {
+    stored_file
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|mut value| {
+            value
+                .get_mut("definition_version")
+                .map(serde_json::Value::take)
+        })
+        .and_then(|value| flow_contracts::deserialize_definition_version(value).ok())
+        .flatten()
+}
+
+/// What a flow file carries that its graph does not: the settings beyond the YOLO part, the
+/// appetite policy and the definition version. Taken from the file a flow is made from (import,
+/// duplicate, template, restored version), or else from the stored file being written over.
 pub(crate) struct FlowFileSource {
     pub(crate) settings: Option<FlowSettings>,
     pub(crate) appetite: Option<FlowAppetitePolicy>,
+    pub(crate) definition_version: Option<NonZeroU32>,
 }
 
 impl FlowFileSource {
-    /// The settings (whole) and the appetite policy of `config`.
+    /// The settings (whole), the appetite policy and the definition version of `config`.
     pub(crate) fn of(config: &FlowConfigFile) -> Self {
         Self {
             settings: Some(config.settings.clone().unwrap_or_default()),
             appetite: config.appetite,
+            definition_version: config.definition_version,
         }
     }
 
-    /// The settings and the appetite policy of a stored flow file's text.
+    /// The settings, the appetite policy and the definition version of a stored flow file's text.
     pub(crate) fn stored(stored_file: Option<&str>) -> Self {
         Self {
             settings: stored_flow_settings(stored_file),
             appetite: stored_flow_appetite(stored_file),
+            definition_version: stored_definition_version(stored_file),
         }
     }
 }
@@ -499,15 +517,16 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
 /// The flow file to write for `graph`. A graph carries only the YOLO part of the flow's
 /// settings, so the other settings (rounds cap, delivery, commit author) come from `base`: the
 /// stored file being written over, or the file a flow is imported or duplicated from. The YOLO
-/// switches are the graph's. The appetite policy is `appetite`, from the same place as `base`.
+/// switches are the graph's. The appetite policy and the definition version come from the same
+/// place as `base`.
 pub(crate) fn flow_config_for_save(
     graph: &FlowGraph,
-    base: Option<FlowSettings>,
-    appetite: Option<FlowAppetitePolicy>,
+    source: FlowFileSource,
 ) -> Result<FlowConfigFile, DaemonError> {
     let mut config = TurnRoundFlowEngine.extract_config_file(graph, false)?;
-    config.appetite = appetite;
-    if let Some(base) = base {
+    config.appetite = source.appetite;
+    config.definition_version = source.definition_version;
+    if let Some(base) = source.settings {
         let from_graph = config.settings.take().unwrap_or_default();
         let merged = FlowSettings {
             auto_resolve_gates: from_graph.auto_resolve_gates,
@@ -522,11 +541,13 @@ pub(crate) fn flow_config_for_save(
 /// The flow file a builder draft saves for `graph`. Settings the draft writes (`written`) are
 /// taken as written: its graph carries the same YOLO part. A draft without settings keeps the
 /// stored file's settings (`stored_file`) whole, YOLO included, and `graph` gets that YOLO part.
-/// The appetite policy likewise: the draft's (`written_appetite`), or else the stored file's.
+/// The appetite policy and the definition version likewise: the draft's (`written_appetite`,
+/// `written_version`), or else the stored file's.
 pub(crate) fn builder_flow_config_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
     written_appetite: Option<FlowAppetitePolicy>,
+    written_version: Option<NonZeroU32>,
     stored_file: Option<&str>,
 ) -> Result<FlowConfigFile, DaemonError> {
     let settings = match written {
@@ -537,8 +558,12 @@ pub(crate) fn builder_flow_config_for_save(
             kept
         }
     };
-    let appetite = written_appetite.or_else(|| stored_flow_appetite(stored_file));
-    flow_config_for_save(graph, Some(settings), appetite)
+    let source = FlowFileSource {
+        settings: Some(settings),
+        appetite: written_appetite.or_else(|| stored_flow_appetite(stored_file)),
+        definition_version: written_version.or_else(|| stored_definition_version(stored_file)),
+    };
+    flow_config_for_save(graph, source)
 }
 
 /// [`builder_flow_config_for_save`] and the text to write over the stored file `stored_file`
@@ -547,9 +572,16 @@ pub(crate) fn builder_flow_file_for_save(
     graph: &mut FlowGraph,
     written: Option<FlowSettings>,
     written_appetite: Option<FlowAppetitePolicy>,
+    written_version: Option<NonZeroU32>,
     stored_file: Option<&str>,
 ) -> Result<(FlowConfigFile, String), DaemonError> {
-    let config = builder_flow_config_for_save(graph, written, written_appetite, stored_file)?;
+    let config = builder_flow_config_for_save(
+        graph,
+        written,
+        written_appetite,
+        written_version,
+        stored_file,
+    )?;
     let body = flow_file_body(&config, stored_file)?;
     Ok((config, body))
 }
@@ -578,7 +610,7 @@ fn build_flow_config(
     let _ = validate_safe_flow_id(&graph.id).map_err(map_safe_id_err)?;
     ensure_no_secret(graph)?;
     ensure_flow_graph_cli_ids(graph)?;
-    let config = flow_config_for_save(graph, source.settings, source.appetite)?;
+    let config = flow_config_for_save(graph, source)?;
     let body = flow_file_body(&config, stored)?;
     Ok((config, body))
 }
@@ -587,6 +619,7 @@ fn render_flow_config_json(graph: &FlowGraph) -> Result<String, DaemonError> {
     let source = FlowFileSource {
         settings: None,
         appetite: None,
+        definition_version: None,
     };
     Ok(build_flow_config(graph, source, None)?.1)
 }
@@ -615,7 +648,11 @@ pub(crate) async fn persist_flow_file_with_settings(
 ) -> Result<u32, DaemonError> {
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
-    let source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
+    let mut source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
+    // A source without a definition version keeps the stored file's.
+    source.definition_version = source
+        .definition_version
+        .or_else(|| stored_definition_version(previous.as_deref()));
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
@@ -663,6 +700,7 @@ fn sanitize_flow_document(
         raw_json,
         secret_warnings: Some(warnings),
         source_plugin_id: None,
+        update_available_version: None,
     })
 }
 
@@ -1667,9 +1705,12 @@ async fn import_flow_template(
 ) -> Result<Response, DaemonError> {
     let _write_guard = crate::definition_history::lock_definition_writes().await;
     ensure_flow_templates_seeded(&state.data_dir).await?;
-    let (config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
+    let (mut config, graph, report) = prepare_imported_flow(&state, raw_value, true).await?;
     let path = flow_template_config_path(&state.data_dir, &config.flow_id);
     let stored = tokio::fs::read_to_string(&path).await.ok();
+    config.definition_version = config
+        .definition_version
+        .or_else(|| stored_definition_version(stored.as_deref()));
     atomic_write_file(&path, &flow_file_body(&config, stored.as_deref())?).await?;
     Ok(import_flow_http_response(
         graph,
@@ -2276,7 +2317,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut graph =
             (preconfigured_flow_graph_templates().into_iter().next()).ok_or("no template")?;
-        let (config, body) = builder_flow_file_for_save(&mut graph, None, None, None)?;
+        let (config, body) = builder_flow_file_for_save(&mut graph, None, None, None, None)?;
         let mut stored: serde_json::Value = serde_json::from_str(&body)?;
         let future = serde_json::json!({ "nested": [1, "two"] });
         stored["future_key"] = future.clone();
@@ -2300,6 +2341,7 @@ mod tests {
                 &mut graph.clone(),
                 written,
                 None,
+                None,
                 Some(&stored.to_string()),
             )?;
             let saved: serde_json::Value = serde_json::from_str(&saved)?;
@@ -2315,6 +2357,7 @@ mod tests {
             &mut graph.clone(),
             None,
             None,
+            None,
             Some(&with_secret.to_string()),
         );
         assert!(
@@ -2322,7 +2365,8 @@ mod tests {
             "a kept secret was written back: {leaked:?}"
         );
         stored["schema_version"] = serde_json::json!(2);
-        let refused = builder_flow_file_for_save(&mut graph, None, None, Some(&stored.to_string()));
+        let refused =
+            builder_flow_file_for_save(&mut graph, None, None, None, Some(&stored.to_string()));
         assert!(matches!(refused, Err(DaemonError::NewerStore(_))));
         Ok(())
     }
@@ -2378,6 +2422,7 @@ mod tests {
             &mut graph,
             draft.settings.clone(),
             None,
+            None,
             Some(&stored_text),
         )?;
         assert_eq!(saved.settings, Some(written));
@@ -2385,7 +2430,7 @@ mod tests {
         let mut draft = file(serde_json::Value::Null)?;
         draft.settings = None;
         let mut graph = TurnRoundFlowEngine.compile_config_to_graph(&draft)?;
-        let saved = builder_flow_config_for_save(&mut graph, None, None, Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
         assert_eq!(saved.settings, Some(stored));
         let yolo = graph.ui_meta.clone().and_then(|m| m.default_yolo);
         assert_eq!(
@@ -2401,15 +2446,29 @@ mod tests {
         let mut with_policy = file(serde_json::Value::Null)?;
         with_policy.appetite = Some(kept);
         let stored_text = serde_json::to_string(&with_policy)?;
-        let saved = builder_flow_config_for_save(&mut graph, None, None, Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
         assert_eq!(saved.appetite, Some(kept));
         let drafted = FlowAppetitePolicy {
             overflow_ratio: 2.0,
             ..kept
         };
-        let saved =
-            builder_flow_config_for_save(&mut graph, None, Some(drafted), Some(&stored_text))?;
+        let saved = builder_flow_config_for_save(
+            &mut graph,
+            None,
+            Some(drafted),
+            None,
+            Some(&stored_text),
+        )?;
         assert_eq!(saved.appetite, Some(drafted));
+
+        // The definition version likewise.
+        let (v2, v3) = (NonZeroU32::new(2), NonZeroU32::new(3));
+        with_policy.definition_version = v2;
+        let stored_text = serde_json::to_string(&with_policy)?;
+        let saved = builder_flow_config_for_save(&mut graph, None, None, None, Some(&stored_text))?;
+        assert_eq!(saved.definition_version, v2);
+        let saved = builder_flow_config_for_save(&mut graph, None, None, v3, Some(&stored_text))?;
+        assert_eq!(saved.definition_version, v3);
         Ok(())
     }
 

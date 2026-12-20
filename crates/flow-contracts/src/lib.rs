@@ -1039,10 +1039,58 @@ pub struct FlowConfigFile {
     /// `FlowAppetitePolicy::default()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<FlowAppetitePolicy>,
+    /// The version of this definition, raised by whoever ships a new one; missing means 1.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_definition_version"
+    )]
+    #[specta(type = Option<NonZeroU32>)]
+    pub definition_version: Option<NonZeroU32>,
     /// Keys this version does not know, kept as they were (Rust-only).
-    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[serde(
+        flatten,
+        skip_serializing_if = "crate::storage::UnknownKeys::is_empty",
+        deserialize_with = "deserialize_definition_extra"
+    )]
     #[specta(skip)]
     pub extra: crate::storage::UnknownKeys,
+}
+
+/// `definition_version` of a flow or agent file: when present, an integer of 1 or more (the
+/// error names the field). A file without it (or with `null`) is version 1.
+///
+/// # Errors
+/// Any other value that is not an integer from 1 to `u32::MAX`.
+pub fn deserialize_definition_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NonZeroU32>, D::Error> {
+    let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .and_then(NonZeroU32::new)
+        .map(Some)
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "definition_version: must be an integer of 1 or more, got {value}"
+            ))
+        })
+}
+
+/// The unknown keys of a flow or agent file, without `update_available_version`: the daemon works
+/// that out when it reads, so a file that carries it is not refused and the key is not kept.
+///
+/// # Errors
+/// Only what reading the keys as a map fails on.
+pub fn deserialize_definition_extra<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::storage::UnknownKeys, D::Error> {
+    let mut keys = crate::storage::UnknownKeys::deserialize(deserializer)?;
+    let _ = keys.remove("update_available_version");
+    Ok(keys)
 }
 
 /// `appetite` of a flow file: the minutes of active work each appetite allows, and the ratio a
@@ -1164,6 +1212,10 @@ pub struct FlowConfigFileDocument {
     /// missing for shipped and user templates (a user file with the same id wins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_plugin_id: Option<PluginId>,
+    /// A newer shipped version of this definition, when there is one. Worked out when the file is
+    /// read, never stored in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available_version: Option<NonZeroU32>,
 }
 
 /// One entry of `GET /api/flow-graph-templates`: the compiled template and, for a template a
@@ -1831,6 +1883,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_multi_turn_router"),
@@ -1995,6 +2048,62 @@ mod tests {
         let json = serde_json::to_string_pretty(&config)?;
         let decoded: FlowConfigFile = serde_json::from_str(&json)?;
         assert_eq!(config, decoded);
+        Ok(())
+    }
+
+    /// `definition_version` of a flow or an agent file: missing (or null) is version 1, present
+    /// must be an integer of 1 or more (the error names the field). `update_available_version` in a file is
+    /// ignored and not written back.
+    #[test]
+    fn definition_version_is_checked_and_the_computed_update_key_is_dropped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        fn check<T>(shipped: &str, version: fn(&T) -> Option<NonZeroU32>) -> Result<(), String>
+        where
+            T: serde::de::DeserializeOwned + Serialize,
+        {
+            let base: serde_json::Value =
+                serde_json::from_str(shipped).map_err(|e| e.to_string())?;
+            let cases = [
+                (None, Ok(None)),
+                (Some(serde_json::json!(1)), Ok(NonZeroU32::new(1))),
+                (Some(serde_json::json!(7)), Ok(NonZeroU32::new(7))),
+                (Some(serde_json::json!(0)), Err(())),
+                (Some(serde_json::json!(-1)), Err(())),
+                (Some(serde_json::json!(1.5)), Err(())),
+                (Some(serde_json::json!("2")), Err(())),
+                (Some(serde_json::Value::Null), Ok(None)),
+                (Some(serde_json::json!(u64::from(u32::MAX) + 1)), Err(())),
+            ];
+            for (value, expected) in cases {
+                let mut raw = base.clone();
+                if let Some(value) = value.clone() {
+                    raw["definition_version"] = value;
+                }
+                raw["update_available_version"] = serde_json::json!(9);
+                match (serde_json::from_value::<T>(raw), expected) {
+                    (Ok(parsed), Ok(want)) => {
+                        assert_eq!(version(&parsed), want, "{value:?}");
+                        let back = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
+                        assert_eq!(back.get("update_available_version"), None);
+                        let want = want.map(|v| serde_json::json!(v.get()));
+                        assert_eq!(back.get("definition_version"), want.as_ref());
+                    }
+                    (Err(err), Err(())) => {
+                        assert!(err.to_string().contains("definition_version"), "{err}");
+                    }
+                    (got, want) => return Err(format!("{value:?}: {:?} vs {want:?}", got.is_ok())),
+                }
+            }
+            Ok(())
+        }
+        check::<FlowConfigFile>(
+            include_str!("../../../definitions/flows/tpl_parallel_fanout.json"),
+            |c| c.definition_version,
+        )?;
+        check::<crate::AgentConfigFile>(
+            include_str!("../../../definitions/agents/agt_cli_claude.json"),
+            |c| c.definition_version,
+        )?;
         Ok(())
     }
 

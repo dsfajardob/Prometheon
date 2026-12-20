@@ -1294,6 +1294,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
     let step_id = StepId::from("turn_1");
     let import_config = FlowConfigFile {
         appetite: None,
+        definition_version: None,
         extra: Default::default(),
         schema_version: 1,
         flow_id: FlowId::from("imported-code-flow"),
