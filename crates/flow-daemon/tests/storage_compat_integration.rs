@@ -309,8 +309,9 @@ async fn prior_version_fixtures_upgrade_and_user_files_keep_unknown_keys() -> Te
         let dir = path.parent().ok_or("no parent")?;
         let names = backups(dir)?;
         assert_eq!(names.len(), 1, "{names:?}");
-        let backup = sqlite_file(&dir.join(&names[0]), "").await?;
-        assert_eq!(user_version(&backup).await?, 0);
+        let archive = flow_daemon::backup::read_verified_archive(&dir.join(&names[0]))?;
+        assert_eq!(archive.manifest.schema_version, 0);
+        assert_eq!(archive.manifest.entries.len(), 1);
     }
 
     let db = DaemonDb::connect(&data_dir).await?;
