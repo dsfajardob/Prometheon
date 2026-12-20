@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "definition_version": 4,
+  "definition_version": 5,
   "flow_id": "tpl_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
-  "description": "PM and Architect write a specification that QA checks and locks, the PM plans it as cards, Backend or Frontend builds each card until QA approves, you review, and the team integrates the result.",
+  "description": "PM and Architect write a specification that QA checks and locks, the PM plans it as cards, Backend or Frontend builds each card until QA approves, you review each card, and the team integrates the result.",
   "is_template": true,
   "template_badge": "5 Steps · Card Rounds",
   "engine_class": "TurnRoundFlowEngine",
@@ -72,12 +72,13 @@
       "id": "turn_4_assets",
       "order_index": 4,
       "title": "4 Review",
-      "description": "You review the approved cards and sign off",
+      "description": "You review each card and approve or send it back",
       "output_name": "review_verdict",
       "output_kind": "Verdict",
-      "prerequisite_outputs": [
-        "implementation"
-      ]
+      "step_mode": "per_card_loop",
+      "gate": {
+        "kind": "approve_card"
+      }
     },
     {
       "id": "turn_5_ship",
@@ -258,7 +259,7 @@
       "turn_id": "turn_4_assets",
       "round_id": null,
       "parent_loop_id": null,
-      "gate_role": "HumanReview",
+      "gate_role": null,
       "output_globs": [
         "review-verdict.json"
       ],

@@ -3,7 +3,7 @@
   "template_id": "tpl_session_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
-  "description": "Five-step Standard product team session: a checked and locked specification, cards with owners, card rounds until QA approves, your review, and integration until QA approves.",
+  "description": "Five-step Standard product team session: a checked and locked specification, cards with owners, card rounds until QA approves, your review of each card, and integration until QA approves.",
   "flow_id": "tpl_software_factory",
   "delivery_policy": "AfterEachRoundIntegration",
   "commit_author_mode": "KeepAgentName",
@@ -72,11 +72,13 @@
       "output_spec": {
         "requirement": "Required",
         "expected_kind": "Verdict",
-        "description": "Human review sign-off"
+        "description": "Per-card review sign-off"
       },
       "human_gate": true,
       "loop_label": null,
-      "agent_ids": []
+      "agent_ids": [
+        "agt_starter_qa"
+      ]
     },
     {
       "id": "turn_integration",

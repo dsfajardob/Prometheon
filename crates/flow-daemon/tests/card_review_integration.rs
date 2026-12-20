@@ -281,8 +281,6 @@ fn moves(log: &[SessionEvent], c: &SessionCard) -> Vec<Move> {
 /// new gate.
 #[tokio::test]
 async fn an_approval_merges_and_delivers_and_a_send_back_carries_the_note() -> TestResult {
-    // No whole review after the cards: an approved card goes Done at once.
-    let no_review = |f: &mut Value| f["turns"][3]["output_kind"] = json!("Any");
     let b = bench(no_review, &[("A", "It works."), ("B", REJECT_ONCE)]).await?;
     let outcome = approve_then_send_back(&b).await;
     b.d.shutdown().await;
@@ -496,12 +494,29 @@ fn conflict_events(log: &[SessionEvent], c: &SessionCard) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// No second review step after Implementation: an approved card goes Done at once.
+fn no_review(f: &mut Value) {
+    if let Some(review) = f["turns"][3].as_object_mut() {
+        review.insert("output_kind".to_owned(), json!("Any"));
+        review.remove("step_mode");
+        review.remove("gate");
+    }
+}
+
 /// Starts a gated team with cards A and B writing `shared.txt`, approves A to Done, and
 /// returns the bench, B, and B's open gate.
 async fn conflict_bench(b_criteria: &str) -> TestResult<(Bench, SessionCard, OpenGate)> {
-    let no_review = |f: &mut Value| f["turns"][3]["output_kind"] = json!("Any");
     let cards = [("A", "Write shared.txt with: from A."), ("B", b_criteria)];
-    let b = bench(no_review, &cards).await?;
+    // The whole Review step keeps a person's gate at its node, as the team had before each
+    // card got its own review: a Blocked card must not keep the session from reaching it.
+    let whole_review = |f: &mut Value| {
+        no_review(f);
+        let nodes = f["agents"].as_array_mut().into_iter().flatten();
+        for node in nodes.filter(|a| a["node_id"] == "agent-review-gate") {
+            node["gate_role"] = json!("HumanReview");
+        }
+    };
+    let b = bench(whole_review, &cards).await?;
     let both = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
     let (s, gates) = b.wait(false, both).await?;
     let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());

@@ -235,6 +235,9 @@ async function play(prompt) {
     return lines.join('\n');
   }
   if (prompt.includes('You are the QA reviewer')) {
+    if (prompt.includes('Present verified card diffs')) {
+      return 'approved\nReady for human review.';
+    }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
       return `rejected\n${QA_FINDING}`;
     }
