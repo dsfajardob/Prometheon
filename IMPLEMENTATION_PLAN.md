@@ -3145,7 +3145,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 **EPC-010**
 - FILES: [ ]FILES-01 [ ]FILES-02 [ ]FILES-03
 - GRAPHSEARCH: [x]KNOW-01 [x]KNOW-02 [x]KNOW-03 [x]KNOW-04
-- EMBED: [ ]KNOW-05 [ ]KNOW-06
+- EMBED: [x]KNOW-05 [x]KNOW-06
 - STATE: [ ]STATE-01 [ ]STATE-02 [ ]STATE-03 [ ]STATE-04 [ ]STATE-05
 - NOTES: [ ]KNOW-07 [ ]KNOW-08
 - KNOWUI: [ ]KNOW-09 [ ]KNOW-10 [ ]KNOW-11
