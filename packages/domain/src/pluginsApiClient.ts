@@ -183,6 +183,7 @@ function parseScopeEntry(v: unknown, f: string): PluginScopeEntry {
 function parseRefusal(v: unknown): PluginRefusal | null {
   if (!isRecord(v)) return null;
   if (v['code'] === 'run_in_progress') return { code: 'run_in_progress' };
+  if (v['code'] === 'plugin_uninstalling') return { code: 'plugin_uninstalling' };
   if (v['code'] === 'in_use') {
     const templates = strs(v, 'session_templates', 'refusal');
     return { code: 'in_use', agents: strs(v, 'agents', 'refusal'), flows: strs(v, 'flows', 'refusal'), ...(templates.length > 0 ? { session_templates: templates } : {}) };

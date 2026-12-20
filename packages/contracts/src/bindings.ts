@@ -3839,6 +3839,8 @@ session_templates?: string[] | null } | { code: "plugin_not_enabled" } | { code:
 { code: "data_file_too_large" } | 
 /**  A run, a plugin call or a session hook is using the plugin right now. */
 { code: "run_in_progress" } | 
+/**  The plugin is being uninstalled right now and accepts no new work. */
+{ code: "plugin_uninstalling" } | 
 /**  A known project's store cannot be opened, so the change cannot be made there. */
 { code: "project_unavailable"; workspace: string } | 
 /**  There is no earlier version to roll back to. */
