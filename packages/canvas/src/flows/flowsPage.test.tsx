@@ -1733,6 +1733,22 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(container.querySelector('input[type="password"]')).toBeNull();
   });
 
+  it('8b) a flow imported on the Flows page reaches the daemon once', async () => {
+    const mockHarness = createMockHarnessClient(createStarterAgents(1_765_000_000_000));
+    render(<FlowWorkbench apiBaseUrl="http://127.0.0.1:4310" apiClient={createMockFlowClient()} harnessClient={mockHarness.client} />);
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    const config = turnRoundFlowEngine.extractConfigFile({ ...makeCreatedParallelFlow(), id: 'flw_imported_once' });
+    fireEvent.click(screen.getByTestId('flows-import-json-button'));
+    const importModal = screen.getByTestId('flow-import-json-modal');
+    fireEvent.change(within(importModal).getByTestId('flow-import-json-textarea'), { target: { value: JSON.stringify(config) } });
+    fireEvent.click(within(importModal).getByTestId('flow-import-submit'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('flow-import-json-modal')).toBeNull();
+    });
+    expect(mockHarness.importFlowConfigMock).toHaveBeenCalledTimes(1);
+    expect(useFlowGraphStore.getState().flowId).toBe('flw_imported_once');
+  });
+
   it('9) renders connected Consult Agent Chips, Same-agent multi-turn identity badges & highlights, Palette In-N-turns pills, Visual Loop Router, and Data wires toggle with Macro Spine', async () => {
     const starterAgents = createStarterAgents(1_765_000_000_000);
     const mockFlow = createMockFlowClient();

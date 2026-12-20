@@ -9,9 +9,10 @@ import type { EstimateApiClient } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { EstimateClientContext } from './EstimateRanges';
+import { formatAppetiteMinutes } from './estimateFormat';
 import { NewSessionModal } from './NewSessionModal';
 import { PlanView } from './PlanView';
-import { TurnView } from './TurnView';
+import { APPETITE_NOTE_START, TurnView } from './TurnView';
 
 // Not the daemon's defaults, so a copied default would show.
 const POLICY: FlowAppetitePolicy = { small_minutes: 20, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.5 };
@@ -19,10 +20,12 @@ const est = (min: number, max: number): CardEstimate => ({
   size: 'S', duration_secs: { min, max }, tokens: { min: 1_000, max: 2_000 }, usd: { min: 0.1, max: 0.2 },
   provenance: { source: 'harness_defaults', harness_id: 'ClaudeCode' },
 });
-const client = (): EstimateApiClient => ({
-  preRun: vi.fn(() => Promise.resolve({ sizes: [est(120, 360)], appetite_policy: POLICY })),
-  session: vi.fn(() => Promise.resolve({ estimate: { duration_secs: { min: 0, max: 0 }, cards: {}, computed_at_utc_ms: 1 }, actuals: {}, appetite_policy: POLICY })),
+const client = (policy: FlowAppetitePolicy = POLICY): EstimateApiClient => ({
+  preRun: vi.fn(() => Promise.resolve({ sizes: [est(120, 360)], appetite_policy: policy })),
+  session: vi.fn(() => Promise.resolve({ estimate: { duration_secs: { min: 0, max: 0 }, cards: {}, computed_at_utc_ms: 1 }, actuals: {}, appetite_policy: policy })),
 });
+// The daemon's sentence beginning, shared with the Rust test of the overrun note.
+const NOTE_FIXTURE = Object.values(import.meta.glob<string>('../../../../tests/fixtures/appetite-note.json', { query: '?raw', import: 'default', eager: true }))[0] ?? '{}';
 const flow = (id: string, turns: NonNullable<FlowGraph['ui_meta']>['turns']): FlowGraph => ({ id, name: id, description: '', nodes: [], edges: [], ui_meta: { is_template: false, turns } });
 const SIZED = flow('flw_sized', [
   { id: 's_plan', order_index: 1, title: 'Plan', description: '', output_kind: 'Cards' },
@@ -61,8 +64,14 @@ describe('New Session appetite (1440x900)', () => {
     const { created, estimates } = launch('flw_sized');
     expect(screen.getByTestId('new-session-appetite-auto').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('new-session-appetite-auto').textContent).toBe('Let the team size it');
-    await waitFor(() => { expect(screen.getByTestId('new-session-appetite-large').textContent).toBe('Large300 min'); });
+    // The minutes read as the daemon's sentences say them.
+    await waitFor(() => { expect(screen.getByTestId('new-session-appetite-large').textContent).toBe('Large5 h'); });
+    expect(screen.getByTestId('new-session-appetite-medium').textContent).toBe('Medium1 h 30 min');
     expect(screen.getByTestId('new-session-appetite-small').textContent).toBe('Small20 min');
+    // The label sits above its control, like every other field of the dialog.
+    const label = screen.getByText('Appetite', { selector: 'span' });
+    expect(label.className.split(/\s+/)).toContain('block');
+    expect(label.nextElementSibling).toBe(screen.getByTestId('new-session-appetite'));
     expect(screen.getByTestId('new-session-estimate')).toBeTruthy();
     if (pick !== null) fireEvent.click(screen.getByTestId(pick));
     fireEvent.click(screen.getByTestId('new-session-submit'));
@@ -96,7 +105,9 @@ describe('Plan selection gate appetite (1440x900)', () => {
     id: S, cards: [card('C-2'), card('C-3'), card('C-4', true)],
     current_estimate: { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(min, max) }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 1 }, ...over,
   });
-  const mount = (s: Session): ReactElement => <EstimateClientContext value={client()}><PlanView {...props(s)} /></EstimateClientContext>;
+  // Ratio 1.25, not the default 1.5: the warning starts at 25 min for Small, 112.5 min for Medium.
+  const RATIO: FlowAppetitePolicy = { ...POLICY, overflow_ratio: 1.25 };
+  const mount = (s: Session): ReactElement => <EstimateClientContext value={client(RATIO)}><PlanView {...props(s)} /></EstimateClientContext>;
 
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('no network in tests'))));
@@ -110,10 +121,13 @@ describe('Plan selection gate appetite (1440x900)', () => {
   });
 
   it.each([
-    ['puts the chosen work beside the appetite', session({ resolved_appetite: 'small' }), '2 to 6 min · Small appetite: 20 min', false],
-    ['stays plain when only the upper end is above it', session({ resolved_appetite: 'small' }, 120, 1_800), '2 to 30 min · Small appetite: 20 min', false],
-    ['takes the warning tone when the midpoint is above it', session({ resolved_appetite: 'small' }, 1_500, 1_800), '25 to 30 min · Above the Small appetite: 20 min', true],
-    ['says the team sizes it while unresolved', session({}), '2 to 6 min · Appetite: the team sizes it', false],
+    ['puts the chosen work beside the appetite', session({ resolved_appetite: 'small' }), '2 to 6 min · Small appetite of 20 min', false],
+    ['stays plain past the appetite until the plan check refuses', session({ resolved_appetite: 'small' }, 1_200, 1_500), '20 to 25 min · Small appetite of 20 min', false],
+    ['stays plain at the limit itself', session({ resolved_appetite: 'small' }, 1_500, 1_500), '25 min · Small appetite of 20 min', false],
+    ['takes the warning tone past the limit', session({ resolved_appetite: 'small' }, 1_500, 1_530), '25 to 26 min · Too big for the Small appetite of 20 min', true],
+    ['shows the size chosen before the team resolves it', session({ appetite: 'large' }), '2 to 6 min · Large appetite of 5 h', false],
+    ['says Medium is counted while the team has not sized the work', session({ appetite: 'auto' }), '2 to 6 min · Not sized yet, counted as the Medium appetite of 1 h 30 min', false],
+    ['warns at the Medium limit while not sized', session({}, 6_000, 7_600), '100 to 127 min · Too big for the Medium appetite of 1 h 30 min (not sized yet)', true],
   ])('%s', async (_name, s, want, warns) => {
     useSessionStore.setState({ sessions: [s] });
     render(mount(s));
@@ -128,14 +142,34 @@ describe('Plan selection gate appetite (1440x900)', () => {
     useSessionStore.setState({ sessions: [s] });
     render(mount(s));
     await screen.findByTestId('plan-card-select-C-3');
-    await waitFor(() => { expect(screen.getByTestId('plan-appetite').textContent).toContain('Medium appetite: 90 min'); });
+    await waitFor(() => { expect(screen.getByTestId('plan-appetite').textContent).toContain('Medium appetite of 1 h 30 min'); });
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
-    expect(screen.getByTestId('plan-appetite').textContent).toBe(' · 2 to 6 min · 1 not estimated · Medium appetite: 90 min');
+    expect(screen.getByTestId('plan-appetite').textContent).toBe(' · 2 to 6 min · 1 not estimated · Medium appetite of 1 h 30 min');
+  });
+
+  it('shows the size once after launch with no selection open', async () => {
+    useSessionStore.setState({ gates: [] });
+    const s = session({ appetite: 'small', resolved_appetite: 'small' });
+    useSessionStore.setState({ sessions: [s] });
+    render(mount(s));
+    await waitFor(() => { expect(screen.getByTestId('plan-appetite').textContent).toBe('Small appetite of 20 min'); });
+    expect(screen.getAllByTestId('plan-appetite')).toHaveLength(1);
+    expect(screen.queryByTestId('plan-select-gate')).toBeNull();
+  });
+
+  it.each([[15, '15 min'], [60, '1 h'], [90, '1 h 30 min'], [240, '4 h']])('formats %i minutes as the daemon does: %s', (minutes, want) => {
+    expect(formatAppetiteMinutes(minutes)).toBe(want);
   });
 });
 
 describe('the appetite notice (1440x900)', () => {
   const NOTE = 'The cards have taken 25 min of active work, past the Small appetite of 20 min. Work goes on.';
+
+  it("knows the daemon's note by the words the daemon's own test pins", () => {
+    const fixture: unknown = JSON.parse(NOTE_FIXTURE);
+    expect(fixture).toEqual({ warning_start: APPETITE_NOTE_START });
+    expect(NOTE.startsWith(APPETITE_NOTE_START)).toBe(true);
+  });
 
   it('shows the daemon\'s note once in the activity, in the warning tone, and no other note that names the appetite', () => {
     const turn = makeTurn({ id: 'trn_a', session_id: 'ses_n', activity: [

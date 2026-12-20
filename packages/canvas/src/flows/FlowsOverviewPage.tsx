@@ -91,8 +91,6 @@ export interface FlowsOverviewPageProps {
   readonly onDeletedItemRestored?:
     | ((item: RecentlyDeletedItem, restored: AgentProfile | FlowGraph) => void | Promise<void>)
     | undefined;
-  /** Reads the offers of newer shipped templates; without it none are read. */
-  readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
   /** Reads the template list again after an install or a way back. */
   readonly onTemplatesChanged?: (() => void | Promise<void>) | undefined;
 }
@@ -164,10 +162,10 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     onRefreshFlows,
     onTemplateInstantiated,
     onDeletedItemRestored,
-    definitionUpdatesClient,
     onTemplatesChanged,
   } = props;
-  const definitionUpdates = useDefinitionUpdates(definitionUpdatesClient, { onChanged: onTemplatesChanged });
+  // The offers of newer shipped templates are read through the same client that imports a flow.
+  const definitionUpdates = useDefinitionUpdates(harnessClient, { onChanged: onTemplatesChanged });
 
   const [confirmState, setConfirmState] = useState<PendingConfirmState>({
     open: false,

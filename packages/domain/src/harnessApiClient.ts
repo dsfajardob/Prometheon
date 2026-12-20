@@ -9,6 +9,8 @@ import type {
   EntityVersionSummary,
   ExportSecretWarning,
   FlowAgentBindingDef,
+  FlowAppetitePolicy,
+  FlowCodeBindingDef,
   FlowConfigFile,
   FlowConfigFileDocument,
   FlowConnectionDef,
@@ -86,6 +88,7 @@ import {
   normalizeBaseUrl,
   parseHarnessModelDef,
   parseNullableOutputKind,
+  parseOutputKind,
   Spec002ApiError,
 } from './wireHelpers';
 
@@ -834,6 +837,41 @@ function invalid(what: string): never {
   throw new Error(`Invalid ${what}`);
 }
 
+function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBindingDef {
+  const rec = expectRecord(value, field);
+  const language = rec['language'];
+  const enabled = rec['enabled'];
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    label: expectString(rec['label'], `${field}.label`),
+    language: language === 'Python' || language === 'Shell' ? language : invalid(`CodeLanguage for ${field}.language`),
+    script: expectString(rec['script'], `${field}.script`),
+    output_kind: parseOutputKind(rec['output_kind'], `${field}.output_kind`),
+    ...(rec['writes_code'] !== undefined ? { writes_code: expectBoolean(rec['writes_code'], `${field}.writes_code`) } : {}),
+    ...(rec['timeout_secs'] !== undefined ? { timeout_secs: expectNumber(rec['timeout_secs'], `${field}.timeout_secs`) } : {}),
+    ...(rec['env_names'] !== undefined ? { env_names: expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
+    ...(rec['reviewed'] !== undefined ? { reviewed: expectBoolean(rec['reviewed'], `${field}.reviewed`) } : {}),
+    ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
+    ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
+    ...(rec['parent_loop_id'] !== undefined
+      ? { parent_loop_id: expectNullableString(rec['parent_loop_id'], `${field}.parent_loop_id`) }
+      : {}),
+    position: parseNodePosition(rec['position'], `${field}.position`),
+    ...(enabled !== undefined ? { enabled: enabled === null ? null : expectBoolean(enabled, `${field}.enabled`) } : {}),
+  };
+}
+
+/** The UI's type holds an appetite only with all four numbers (the daemon fills a missing one). */
+function parseFlowFileAppetite(value: unknown, field: string): FlowAppetitePolicy {
+  const rec = expectRecord(value, field);
+  for (const key of ['small_minutes', 'medium_minutes', 'large_minutes', 'overflow_ratio']) {
+    if (rec[key] === undefined) {
+      throw new Error(`Missing ${field}.${key}: give all four numbers of the appetite`);
+    }
+  }
+  return parseFlowAppetitePolicy(rec, field);
+}
+
 export function parseFlowConfigFile(
   value: unknown,
   field: string = 'FlowConfigFile',
@@ -845,6 +883,7 @@ export function parseFlowConfigFile(
   const rawSortIndex = rec['sort_index'];
   const rawSettings = rec['settings'];
   const rawAppetite = rec['appetite'];
+  const rawCodeNodes = rec['code_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -883,6 +922,16 @@ export function parseFlowConfigFile(
                 ),
         }
       : {}),
+    ...(rawCodeNodes !== undefined
+      ? {
+          code_nodes:
+            rawCodeNodes === null
+              ? null
+              : expectArray(rawCodeNodes, `${field}.code_nodes`).map((item, idx) =>
+                  parseFlowCodeBindingDef(item, `${field}.code_nodes[${String(idx)}]`),
+                ),
+        }
+      : {}),
     connections: expectArray(rec['connections'], `${field}.connections`).map(
       (item, idx) => parseFlowConnectionDef(item, `${field}.connections[${String(idx)}]`),
     ),
@@ -908,7 +957,7 @@ export function parseFlowConfigFile(
       : {}),
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined
-      ? { appetite: rawAppetite === null ? null : parseFlowAppetitePolicy(rawAppetite, `${field}.appetite`) }
+      ? { appetite: rawAppetite === null ? null : parseFlowFileAppetite(rawAppetite, `${field}.appetite`) }
       : {}),
   };
 }

@@ -24,7 +24,6 @@ import type {
 } from '@prometheon/contracts';
 import {
   FlowApiError,
-  Spec002ApiError,
   createBlankTurnAwareFlow,
   createDisclaimerApiClient,
   createEstimateApiClient,
@@ -767,27 +766,13 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
+  // The Flows page has already imported the file through the harness client: this only shows it.
   const handleImportFlow = useCallback(
-    async (
-      config: FlowConfigFile,
-      compiledGraph: FlowGraph,
+    (
+      _config: FlowConfigFile,
+      persistedGraph: FlowGraph,
       asTemplate: boolean,
-    ): Promise<void> => {
-      let persistedGraph = compiledGraph;
-      if (resolvedHarnessClient.importFlowConfig !== undefined) {
-        try {
-          persistedGraph = await resolvedHarnessClient.importFlowConfig(
-            config,
-            asTemplate,
-          );
-        } catch (err: unknown) {
-          if (err instanceof FlowApiError || err instanceof Spec002ApiError) {
-            throw err;
-          }
-          // Ignore offline network errors and proceed with locally validated graph.
-        }
-      }
-
+    ): void => {
       const normalizedGraph =
         (persistedGraph.ui_meta?.turns.length ?? 0) > 0
           ? turnRoundFlowEngine.ensureStartAndEndNodes(persistedGraph)
@@ -820,7 +805,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
       loadFlow(normalizedGraph);
       setFlowsSubView('graph');
     },
-    [disconnectRunStream, loadFlow, resolvedHarnessClient],
+    [disconnectRunStream, loadFlow],
   );
 
   const handleApplyProjectRepo = useCallback(
@@ -1237,7 +1222,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   onDeletedItemRestored={handleDeletedItemRestored}
-                  definitionUpdatesClient={resolvedHarnessClient}
+                  harnessClient={resolvedHarnessClient}
                   onTemplatesChanged={handleReloadTemplates}
                 />
               ) : (

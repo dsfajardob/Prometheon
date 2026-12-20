@@ -8,7 +8,7 @@ import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
-import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatMinutes, formatMinutesRange, heldSize, isPartial, selectedTotal } from './estimateFormat';
+import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, formatMinutesRange, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
@@ -150,13 +150,19 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const notEstimated = chosenTodo.length - chosenEstimates.length;
   const work = chosenEstimates.length === 0 ? null
     : chosenEstimates.reduce((a, e) => ({ min: a.min + e.duration_secs.min, max: a.max + e.duration_secs.max }), { min: 0, max: 0 });
-  const held = heldSize(session.resolved_appetite);
-  const limitSecs = held !== null && appetitePolicy !== null ? appetiteMinutes(appetitePolicy, held) * 60 : null;
-  // Only a tone, from the midpoint as the daemon's fit check sums it: the daemon decides what a
+  // The size the session is held to, as the daemon reads it: the resolved one, else the chosen
+  // one unless it is Auto. Until the team has sized the work the daemon counts Medium.
+  const held = heldSize(session.resolved_appetite) ?? heldSize(session.appetite);
+  const counted = held ?? 'medium';
+  const appetiteMins = appetitePolicy !== null ? appetiteMinutes(appetitePolicy, counted) : null;
+  // Only a tone, where the daemon's fit check refuses: the cards' midpoints past the appetite
+  // times the flow's overflow ratio, in half-seconds as it sums them. The daemon decides what a
   // plan may hold, so the button stays as it is.
-  const aboveAppetite = work !== null && limitSecs !== null && (work.min + work.max) / 2 > limitSecs;
-  const appetiteText = held === null ? 'Appetite: the team sizes it'
-    : `${aboveAppetite ? 'Above the ' : ''}${appetiteLabel(held)} appetite${limitSecs !== null ? `: ${formatMinutes(limitSecs)}` : ''}`;
+  const limitHalfSecs = appetitePolicy !== null && appetiteMins !== null ? Math.round(appetitePolicy.overflow_ratio * appetiteMins * 120) : null;
+  const aboveAppetite = work !== null && limitHalfSecs !== null && work.min + work.max > limitHalfSecs;
+  const sizeText = `${appetiteLabel(counted)} appetite${appetiteMins !== null ? ` of ${formatAppetiteMinutes(appetiteMins)}` : ''}`;
+  const appetiteText = aboveAppetite ? `Too big for the ${sizeText}${held === null ? ' (not sized yet)' : ''}`
+    : held === null ? `Not sized yet, counted as the ${sizeText}` : sizeText;
   const appetiteLine = [...(work !== null ? [formatMinutesRange(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
 
   const lanes: Lane[] = plan === null ? [] : [
@@ -346,6 +352,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
           Group by folder
         </label>
         <span>Drag a card onto a Backlog card to make it wait. Click an arrow to remove it.</span>
+        {selectGate === null ? <span data-testid="plan-appetite" className="tabular-nums">{appetiteLine}</span> : null}
       </div>
 
       {selectGate !== null ? (

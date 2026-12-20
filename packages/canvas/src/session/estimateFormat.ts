@@ -27,6 +27,18 @@ export function formatMinutes(secs: number): string {
   return formatMinutesRange({ min: secs, max: secs });
 }
 
+/**
+ * An appetite's minutes as the daemon's sentences say them (`duration` in
+ * `crates/flow-daemon/src/appetite_overrun.rs`): "15 min", "4 h", "1 h 30 min".
+ */
+export function formatAppetiteMinutes(mins: number): string {
+  const whole = Math.round(mins);
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
+  if (h === 0) return `${String(m)} min`;
+  return m === 0 ? `${String(h)} h` : `${String(h)} h ${String(m)} min`;
+}
+
 /** "20k to 80k tokens". */
 export function formatTokenRange(tokens: EstimateRange): string {
   return `${formatSpan(tokens, formatTokensCompact)} tokens`;

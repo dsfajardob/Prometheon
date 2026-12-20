@@ -890,8 +890,38 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(imported.ok ? imported.config.appetite : imported.errors).toEqual(appetite);
     expect(parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: null })) as unknown).appetite).toBeNull();
     expect(() =>
-      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { small_minutes: 'x' } })) as unknown),
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { ...appetite, small_minutes: 'x' } })) as unknown),
     ).toThrow(/appetite\.small_minutes/);
+    // The UI's type cannot hold a partial policy: the error names the number left out.
+    expect(() =>
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { small_minutes: 30 } })) as unknown),
+    ).toThrow(/Missing FlowConfigFile\.appetite\.medium_minutes/);
+  });
+
+  it('parseFlowConfigFile keeps every key of FlowConfigFile, so a new field cannot be dropped silently', () => {
+    const base = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    const codeNode: Required<FlowCodeBindingDef> = {
+      node_id: 'code_1', label: 'Lint', language: 'Shell', script: 'echo ok', output_kind: 'Text',
+      writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
+      turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
+    };
+    // Typed Required: a field added to the generated type fails to compile until it is given here.
+    const full: Required<FlowConfigFile> = {
+      ...base,
+      template_badge: 'Team',
+      rounds: [],
+      routers: [],
+      code_nodes: [codeNode],
+      talk_lines: [],
+      prerequisites: ['git'],
+      settings: { max_rounds: 2 },
+      sort_index: 3,
+      appetite: { small_minutes: 30, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.25 },
+      definition_version: 2,
+    };
+    const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
+    expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
+    expect(parsed).toEqual(full);
   });
 
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {

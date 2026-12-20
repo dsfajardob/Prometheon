@@ -114,12 +114,19 @@ mod tests {
 
     use super::appetite_warning;
 
+    /// The first words of the warning line; the Turn view's test reads the same file.
+    const NOTE_FIXTURE: &str = include_str!("../../../tests/fixtures/appetite-note.json");
+
     /// A Small session with 16 minutes of active work: warned while it runs, never once it has
-    /// ended. The Turn view gives the warning tone to the note that starts with "The cards
-    /// have taken ": a reworded line must change the screen too.
+    /// ended. The Turn view gives the warning tone to the note that starts with the fixture's
+    /// `warning_start`: a reworded line must change the fixture, and so the screen, too.
     #[tokio::test]
     async fn the_warning_line_keeps_its_first_words_and_an_ended_session_gets_none()
     -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: serde_json::Value = serde_json::from_str(NOTE_FIXTURE)?;
+        let start = fixture["warning_start"]
+            .as_str()
+            .ok_or("appetite-note.json has no warning_start")?;
         let one = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
         let pool = one.connect("sqlite::memory:").await?;
         sqlx::query(
@@ -149,11 +156,7 @@ mod tests {
         for (status, warned) in cases {
             let due = appetite_warning(&pool, &session(status)?).await?;
             let line = due.map(|(_, line)| line).unwrap_or_default();
-            assert_eq!(
-                line.starts_with("The cards have taken "),
-                warned,
-                "{status:?}: {line}"
-            );
+            assert_eq!(line.starts_with(start), warned, "{status:?}: {line}");
         }
         Ok(())
     }

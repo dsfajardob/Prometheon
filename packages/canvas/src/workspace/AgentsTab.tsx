@@ -71,6 +71,7 @@ import {
 import type { AgentNamedItem } from '@prometheon/nodes';
 import {
   ActionMenu,
+  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -109,7 +110,7 @@ import { VersionRecoveryOverlay, type ConflictState, type UndoActionState } from
 import { VersionHistoryDrawer } from '../versions/VersionHistoryDrawer';
 import { ProviderVersionNotices } from './ProviderVersionNotices';
 import { FlowConfirmModal } from '../flows/FlowConfirmModal';
-import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
+import { definitionUpdateLabel, useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 
 export type AgentScopeFilter = 'all' | 'global' | 'project';
 export type AgentViewMode = 'cards' | 'list';
@@ -1617,6 +1618,25 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
     />
   );
 
+  // One confirmation for an offered update, from the agent's card and from its own page.
+  const installConfirmElement: ReactElement = (
+    <FlowConfirmModal
+      isOpen={installAgent !== null && installOffer !== undefined}
+      action="install_update"
+      targetKind="agent"
+      targetName={installAgent?.name ?? ''}
+      targetId={installAgent?.id ?? ''}
+      installVersion={installOffer?.available_version}
+      isPending={isInstallPending}
+      onCancel={(): void => { if (!isInstallPending) setInstallAgent(null); }}
+      onConfirm={(): void => {
+        if (installAgent === null || installOffer === undefined) return;
+        setIsInstallPending(true);
+        void definitionUpdates.install('agent', installOffer, installAgent.name).finally(() => { setIsInstallPending(false); setInstallAgent(null); });
+      }}
+    />
+  );
+
   const versionsDrawerElement: ReactElement | null =
     versionsAgent !== null ? (
       <div className="h-full shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30">
@@ -1670,6 +1690,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
   );
 
   if (editorState !== null) {
+    const editorPageOffer = editorState.mode === 'edit' ? agentOffer(editorState.agent.id) : undefined;
     return (
       <section
         data-testid="agents-tab"
@@ -1700,29 +1721,42 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
                   : 'New Agent Profile'}
               </span>
             </nav>
-            {exportableAgentJson !== null && editorState.mode === 'edit' ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={handleExportAgentJson}
-                testId="agent-export-json-button"
-              >
-                {exportedAgentId === editorState.agent.id ? (
-                  <Check
-                    className="h-3.5 w-3.5 text-status-success"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {exportedAgentId === editorState.agent.id
-                    ? 'Exported'
-                    : 'Export .json'}
-                </span>
-              </Button>
-            ) : null}
+            <div className="flex items-center gap-2">
+              {editorPageOffer !== undefined && editorState.mode === 'edit' ? (
+                <>
+                  <Badge variant="secondary" className="h-5 shrink-0" title={definitionUpdateLabel(editorPageOffer)} testId={`agent-page-update-badge-${editorState.agent.id}`}>
+                    <span aria-hidden="true">Update</span><span className="sr-only tabular-nums">{definitionUpdateLabel(editorPageOffer)}</span>
+                  </Badge>
+                  <Button type="button" variant="ghost" size="sm" testId="agent-page-install-update" onClick={(): void => { setInstallAgent(editorState.agent); }}>
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Install updated version</span>
+                  </Button>
+                </>
+              ) : null}
+              {exportableAgentJson !== null && editorState.mode === 'edit' ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleExportAgentJson}
+                  testId="agent-export-json-button"
+                >
+                  {exportedAgentId === editorState.agent.id ? (
+                    <Check
+                      className="h-3.5 w-3.5 text-status-success"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {exportedAgentId === editorState.agent.id
+                      ? 'Exported'
+                      : 'Export .json'}
+                  </span>
+                </Button>
+              ) : null}
+            </div>
           </div>
 
           <CustomAgentActionsProvider
@@ -1823,6 +1857,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
         {testAgentDialogElement}
         {recoveryOverlayElement}
         {builderModalElement}
+        {installConfirmElement}
       </section>
     );
   }
@@ -2324,21 +2359,7 @@ export function AgentsTab(props: AgentsTabProps): ReactElement {
       {testAgentDialogElement}
       {recoveryOverlayElement}
       {builderModalElement}
-      <FlowConfirmModal
-        isOpen={installAgent !== null && installOffer !== undefined}
-        action="install_update"
-        targetKind="agent"
-        targetName={installAgent?.name ?? ''}
-        targetId={installAgent?.id ?? ''}
-        installVersion={installOffer?.available_version}
-        isPending={isInstallPending}
-        onCancel={(): void => { if (!isInstallPending) setInstallAgent(null); }}
-        onConfirm={(): void => {
-          if (installAgent === null || installOffer === undefined) return;
-          setIsInstallPending(true);
-          void definitionUpdates.install('agent', installOffer, installAgent.name).finally(() => { setIsInstallPending(false); setInstallAgent(null); });
-        }}
-      />
+      {installConfirmElement}
 
       {/* Import Declarative Agent JSON Modal */}
       {isImportModalOpen ? (
