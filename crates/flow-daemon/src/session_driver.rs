@@ -3542,6 +3542,17 @@ impl Driver {
             let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
             let text = out.and_then(|n| n.outputs.get(&port));
             let spec = text.unwrap_or(&value);
+            // Else the first answer of a writer that was asked for the line, in run order.
+            let writers: BTreeSet<&NodeId> = (self.graph.nodes.iter())
+                .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+                .filter(|n| step.check_by.as_ref() != Some(&n.id))
+                .map(|n| &n.id)
+                .collect();
+            let answers = (ok.iter().flat_map(|d| &d.nodes))
+                .filter(|n| writers.contains(&n.node_id))
+                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
+            let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
             let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
             Box::pin(read).await;
         }
