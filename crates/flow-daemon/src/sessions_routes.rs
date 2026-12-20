@@ -1956,33 +1956,34 @@ async fn fill_card_work(
         return Ok(());
     };
     let db = store.db();
-    let runs: Vec<_> = (running_card_runs(checkpoints).into_iter())
-        .map(|(_, run_id)| run_id)
-        .collect();
-    if !runs.is_empty() {
+    let card_runs = running_card_runs(checkpoints);
+    if !card_runs.is_empty() {
+        let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
         let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
         let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
         let mut node_runs = db.running_nodes(&runs).await?;
         node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
-        let active = active_nodes(checkpoints, &node_runs);
+        let active = active_nodes(&card_runs, &node_runs);
         session.active_nodes = (!active.is_empty()).then_some(active);
     }
-    let per_card: BTreeSet<TurnId> = turn_steps(&session.turns, &snap.flow.turns)
-        .into_iter()
-        .filter(|(turn, step)| {
-            turn.status != TurnStatus::Skipped
-                && step.is_some_and(|s| s.step_mode == Some(StepMode::PerCardLoop))
-        })
+    let steps = turn_steps(&session.turns, &snap.flow.turns).into_iter();
+    let steps: Vec<_> = steps
+        .filter(|(t, _)| t.status != TurnStatus::Skipped)
+        .collect();
+    let gated = (steps.iter().filter_map(|(_, step)| step.as_ref())).any(|s| {
+        s.gate
+            .as_ref()
+            .is_some_and(|g| g.kind == flow_contracts::GateKind::SelectItems)
+    });
+    let per_card: BTreeSet<TurnId> = (steps.iter())
+        .filter(|(_, step)| step.is_some_and(|s| s.step_mode == Some(StepMode::PerCardLoop)))
         .map(|(turn, _)| turn.id.clone())
         .collect();
     if per_card.is_empty() || session.current_round == 0 {
         return Ok(());
     }
-    let gates = db.list_gates(Some(&session.id)).await?;
-    let decisions = db.list_gate_decisions(&session.id).await?;
     let log = (db.event_store().selection_events(&session.id).await).map_err(DaemonError::from)?;
-    let gates = gates.into_iter().map(|(gate, _)| gate).collect();
-    let selected = round_selection(&session.cards, gates, &decisions, &log);
+    let selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
     let progress = turn_card_progress(&session.cards, &selected);
     for turn in (session.turns.iter_mut()).filter(|t| per_card.contains(&t.id)) {
         turn.card_progress = progress;

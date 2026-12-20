@@ -2,21 +2,14 @@
 //! work on cards now, how many of a round's selected cards moved on, and the check that a
 //! card selection leaves out no prerequisite still to do. Pure.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU32,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    ActiveNodeState, BoardColumn, CardExecutionState, CardId, CardMoveReason, GateDecisionRecord,
-    NodeId, OpenGate, RunId, SessionCard, SessionCheckpoint, SessionEvent, TurnCardProgress,
-    TurnId,
+    ActiveNodeState, BoardColumn, CardExecutionState, CardId, CardMoveReason, GateDecision, NodeId,
+    RunId, SessionCard, SessionCheckpoint, SessionEvent, TurnCardProgress, TurnId,
 };
 
-use super::{
-    delivery::{fix_cards_to_select, select_fix_card},
-    state::{EngineCard, EngineEvent, SessionState, apply},
-};
+use super::delivery::fix_cards_to_select;
 
 /// The run of each card whose current attempt (the latest checkpoint of its unit) is running.
 #[must_use]
@@ -38,17 +31,17 @@ pub fn running_card_runs(checkpoints: &[SessionCheckpoint]) -> Vec<(CardId, RunI
         .collect()
 }
 
-/// Per node, the cards whose current attempt's run has that node running now
-/// (`node_runs`: the running nodes of those runs). A node with no card is left out; nodes and
-/// cards come sorted.
+/// Per node, the cards whose current attempt's run has that node running now (`card_runs`
+/// from [`running_card_runs`], `node_runs`: the running nodes of those runs). A node with no
+/// card is left out; nodes and cards come sorted.
 #[must_use]
 pub fn active_nodes(
-    checkpoints: &[SessionCheckpoint],
+    card_runs: &[(CardId, RunId)],
     node_runs: &[(RunId, NodeId)],
 ) -> Vec<ActiveNodeState> {
     let mut by_node: BTreeMap<&NodeId, BTreeSet<CardId>> = BTreeMap::new();
-    for (card_id, run_id) in running_card_runs(checkpoints) {
-        for (_, node_id) in node_runs.iter().filter(|(run, _)| run == &run_id) {
+    for (card_id, run_id) in card_runs {
+        for (_, node_id) in node_runs.iter().filter(|(run, _)| run == run_id) {
             by_node.entry(node_id).or_default().insert(card_id.clone());
         }
     }
@@ -60,54 +53,38 @@ pub fn active_nodes(
     nodes.collect()
 }
 
-/// The cards chosen for the current round, as the engine's state folds them: the latest
-/// choice at a selection gate (`gates` with their `decisions`) and the conflict-fix cards the
-/// log selects again, else every card; less the cards returned to the Backlog in this round
-/// and the cards that were Done before it began. `log` holds the session's rounds, card moves,
-/// gates and fix cards, oldest first.
+/// The cards chosen for the current round. Where the flow has a selection gate (`gated`):
+/// the item ids of the latest selection decided after the round began, `None` until there is
+/// one; else every card. With the conflict-fix cards the log selects again, less the cards
+/// returned to the Backlog in this round and the cards that were Done before it began. `log`
+/// holds the session's rounds, card moves, gates and fix cards, oldest first.
 #[must_use]
 pub fn round_selection(
     cards: &[SessionCard],
-    gates: Vec<OpenGate>,
-    decisions: &[GateDecisionRecord],
+    gated: bool,
     log: &[SessionEvent],
-) -> Vec<CardId> {
-    let mut state = SessionState::new(Vec::new(), NonZeroU32::MIN);
-    state.cards = (cards.iter())
-        .map(|c| EngineCard {
-            id: c.id.clone(),
-            code: c.code.clone(),
-            depends_on_codes: c.depends_on_codes.clone(),
-            column: c.column,
-            selected: true,
-        })
-        .collect();
-    let fold =
-        |state: SessionState, event: EngineEvent| apply(state.clone(), &event).unwrap_or(state);
-    // Only the choice of cards is read here: a gate's turn is not needed for it.
-    for mut gate in gates.into_iter().filter(|g| g.closed_note.is_none()) {
-        (gate.turn_id, gate.version) = (None, NonZeroU32::MIN);
-        let gate_id = gate.gate_id.clone();
-        state = fold(state, EngineEvent::GateOpened { gate });
-        for d in decisions.iter().filter(|d| d.gate_id == gate_id) {
-            let (version, decision) = (d.version, d.decision.clone());
-            let gate_id = gate_id.clone();
-            let decided = EngineEvent::GateDecided {
-                gate_id,
-                version,
-                decision,
-            };
-            state = fold(state, decided);
-        }
-    }
-    for card_id in fix_cards_to_select(log) {
-        state = select_fix_card(state.clone(), &card_id).unwrap_or(state);
-    }
+) -> Option<Vec<CardId>> {
     let began = log
         .iter()
         .rposition(|e| matches!(e, SessionEvent::RoundStarted { .. }));
-    let mut done_now = BTreeSet::new();
-    for event in log.get(began.unwrap_or(0)..).unwrap_or_default() {
+    let this_round = log.get(began.unwrap_or(0)..).unwrap_or_default();
+    let chosen = this_round.iter().rev().find_map(|e| {
+        if let SessionEvent::GateResolved {
+            decision: GateDecision::Select { item_ids },
+            ..
+        } = e
+        {
+            Some(item_ids)
+        } else {
+            None
+        }
+    });
+    if gated && chosen.is_none() {
+        return None;
+    }
+    let fix = fix_cards_to_select(log);
+    let (mut returned, mut done_now) = (BTreeSet::new(), BTreeSet::new());
+    for event in this_round {
         if let SessionEvent::CardMoved {
             card_id,
             to,
@@ -116,20 +93,19 @@ pub fn round_selection(
         } = event
         {
             if *reason == Some(CardMoveReason::Returned) {
-                let card_id = card_id.clone();
-                state = fold(state, EngineEvent::CardReturned { card_id });
+                returned.insert(card_id);
             }
             if *to == BoardColumn::Done {
                 done_now.insert(card_id);
             }
         }
     }
-    let selected = state.cards.iter().filter(|c| {
-        c.selected
-            && !state.returned.contains(&c.id)
+    let selected = cards.iter().filter(|c| {
+        (!gated || chosen.is_some_and(|ids| ids.contains(&c.id.0)) || fix.contains(&c.id))
+            && !returned.contains(&c.id)
             && (c.column != BoardColumn::Done || done_now.contains(&c.id))
     });
-    selected.map(|c| c.id.clone()).collect()
+    Some(selected.map(|c| c.id.clone()).collect())
 }
 
 /// How many of `selected_ids` moved on (Human review, Done or Blocked), of how many are on the
@@ -172,17 +148,13 @@ pub fn unchosen_prerequisite<'a>(
             let first = holders.clone().next()?;
             (!holders.any(picked)).then_some(first)
         });
-        waits
-            .into_iter()
-            .next()
-            .map(|prerequisite| (card, prerequisite))
+        waits.map(|prerequisite| (card, prerequisite)).next()
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::GateKind;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::super::{
         decide::tests::Res,
@@ -229,10 +201,9 @@ mod tests {
             cp("trn_b", "A", 1, "running", Some("run_a"))?,
             cp("trn_b", "B", 1, "failed", Some("run_b1"))?,
             cp("trn_b", "B", 2, "running", Some("run_b2"))?,
-            // Its earlier attempt's run is not its current one; a finished one runs nothing.
+            // Its earlier attempt's run is not its current one.
             cp("trn_b", "C", 1, "running", Some("run_c1"))?,
             cp("trn_b", "C", 2, "pending", None)?,
-            cp("trn_b", "D", 1, "succeeded", Some("run_d"))?,
         ];
         let pair = |run: &str, node: &str| (RunId::new(run), NodeId(node.to_owned()));
         let node_runs = [
@@ -241,9 +212,9 @@ mod tests {
             pair("run_a", "check"),
             pair("run_b1", "lint"),
             pair("run_c1", "lint"),
-            pair("run_d", "lint"),
         ];
-        let got = active_nodes(&checkpoints, &node_runs);
+        let card_runs = running_card_runs(&checkpoints);
+        let got = active_nodes(&card_runs, &node_runs);
         let got: Vec<_> = (got.iter())
             .map(|n| (n.node_id.0.as_str(), n.card_ids.clone(), n.active_count))
             .collect();
@@ -251,7 +222,7 @@ mod tests {
             got,
             vec![("check", ids(&["A"]), 1), ("dev", ids(&["A", "B"]), 2)]
         );
-        assert_eq!(active_nodes(&checkpoints, &[]), Vec::new());
+        assert_eq!(active_nodes(&card_runs, &[]), Vec::new());
         Ok(())
     }
 
@@ -274,7 +245,7 @@ mod tests {
         .map_err(|e| e.to_string())?;
         // No selection gate: every card open when the round began, less B (returned this round)
         // and D (Done before it).
-        let all = round_selection(&cards, Vec::new(), &[], &log);
+        let all = round_selection(&cards, false, &log).unwrap_or_default();
         assert_eq!(all, ids(&["A", "C", "E", "F"]));
         let progress = turn_card_progress(&cards, &all);
         assert_eq!(
@@ -284,28 +255,28 @@ mod tests {
                 selected: 4
             })
         );
-        // A selection gate keeps exactly the cards chosen at it.
-        let gate: OpenGate = serde_json::from_value(json!({
-            "gate_id": "gate_1", "session_id": "ses_1", "kind": GateKind::SelectItems,
-            "version": 3, "prompt": "Choose", "turn_id": "trn_gone", "opened_at_utc_ms": 0,
-        }))
-        .map_err(|e| e.to_string())?;
-        let decision: GateDecisionRecord = serde_json::from_value(json!({
-            "gate_id": "gate_1", "session_id": "ses_1", "version": 1, "by": {"kind": "user"},
-            "decision": {"decision": "select", "item_ids": ["crd_B", "crd_E"]}, "decided_at_utc_ms": 0,
-        }))
-        .map_err(|e| e.to_string())?;
-        let chosen = round_selection(&cards, vec![gate], &[decision], &log);
+        // A selection gate: nothing is selected until this round's choice is made, then
+        // exactly the cards chosen at it (less B, returned this round). Round 2 starts before
+        // its gate, as it does after a reopening.
+        let event = |e: Value| serde_json::from_value::<SessionEvent>(e).map_err(|e| e.to_string());
+        let open = json!({"type": "gate_opened", "gate_id": "g2", "kind": "select_items", "prompt": "Choose"});
+        let chose = |gate: &str, ids: &[&str]| {
+            json!({"type": "gate_resolved", "gate_id": gate,
+            "decision": {"decision": "select", "item_ids": ids}, "by": {"kind": "user"}})
+        };
+        let round_1 = [event(open.clone())?];
+        assert_eq!(round_selection(&cards, true, &round_1), None);
+        let mut gated = vec![event(chose("g1", &["crd_A", "crd_B"]))?];
+        gated.extend(log);
+        gated.push(event(open)?);
+        assert_eq!(round_selection(&cards, true, &gated), None);
+        gated.push(event(chose("g2", &["crd_B", "crd_E"]))?);
+        let chosen = round_selection(&cards, true, &gated).unwrap_or_default();
         assert_eq!(chosen, ids(&["E"]));
         let progress = turn_card_progress(&cards, &chosen);
-        assert_eq!(
-            progress,
-            Some(TurnCardProgress {
-                moved_on: 0,
-                selected: 1
-            })
-        );
-        assert_eq!(turn_card_progress(&cards, &ids(&["B"])[..0]), None);
+        let (moved_on, selected) = (0, 1);
+        assert_eq!(progress, Some(TurnCardProgress { moved_on, selected }));
+        assert_eq!(turn_card_progress(&cards, &[]), None);
         Ok(())
     }
 

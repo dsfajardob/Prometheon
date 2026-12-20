@@ -175,6 +175,12 @@ async fn the_read_shows_the_cards_at_work_and_the_select_gate_wants_their_prereq
         s.status == SessionStatus::NeedsYou && s.cards.len() == 3
     })
     .await?;
+    // Nothing is chosen while the selection gate waits: no turn shows progress.
+    assert!(
+        s.turns.iter().all(|t| t.card_progress.is_none()),
+        "{:?}",
+        s.turns
+    );
     let id = |code: &str| {
         s.cards
             .iter()
