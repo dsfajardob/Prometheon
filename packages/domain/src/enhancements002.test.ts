@@ -880,7 +880,7 @@ describe('B. Strict End node semantics', () => {
         ...legacyConfig.connections,
         {
           id: 'legacy-end',
-          from_node: 'agent-writer',
+          from_node: 'agent-qa-int',
           from_port: 'text',
           to_node: legacyConfig.end_node.node_id,
           to_port: 'in',
@@ -908,7 +908,7 @@ describe('B. Strict End node semantics', () => {
 
     // connectEdge rejects edges to/from End
     const badConnect = useFlowGraphStore.getState().connectEdge({
-      sourceNode: 'agent-writer',
+      sourceNode: 'agent-qa-int',
       sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
       targetNode: endNode.id,
       targetPort: CANONICAL_PORTS.END_IN,
@@ -1246,6 +1246,43 @@ describe('C. Conditional Kanban board & structured PM card sync', () => {
   });
 });
 
+const LEGACY_BACKEND_PROMPT =
+  "Implement the current round's independent backend cards in an isolated git worktree.";
+
+/**
+ * The shipped team flow with what its replacement checks read and the flow itself no longer
+ * has: a prompt override and consult names on `agent-backend-dev`, and a JSON `until_data`
+ * predicate on `dev-loop` that QA's answer feeds.
+ */
+function withOverrideConsultsAndUntilData(graph: FlowGraph): FlowGraph {
+  const nodes = graph.nodes.map((n): FlowNode => {
+    if (n.id === 'agent-backend-dev' && 'Agent' in n.kind) {
+      return {
+        ...n,
+        kind: { Agent: { ...n.kind.Agent, overrides: { main_prompt: LEGACY_BACKEND_PROMPT } } },
+        ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] },
+      };
+    }
+    if (n.id === 'dev-loop' && 'LoopController' in n.kind) {
+      const { policy } = n.kind.LoopController;
+      return {
+        ...n,
+        kind: {
+          LoopController: {
+            ...n.kind.LoopController,
+            policy: {
+              ...policy,
+              until_data: [{ JsonPointerTruthy: { port: 'feedback', pointer: '/tests_passed' } }],
+            },
+          },
+        },
+      };
+    }
+    return n;
+  });
+  return { ...graph, nodes };
+}
+
 describe('D. Agent & Node Replacement Compatibility Engine', () => {
   beforeEach(() => {
     useFlowGraphStore
@@ -1256,6 +1293,9 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
   it('prevents replacing Start/End, evaluates compatible vs incompatible replacements, and executes atomic replaceNode', () => {
     const registry = createTestPluginRegistry();
     const agents = createStarterAgents(1_700_000_000_000);
+    useFlowGraphStore
+      .getState()
+      .loadFlow(withOverrideConsultsAndUntilData(useFlowGraphStore.getState().toFlowGraph()));
     const graph = useFlowGraphStore.getState().toFlowGraph();
 
     // 1. Start and End are non-replaceable
@@ -1279,6 +1319,8 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     // 2. Replacing agent-backend-dev (Code inside dev-loop)
     // - Systems Dev (Code) is compatible and preserves node ID, position, turn_id, round_id, parent_loop_id, consult_agent_names, and edges!
     // - Input candidates are incompatible because agent-backend-dev has upstream edges (and Input has no inputs).
+    // - Upstream: the router's backend route, the PM's workspace and the loop's continue;
+    //   downstream: its workspace to QA.
     const backendEval = evaluateNodeReplacements({
       graph,
       targetNodeId: 'agent-backend-dev',
@@ -1290,8 +1332,8 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       (c) => c.candidateId === 'agent:agt_starter_systems',
     );
     expect(systemsCandidate).toBeDefined();
-    expect(systemsCandidate?.preservedUpstreamCount).toBe(2);
-    expect(systemsCandidate?.preservedDownstreamCount).toBe(2);
+    expect(systemsCandidate?.preservedUpstreamCount).toBe(3);
+    expect(systemsCandidate?.preservedDownstreamCount).toBe(1);
     expect(systemsCandidate?.replacementNode.id).toBe('agent-backend-dev');
     expect(systemsCandidate?.replacementNode.ui_meta?.turn_id).toBe('turn_3_impl');
     expect(systemsCandidate?.replacementNode.ui_meta?.parent_loop_id).toBe('dev-loop');
@@ -1306,9 +1348,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       systemsCandidate !== undefined &&
         'Agent' in systemsCandidate.replacementNode.kind &&
         systemsCandidate.replacementNode.kind.Agent.overrides?.main_prompt,
-    ).toBe(
-      "Implement the current round's independent backend cards in an isolated git worktree.",
-    );
+    ).toBe(LEGACY_BACKEND_PROMPT);
     expect(
       systemsCandidate?.lostConfigWarnings.some((w) => w.field === 'output_globs'),
     ).toBe(true);
@@ -1634,6 +1674,9 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       expect(addedNode.kind.Agent.required_output).toBeNull();
     }
 
+    useFlowGraphStore
+      .getState()
+      .loadFlow(withOverrideConsultsAndUntilData(useFlowGraphStore.getState().toFlowGraph()));
     const swap = useFlowGraphStore
       .getState()
       .replaceNode(
@@ -1653,8 +1696,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
       expect(replacedNode.kind.Agent.agent_id).toBe('agt_unknown_harness');
       expect(replacedNode.kind.Agent.required_output).toBe('Code');
       expect(replacedNode.kind.Agent.overrides).toEqual({
-        main_prompt:
-          "Implement the current round's independent backend cards in an isolated git worktree.",
+        main_prompt: LEGACY_BACKEND_PROMPT,
       });
     }
   });

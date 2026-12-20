@@ -2,8 +2,8 @@
   "schema_version": 1,
   "template_id": "tpl_session_software_factory",
   "sort_index": 10,
-  "name": "Software Factory Session",
-  "description": "5-turn Software Factory session with structured PM Kanban card planning, parallel Dev/QA implementation, human review, and integration.",
+  "name": "Standard product team",
+  "description": "Five-step Standard product team session: a checked and locked specification, cards with owners, card rounds until QA approves, your review, and integration until QA approves.",
   "flow_id": "tpl_software_factory",
   "delivery_policy": "AfterEachRoundIntegration",
   "commit_author_mode": "KeepAgentName",
@@ -18,13 +18,13 @@
       "output_spec": {
         "requirement": "Required",
         "expected_kind": "Text",
-        "description": "Architecture & product specification"
+        "description": "Product specification and architecture, checked by QA"
       },
       "human_gate": false,
       "loop_label": null,
       "agent_ids": [
-        "agt_starter_architect",
-        "agt_starter_pm"
+        "agt_starter_pm",
+        "agt_starter_architect"
       ]
     },
     {
@@ -83,16 +83,18 @@
       "order_index": 5,
       "round": 1,
       "title": "5 Integration",
-      "requires": "Approved round cards",
+      "requires": "Approved review",
       "output_spec": {
-        "requirement": "Optional",
-        "expected_kind": "Text",
-        "description": "Combined verification & release summary"
+        "requirement": "Required",
+        "expected_kind": "Verdict",
+        "description": "QA verdict on the integrated work"
       },
       "human_gate": false,
-      "loop_label": null,
+      "loop_label": "int-loop",
       "agent_ids": [
-        "agt_starter_writer"
+        "agt_starter_backend",
+        "agt_starter_frontend",
+        "agt_starter_qa"
       ]
     }
   ]

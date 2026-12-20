@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowNode, InvocationRecord, ToolCallRecord } from '@prometheon/contracts';
+import type { FlowGraph, FlowNode, InvocationRecord, ToolCallRecord } from '@prometheon/contracts';
 import {
   createStarterAgents,
   findBuiltInFlowGraphTemplate,
@@ -17,6 +17,48 @@ function findNodeOrThrow(nodes: readonly FlowNode[], id: string): FlowNode {
     throw new Error(`Expected node "${id}" in Software Factory flow graph.`);
   }
   return found;
+}
+
+const LEGACY_BACKEND_PROMPT =
+  "Implement the current round's independent backend cards in an isolated git worktree.";
+
+/**
+ * The shipped team flow with what the replacement drawer reads and the flow itself no longer
+ * has: a prompt override and consult names on `agent-backend-dev`, and a JSON `until_data`
+ * predicate on `dev-loop` that QA's answer feeds.
+ */
+function withOverrideConsultsAndUntilData(graph: FlowGraph): FlowGraph {
+  const nodes = graph.nodes.map((n): FlowNode => {
+    if (n.id === 'agent-backend-dev' && 'Agent' in n.kind) {
+      return {
+        ...n,
+        kind: { Agent: { ...n.kind.Agent, overrides: { main_prompt: LEGACY_BACKEND_PROMPT } } },
+        ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] },
+      };
+    }
+    if (n.id === 'dev-loop' && 'LoopController' in n.kind) {
+      const { policy } = n.kind.LoopController;
+      return {
+        ...n,
+        kind: {
+          LoopController: {
+            ...n.kind.LoopController,
+            policy: {
+              ...policy,
+              until_data: [{ JsonPointerTruthy: { port: 'feedback', pointer: '/tests_passed' } }],
+            },
+          },
+        },
+      };
+    }
+    return n;
+  });
+  return { ...graph, nodes };
+}
+
+function loadLegacyTraits(): void {
+  const store = useFlowGraphStore.getState();
+  store.loadFlow(withOverrideConsultsAndUntilData(store.toFlowGraph()));
 }
 
 beforeEach(() => {
@@ -38,6 +80,7 @@ afterEach(() => {
 
 describe('@prometheon/canvas LazyInspectorHost node replacement integration (1440x900 baseline)', () => {
   it('replaces agent-backend-dev with Frontend Dev via Replace mode tab while preserving ID, position, turn, loop membership, and edges', () => {
+    loadLegacyTraits();
     const registry = createDefaultPluginRegistry();
     const initialGraph = useFlowGraphStore.getState().toFlowGraph();
     const backendNode = findNodeOrThrow(initialGraph.nodes, 'agent-backend-dev');
@@ -129,9 +172,7 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
     expect(
       'Agent' in replacedNode.kind &&
         replacedNode.kind.Agent.overrides?.main_prompt,
-    ).toBe(
-      "Implement the current round's independent backend cards in an isolated git worktree.",
-    );
+    ).toBe(LEGACY_BACKEND_PROMPT);
 
     const updatedIncomingIds = updatedState.edges
       .filter((edge) => edge.target_node === 'agent-backend-dev')
@@ -160,6 +201,7 @@ describe('@prometheon/canvas LazyInspectorHost node replacement integration (144
   });
 
   it('shows disabled incompatible Text/Asset agents with until_data explanations when inspecting agent-qa', () => {
+    loadLegacyTraits();
     const registry = createDefaultPluginRegistry();
     const qaNode = findNodeOrThrow(
       useFlowGraphStore.getState().nodes,
