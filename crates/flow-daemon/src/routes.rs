@@ -609,6 +609,7 @@ pub fn build_router(
         .merge(crate::estimate_routes::estimate_router())
         .merge(settings_router())
         .merge(crate::settings_portable::settings_portable_router())
+        .merge(crate::backup_routes::backup_router())
         .merge(crate::preferences_routes::preferences_router())
         .merge(crate::recovery::recovery_router())
         .merge(crate::emergency_stop::emergency_stop_router())
