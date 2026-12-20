@@ -7,8 +7,8 @@ import { Button, cn } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
-import { CardEstimateLine, cardNumbers, useSessionActuals } from './EstimateRanges';
-import { PARTIAL_LABEL, isPartial, selectedTotal } from './estimateFormat';
+import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
+import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatMinutes, formatMinutesRange, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
@@ -72,7 +72,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const [showChain, setShowChain] = useState(false);
   const [busy, setBusy] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const actuals = useSessionActuals(session);
+  // One read gives the cards' actuals and the minutes each appetite allows this session.
+  const { actuals, appetitePolicy } = useSessionEstimateRead(session);
   const forecast = session.current_estimate ?? null;
   // A card says it has no estimate only when the forecast estimates some card.
   const estimatesSome = forecast !== null && Object.keys(forecast.cards).length > 0;
@@ -140,12 +141,23 @@ export function PlanView(props: SessionViewProps): ReactElement {
     setTicks({ gateId, ids: new Set(preselectedIds), touched: false, seededFrom: seedKey });
   }
 
-  // The chosen cards' total: tokens and USD summed, time only when they are exactly the cards still to do.
+  // The chosen cards' total: tokens and USD summed. Their time is said once, as the summed range beside the appetite.
   const chosenTodo = chosen.filter((id) => byId.get(id)?.column !== 'Done');
-  const todoIds = session.cards.filter((c) => c.column !== 'Done').map((c) => c.id);
-  const coversTodo = chosenTodo.length === todoIds.length && todoIds.every((id) => chosenTodo.includes(id));
   const total = forecast === null ? null
-    : selectedTotal(chosenTodo.map((id) => forecast.cards[id]), coversTodo ? forecast.duration_secs : null, isPartial(forecast));
+    : selectedTotal(chosenTodo.map((id) => forecast.cards[id]), null, isPartial(forecast));
+  // The chosen cards' work beside the appetite: their ranges summed, a card with none named, never a silent 0.
+  const chosenEstimates = chosenTodo.flatMap((id) => forecast?.cards[id] ?? []);
+  const notEstimated = chosenTodo.length - chosenEstimates.length;
+  const work = chosenEstimates.length === 0 ? null
+    : chosenEstimates.reduce((a, e) => ({ min: a.min + e.duration_secs.min, max: a.max + e.duration_secs.max }), { min: 0, max: 0 });
+  const held = heldSize(session.resolved_appetite);
+  const limitSecs = held !== null && appetitePolicy !== null ? appetiteMinutes(appetitePolicy, held) * 60 : null;
+  // Only a tone, from the midpoint as the daemon's fit check sums it: the daemon decides what a
+  // plan may hold, so the button stays as it is.
+  const aboveAppetite = work !== null && limitSecs !== null && (work.min + work.max) / 2 > limitSecs;
+  const appetiteText = held === null ? 'Appetite: the team sizes it'
+    : `${aboveAppetite ? 'Above the ' : ''}${appetiteLabel(held)} appetite${limitSecs !== null ? `: ${formatMinutes(limitSecs)}` : ''}`;
+  const appetiteLine = [...(work !== null ? [formatMinutesRange(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
 
   const lanes: Lane[] = plan === null ? [] : [
     { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
@@ -338,10 +350,11 @@ export function PlanView(props: SessionViewProps): ReactElement {
 
       {selectGate !== null ? (
         <div data-testid="plan-select-gate" className="flex items-center gap-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
-          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{String(chosen.length)} chosen</span>
+          <p className="min-w-0 flex-1 text-foreground">{selectGate.prompt} <span className="tabular-nums text-muted-foreground">{`${String(chosen.length)} chosen${later.size > 0 ? ` · ${String(later.size)} put off for later` : ''}`}</span>
             {total !== null ? (
-              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial ? ` · ${PARTIAL_LABEL}` : ''}`}</span>
+              <span data-testid="plan-selected-total" className="tabular-nums text-muted-foreground">{` · ${total.text}${total.partial && notEstimated === 0 ? ` · ${PARTIAL_LABEL}` : ''}`}</span>
             ) : null}
+            <span data-testid="plan-appetite" className={cn('tabular-nums', aboveAppetite ? 'text-status-warning' : 'text-muted-foreground')}>{` · ${appetiteLine}`}</span>
           </p>
           <Button variant="secondary" size="sm" testId="plan-select-wave-1" disabled={preselectedIds.length === 0} onClick={() => { setSelected(() => new Set(preselectedIds)); }}>Select wave 1</Button>
           <Button variant="primary" size="sm" testId="plan-implement-selected" disabled={chosen.length === 0 || busy}

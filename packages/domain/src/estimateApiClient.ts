@@ -1,5 +1,5 @@
 import type {
-  CardActual, CardEstimate, CardId, CardSize, EstimateProvenance, EstimateRange, PreRunEstimateResponse,
+  CardActual, CardEstimate, CardId, CardSize, EstimateProvenance, EstimateRange, FlowAppetitePolicy, PreRunEstimateResponse,
   SessionEstimate, SessionEstimateResponse, UsdMissing,
 } from '@prometheon/contracts';
 import { parseHarnessId } from './spec002ApiClient';
@@ -99,22 +99,41 @@ function parseCardActual(value: unknown, field: string): CardActual {
   };
 }
 
+/** The minutes each appetite allows, as both estimate answers carry them: kept only when present. */
+function appetitePolicy(value: unknown): { appetite_policy?: FlowAppetitePolicy | null } {
+  if (value === undefined) return {};
+  if (value === null) return { appetite_policy: null };
+  const rec = expectRecord(value, 'appetite_policy');
+  return {
+    appetite_policy: {
+      small_minutes: expectNumber(rec['small_minutes'], 'appetite_policy.small_minutes'),
+      medium_minutes: expectNumber(rec['medium_minutes'], 'appetite_policy.medium_minutes'),
+      large_minutes: expectNumber(rec['large_minutes'], 'appetite_policy.large_minutes'),
+      overflow_ratio: expectNumber(rec['overflow_ratio'], 'appetite_policy.overflow_ratio'),
+    },
+  };
+}
+
 export function createEstimateApiClient(baseUrl: string): EstimateApiClient {
   const root = `${normalizeBaseUrl(baseUrl)}/api`;
   return {
     preRun: (flowId, projectId) => fetchJson(
       `${root}/flows/${encodeURIComponent(flowId)}/pre-run-estimate?${new URLSearchParams({ project_id: projectId }).toString()}`,
       { method: 'GET' },
-      (raw) => ({
-        sizes: expectArray(expectRecord(raw, 'PreRunEstimateResponse')['sizes'], 'sizes')
-          .map((v, i) => parseCardEstimate(v, `sizes[${String(i)}]`)),
-      }),
+      (raw) => {
+        const rec = expectRecord(raw, 'PreRunEstimateResponse');
+        return {
+          sizes: expectArray(rec['sizes'], 'sizes').map((v, i) => parseCardEstimate(v, `sizes[${String(i)}]`)),
+          ...appetitePolicy(rec['appetite_policy']),
+        };
+      },
     ),
     session: (sessionId) => fetchJson(`${root}/sessions/${encodeURIComponent(sessionId)}/estimate`, { method: 'GET' }, (raw) => {
       const rec = expectRecord(raw, 'SessionEstimateResponse');
       return {
         estimate: parseSessionEstimate(rec['estimate'], 'estimate'),
         actuals: parseById(rec['actuals'], 'actuals', parseCardActual),
+        ...appetitePolicy(rec['appetite_policy']),
       };
     }),
   };
