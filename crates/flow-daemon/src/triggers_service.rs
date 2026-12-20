@@ -1290,7 +1290,11 @@ mod tests {
         .await
         .unwrap_or_default();
         assert_eq!(missed.len(), MAX_MISSED_SLOTS);
-        assert_eq!(missed.first(), Some(&spring));
+        // Days -2 and -1 run at 02:30 UTC+1 (01:30 UTC); the skipped 02:30 on spring day starts
+        // at the change (`spring`).
+        assert_eq!(missed.first(), Some(&(spring - 2 * DAY_MS + H / 2)));
+        assert_eq!(missed.get(1), Some(&(spring - DAY_MS + H / 2)));
+        assert_eq!(missed.get(2), Some(&spring));
         let calls = clock.calls.load(std::sync::atomic::Ordering::Relaxed);
         assert!(calls < 150, "expected bounded offset probes, got {calls}");
     }
