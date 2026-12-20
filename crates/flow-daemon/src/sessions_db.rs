@@ -892,6 +892,19 @@ impl WorkspaceDb {
         read_version: i64,
         events: Vec<NewEvent>,
     ) -> Result<Option<Session>, DaemonError> {
+        Box::pin(self.update_session_opening(session, read_version, events, None)).await
+    }
+
+    /// [`Self::update_session_logged`] that also records `gate`, a gate the driver opens, in
+    /// the same transaction: the gate, the session and its events are written together or not
+    /// at all (recording a gate again changes nothing).
+    pub async fn update_session_opening(
+        &self,
+        session: &Session,
+        read_version: i64,
+        events: Vec<NewEvent>,
+        gate: Option<&OpenGate>,
+    ) -> Result<Option<Session>, DaemonError> {
         let log = self.event_store();
         let _writer = if events.is_empty() {
             None
@@ -947,6 +960,9 @@ impl WorkspaceDb {
         let mut stored = Vec::with_capacity(events.len());
         for event in events {
             stored.push(WorkspaceEventStore::insert(&mut tx, event).await?);
+        }
+        if let Some(gate) = gate {
+            insert_gate(&mut tx, gate).await?;
         }
         close_stale_gates(&mut tx, &session).await?;
         tx.commit().await?;
@@ -1122,27 +1138,8 @@ impl WorkspaceDb {
 
     /// Records a gate the driver opened; recording it again changes nothing.
     pub async fn open_gate(&self, gate: &OpenGate) -> Result<(), DaemonError> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
-                card_id, node_id, gate_json, updated_at_utc_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        )
-        .bind(gate.gate_id.as_str())
-        .bind(gate.session_id.as_str())
-        .bind(
-            serde_json::to_value(gate.kind)?
-                .as_str()
-                .unwrap_or_default(),
-        )
-        .bind(i64::from(gate.version.get()))
-        .bind(gate.turn_id.as_ref().map(TurnId::as_str))
-        .bind(gate.card_id.as_ref().map(CardId::as_str))
-        .bind(gate.node_id.as_ref().map(NodeId::as_str))
-        .bind(serde_json::to_string(gate)?)
-        .bind(gate.opened_at_utc_ms)
-        .execute(self.pool())
-        .await?;
-        Ok(())
+        let mut conn = self.pool().acquire().await?;
+        insert_gate(&mut conn, gate).await
     }
 
     /// The gates of one session (of every session when `None`), oldest first, each with
@@ -1345,6 +1342,32 @@ fn check_failed(turn: &SessionTurn) -> Option<&flow_contracts::SpecCheckAttempt>
     let went_on = (turn.activity.iter())
         .any(|a| a.text == WENT_ON_UNCHECKED && a.timestamp_utc_ms >= last.checked_at_utc_ms);
     (!last.passed && turn.status == TurnStatus::WaitingForYou && !went_on).then_some(last)
+}
+
+/// Records a gate on `conn`, inside a caller's transaction or on its own; recording it again
+/// changes nothing.
+async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(), DaemonError> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO session_gates (gate_id, session_id, kind, version, turn_id,
+            card_id, node_id, gate_json, updated_at_utc_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(gate.gate_id.as_str())
+    .bind(gate.session_id.as_str())
+    .bind(
+        serde_json::to_value(gate.kind)?
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .bind(i64::from(gate.version.get()))
+    .bind(gate.turn_id.as_ref().map(TurnId::as_str))
+    .bind(gate.card_id.as_ref().map(CardId::as_str))
+    .bind(gate.node_id.as_ref().map(NodeId::as_str))
+    .bind(serde_json::to_string(gate)?)
+    .bind(gate.opened_at_utc_ms)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
