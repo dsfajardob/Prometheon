@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- **B0 done (9/9). B1 EPC-010 Knowledge plugin done (16/16, 100%)!** Next: sync `dev`, then start B2 (`ORPHANS-01..03`, `BACKUP-01..04`).
-- Sub-agent: none.
+- B0 done (9/9), B1 EPC-010 done (16/16). B2 EPC-018: `ORPHANS-01` dispatched on `feature/EPC-018-ORPHANS`.
+- Sub-agent: `ORPHANS-01` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
@@ -36,7 +36,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 |---|---|---|---|---|---|---|---|---|
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | done on lane-b | now | 2026-12-20 |
-| B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
+| B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | in progress | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
@@ -55,10 +55,10 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| (none) | — | — | — | — | — | 2026-12-20 |
+| ORPHANS-01 | B | implementing | — | — | task/ORPHANS-01 | 2026-12-20 |
 
 ## Ledger
 - 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- 2026-12-19 22:15 -05 (`agy usage`): Gemini Weekly 97% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-20 00:16 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 96% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
+- 2026-12-20 01:51 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 100% rem.
 - Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs (all gate/smoke 0).
