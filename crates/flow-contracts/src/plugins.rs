@@ -813,12 +813,11 @@ mod tests {
     #[test]
     fn manifests_v1_and_v2_round_trip_unchanged() {
         let shipped: Value = serde_json::from_str(include_str!(
-            "../../../plugins/graph-rag/prometheon-plugin.json"
+            "../../../plugins/knowledge/prometheon-plugin.json"
         ))
         .unwrap_or(Value::Null);
         let mut v2 = shipped.clone();
         if let Some(m) = v2.as_object_mut() {
-            m.insert("schema_version".into(), json!(2));
             m.insert("host_api".into(), json!({ "min": 1, "max": 1 }));
             m.insert(
                 "settings_schema".into(),
@@ -852,7 +851,15 @@ mod tests {
             m.insert("host_module".into(), json!("knowledge"));
             m.insert("ui_module".into(), json!("knowledge"));
         }
-        for manifest in [shipped, v2] {
+        let v1 = json!({
+            "schema_version": 1, "plugin_id": "knowledge", "name": "Knowledge", "version": "1.0.0",
+            "description": "D", "capabilities": ["mcp_tools", "skill", "inspector_trace"],
+            "env_names": [], "settings_schema": [], "skill_file": "SKILL.md",
+            "mcp_server": { "command": "node", "args": ["server.mjs"], "transport": "stdio" },
+            "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
+        });
+        assert!(serde_json::from_value::<PrometheonPluginManifest>(shipped).is_ok());
+        for manifest in [v1, v2] {
             assert!(manifest.is_object());
             assert_eq!(
                 round_trip::<PrometheonPluginManifest>(&manifest),

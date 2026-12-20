@@ -3327,7 +3327,7 @@ mod tests {
     #[test]
     fn an_off_plugin_leaves_the_composed_system_prompt_byte_identical() {
         let manifest: flow_contracts::PrometheonPluginManifest = serde_json::from_str(
-            include_str!("../../../plugins/graph-rag/prometheon-plugin.json"),
+            include_str!("../../../plugins/knowledge/prometheon-plugin.json"),
         )
         .unwrap_or_else(|e| panic!("manifest: {e}"));
         let item = |id: &str, kind, text: &str| LibraryInjectionItem {
@@ -3354,7 +3354,7 @@ mod tests {
         let rule = item("rule", LibraryItemKind::Rule, "Keep it pure.");
         let with_plugin = [
             rule.clone(),
-            item("graph-rag", LibraryItemKind::Plugin, "Plugin text"),
+            item("knowledge", LibraryItemKind::Plugin, "Plugin text"),
         ];
         let (ws, run_id, node) = (
             WorkspacePaths::of(Path::new("/w")),

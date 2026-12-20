@@ -1,0 +1,97 @@
+{
+  "schema_version": 2,
+  "plugin_id": "knowledge",
+  "name": "Knowledge",
+  "version": "1.0.0",
+  "description": "Opt-in wiki-style linked Markdown & project context graph navigator with link/backlink traversal, note budgets, and recorded Knowledge Paths.",
+  "author": "Prometheon",
+  "license": "MIT",
+  "capabilities": ["mcp_tools", "skill", "inspector_trace"],
+  "env_names": [],
+  "host_api": { "min": 1, "max": 1 },
+  "ui_module": "knowledge",
+  "permissions": {
+    "runs": ["node"],
+    "reads_env": [],
+    "writes": [".prometheon/plugins/knowledge"],
+    "network_hosts": [],
+    "uses_grants": ["brain_write", "knowledge_enabled"]
+  },
+  "settings_schema": [
+    {
+      "key": "note_limit",
+      "label": "Max notes opened per question",
+      "field_type": "integer",
+      "default_value": 15,
+      "min": 1,
+      "max": 100,
+      "scopes": ["app", "project", "agent"],
+      "description": "Maximum distinct notes an agent run may open before stopping traversal."
+    },
+    {
+      "key": "token_budget",
+      "label": "Max estimated tokens per question",
+      "field_type": "integer",
+      "default_value": 12000,
+      "min": 500,
+      "max": 200000,
+      "scopes": ["app", "project", "agent"],
+      "description": "Estimated token budget (chars / 4) across opened notes for one question before stopping traversal."
+    },
+    {
+      "key": "notes_subdir",
+      "label": "Knowledge folder (relative to workspace)",
+      "field_type": "string",
+      "default_value": ".",
+      "scopes": ["project"],
+      "description": "Safe relative folder inside the workspace scanned for linked Markdown notes."
+    },
+    {
+      "key": "ignore_globs",
+      "label": "Ignored paths (globs)",
+      "field_type": "string",
+      "default_value": "",
+      "scopes": ["app", "project"],
+      "description": "Comma or line separated globs of files and folders that are never indexed, for example drafts/**, *.tmp.md."
+    },
+    {
+      "key": "max_files",
+      "label": "Max files indexed",
+      "field_type": "integer",
+      "default_value": 5000,
+      "min": 1,
+      "max": 50000,
+      "scopes": ["app", "project"],
+      "description": "Upper limit of indexed files; the answer says so when it is reached."
+    },
+    {
+      "key": "max_file_kb",
+      "label": "Max file size (KB)",
+      "field_type": "integer",
+      "default_value": 200,
+      "min": 1,
+      "max": 10240,
+      "scopes": ["app", "project"],
+      "description": "Larger files are not indexed; the answer says so when any is skipped."
+    }
+  ],
+  "mcp_server": {
+    "command": "node",
+    "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+    "transport": "stdio"
+  },
+  "contributes": {
+    "data_globs": ["paths/*.json", "index/*.json"],
+    "actions": [
+      { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] }
+    ],
+    "context_providers": [
+      { "id": "pinned_knowledge", "label": "Pinned knowledge", "tool": "knowledge_ground", "max_tokens": 2000 }
+    ]
+  },
+  "skill_file": "SKILL.md",
+  "inspector_trace": {
+    "label": "Knowledge path",
+    "relative_glob": "paths/*.json"
+  }
+}

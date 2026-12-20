@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createGraphRagSession, scanWorkspaceFiles, validateNotesSubdir } from './graphRagCore.mjs';
+import { createKnowledgeSession, scanWorkspaceFiles, validateNotesSubdir } from './graphCore.mjs';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(PLUGIN_DIR, 'server.mjs');
@@ -32,8 +32,8 @@ afterEach(() => {
 });
 
 function seedThreeHopWorkspace(): { workspaceRoot: string; pluginDataDir: string } {
-  const workspaceRoot = makeTempDir('prometheon-graph-rag-ws-');
-  const pluginDataDir = path.join(workspaceRoot, '.prometheon', 'plugins', 'graph-rag');
+  const workspaceRoot = makeTempDir('prometheon-knowledge-ws-');
+  const pluginDataDir = path.join(workspaceRoot, '.prometheon', 'plugins', 'knowledge');
 
   writeNote(
     workspaceRoot,
@@ -100,13 +100,32 @@ function seedThreeHopWorkspace(): { workspaceRoot: string; pluginDataDir: string
   return { workspaceRoot, pluginDataDir };
 }
 
-describe('graph-rag plugin manifest, core traversal, budgets, and safety boundaries', () => {
-  it('ships a valid v1 prometheon-plugin.json manifest and SKILL.md', () => {
+describe('knowledge plugin manifest, core traversal, budgets, and safety boundaries', () => {
+  it('ships a valid v2 prometheon-plugin.json manifest and SKILL.md', () => {
     const manifestRaw = fs.readFileSync(path.join(PLUGIN_DIR, 'prometheon-plugin.json'), 'utf8');
     const manifest: unknown = JSON.parse(manifestRaw);
     expect(manifest).toMatchObject({
-      schema_version: 1,
-      plugin_id: 'graph-rag',
+      schema_version: 2,
+      plugin_id: 'knowledge',
+      name: 'Knowledge',
+      host_api: { min: 1, max: 1 },
+      ui_module: 'knowledge',
+      permissions: {
+        runs: ['node'],
+        reads_env: [],
+        writes: ['.prometheon/plugins/knowledge'],
+        network_hosts: [],
+        uses_grants: ['brain_write', 'knowledge_enabled'],
+      },
+      settings_schema: [
+        { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
+        { key: 'token_budget', scopes: ['app', 'project', 'agent'] },
+        { key: 'notes_subdir', scopes: ['project'] },
+        { key: 'ignore_globs', scopes: ['app', 'project'] },
+        { key: 'max_files', scopes: ['app', 'project'] },
+        { key: 'max_file_kb', scopes: ['app', 'project'] },
+      ],
+      contributes: { data_globs: ['paths/*.json', 'index/*.json'], actions: [{ id: 'reindex', tool: 'knowledge_reindex' }] },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
       env_names: [],
       skill_file: 'SKILL.md',
@@ -121,7 +140,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
 
   it('traverses a 3-note chain where the answer sits 2 links away, enforcing note_limit and recording Knowledge Path', () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
-    const session = createGraphRagSession({
+    const session = createKnowledgeSession({
       workspaceRoot,
       pluginDataDir,
       runId: 'run-3hop',
@@ -200,7 +219,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
     const savedTrace: unknown = JSON.parse(fs.readFileSync(savedTracePath, 'utf8'));
     expect(savedTrace).toMatchObject({
       schema_version: 1,
-      plugin_id: 'graph-rag',
+      plugin_id: 'knowledge',
       run_id: 'run-3hop',
       note_limit: 3,
       notes_opened: 3,
@@ -210,7 +229,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
 
   it('reuses cached index.json until workspace signature changes mid-session and rejects escaping symlinks or unsafe notes_subdir', () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
-    const outsideDir = makeTempDir('prometheon-graph-rag-outside-');
+    const outsideDir = makeTempDir('prometheon-knowledge-outside-');
     writeNote(outsideDir, 'outside-secret.md', '# Outside Secret\nForbidden external token phrase.');
     fs.symlinkSync(path.join(outsideDir, 'outside-secret.md'), path.join(workspaceRoot, 'escaped-note.md'));
 
@@ -221,7 +240,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
     const scan = scanWorkspaceFiles(realRoot, '.');
     expect(scan.rejectedSymlinks).toContain('escaped-note.md');
 
-    const session = createGraphRagSession({ workspaceRoot, pluginDataDir, runId: 'run-sig' });
+    const session = createKnowledgeSession({ workspaceRoot, pluginDataDir, runId: 'run-sig' });
     session.overview();
     expect(session.getStats().rebuildCount).toBe(1);
 
@@ -237,7 +256,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
   });
 });
 
-describe('graph-rag MCP stdio server end-to-end (newline JSON-RPC and Content-Length framing)', () => {
+describe('knowledge MCP stdio server end-to-end (newline JSON-RPC and Content-Length framing)', () => {
   it('completes initialize -> tools/list -> tools/call over live child process stdio', async () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
     const child = spawn(process.execPath, [SERVER_PATH], {
@@ -307,7 +326,7 @@ describe('graph-rag MCP stdio server end-to-end (newline JSON-RPC and Content-Le
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })}\n`);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       const initRes = await waitForId(1);
-      expect(initRes.result).toMatchObject({ protocolVersion: '2024-11-05', serverInfo: { name: 'prometheon-graph-rag' } });
+      expect(initRes.result).toMatchObject({ protocolVersion: '2024-11-05', serverInfo: { name: 'prometheon-knowledge' } });
 
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
       const listRes = await waitForId(2);
