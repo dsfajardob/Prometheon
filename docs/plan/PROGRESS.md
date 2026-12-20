@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 623 | 319 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 173 | 4 | 2% | A1 EPC-007: ESTIMATE-03 in review, SIZE-01 in its fix run | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 173 | 4 | 2% | A1 EPC-007: ESTIMATE-03 in review, ESTIMATE-06 implementing, SIZE-01 in its fix run | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -131,7 +131,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
-| ESTIMATE-06 | A | queued (cleanup, at the feature review) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
+| ESTIMATE-06 | A | implementing | — | — | task/ESTIMATE-06, .worktrees/ESTIMATE-06 | 2026-12-19 |
 
 ## 7. Waiting on the user
 
