@@ -649,10 +649,15 @@ pub(crate) async fn persist_flow_file_with_settings(
     let path = flow_config_path(data_dir, &graph.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
     let mut source = source.unwrap_or_else(|| FlowFileSource::stored(previous.as_deref()));
-    // A source without a definition version keeps the stored file's.
+    // A source without a definition version keeps the stored file's; a first copy of a shipped
+    // flow takes the shipped one.
     source.definition_version = source
         .definition_version
-        .or_else(|| stored_definition_version(previous.as_deref()));
+        .or_else(|| stored_definition_version(previous.as_deref()))
+        .or_else(|| {
+            let kind = crate::definition_updates::ShippedKind::FlowTemplates;
+            crate::definition_updates::shipped_definition_version(kind, graph.id.as_str())
+        });
     let (config, body) = build_flow_config(graph, source, previous.as_deref())?;
     let hash = flow_index_hash(&body);
     atomic_write_file(&path, &body).await?;
@@ -1375,9 +1380,19 @@ pub async fn load_flow_template_config_document(
     let (file_path, raw_json) = read_flow_template(data_dir, template_id).await?;
     let config: FlowConfigFile = serde_json::from_str(&raw_json)?;
     let source_plugin_id = plugin_definitions::source_plugin_id(&file_path);
+    // A template a plugin contributes follows that plugin, not the shipped definitions.
+    let update_available_version = source_plugin_id.is_none().then(|| {
+        let kind = crate::definition_updates::ShippedKind::FlowTemplates;
+        crate::definition_updates::offered_version(
+            kind,
+            template_id.as_str(),
+            config.definition_version,
+        )
+    });
     let doc = sanitize_flow_document(template_id.clone(), true, file_path, config)?;
     Ok(FlowConfigFileDocument {
         source_plugin_id,
+        update_available_version: update_available_version.flatten(),
         ..doc
     })
 }

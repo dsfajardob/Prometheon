@@ -770,7 +770,14 @@ async fn save_draft(
         let mut config = a.config;
         config.definition_version = config
             .definition_version
-            .or_else(|| crate::flow_configs::stored_definition_version(stored.as_deref()));
+            .or_else(|| crate::flow_configs::stored_definition_version(stored.as_deref()))
+            .or_else(|| {
+                // A first copy of a shipped agent (global agents only) takes the shipped version.
+                let kind = crate::definition_updates::ShippedKind::Agents;
+                (path.as_ref()).and_then(|_| {
+                    crate::definition_updates::shipped_definition_version(kind, p.id.as_str())
+                })
+            });
         let body = definition_file_body(
             &config,
             stored.as_deref(),

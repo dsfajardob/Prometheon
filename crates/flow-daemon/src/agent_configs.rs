@@ -32,6 +32,7 @@ use flow_harnesses::{
 
 use crate::{
     db::DaemonDb,
+    definition_updates::{ShippedKind, offered_version, shipped_definition_version},
     definitions::{
         agent_cli_id_errors, agent_runtime_cli_id_errors, atomic_write_file,
         build_harness_registry, collect_definition_sources, content_hash, definition_sort_key,
@@ -513,11 +514,18 @@ pub(crate) async fn persist_global_agent_config_file_first(
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
-    // A config without a definition version (one built from a profile) keeps the stored file's.
+    // A config without a definition version (one built from a profile) takes the restored
+    // revision's, else keeps the stored file's; a first copy of a shipped agent takes the shipped one.
     let mut config = config.clone();
     config.definition_version = config
         .definition_version
-        .or_else(|| stored_definition_version(previous.as_deref()));
+        .or_else(|| {
+            restored_from.and_then(|rev| {
+                crate::definition_history::restored_agent_version(data_dir, &profile.id, rev)
+            })
+        })
+        .or_else(|| stored_definition_version(previous.as_deref()))
+        .or_else(|| shipped_definition_version(ShippedKind::Agents, profile.id.as_str()));
     let config = &config;
     let (_, hash) = write_agent_config_struct(data_dir, config)
         .await
@@ -750,6 +758,17 @@ pub async fn load_agent_config_document(
             };
 
             let config: Option<AgentConfigFile> = serde_json::from_str(&raw_json).ok();
+            // Only a user file is offered a newer shipped version: without one the agent follows
+            // the shipped definition already.
+            let update_available_version = (config.as_ref())
+                .filter(|_| file_path.is_some())
+                .and_then(|cfg| {
+                    offered_version(
+                        ShippedKind::Agents,
+                        profile.id.as_str(),
+                        cfg.definition_version,
+                    )
+                });
 
             Ok(AgentConfigFileDocument {
                 agent_id: profile.id.clone(),
@@ -758,7 +777,7 @@ pub async fn load_agent_config_document(
                 file_path,
                 config,
                 raw_json,
-                update_available_version: None,
+                update_available_version,
             })
         }
         AgentRuntimeConfig::CustomProgram { .. } => {
@@ -1252,7 +1271,8 @@ async fn export_agent_config(
     let stored = tokio::fs::read_to_string(agent_config_path(&state.data_dir, &agent_id))
         .await
         .ok();
-    cfg.definition_version = stored_definition_version(stored.as_deref());
+    cfg.definition_version = stored_definition_version(stored.as_deref())
+        .or_else(|| shipped_definition_version(ShippedKind::Agents, agent_id.as_str()));
 
     Ok(Json(cfg))
 }

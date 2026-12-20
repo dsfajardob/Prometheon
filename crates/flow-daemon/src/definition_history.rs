@@ -395,6 +395,22 @@ fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
         .find(|v| v.revision == rev)
 }
 
+/// The `definition_version` that revision `rev` of the global agent `agent_id` recorded: the
+/// file a restore of it writes carries it (as a flow restore carries its revision's), not the
+/// current file's. None when the revision recorded none.
+pub(crate) fn restored_agent_version(
+    data_dir: &Path,
+    agent_id: &AgentId,
+    rev: u32,
+) -> Option<std::num::NonZeroU32> {
+    let dir = agent_history_dir_for(data_dir, None, agent_id).ok()?;
+    let mut target = stored_version(&dir, rev)?;
+    let version = target.definition.get_mut("definition_version")?.take();
+    flow_contracts::deserialize_definition_version(version)
+        .ok()
+        .flatten()
+}
+
 async fn restore_agent_version(
     State(state): State<AppState>,
     AxumPath((id, revision)): AxumPath<(String, u32)>,

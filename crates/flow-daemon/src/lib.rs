@@ -31,6 +31,7 @@ pub mod custom_agents_routes;
 pub mod db;
 pub mod definition_history;
 pub mod definition_trash;
+pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
