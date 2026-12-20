@@ -122,9 +122,7 @@ pub enum OrphanSweepDecision {
     RetireAlreadyExited,
     /// A live OS process occupies `pid`, but its [`OsProcessIdentity`] does not match the
     /// recorded process (PID reuse): close the registry row without signaling.
-    RetireIdentityMismatch {
-        reason: String,
-    },
+    RetireIdentityMismatch { reason: String },
     /// Verified leftover process or process group whose owner is gone: terminate the process
     /// group (`pgid` on Unix) or process tree (`pid`) and close the registry row.
     TerminateOrphan {
