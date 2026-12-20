@@ -210,6 +210,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
     expect(screen.queryByLabelText('May write to the Brain')).toBeNull();
     expect(screen.queryByLabelText('Project knowledge')).toBeNull();
 
+    const onKnowledgeEnabledChange = vi.fn();
     rerender(
       <AgentProfileForm
         initialAgent={makeAgent()}
@@ -217,6 +218,7 @@ describe('Brain & knowledge plugin grant toggles (1440x900)', () => {
         existingAgents={[makeAgent()]}
         showBrainWriteGrant={true}
         showKnowledgeGrant={true}
+        onKnowledgeEnabledChange={onKnowledgeEnabledChange}
         onSubmit={onSubmit}
         onCancel={vi.fn()}
       />,

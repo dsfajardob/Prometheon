@@ -366,6 +366,8 @@ pub struct SessionRunContext {
     pub resume: Option<RunId>,
     /// Where the run holds before nodes start; `None` holds nowhere.
     pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
+    /// Session-layer node overrides (`OverrideLayer::Session`), kept distinct from flow defaults.
+    pub node_overrides: BTreeMap<NodeId, AgentOverride>,
 }
 
 /// The session side of a step run's invocations: their ids.

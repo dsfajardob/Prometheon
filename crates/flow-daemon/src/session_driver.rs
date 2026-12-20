@@ -2939,6 +2939,11 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
+            node_overrides: self
+                .overrides
+                .iter()
+                .map(|ov| (ov.node_id.clone(), ov.changes.clone()))
+                .collect(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {

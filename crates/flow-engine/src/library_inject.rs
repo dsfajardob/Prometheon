@@ -75,6 +75,48 @@ pub struct PluginEnvContext<'a> {
     pub baseline_env_names: &'a [String],
 }
 
+/// Strips `<!-- prometheon:grant:<key> --> ... <!-- /prometheon:grant:<key> -->` blocks whose grant
+/// is absent or `false`, and removes only the comment marker lines when the grant is `true`.
+#[must_use]
+pub fn filter_skill_grant_sections(text: &str, grants: &BTreeMap<String, bool>) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut active_hide: Option<String> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(key) = trimmed
+            .strip_prefix("<!-- prometheon:grant:")
+            .and_then(|r| r.strip_suffix("-->"))
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            if active_hide.is_none() && grants.get(key) != Some(&true) {
+                active_hide = Some(key.to_owned());
+            }
+            continue;
+        }
+        if let Some(key) = trimmed
+            .strip_prefix("<!-- /prometheon:grant:")
+            .and_then(|r| r.strip_suffix("-->"))
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            if active_hide.as_deref() == Some(key) {
+                active_hide = None;
+            }
+            continue;
+        }
+        if active_hide.is_none() {
+            out.push(line);
+        }
+    }
+    let joined = out.join("\n").trim_end().to_owned();
+    if text.ends_with('\n') && !joined.is_empty() {
+        format!("{joined}\n")
+    } else {
+        joined
+    }
+}
+
 /// Pure. The host's one plugin environment builder, for an MCP-wired server, a helper call, an
 /// action and a context provider alike: the `PROMETHEON_*` values this call has (the rest named
 /// as unset), and the host variable names whose values pass (the OS baseline, the manifest's
@@ -509,12 +551,12 @@ pub fn assemble_library_injection_with_grants(
                 let Some(&(_, m, effective)) = chosen.filter(|c| std::ptr::eq(c.0, entry)) else {
                     continue;
                 };
+                let uses = m
+                    .permissions
+                    .as_ref()
+                    .map_or(&[][..], |p| p.uses_grants.as_slice());
+                let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(g, uses));
                 if let Some(mcp) = m.mcp_server.as_ref().filter(|_| server_plugin == pid) {
-                    let uses = m
-                        .permissions
-                        .as_ref()
-                        .map_or(&[][..], |p| p.uses_grants.as_slice());
-                    let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(g, uses));
                     let built = plugin_server_env(
                         m,
                         &PluginEnvContext {
@@ -549,8 +591,15 @@ pub fn assemble_library_injection_with_grants(
                     ));
                 }
                 if let Some(c) = body {
-                    add_skill(&m.plugin_id, &entry.item.name, c, &mut sections);
-                    plugin_skills.push((entry.item.name.clone(), c.to_owned()));
+                    let empty_grants = BTreeMap::new();
+                    let filtered = filter_skill_grant_sections(
+                        c,
+                        filtered_grants.as_ref().unwrap_or(&empty_grants),
+                    );
+                    if !filtered.trim().is_empty() {
+                        add_skill(&m.plugin_id, &entry.item.name, &filtered, &mut sections);
+                        plugin_skills.push((entry.item.name.clone(), filtered));
+                    }
                 }
             }
             LibraryItemKind::McpServer
@@ -1142,5 +1191,22 @@ mod tests {
                 .map(String::as_str),
             Some(r#"{"brain_write":true,"knowledge_enabled":false}"#),
         );
+    }
+
+    #[test]
+    fn filter_skill_grant_sections_strips_ungranted_blocks_and_unwraps_granted_ones() {
+        let skill = "# Knowledge\nAlways read first.\n\n<!-- prometheon:grant:brain_write -->\n## Brain State\nUse brain_set.\n<!-- /prometheon:grant:brain_write -->\n";
+        let none = BTreeMap::new();
+        let off = BTreeMap::from([("brain_write".to_owned(), false)]);
+        let on = BTreeMap::from([("brain_write".to_owned(), true)]);
+        for denied in [&none, &off] {
+            let out = filter_skill_grant_sections(skill, denied);
+            assert!(out.contains("Always read first."));
+            assert!(!out.contains("brain_set"));
+            assert!(!out.contains("prometheon:grant:"));
+        }
+        let granted = filter_skill_grant_sections(skill, &on);
+        assert!(granted.contains("## Brain State\nUse brain_set."));
+        assert!(!granted.contains("prometheon:grant:"));
     }
 }

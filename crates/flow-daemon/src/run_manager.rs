@@ -1639,6 +1639,7 @@ impl RunManager {
                     },
                     PluginRunScope {
                         session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                        session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
                         is_git_workspace,
                     },
                 )
@@ -2833,6 +2834,7 @@ fn plugins_some_layer_turns_on(
 #[derive(Clone, Copy)]
 struct PluginRunScope<'a> {
     session: Option<(&'a SessionId, &'a TurnId)>,
+    session_node_overrides: Option<&'a BTreeMap<NodeId, AgentOverride>>,
     is_git_workspace: bool,
 }
 
@@ -3005,6 +3007,9 @@ async fn apply_workspace_library_injection(
             if let Some(all) = all_agents_ov {
                 grant_layers.push((OverrideLayer::ProjectAllAgents, all));
             }
+            if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
+                grant_layers.push((OverrideLayer::Session, sess));
+            }
             let unapproved = unapproved_brain_write_ids.contains(&node.id);
             let grants = flow_engine::plugin_enablement::resolve_host_grants(
                 &grant_layers,
@@ -3072,6 +3077,9 @@ async fn apply_workspace_library_injection(
         }
         if let Some(proj) = project_ov {
             grant_layers.push((OverrideLayer::Project, proj));
+        }
+        if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
+            grant_layers.push((OverrideLayer::Session, sess));
         }
         // Only persisted quarantine entries force `brain_write = false` over higher layers.
         let unapproved = unapproved_brain_write_ids.contains(&node.id);
@@ -3592,6 +3600,7 @@ mod tests {
             },
             PluginRunScope {
                 session: None,
+                session_node_overrides: None,
                 is_git_workspace: false,
             },
         )

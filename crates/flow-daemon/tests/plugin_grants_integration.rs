@@ -669,6 +669,44 @@ async fn grants_json_reflects_work_consult_trial_lab_unapproved_import_and_uses_
         Some(json!({ "brain_write": true, "knowledge_enabled": false }))
     );
 
+    // 4c. SessionRunContext.node_overrides (`OverrideLayer::Session`) beats Project layers.
+    let sess_ctx = flow_daemon::agent_executor::SessionRunContext {
+        session_id: flow_contracts::SessionId::new("ses_prec"),
+        turn_id: flow_contracts::TurnId::new("trn_prec"),
+        brief: "Session override".into(),
+        card: None,
+        repair: None,
+        feedback: None,
+        no_send_back: std::collections::BTreeSet::new(),
+        resume: None,
+        breakpoints: None,
+        node_overrides: std::collections::BTreeMap::from([(
+            NodeId::from("sess_node"),
+            flow_contracts::AgentOverride {
+                brain_write: Some(false),
+                knowledge_enabled: Some(true),
+                ..Default::default()
+            },
+        )]),
+    };
+    let sess_run = d
+        .state()
+        .run_manager
+        .start_run(RunLaunch::Graph {
+            flow: mk_single_flow("flw_sess_prec", "sess_node", &agent_id),
+            workspace_root: Some(ws.clone()),
+            session: Some(sess_ctx),
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .run_id;
+    wait_run(&sess_run).await?;
+    let (wired_sess, _) = read_wired_grants("sess_node", "echo-grants")?;
+    assert_eq!(
+        wired_sess,
+        Some(json!({ "brain_write": false, "knowledge_enabled": true }))
+    );
+
     // 5. Plugin NOT listing `uses_grants` never receives `PROMETHEON_PLUGIN_GRANTS_JSON`.
     set_plugin("echo-grants", false).await?;
     set_plugin("echo-plain", true).await?;

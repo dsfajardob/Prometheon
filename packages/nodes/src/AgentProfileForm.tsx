@@ -941,7 +941,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
 
       <AgentPluginGrantsSection
         showBrainWrite={showBrainWriteGrant}
-        showKnowledge={showKnowledgeGrant}
+        showKnowledge={showKnowledgeGrant && onKnowledgeEnabledChange !== undefined}
         brainWrite={values.brainWrite}
         knowledgeEnabled={knowledgeEnabledProp ?? localKnowledgeEnabled}
         submitting={submitting}
