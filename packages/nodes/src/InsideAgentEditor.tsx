@@ -58,6 +58,10 @@ export interface InsideAgentEditorProps {
   readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
+  /** True while an enabled plugin declares the `brain_write` host grant. */
+  readonly showBrainWriteGrant?: boolean | undefined;
+  /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
+  readonly showKnowledgeGrant?: boolean | undefined;
   /** The agent's plugin section, built and passed in by the canvas (plugins it may turn on). */
   readonly pluginSection?: ReactNode;
   readonly className?: string | undefined;
@@ -92,6 +96,8 @@ export function InsideAgentEditor(
     catalog,
     librarySkills,
     mcpServers,
+    showBrainWriteGrant,
+    showKnowledgeGrant,
     pluginSection,
     className,
     testId,
@@ -132,6 +138,8 @@ export function InsideAgentEditor(
           catalog={catalog}
           librarySkills={librarySkills}
           mcpServers={mcpServers}
+          showBrainWriteGrant={showBrainWriteGrant}
+          showKnowledgeGrant={showKnowledgeGrant}
         />
         {pluginSection}
       </div>
