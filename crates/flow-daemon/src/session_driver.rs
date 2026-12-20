@@ -5617,7 +5617,8 @@ async fn add_fix_card(
             group_name: None,
             folder_id: Some(folder.id.clone()),
             group_id: None,
-            size: CardSize::default(),
+            size: Some(CardSize::default()),
+            later: None,
         };
         let created = SessionEvent::CardCreated {
             card_id: card_id.clone(),

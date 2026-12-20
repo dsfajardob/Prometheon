@@ -1501,7 +1501,7 @@ mod tests {
             current_estimate: None,
             appetite: None,
             resolved_appetite: None,
-            appetite_warned: None,
+            appetite_warned_at_utc_ms: None,
             first_version_at_utc_ms: None,
             blocked_by: None,
             breakpoints: None,

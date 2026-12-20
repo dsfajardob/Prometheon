@@ -3852,7 +3852,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         current_estimate: None,
         appetite: None,
         resolved_appetite: None,
-        appetite_warned: None,
+        appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints: None,

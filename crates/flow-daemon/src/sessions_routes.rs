@@ -1696,7 +1696,7 @@ pub(crate) async fn create_session_as(
         current_estimate: None,
         appetite: None,
         resolved_appetite: None,
-        appetite_warned: None,
+        appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -3947,7 +3947,9 @@ pub(crate) fn apply_card_drafts(
             if cleaned_group_id.is_some() {
                 existing.group_id = cleaned_group_id;
             }
-            existing.size = draft.size;
+            if let Some(size) = draft.size {
+                existing.size = size;
+            }
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
             synced_codes.push(target_code.clone());
@@ -3984,7 +3986,7 @@ pub(crate) fn apply_card_drafts(
             round: turn_round,
             iteration: 1,
             max_iterations: 3,
-            size: draft.size,
+            size: draft.size.unwrap_or_default(),
             branch_name: None,
             commits_count: 0,
             passed_qa_first_try: false,

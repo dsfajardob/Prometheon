@@ -763,9 +763,10 @@ pub struct Session {
     /// specification's `Size:` line names. Never `Auto`; missing until it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_appetite: Option<AppetiteChoice>,
-    /// Active work went past the appetite and the user was told, once.
+    /// When active work went past the appetite and the user was told. Set once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub appetite_warned: Option<bool>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub appetite_warned_at_utc_ms: Option<i64>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -887,6 +888,9 @@ pub struct CreateSessionRequest {
     /// of its local branches (never an app branch). It wins over `folder_bindings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_target_branches: Option<BTreeMap<String, String>>,
+    /// How much work the session is held to; missing means `Auto` (the team sizes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<AppetiteChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1043,8 +1047,13 @@ pub struct StructuredCardDraft {
     pub folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
-    #[serde(default)]
-    pub size: CardSize,
+    /// The size the author gave. Missing: a new card gets the default size and an existing
+    /// card keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<CardSize>,
+    /// The author puts the card off: it is on the board, in no wave and not preselected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -10,6 +10,8 @@
 pub mod agent_cards_routes;
 pub mod agent_configs;
 pub mod agent_executor;
+pub mod appetite_overrun;
+pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod avatar;

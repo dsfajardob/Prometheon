@@ -131,7 +131,7 @@ pub fn check_plan_fit(
 }
 
 /// The event to log when active work has gone past the resolved appetite and the user was not
-/// told yet (`already_warned` is the session's `appetite_warned`). Only an event: nothing
+/// told yet (`already_warned`: the session has an `appetite_warned_at_utc_ms`). Only an event: nothing
 /// stops, and once logged it is never asked for again.
 #[must_use]
 pub fn appetite_overrun(

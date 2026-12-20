@@ -6,6 +6,7 @@
 //! the graph a session runs (HC7, zero I/O).
 
 pub mod appetite;
+pub mod appetite_plan;
 pub mod breakpoints;
 pub mod decide;
 pub mod delivery;

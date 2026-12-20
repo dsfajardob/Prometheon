@@ -1199,6 +1199,8 @@ export type CreateSessionRequest = {
 	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
 	 */
 	folder_target_branches?: { [key in string]: string } | null,
+	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
+	appetite?: AppetiteChoice | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -4675,8 +4677,8 @@ export type Session = {
 	 *  specification's `Size:` line names. Never `Auto`; missing until it is known.
 	 */
 	resolved_appetite?: AppetiteChoice | null,
-	/**  Active work went past the appetite and the user was told, once. */
-	appetite_warned?: boolean | null,
+	/**  When active work went past the appetite and the user was told. Set once. */
+	appetite_warned_at_utc_ms?: number | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -5594,7 +5596,13 @@ export type StructuredCardDraft = {
 	group_name?: string | null,
 	folder_id?: string | null,
 	group_id?: string | null,
-	size?: CardSize,
+	/**
+	 *  The size the author gave. Missing: a new card gets the default size and an existing
+	 *  card keeps its own.
+	 */
+	size?: CardSize | null,
+	/**  The author puts the card off: it is on the board, in no wave and not preselected. */
+	later?: boolean | null,
 };
 
 /**  Why an invocation was stopped as stuck, with the patch it left behind. */
