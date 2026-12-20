@@ -355,7 +355,7 @@ impl HarnessAdapter for PermitGatedHarness {
             lane: facts.lane,
             bypass: self.bypass,
         };
-        let asked = Instant::now();
+        let asked = clock_now();
         // A pause drain or a stop that comes while the node waits in line takes it out of the
         // line before its process starts: it never holds a place it does not use.
         let _permit = tokio::select! {
@@ -370,7 +370,7 @@ impl HarnessAdapter for PermitGatedHarness {
             }
             permit = self.pool.acquire(ask) => permit?,
         };
-        self.waits.record(&req.node_id, asked, Instant::now());
+        self.waits.record(&req.node_id, asked, clock_now());
         self.inner.execute(req, log_tx, cancel).await
     }
 }
@@ -644,7 +644,7 @@ impl FlowCoordinator {
         // A new run starts with nobody held out of the line.
         self.queue_waits.reopen();
         let limits = controls.map(|c| c.guard_limits).unwrap_or_default();
-        let started_at = Instant::now();
+        let started_at = clock_now();
         let deadline = limits
             .max_duration_ms
             .map(|ms| tokio::time::Instant::from_std(started_at) + Duration::from_millis(ms));
@@ -666,7 +666,12 @@ impl FlowCoordinator {
             let usage = GuardUsage {
                 round: 0,
                 tokens: total_tokens.total(),
-                elapsed_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                elapsed_ms: u64::try_from(
+                    clock_now()
+                        .saturating_duration_since(started_at)
+                        .as_millis(),
+                )
+                .unwrap_or(u64::MAX),
             };
             if let (false, Some(kind)) = (cancelled, guard_breach(&limits, usage)) {
                 limit.get_or_insert(kind);
@@ -965,7 +970,7 @@ impl FlowCoordinator {
                 return Err(EngineError::Cancelled);
             }
 
-            let ready_steps = scheduler.plan_ready_steps(topology, run_tokens, Instant::now());
+            let ready_steps = scheduler.plan_ready_steps(topology, run_tokens, clock_now());
             if ready_steps.is_empty() {
                 break;
             }
@@ -1136,7 +1141,7 @@ impl FlowCoordinator {
                         topology,
                         &node_id,
                         result.outputs,
-                        Instant::now(),
+                        clock_now(),
                     );
                 }
             },
@@ -1495,7 +1500,7 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
             .plan
             .held_state(target, &req.node, &req.inputs, req.iteration, merges, now())
     };
-    let started = Instant::now();
+    let started = clock_now();
     let mut refusal: Option<String> = None;
     let output = loop {
         let decision = tokio::select! {
@@ -1535,7 +1540,7 @@ async fn hold_at_breakpoint(hold: &RunHold, req: &mut NodeExecutionRequest) -> O
         .lock()
         .await
         .held
-        .insert(req.node.id.clone(), (started, Instant::now()));
+        .insert(req.node.id.clone(), (started, clock_now()));
     output
 }
 
@@ -1545,7 +1550,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
     let iteration = params.req.iteration;
     let step_kind = params.step_kind;
 
-    let asked = Instant::now();
+    let asked = clock_now();
     let branch = tokio::select! {
         biased;
         () = params.req.cancel.cancelled() => {
@@ -1571,7 +1576,7 @@ async fn run_executor_task(params: ExecutorSpawnParams) -> ExecutorTaskResult {
         }
         slot = params.branches.enter() => slot,
     };
-    params.queue_waits.record(&node_id, asked, Instant::now());
+    params.queue_waits.record(&node_id, asked, clock_now());
 
     params
         .event_sink
@@ -3053,6 +3058,14 @@ fn merge_quota_status(current: &QuotaStatus, candidate: &QuotaStatus) -> QuotaSt
     }
 }
 
+/// "Now" for the loop and run clocks, as a `std::time::Instant` read from tokio's clock. Outside
+/// a paused test runtime it is the same monotonic clock as `Instant::now()` (and needs no
+/// runtime to be called); under `#[tokio::test(start_paused = true)]` it stands still while
+/// tasks work, so a test of a loop timeout does not count a busy machine's scheduler delay.
+fn clock_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
 fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4348,7 +4361,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn timeout_break_rolls_back_to_prev_checkpoint_and_preserves_static_inputs() -> TestResult
     {
         let tmp = TempDir::new()?;
@@ -6368,7 +6381,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn guard_limits_cut_the_run_at_the_token_and_time_caps() -> TestResult {
         // (limits, nodes let finish once both roots run, limit reached, reasons of the cuts)
         let cases = [
@@ -6640,7 +6653,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_loop_member_waiting_in_line_past_the_timeout_is_not_broken_on_timeout() -> TestResult
     {
         let tmp = TempDir::new()?;
@@ -7121,7 +7134,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn time_held_does_not_count_toward_the_loop_timeout() -> TestResult {
         use flow_contracts::session_runtime::BreakpointTarget;
         let tmp = TempDir::new()?;
