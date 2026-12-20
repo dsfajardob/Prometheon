@@ -1076,6 +1076,85 @@ async fn restoring_a_flow_version_brings_back_every_setting_it_had() -> TestResu
     Ok(())
 }
 
+/// The appetite policy travels with the flow file like its settings: an import takes the
+/// imported file's, a canvas save keeps the stored file's, a duplicate copies the source's and a
+/// restored version brings back the one it had.
+#[tokio::test]
+async fn the_appetite_policy_survives_every_flow_write() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let policy = serde_json::json!({"small_minutes": 20, "medium_minutes": 90,
+        "large_minutes": 480, "overflow_ratio": 1.25});
+    let later = serde_json::json!({"small_minutes": 30, "medium_minutes": 120,
+        "large_minutes": 600, "overflow_ratio": 2.0});
+    let saved_appetite = |id: &FlowId| -> TestResult<serde_json::Value> {
+        let text = std::fs::read_to_string(flow_config_path(data_dir.path(), id))?;
+        let file: serde_json::Value = serde_json::from_str(&text)?;
+        Ok(file.get("appetite").cloned().unwrap_or_default())
+    };
+    let mut file = settings_flow_file("flw_appetite", &serde_json::json!({"max_rounds": 2}));
+    file["appetite"] = policy.clone();
+
+    let (status, imported): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/import",
+        Some(file.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut checks = vec![("import", saved_appetite(&imported.id)?, policy.clone())];
+
+    let graph = serde_json::to_value(&imported)?;
+    let (status, _) = send_raw(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_appetite",
+        Some(graph.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push(("graph save", saved_appetite(&imported.id)?, policy.clone()));
+
+    let (status, copy): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_appetite/duplicate",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    checks.push(("duplicate", saved_appetite(&copy.id)?, policy.clone()));
+
+    // The file gets another policy, a canvas save keeps it; then version 1 comes back.
+    file["appetite"] = later.clone();
+    let path = flow_config_path(data_dir.path(), &imported.id);
+    std::fs::write(&path, serde_json::to_string_pretty(&file)?)?;
+    let (status, _) =
+        send_raw(&daemon, Method::PUT, "/api/flows/flw_appetite", Some(graph)).await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push((
+        "graph save over an edited file",
+        saved_appetite(&imported.id)?,
+        later,
+    ));
+    let (status, _) = send_raw(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_appetite/versions/1/restore",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push(("version restore", saved_appetite(&imported.id)?, policy));
+
+    for (write, saved, want) in checks {
+        assert_eq!(saved, want, "{write}");
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
 /// A flow made from a template keeps every setting of the template, not only its YOLO part.
 #[tokio::test]
 async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestResult {

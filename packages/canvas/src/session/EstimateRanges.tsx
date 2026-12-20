@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { Context, ReactElement } from 'react';
-import type { CardActual, CardEstimate, CardId, Session, SessionCard, SessionEstimate } from '@prometheon/contracts';
+import type { CardActual, CardEstimate, CardId, FlowAppetitePolicy, Session, SessionCard, SessionEstimate } from '@prometheon/contracts';
 import type { EstimateApiClient } from '@prometheon/domain';
 import { cn } from '@prometheon/ui';
 import {
@@ -60,25 +60,36 @@ export const EstimateClientContext: Context<EstimateApiClient | null> = createCo
 
 export type CardActuals = Readonly<Record<CardId, CardActual>>;
 
+/** What the session estimate route answered that the views show: actuals and the appetite minutes. */
+export interface SessionEstimateRead { readonly actuals: CardActuals | null; readonly appetitePolicy: FlowAppetitePolicy | null }
+
+const NOTHING_READ: SessionEstimateRead = { actuals: null, appetitePolicy: null };
+
 /**
- * What the session's cards took, read once per session view and again when the forecast is
- * recomputed or another card is Done. Null without a client and after a failed read.
+ * What the session's cards took and the minutes each appetite allows, read once per session view
+ * and again when the forecast is recomputed or another card is Done. Empty without a client and
+ * after a failed read.
  */
-export function useSessionActuals(session: Session): CardActuals | null {
+export function useSessionEstimateRead(session: Session): SessionEstimateRead {
   const client = useContext(EstimateClientContext);
   const done = session.cards.filter((c) => c.column === 'Done').length;
   const key = `${String(session.current_estimate?.computed_at_utc_ms ?? '')}|${String(done)}`;
-  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly actuals: CardActuals | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ readonly sessionId: string; readonly read: SessionEstimateRead } | null>(null);
   useEffect(() => {
     if (client === null) return undefined;
     let cancelled = false;
     client.session(session.id).then(
-      (answer) => { if (!cancelled) setLoaded({ sessionId: session.id, actuals: answer.actuals }); },
-      () => { if (!cancelled) setLoaded({ sessionId: session.id, actuals: null }); },
+      (answer) => { if (!cancelled) setLoaded({ sessionId: session.id, read: { actuals: answer.actuals, appetitePolicy: answer.appetite_policy ?? null } }); },
+      () => { if (!cancelled) setLoaded({ sessionId: session.id, read: NOTHING_READ }); },
     );
     return () => { cancelled = true; };
   }, [client, session.id, key]);
-  return client !== null && loaded?.sessionId === session.id ? loaded.actuals : null;
+  return client !== null && loaded?.sessionId === session.id ? loaded.read : NOTHING_READ;
+}
+
+/** What the session's cards took (see `useSessionEstimateRead`). Null without a client and after a failed read. */
+export function useSessionActuals(session: Session): CardActuals | null {
+  return useSessionEstimateRead(session).actuals;
 }
 
 /** A card's forecast, first estimate and actual, each only as the backend gave it. */

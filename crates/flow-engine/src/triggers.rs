@@ -416,7 +416,7 @@ pub fn evaluate_trigger_fire(
 mod tests {
     use std::num::NonZeroU32;
 
-    use flow_contracts::{FlowId, ProjectId, SessionPreflightCheck, TriggerId};
+    use flow_contracts::{AppetiteChoice, FlowId, ProjectId, SessionPreflightCheck, TriggerId};
 
     use super::*;
 
@@ -559,6 +559,7 @@ mod tests {
             flow_id: Some(FlowId::new("flow_1")),
             title: "New: {file.name}".into(),
             brief: "Read {file.path}".into(),
+            appetite: Some(AppetiteChoice::Large),
             ..CreateSessionRequest::default()
         };
         let rendered = render_trigger_launch(&launch, &ctx);
@@ -567,6 +568,7 @@ mod tests {
             ("New: a b.md", "Read inbox/a.md")
         );
         assert_eq!(rendered.flow_id, launch.flow_id);
+        assert_eq!(rendered.appetite, Some(AppetiteChoice::Large));
     }
 
     #[test]

@@ -363,6 +363,7 @@ fn launch_of(
         named_inputs: snap.and_then(|s| s.named_inputs.clone()),
         node_overrides: snap.and_then(|s| s.node_overrides.clone()),
         attachments,
+        appetite: session.appetite,
         ..CreateSessionRequest::default()
     })
 }

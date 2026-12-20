@@ -404,6 +404,9 @@ pub struct SessionEstimateResponse {
     pub estimate: SessionEstimate,
     /// What each card with recorded runs took so far, Done or not.
     pub actuals: BTreeMap<CardId, CardActual>,
+    /// The minutes each appetite allows this session: its flow's own, else the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
 }
 
 /// The estimate shown before a session starts, when it has no cards yet: one card of each
@@ -411,6 +414,10 @@ pub struct SessionEstimateResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PreRunEstimateResponse {
     pub sizes: Vec<CardEstimate>,
+    /// The minutes each appetite allows a session of this flow: the flow's own, else the
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
 }
 
 /// An agent node a card may be given to: where a router edge of the session's flow leads for
@@ -1202,6 +1209,14 @@ pub enum SessionEvent {
     /// logged is the session's `first_estimate`; the latest is its `current_estimate`.
     PlanEstimated {
         estimate: SessionEstimate,
+    },
+    /// The session's active work went past its appetite. Logged once; work goes on.
+    AppetiteExceeded {
+        /// The resolved size, never `Auto`.
+        appetite: crate::AppetiteChoice,
+        appetite_minutes: u32,
+        #[specta(type = specta_typescript::Number)]
+        active_secs: u64,
     },
     /// Git commits as someone else in this folder than when the session started (compared in
     /// memory); the merge went ahead with the identity from `source`. Stored in the session's

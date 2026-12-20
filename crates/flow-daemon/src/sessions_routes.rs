@@ -1691,10 +1691,38 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
+    // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
+    // specification step skipped, Auto takes the size the specification names (Medium when it
+    // names none): a pinned one's first document, else a brief that is the specification.
+    // Otherwise it waits for the specification step.
+    use flow_contracts::AppetiteChoice;
+    let appetite = req.appetite.unwrap_or_default();
+    let pinned_spec_text = (docs_to_materialize.as_ref())
+        .filter(|_| effective_skip_spec_turn == Some(true))
+        .map(|docs| docs.first().map_or("", |d| d.content.as_str()));
+    // The flow's specification step itself was skipped, not merely some step.
+    let skipped = launch.as_ref().is_some_and(|l| {
+        let spec = flow_engine::session_engine::appetite_plan::spec_step(&l.flow.turns);
+        spec.is_some_and(|s| l.report.skipped_step_ids.contains(&s.id))
+    });
+    let brief_spec = (skipped && req.input_is_spec == Some(true)).then_some(req.brief.as_str());
+    let resolved_appetite = match (appetite, pinned_spec_text.or(brief_spec)) {
+        (AppetiteChoice::Auto, Some(spec)) => Some(
+            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(spec))
+                .unwrap_or(AppetiteChoice::Medium),
+        ),
+        (AppetiteChoice::Auto, None) => None,
+        (AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large, _) => {
+            Some(appetite)
+        }
+    };
     let mut session = Session {
         round_team: None,
         first_estimate: None,
         current_estimate: None,
+        appetite: Some(appetite),
+        resolved_appetite,
+        appetite_warned_at_utc_ms: None,
         first_version_at_utc_ms: None,
         blocked_by: None,
         breakpoints,
@@ -3951,7 +3979,13 @@ pub(crate) fn apply_card_drafts(
             if cleaned_group_id.is_some() {
                 existing.group_id = cleaned_group_id;
             }
-            existing.size = draft.size;
+            if let Some(size) = draft.size {
+                existing.size = size;
+            }
+            // An agent may put an existing card off, never bring back one a person put off.
+            if draft.later == Some(true) {
+                existing.later = Some(true);
+            }
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
             synced_codes.push(target_code.clone());
@@ -3966,7 +4000,7 @@ pub(crate) fn apply_card_drafts(
             owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
-            later: None,
+            later: draft.later,
             preselected: None,
             auto_approved: None,
             qa_passed: None,
@@ -3988,7 +4022,7 @@ pub(crate) fn apply_card_drafts(
             round: turn_round,
             iteration: 1,
             max_iterations: 3,
-            size: draft.size,
+            size: draft.size.unwrap_or_default(),
             branch_name: None,
             commits_count: 0,
             passed_qa_first_try: false,
@@ -4530,6 +4564,7 @@ async fn list_attention_items(
     attach_open_gates(&mut items, &sessions, gates);
     let held = &state.session_drivers.held;
     items.extend(crate::breakpoints_routes::attention_items(held, &sessions));
+    items.extend(crate::appetite_overrun::appetite_attention_items(&sessions));
     items.extend(crate::triggers_service::blocked_trigger_items(&state).await);
     // A broken catalog.json must not hide the rest of "Needs you".
     match crate::catalog_routes::removed_model_attention_items(&state).await {

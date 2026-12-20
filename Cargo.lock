@@ -1130,6 +1130,7 @@ dependencies = [
  "flow-git-cas",
  "flow-harnesses",
  "futures-util",
+ "glob",
  "rustix",
  "serde",
  "serde_json",

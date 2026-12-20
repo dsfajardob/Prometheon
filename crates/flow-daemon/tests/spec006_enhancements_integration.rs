@@ -1099,7 +1099,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 group_name: Some("Wave 1".to_owned()),
                 folder_id: None,
                 group_id: None,
-                size: CardSize::S,
+                size: Some(CardSize::S),
+                later: None,
             },
             StructuredCardDraft {
                 code: Some("C-2".to_owned()),
@@ -1112,7 +1113,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 group_name: Some("Wave 2".to_owned()),
                 folder_id: None,
                 group_id: None,
-                size: CardSize::M,
+                size: Some(CardSize::M),
+                later: None,
             },
         ],
     };
@@ -1188,7 +1190,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 group_name: Some("Wave 1".to_owned()),
                 folder_id: None,
                 group_id: None,
-                size: CardSize::S,
+                size: Some(CardSize::S),
+                later: None,
             },
             StructuredCardDraft {
                 code: None,
@@ -1201,7 +1204,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 group_name: None,
                 folder_id: None,
                 group_id: None,
-                size: CardSize::S,
+                size: Some(CardSize::S),
+                later: None,
             },
         ],
     };
@@ -1412,7 +1416,8 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
                 group_name: None,
                 folder_id: None,
                 group_id: None,
-                size: CardSize::S,
+                size: Some(CardSize::S),
+                later: None,
             }],
         })?),
     )

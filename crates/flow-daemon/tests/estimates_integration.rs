@@ -23,9 +23,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, CardSize, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
-    FlowTemplateId, HarnessDetection, HarnessId, LoginState, ProjectFlowBinding, ProjectId,
-    Session, SessionStatus,
+    AgentId, AgentProfile, CardSize, CliProviderDetector, FlowAppetitePolicy, FlowConfigFile,
+    FlowEngineBackend, FlowTemplateId, HarnessDetection, HarnessId, LoginState, ProjectFlowBinding,
+    ProjectId, Session, SessionStatus,
     session_runtime::{
         EstimateProvenance, PreRunEstimateResponse, SessionEstimateResponse, UsdMissing,
     },
@@ -265,6 +265,8 @@ async fn first_estimate_is_kept_and_three_done_cards_turn_defaults_into_history(
         let uri = format!("/api/flows/flw_est/pre-run-estimate{query}");
         let pre: PreRunEstimateResponse =
             serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+        // A flow with no appetite of its own answers with the default minutes.
+        assert_eq!(pre.appetite_policy, Some(FlowAppetitePolicy::default()));
         let got: Vec<_> = pre.sizes.iter().map(|c| (c.size, &c.provenance)).collect();
         let [(CardSize::S, s), (CardSize::M, m), (CardSize::L, l)] = got.as_slice() else {
             return Err(format!("{query}: {got:?}").into());
@@ -484,6 +486,7 @@ async fn the_session_estimate_answers_what_a_card_took_and_the_gets_change_nothi
     let uri = format!("/api/sessions/{sid}/estimate");
     let answer: SessionEstimateResponse =
         serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+    assert_eq!(answer.appetite_policy, Some(FlowAppetitePolicy::default()));
     assert_eq!(
         state().await?,
         before,

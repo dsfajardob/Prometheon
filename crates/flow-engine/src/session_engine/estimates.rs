@@ -298,7 +298,10 @@ pub fn pre_run_estimate(
         .into_iter()
         .filter_map(|size| estimate_card(&CardContext { size, ..*card }, history))
         .collect();
-    PreRunEstimateResponse { sizes }
+    PreRunEstimateResponse {
+        sizes,
+        appetite_policy: None,
+    }
 }
 
 /// The session's cards still to do (`waves`: card ids of each plan wave in pick order). Inside

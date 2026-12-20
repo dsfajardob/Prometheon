@@ -616,7 +616,8 @@ mod tests {
                 group_name: None,
                 folder_id: None,
                 group_id: None,
-                size: CardSize::M,
+                size: Some(CardSize::M),
+                later: None,
             })
             .collect();
         OutputEvidence {

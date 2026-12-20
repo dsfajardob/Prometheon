@@ -16,8 +16,8 @@ use std::{
 use flow_contracts::{
     AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowConfigFile, FlowEngineBackend,
     FlowGraph, FlowId, FlowTurnDef, HarnessId, HarnessRegistry, ModelPrice, NodeId, NodeKind,
-    ProjectFlowBinding, ProjectId, RunId, Session, SessionEvent, SessionId, StepMode,
-    session_runtime::{CardActual, SessionEstimate, UsdMissing},
+    ProjectFlowBinding, ProjectId, RunId, Session, SessionCard, SessionEvent, SessionId, StepMode,
+    session_runtime::{CardActual, CardEstimate, SessionEstimate, UsdMissing},
 };
 use flow_engine::session_engine::{
     estimates::{
@@ -167,6 +167,27 @@ pub async fn sync_card_done(pool: &SqlitePool, session: &Session) -> Result<(), 
     .execute(pool)
     .await
     .map(|_| ())
+}
+
+/// The session's active work in seconds: the spans of all its rows, Done or not, with work side
+/// by side counted once.
+///
+/// # Errors
+/// The store could not be read.
+pub(crate) async fn session_active_secs(
+    pool: &SqlitePool,
+    session_id: &SessionId,
+) -> Result<u64, sqlx::Error> {
+    let rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT started_at_utc_ms, ended_at_utc_ms FROM card_run_intervals WHERE session_id = ?1",
+    )
+    .bind(session_id.as_str())
+    .fetch_all(pool)
+    .await?;
+    let spans: Vec<Span> = (rows.into_iter())
+        .map(|(start_ms, end_ms)| Span { start_ms, end_ms })
+        .collect();
+    Ok(merge_overlapping_intervals(&spans, &[]) / 1_000)
 }
 
 /// The columns of an [`IntervalRow`], as [`read_rows`] reads them.
@@ -469,13 +490,30 @@ pub fn session_estimate(
             .map(|c| c.id.clone())
             .collect(),
     );
+    let cards = estimate_cards(session, to_do(), history, (clis, bindings), registry);
+    let slots = plan.max_parallel_cards.unwrap_or(NonZeroU32::MIN);
+    Some(estimate_session(&waves, &cards, slots, now_utc_ms))
+}
+
+/// The estimate of each of `cards` (of `session`) that has one: its agent is the owner its
+/// route gives at the session's first per-card step, as the project assigns it; a card with
+/// none is unestimated.
+pub(crate) fn estimate_cards<'a>(
+    session: &Session,
+    to_do: impl Iterator<Item = &'a SessionCard>,
+    history: &[DoneCardSample],
+    (clis, bindings): (&AgentClis, &[ProjectFlowBinding]),
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<CardId, CardEstimate> {
+    let snap = session.launch_snapshot.as_ref();
+    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
     let graph = snap.and_then(|s| session_run_graph(s).ok()).map(|mut g| {
         apply_slot_assignments(&mut g, bindings);
         g
     });
     let step = first_per_card_step(steps);
     let mut cards = BTreeMap::new();
-    for card in to_do() {
+    for card in to_do {
         let (Some(graph), Some(step)) = (graph.as_ref(), step) else {
             break;
         };
@@ -506,8 +544,7 @@ pub fn session_estimate(
             cards.insert(card.id.clone(), estimate);
         }
     }
-    let slots = plan.max_parallel_cards.unwrap_or(NonZeroU32::MIN);
-    Some(estimate_session(&waves, &cards, slots, now_utc_ms))
+    cards
 }
 
 /// The step of `steps` that works the cards: the first per-card step.
