@@ -600,6 +600,8 @@ mod tests {
             stopped_by: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: None,
+            related_card_ids: None,
         }
     }
 
