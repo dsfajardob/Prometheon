@@ -1015,7 +1015,7 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     author_name: 'Planner', round: 1, iteration: 1, max_iterations: 3, size: 'M', commits_count: 0,
     passed_qa_first_try: true, sent_back_count: 0, total_tokens: 0, updated_at_utc_ms: NOW_MS, ...more,
   });
-  const board = (cards: readonly SessionCard[]): Session => ({ ...makeSession({ id: S, title: 'Board', turns: [] }), cards: [...cards] });
+  const board = (cards: readonly SessionCard[], status: Session['status'] = 'Running'): Session => ({ ...makeSession({ id: S, title: 'Board', status, turns: [] }), cards: [...cards] });
   const client = {
     ...createSpec003ApiClient('http://127.0.0.1:1'),
     listAttention: vi.fn(() => Promise.reject(new Error('offline'))),
@@ -1023,9 +1023,9 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     retryCardMerge: vi.fn((_s: string, _c: string) => Promise.resolve(board([]))),
     updateSessionCard: vi.fn((): Promise<Session> => Promise.reject(new Spec002ApiError(409, 'A unit of this round works on it.', [{ field: 'card_id', code: 'card_held', message: 'A unit of this round works on it.' }]))),
   };
-  const show = (cards: readonly SessionCard[]): void => {
-    useSessionStore.setState({ sessions: [board(cards)], client, gates: [] });
-    render(<><BoardView session={board(cards)} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} /><Toaster /></>);
+  const show = (cards: readonly SessionCard[], status: Session['status'] = 'Running'): void => {
+    useSessionStore.setState({ sessions: [board(cards, status)], client, gates: [] });
+    render(<><BoardView session={board(cards, status)} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} /><Toaster /></>);
   };
   const drag = (code: string, to: string): void => {
     fireEvent.dragStart(screen.getByTestId(`board-card-${code}`), { dataTransfer: { setData: vi.fn() } });
@@ -1033,10 +1033,12 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     fireEvent.drop(screen.getByTestId(`board-col-${to}`));
   };
   beforeEach(() => { useSessionStore.getState().reset(); vi.clearAllMocks(); clearToasts(); });
-  afterEach(() => { cleanup(); clearToasts(); useSessionStore.getState().reset(); });
+  afterEach(() => { cleanup(); clearToasts(); vi.useRealTimers(); useSessionStore.getState().reset(); });
 
   it('returns a card dropped on the Backlog with its comment, refuses any other drop with a toast, and offers Delete only on the Backlog', async () => {
     show([card('C-1', 'InProgress'), card('C-2', 'Done'), card('C-3', 'Backlog')]);
+    drag('C-1', 'InProgress');
+    expect(screen.queryByTestId('prometheon-toaster')).toBeNull();
     drag('C-1', 'ToTest');
     expect((await screen.findByTestId('prometheon-toaster')).textContent).toContain('Only the Backlog takes a card');
     fireEvent.dragStart(screen.getByTestId('board-card-C-2'), { dataTransfer: { setData: vi.fn() } });
@@ -1063,6 +1065,48 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_C-3', { title: 'Renamed' });
   });
 
+  it('says what a half-saved edit saved, and Save again sends only what is left', async () => {
+    let live = board([card('C-1', 'Backlog'), card('C-2', 'Backlog'), card('C-3', 'Backlog', { depends_on_codes: ['C-1', 'C-2'] })]);
+    const c3 = (): SessionCard | undefined => live.cards.find((c) => c.code === 'C-3');
+    const change = (to: Partial<SessionCard>): Promise<Session> => {
+      live = { ...live, cards: live.cards.map((c) => (c.code === 'C-3' ? { ...c, ...to } : c)) };
+      return Promise.resolve(live);
+    };
+    const calls = {
+      updateSessionCard: vi.fn((_s: string, _c: string, req: { readonly title?: string | null }) => change({ title: req.title ?? '' })),
+      removeCardDependency: vi.fn((_s: string, _c: string, code: string) => change({ depends_on_codes: (c3()?.depends_on_codes ?? []).filter((d) => d !== code) })),
+      addCardDependency: vi.fn((): Promise<Session> => Promise.reject(new Spec002ApiError(422, 'Card validation failed', [{ field: 'depends_on_codes', code: 'unknown_card', message: 'No card of this session has the code C-9' }]))),
+    };
+    show(live.cards);
+    useSessionStore.setState({ client: { ...client, ...calls } });
+    fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
+    fireEvent.click(screen.getByTestId('board-edit-C-3'));
+    fireEvent.change(screen.getByPlaceholderText('Card title...'), { target: { value: 'Renamed' } });
+    fireEvent.change(screen.getByTestId('board-add-card-deps'), { target: { value: 'C-2, C-9' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+    expect((await screen.findByTestId('card-edit-error')).textContent).toBe('No card of this session has the code C-9 Your other changes were saved.');
+    fireEvent.change(screen.getByTestId('board-add-card-deps'), { target: { value: 'C-2' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+    await waitFor(() => { expect(screen.queryByTestId('card-edit-dialog')).toBeNull(); });
+    expect(calls.updateSessionCard).toHaveBeenCalledTimes(1);
+    expect(calls.removeCardDependency).toHaveBeenCalledTimes(1);
+    expect(c3()?.depends_on_codes).toEqual(['C-2']);
+  });
+
+  it('pulses only while the session runs, and moves the time in the column on one clock a minute', () => {
+    show([card('C-6', 'InProgress')], 'Paused');
+    const light = screen.getByTestId('board-card-light-C-6');
+    expect(light.dataset['tone']).toBe('idle');
+    expect(light.className).not.toContain('animate-pulse');
+    cleanup();
+    vi.useFakeTimers({ now: NOW_MS });
+    show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS })]);
+    expect(screen.getByTestId('board-card-light-C-5').className).toContain('animate-pulse');
+    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for under 1m');
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for 2m');
+  });
+
   it('says why a merge blocked a card and tries the merge again through its route', async () => {
     show([card('C-4', 'Blocked')]);
     act(() => { useSessionStore.setState({ cardMoves: { [S]: { 'crd_C-4': { cardId: 'crd_C-4', from: 'InProgress', to: 'Blocked', reason: 'merge_blocked', comment: 'Conflict in a.ts', atUtcMs: 1 } } } }); });
@@ -1077,6 +1121,8 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
   it('reads CardMoved and slides a card only when its column changed, never under reduced motion', () => {
     const frame = parseSessionEventFrame({ seq: 3, ts_utc_ms: 7, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'Backlog', to: 'InProgress', by: 'User', reason: 'started' } } });
     expect(frame.cardMoved).toEqual({ cardId: 'crd_C-1', from: 'Backlog', to: 'InProgress', reason: 'started', comment: null, atUtcMs: 7 });
+    const unknown = parseSessionEventFrame({ seq: 4, ts_utc_ms: 8, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'InProgress', to: 'Blocked', by: 'User', reason: 'a_new_reason' } } });
+    expect(unknown.cardMoved?.reason).toBeNull();
     const animate = vi.fn();
     Object.defineProperty(HTMLElement.prototype, 'animate', { value: animate, configurable: true });
     const move = (from: SessionCard['column'], to: SessionCard['column']): void => {

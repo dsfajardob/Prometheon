@@ -48,6 +48,7 @@ import {
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { motionDuration } from '../settings/applySettings';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -69,7 +70,7 @@ export const MOVE_REASON_LABEL: Readonly<Record<CardMoveReason, string>> = {
   next_round: 'Runs again next round',
   failed: 'Its run failed',
   sent_back: 'Sent back at review',
-  prerequisite_blocked: 'A card it waits for is blocked',
+  prerequisite_blocked: 'A card it waits for is blocked, gone or not chosen',
 } satisfies Record<CardMoveReason, string>;
 
 /** The moves whose reason and comment the card keeps showing: it went back for something. */
@@ -81,8 +82,14 @@ const MOVE_MS = 180;
 
 type Light = { readonly tone: 'idle' | 'running' | 'success' | 'warning' | 'error'; readonly label: string };
 
-/** The status light, from what the card carries: its column, how its last attempt ended, the QA flags. */
-function cardLight(card: SessionCard): Light {
+/** Session statuses in which the run works on cards: only then does a card's light pulse. */
+const SESSION_RUNS: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Running', 'NeedsYou', 'Pausing']);
+
+/**
+ * The status light, from what the card carries (its column, how its last attempt ended, the QA
+ * flags) and whether the session runs at all. The one place that picks a card's tone.
+ */
+function cardLight(card: SessionCard, status: SessionStatus): Light {
   if (card.qa_not_passed_flag === true && card.column !== 'Done') return { tone: 'warning', label: 'QA not passed' };
   switch (card.column) {
     case 'Done':
@@ -93,7 +100,9 @@ function cardLight(card: SessionCard): Light {
       return { tone: 'warning', label: 'Waits for review' };
     case 'InProgress':
     case 'ToTest':
-      return card.stopped_by != null ? { tone: 'idle', label: 'Stopped part-way' } : { tone: 'running', label: card.column === 'ToTest' ? 'Being checked' : 'Working' };
+      if (card.stopped_by != null) return { tone: 'idle', label: 'Stopped part-way' };
+      if (!SESSION_RUNS.has(status)) return { tone: 'idle', label: 'Not running' };
+      return { tone: 'running', label: card.column === 'ToTest' ? 'Being checked' : 'Working' };
     case 'Backlog':
       return { tone: 'idle', label: 'Waiting' };
     default:
@@ -108,11 +117,6 @@ const LIGHT_CLASS: Record<Light['tone'], string> = {
   warning: 'bg-status-warning',
   error: 'bg-status-error',
 };
-
-function prefersStill(): boolean {
-  return document.documentElement.dataset['motion'] === 'reduced'
-    || (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-}
 
 function findFirstCardProducingTurn(
   session: Session,
@@ -188,6 +192,18 @@ function ReturnDialog(props: { readonly session: Session; readonly card: Session
   );
 }
 
+/** How long a card has been in its column, from the Board's one clock: "5m", "2h", "under 1m". */
+function columnAge(enteredMs: number, nowMs: number): string {
+  const age = formatRelativeTime(enteredMs, Math.max(nowMs, enteredMs));
+  return age === 'just now' ? 'under 1m' : age.replace(' ago', '');
+}
+
+/** The acceptance criteria on a card's face: how many, one per non-empty line. */
+function acceptanceCount(text: string): string {
+  const n = text.split('\n').filter((line) => line.trim().length > 0).length;
+  return n === 1 ? '1 acceptance criterion' : `${String(n)} acceptance criteria`;
+}
+
 /** The move each card element last slid in for, so that a render never slides it twice. */
 const slidFor = new WeakMap<HTMLElement, CardMove>();
 
@@ -195,8 +211,9 @@ const slidFor = new WeakMap<HTMLElement, CardMove>();
 function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: BoardColumn): void {
   if (el === null || move === undefined || move.to !== column || slidFor.get(el) === move) return;
   slidFor.set(el, move);
-  if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || prefersStill()) return;
-  el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration: MOVE_MS, easing: 'ease-out' });
+  const duration = motionDuration(MOVE_MS);
+  if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || duration === 0) return;
+  el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration, easing: 'ease-out' });
 }
 
 export function BoardView(props: SessionViewProps): ReactElement {
@@ -208,7 +225,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
-  const severalFolders = (session.folder_bindings?.length ?? project?.linked_folders.length ?? 0) > 1;
+  // No bindings, or an empty list, means every folder of the project.
+  const bound = session.folder_bindings?.length ?? 0;
+  const severalFolders = (bound > 0 ? bound : (project?.linked_folders.length ?? 0)) > 1;
   const writableScopedFolders = useMemo<readonly LinkedFolder[]>(() => {
     const folders = project?.linked_folders ?? [];
     const scoped = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
@@ -262,7 +281,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
     });
   };
 
-  const [renderClockMs] = useState<number>(() => Date.now());
+  // One clock for the whole Board: the time cards have been in their column moves once a minute.
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => { setNowMs(Date.now()); }, 60_000);
+    return (): void => { clearInterval(tick); };
+  }, []);
   const gates = useSessionStore((state) => state.gates);
   const gateNotice = useSessionStore((state) => state.gateNotice);
   // The ticks belong to one select gate: a new one starts with no card chosen.
@@ -369,7 +393,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const dropOn = (column: BoardColumn): void => {
     const card = dragging;
     setDragging(null);
-    if (card === null) return;
+    // A drop on the card's own column is the cancel gesture.
+    if (card === null || card.column === column) return;
     if (column === 'Backlog') setReturning(card);
     else toast.warning('Only the Backlog takes a card', { description: 'The run moves cards on by their work. Drop a card on the Backlog to return it.' });
   };
@@ -575,11 +600,19 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
                   const isChosen = chosenCardIds.includes(card.id);
                   const move = moves?.[card.id];
-                  const light = cardLight(card);
+                  const light = cardLight(card, session.status);
                   // The reason and comment of the card's last move stay while it went back for something.
                   const reason = move?.to === card.column ? (move.reason ?? null) : null;
                   const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
                   const waitedFor = session.cards.some((c) => c.id !== card.id && c.depends_on_codes.includes(card.code));
+                  // Each fact shows once there is something to show: a card that never ran shows none.
+                  const ran = card.column !== 'Backlog' || card.iteration > 1 || card.total_tokens > 0;
+                  const entered = card.column_entered_at_utc_ms ?? null;
+                  const facts = [
+                    ...(ran ? [`Loop ${String(card.iteration)}/${String(card.max_iterations)}`] : []),
+                    ...(card.total_tokens > 0 ? [`${formatTokensCompact(card.total_tokens)} tok`] : []),
+                    ...(entered !== null ? [`${formatBoardColumnLabel(card.column)} for ${columnAge(entered, nowMs)}`] : []),
+                  ];
                   return (
                     <div
                       key={card.id}
@@ -619,12 +652,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       {card.acceptance_criteria !== null &&
                       card.acceptance_criteria !== undefined &&
                       card.acceptance_criteria.trim().length > 0 ? (
-                        <p
-                          data-testid={`board-card-ac-${card.code}`}
-                          className="mt-1.5 text-[11px] leading-snug text-muted-foreground"
-                        >
-                          {card.acceptance_criteria}
-                        </p>
+                        <details className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
+                          <summary className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
+                          <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
+                        </details>
                       ) : null}
 
                       {showMove ? (
@@ -694,20 +725,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </div>
                       ) : null}
 
-                      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                        <span className="truncate">
-                          {card.assigned_agent_name ?? 'No agent yet'}
-                        </span>
-                        <span className="shrink-0 tabular-nums">
-                          <span title="Loop">{String(card.iteration)}/{String(card.max_iterations)}</span> &middot;{' '}
-                          {formatTokensCompact(card.total_tokens)} tok
-                          {card.column_entered_at_utc_ms != null ? (
-                            <span data-testid={`board-card-since-${card.code}`} title={`In ${formatBoardColumnLabel(card.column)} since`}>
-                              {' '}&middot; {formatRelativeTime(card.column_entered_at_utc_ms, Math.max(renderClockMs, session.updated_at_utc_ms))}
-                            </span>
-                          ) : null}
-                        </span>
-                      </div>
+                      {facts.length > 0 || card.assigned_agent_name != null ? (
+                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span className="truncate">{card.assigned_agent_name ?? ''}</span>
+                          <span className="shrink-0 tabular-nums">{facts.join(' · ')}</span>
+                        </div>
+                      ) : null}
 
                       {reviewGate !== null && sendBack?.cardId === card.id ? (
                         <form

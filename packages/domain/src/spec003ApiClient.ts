@@ -147,7 +147,7 @@ export interface CardMove {
 
 const CARD_MOVED = 'card_moved' satisfies SessionEvent['type'];
 
-function parseCardMoveReason(value: unknown, field: string): CardMoveReason | null {
+function parseCardMoveReason(value: unknown): CardMoveReason | null {
   switch (value) {
     case undefined:
     case null:
@@ -157,7 +157,8 @@ function parseCardMoveReason(value: unknown, field: string): CardMoveReason | nu
     case 'next_round': case 'failed': case 'sent_back': case 'prerequisite_blocked':
       return value;
     default:
-      throw new Error(`Invalid CardMoveReason for ${field}`);
+      // A reason this build does not know has no words yet; the move itself still counts.
+      return null;
   }
 }
 
@@ -168,7 +169,7 @@ function parseCardMoved(type: string, event: Record<string, unknown>, ts: unknow
     cardId: expectString(event['card_id'], `${at}.card_id`),
     from: parseBoardColumn(event['from'], `${at}.from`),
     to: parseBoardColumn(event['to'], `${at}.to`),
-    reason: parseCardMoveReason(event['reason'], `${at}.reason`),
+    reason: parseCardMoveReason(event['reason']),
     comment: expectNullableString(event['comment'], `${at}.comment`),
     atUtcMs: expectNumber(ts, 'StoredEvent.ts_utc_ms'),
   };

@@ -112,6 +112,12 @@ interface SessionStoreData {
   readonly cardMoves: Readonly<Record<SessionId, Readonly<Record<CardId, CardMove>>>>;
 }
 
+/** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */
+function nextFrame(run: () => void): void {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 16);
+}
+
 /** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
 export function ownerRoutesKey(sessionId: SessionId, folderId: string | null): string {
   return `${sessionId}/${folderId ?? ''}`;
@@ -1716,6 +1722,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           refreshing = false;
         }
       };
+      let pendingMoves: Readonly<Record<CardId, CardMove>> | null = null;
+      const flushMoves = (): void => {
+        const batch = pendingMoves;
+        pendingMoves = null;
+        if (batch !== null) set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], ...batch } } }));
+      };
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
           if (frame.stream !== 'session') return;
@@ -1737,9 +1749,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               },
             }));
           }
+          // The log read again on connect brings many moves: they reach the Board together, once a frame.
           const moved = frame.cardMoved;
           if (moved !== undefined) {
-            set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], [moved.cardId]: moved } } }));
+            if (pendingMoves === null) nextFrame(flushMoves);
+            pendingMoves = { ...pendingMoves, [moved.cardId]: moved };
           }
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;

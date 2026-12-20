@@ -79,8 +79,10 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
     return (await useSessionStore.getState().addCard(session.id, req)) !== null;
   };
 
-  const edit = async (current: SessionCard): Promise<boolean> => {
+  const edit = async (opened: SessionCard): Promise<boolean> => {
     const store = useSessionStore.getState();
+    // Compared with the card as the store holds it now: an earlier Save may have changed part of it.
+    const current = store.sessions.find((s) => s.id === session.id)?.cards.find((c) => c.id === opened.id) ?? opened;
     // Only what changed is sent: a write that changes nothing is no edit.
     const req: UpdateSessionCardRequest = {
       ...(title.trim() !== current.title ? { title: title.trim() } : {}),
@@ -90,7 +92,11 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
       ...(group.trim() !== (current.group_name ?? '') ? { group_name: group.trim() } : {}),
       ...(folder !== (current.folder_id ?? '') ? { folder_id: folder } : {}),
     };
-    if (Object.keys(req).length > 0 && (await store.updateCard(session.id, current.id, req)) === null) return false;
+    let wrote = false;
+    if (Object.keys(req).length > 0) {
+      if ((await store.updateCard(session.id, current.id, req)) === null) return false;
+      wrote = true;
+    }
     // Dependencies change one code at a time, so a cycle or an unknown code is named.
     const wanted = list(deps);
     const changes = [
@@ -100,9 +106,10 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
     for (const change of changes) {
       const refused = await store.editCardDependency(session.id, current.id, change.code, change.remove);
       if (refused !== null) {
-        setError(refused);
+        setError(wrote ? `${refused} Your other changes were saved.` : refused);
         return false;
       }
+      wrote = true;
     }
     return true;
   };
