@@ -38,6 +38,7 @@ const REJECT_ONCE = 'QA sends this card back once.';
 const REJECT_ALWAYS = 'QA rejects this card every round.';
 const QA_FINDING = 'The saved note is not shown after a reload.';
 const CANNOT_BUILD = 'The developer cannot build this card.';
+const ASK_ARCHITECT = 'Ask the architect before building.';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -226,7 +227,16 @@ async function play(prompt) {
     throw new Error(CANNOT_BUILD);
   }
   commitWork(prompt);
-  return 'Done: the card is implemented and the project checks pass.';
+  const reply = ['Done: the card is implemented and the project checks pass.'];
+  if (prompt.includes(ASK_ARCHITECT)) {
+    if (process.env.PROMETHEON_RUN_TICKET && process.env.PROMETHEON_TOOL_URL) {
+      const [answered, text] = await ask('agent-architect');
+      reply.push(`${answered ? 'Answered by' : 'Refused for'} agent-architect: ${text}`);
+    } else {
+      reply.push('No consult tool granted.');
+    }
+  }
+  return reply.join('\n');
 }
 
 function emitClaude(text) {

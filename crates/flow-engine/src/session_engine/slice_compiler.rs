@@ -8,16 +8,35 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentOverride, CardId, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowTurnDef,
-    FlowValue, NodeId, NodeKind, PortId, SessionCheckpoint, SessionNodeOverride, StepId, StepMode,
-    TurnId, ValidationError, default_ports_for_kind, ports,
+    AgentId, AgentOverride, EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode,
+    FlowTalkLineDef, FlowTurnDef, FlowValue, NodeId, NodeKind, PortId, SessionNodeOverride, StepId,
+    StepMode, ValidationError, default_ports_for_kind, ports,
 };
 
 use crate::{
     conditions::ConditionError,
+    consultations::resolve_talk_line,
+    disabled_effects::is_disabled,
     session_engine::decide::cards_at_once,
     validator::{validate_conditions, validate_flow},
 };
+
+/// An agent of the flow that does not run in a slice (another step's agent, or another owner
+/// of the same step) but may answer `ask_agent` questions from an agent that does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnswerOnlyPeer {
+    pub node_id: NodeId,
+    pub agent_id: Option<AgentId>,
+    pub overrides: Option<AgentOverride>,
+}
+
+/// The talk lines usable by a slice's running agents to peers outside the slice, together with
+/// those answer-only peers (never added to the slice's graph).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalTalk {
+    pub lines: Vec<FlowTalkLineDef>,
+    pub peers: Vec<AnswerOnlyPeer>,
+}
 
 /// One Step ready to run.
 #[derive(Clone, Debug, PartialEq)]
@@ -165,10 +184,11 @@ pub fn compile_turn_slice(
     })
 }
 
-/// Keeps the talk lines of `graph` its run can use: both ends are agent nodes of `graph`, and
-/// the line names no step or a step `graph` has. A step's run, a card's run or a check run is
-/// checked as a flow of its own, where any other line would refuse the run; its agents could
-/// not use one anyway (a line grants only planned peers). A whole flow is never trimmed.
+/// Keeps on `graph` only the talk lines whose both ends are agent nodes of `graph` and that
+/// name no step or a step `graph` has, so a slice can be validated as a flow of its own.
+/// Lines from agents of `graph` to agents outside it (another step, or another owner of the
+/// same step) are collected separately by [`external_talk_peers`]. A whole flow is never
+/// trimmed.
 pub fn keep_usable_talk_lines(graph: &mut FlowGraph) {
     let agents: BTreeSet<&NodeId> = (graph.nodes.iter())
         .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
@@ -187,19 +207,108 @@ pub fn keep_usable_talk_lines(graph: &mut FlowGraph) {
     }
 }
 
-/// How many rounds each card of a turn has used, from its checkpoints (`None` is the whole
-/// step). Each card counts on its own, so a loop on one card never spends another's rounds.
+/// Talk lines from running agent nodes of `slice` to enabled agent nodes of `source` that are
+/// not in `slice` (another step's agent, or another owner of the same step omitted from a
+/// card's run). A line whose peer is absent from `source`, is not an agent, or is disabled (in
+/// `source` or by `overrides`) is dropped; lines whose both ends are in `slice` stay on
+/// `slice` via [`keep_usable_talk_lines`].
 #[must_use]
-pub fn per_card_loop_counters(
-    checkpoints: &[SessionCheckpoint],
-    turn_id: &TurnId,
-) -> BTreeMap<Option<CardId>, u32> {
-    let mut counters = BTreeMap::new();
-    for cp in checkpoints.iter().filter(|cp| &cp.turn_id == turn_id) {
-        let count = counters.entry(cp.card_id.clone()).or_insert(0);
-        *count = (*count).max(cp.attempt.get());
+pub fn external_talk_peers(
+    slice: &FlowGraph,
+    source: &FlowGraph,
+    overrides: &[SessionNodeOverride],
+) -> ExternalTalk {
+    let in_slice: BTreeSet<&NodeId> = slice
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .map(|n| &n.id)
+        .collect();
+    let Some(source_lines) = source
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.talk_lines.as_deref())
+    else {
+        return ExternalTalk::default();
+    };
+    let steps = slice
+        .ui_meta
+        .as_ref()
+        .map_or(&[][..], |m| m.turns.as_slice());
+    let slice_nodes: BTreeMap<&NodeId, &FlowNode> =
+        slice.nodes.iter().map(|n| (&n.id, n)).collect();
+    let source_agents: BTreeMap<&NodeId, &FlowNode> = source
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. }))
+        .map(|n| (&n.id, n))
+        .collect();
+    let session_ov = |id: &NodeId| -> Option<AgentOverride> {
+        let mut merged: Option<AgentOverride> = None;
+        for ov in overrides.iter().filter(|o| &o.node_id == id) {
+            merged = Some(layer_override(merged.as_ref(), &ov.changes));
+        }
+        merged
+    };
+    let mut kept_lines = Vec::new();
+    let mut kept_line_ids = BTreeSet::new();
+    let mut peers: BTreeMap<NodeId, AnswerOnlyPeer> = BTreeMap::new();
+    for line in source_lines {
+        let mut matched_external = false;
+        for asker_id in &in_slice {
+            let step = slice_nodes
+                .get(asker_id)
+                .and_then(|n| n.ui_meta.as_ref())
+                .and_then(|m| m.turn_id.as_ref())
+                .and_then(|tid| steps.iter().find(|s| &s.id == tid));
+            let Some(resolved) = resolve_talk_line(line, step, asker_id) else {
+                continue;
+            };
+            if in_slice.contains(&resolved.peer) {
+                continue;
+            }
+            let Some(peer_node) = source_agents.get(&resolved.peer) else {
+                continue;
+            };
+            let ov = session_ov(&peer_node.id);
+            let disabled = match ov.as_ref().and_then(|o| o.enabled) {
+                Some(enabled) => !enabled,
+                None => is_disabled(peer_node),
+            };
+            if disabled {
+                continue;
+            }
+            let NodeKind::Agent {
+                agent_id,
+                overrides: node_ov,
+                ..
+            } = &peer_node.kind
+            else {
+                continue;
+            };
+            let layered = match (node_ov.as_ref(), ov.as_ref()) {
+                (Some(base), Some(top)) => Some(layer_override(Some(base), top)),
+                (Some(base), None) => Some(base.clone()),
+                (None, Some(top)) => Some(top.clone()),
+                (None, None) => None,
+            };
+            peers
+                .entry(peer_node.id.clone())
+                .or_insert_with(|| AnswerOnlyPeer {
+                    node_id: peer_node.id.clone(),
+                    agent_id: agent_id.clone(),
+                    overrides: layered,
+                });
+            matched_external = true;
+        }
+        if matched_external && kept_line_ids.insert(line.id.clone()) {
+            kept_lines.push(line.clone());
+        }
     }
-    counters
+    ExternalTalk {
+        lines: kept_lines,
+        peers: peers.into_values().collect(),
+    }
 }
 
 // No `ui_meta.input_media_kind` here: the binder tells a stand-in from an authored Input by it.
@@ -230,14 +339,10 @@ fn layer_override(base: Option<&AgentOverride>, top: &AgentOverride) -> AgentOve
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{
-        CardExecutionState, FlowGraphUiMeta, FlowId, FlowNodeUiMeta, FlowTalkLineDef, NodePosition,
-        SessionId,
-    };
+    use flow_contracts::{FlowGraphUiMeta, FlowId, FlowNodeUiMeta, NodePosition, TalkDirection};
     use serde_json::json;
 
     use super::*;
-    use crate::{conditions::parse_condition, expr::eval_expr};
 
     fn node(id: &str, kind: NodeKind, step: Option<&str>) -> FlowNode {
         let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -484,39 +589,168 @@ mod tests {
     }
 
     #[test]
-    fn counts_loop_rounds_per_card() -> Result<(), String> {
-        let cp = |turn: &str, card: Option<&str>, attempt: u32| SessionCheckpoint {
-            session_id: SessionId::new("ses_1"),
-            turn_id: TurnId::new(turn),
-            card_id: card.map(CardId::new),
-            attempt: NonZeroU32::new(attempt).unwrap_or(NonZeroU32::MIN),
-            state: CardExecutionState::Failed,
-            run_id: None,
-            output_validation: Vec::new(),
-            error: None,
-            verdict_approved: None,
-            ended_by: None,
-            round: None,
-            updated_at_utc_ms: 0,
+    fn external_talk_peers_keeps_cross_step_and_other_owner_lines_and_drops_disabled()
+    -> Result<(), serde_json::Error> {
+        let line = |id: &str,
+                    from: &str,
+                    to: &str,
+                    step: Option<&str>,
+                    dir: TalkDirection|
+         -> FlowTalkLineDef {
+            serde_json::from_value(json!({
+                "id": id, "from_node": from, "to_node": to, "turn_id": step, "direction": dir
+            }))
+            .unwrap_or_else(|e| panic!("{e}"))
         };
-        let checkpoints = [
-            cp("trn_1", Some("crd_a"), 1),
-            cp("trn_1", Some("crd_a"), 2),
-            cp("trn_1", Some("crd_b"), 1),
-            cp("trn_1", None, 3),
-            cp("trn_2", Some("crd_a"), 5),
+        let mut source = flow();
+        source.ui_meta = Some(FlowGraphUiMeta {
+            turns: vec![
+                step("s_plan", None)?,
+                step("s_build", Some(StepMode::PerCardLoop))?,
+                step("s_review", None)?,
+            ],
+            talk_lines: Some(vec![
+                line("cross_plan", "plan", "build_a", None, TalkDirection::TwoWay),
+                line(
+                    "same_step_other_owner",
+                    "build_a",
+                    "build_b",
+                    Some("s_build"),
+                    TalkDirection::TwoWay,
+                ),
+                line(
+                    "one_way_blocked",
+                    "review",
+                    "build_a",
+                    None,
+                    TalkDirection::OneWay,
+                ),
+                line(
+                    "wrong_step",
+                    "plan",
+                    "build_a",
+                    Some("s_plan"),
+                    TalkDirection::TwoWay,
+                ),
+                line(
+                    "other_agents_only",
+                    "plan",
+                    "review",
+                    None,
+                    TalkDirection::TwoWay,
+                ),
+            ]),
+            ..FlowGraphUiMeta::default()
+        });
+        // Simulate a card run where only `build_a` runs in `s_build` (`build_b` is the other owner).
+        let mut card_writers = source.clone();
+        card_writers.nodes.retain(|n| n.id.as_str() != "build_b");
+        card_writers
+            .edges
+            .retain(|e| e.source_node.as_str() != "build_b" && e.target_node.as_str() != "build_b");
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let slice = compile_turn_slice(&card_writers, &step("s_build", None)?, &[], &entry, None)
+            .unwrap_or_else(|e| panic!("slice: {e:?}"));
+
+        struct Case<'a> {
+            label: &'a str,
+            src: FlowGraph,
+            ovs: Vec<SessionNodeOverride>,
+            want_lines: &'a [&'a str],
+            want_peers: &'a [&'a str],
+        }
+        let cases = [
+            Case {
+                label: "cross-step and other owner kept; one-way wrong dir and wrong step dropped",
+                src: source.clone(),
+                ovs: vec![SessionNodeOverride {
+                    node_id: NodeId::from("plan"),
+                    changes: AgentOverride {
+                        model: Some("peer-session-model".to_owned()),
+                        ..AgentOverride::default()
+                    },
+                }],
+                want_lines: &["cross_plan", "same_step_other_owner"],
+                want_peers: &["build_b", "plan"],
+            },
+            Case {
+                label: "peer removed from source (turned off at session launch) is dropped",
+                src: {
+                    let mut g = source.clone();
+                    g.nodes.retain(|n| n.id.as_str() != "plan");
+                    g
+                },
+                ovs: vec![],
+                want_lines: &["same_step_other_owner"],
+                want_peers: &["build_b"],
+            },
+            Case {
+                label: "peer turned off by session override is dropped",
+                src: source.clone(),
+                ovs: vec![SessionNodeOverride {
+                    node_id: NodeId::from("build_b"),
+                    changes: AgentOverride {
+                        enabled: Some(false),
+                        ..AgentOverride::default()
+                    },
+                }],
+                want_lines: &["cross_plan"],
+                want_peers: &["plan"],
+            },
+            Case {
+                label: "peer marked disabled in source graph is dropped",
+                src: {
+                    let mut g = source.clone();
+                    if let Some(n) = g.nodes.iter_mut().find(|n| n.id.as_str() == "plan") {
+                        n.ui_meta
+                            .get_or_insert_with(FlowNodeUiMeta::default)
+                            .enabled = Some(false);
+                    }
+                    g
+                },
+                ovs: vec![],
+                want_lines: &["same_step_other_owner"],
+                want_peers: &["build_b"],
+            },
         ];
-        let counters = per_card_loop_counters(&checkpoints, &TurnId::new("trn_1"));
-        let count = |card: Option<&str>| counters.get(&card.map(CardId::new)).copied();
-        assert_eq!(
-            (count(Some("crd_a")), count(Some("crd_b")), count(None)),
-            (Some(2), Some(1), Some(3))
-        );
-        // A loop condition reads each card's own counter.
-        let again = parse_condition("iteration < 2").map_err(|e| e.to_string())?;
-        let ctx = |iteration: u32| json!({ "iteration": iteration });
-        assert!(!eval_expr(&again, &ctx(count(Some("crd_a")).unwrap_or(0))));
-        assert!(eval_expr(&again, &ctx(count(Some("crd_b")).unwrap_or(0))));
+        for Case {
+            label,
+            src,
+            ovs,
+            want_lines,
+            want_peers,
+        } in cases
+        {
+            let ext = external_talk_peers(&slice.graph, &src, &ovs);
+            assert_eq!(
+                ids(&ext.lines, |l| l.id.clone()),
+                want_lines
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect::<Vec<_>>(),
+                "{label}"
+            );
+            assert_eq!(
+                ids(&ext.peers, |p| p.node_id.to_string()),
+                want_peers
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect::<Vec<_>>(),
+                "{label}"
+            );
+            if label.starts_with("cross-step") {
+                let plan_peer = ext.peers.iter().find(|p| p.node_id.as_str() == "plan");
+                assert_eq!(
+                    plan_peer
+                        .and_then(|p| p.overrides.as_ref())
+                        .and_then(|o| o.model.as_deref()),
+                    Some("peer-session-model")
+                );
+            }
+        }
         Ok(())
     }
 }

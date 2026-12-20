@@ -7,9 +7,9 @@
 #![cfg(unix)]
 
 //! Talk lines in a session's runs, over a fake CLI that asks through the run's tool endpoint.
-//! A step's run is checked as a flow of its own, so it keeps only the lines it can use: the
-//! checked step runs and its check runs, its in-step question is answered, a question to a node
-//! of a later step gets the product's refusal, and a per-card run keeps one owner of two.
+//! A step's run keeps its in-step talk lines and hands cross-step peers alongside the graph as
+//! answer-only peers: the checked step runs and its check runs, both its in-step question and
+//! its cross-step question are answered, and a per-card run keeps one owner of two.
 
 mod support;
 
@@ -228,10 +228,10 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
         "K-1 never ran with its owner alone: {last:?}"
     );
     assert_eq!(read("checks.log"), "check\n");
-    // The in-step question is answered and recorded; the peer of a later step is not offered.
+    // Both the in-step peer and the cross-step answer-only peer answer and are recorded.
     assert_eq!(
         read("asks.log"),
-        "w2 answered: FIELD-ANSWER\no1 refused: You cannot consult o1. You can consult: w2.\n"
+        "w2 answered: FIELD-ANSWER\no1 answered: FIELD-ANSWER\n"
     );
     assert!(
         talks.contains(QUESTION) && talks.contains("FIELD-ANSWER"),
