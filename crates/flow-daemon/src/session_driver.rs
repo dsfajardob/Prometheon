@@ -43,15 +43,19 @@ use flow_engine::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move},
+        cards::{CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
             branches_in_use, bring_target_in as engine_bring_target_in, decide_delivery,
-            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_left, select_fix_card,
+            fix_cards_to_select, reopen_for_requeued, restore_reopen, round_integrated_trigger,
+            round_left, select_fix_card,
         },
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
+        integration::{
+            IntegrationEnd, integration_card, integration_due, integration_end, integration_step,
+        },
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
         routing::{
@@ -1569,6 +1573,7 @@ impl Driver {
         let flow_rounds = snap.flow.settings.as_ref().and_then(|s| s.max_rounds);
         let max_rounds = snap.max_rounds.or(flow_rounds).unwrap_or(NonZeroU32::MIN);
         let mut state = SessionState::new(planned, max_rounds);
+        state.set_integration_from_graph(&graph);
         state.default_max_parallel_cards = snap.default_max_parallel_cards;
         // The output of a step that no turn runs (skipped, or its turn removed) counts as
         // delivered (absent but satisfied): it never blocks a later step that requires it.
@@ -1617,6 +1622,23 @@ impl Driver {
             }
         }
         state.cards = session.cards.iter().map(engine_card).collect();
+        let mut linked = BTreeMap::new();
+        for c in &session.cards {
+            if c.kind == Some(CardKind::Integration) && c.round > 0 {
+                linked.insert(c.round, c.id.clone());
+            }
+        }
+        for event in &log {
+            if let SessionEvent::IntegrationCardAdded { card_id, round, .. } = event {
+                linked.insert(*round, card_id.clone());
+            }
+        }
+        for (round, card_id) in linked {
+            let link = EngineEvent::IntegrationCardLinked { round, card_id };
+            if let Ok(next) = flow_engine::session_engine::state::apply(state.clone(), &link) {
+                state = next;
+            }
+        }
         // Each gate comes back in the round it opened in, with its decisions, before the
         // checkpoints: a send back's next attempt is already one of them (a pending one).
         let mut opened_in = BTreeMap::new();
@@ -1883,6 +1905,23 @@ impl Driver {
                 (details.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
             Box::pin(driver.end_card_loop(&key, ended)).await?;
         }
+        if let Some(int_turn) = driver.state.integration_turn.clone()
+            && !driver.state.completed_this_round(&int_turn)
+            && let Some(cp) = latest
+                .get(&(int_turn.clone(), None))
+                .filter(|cp| cp.state == Cp::Succeeded && cp.round == Some(driver.state.round))
+        {
+            let key = UnitKey {
+                turn_id: int_turn,
+                card_id: None,
+                attempt: cp.attempt,
+            };
+            let details = match &cp.run_id {
+                Some(run_id) => runs.get_run_details(run_id).await.ok().flatten(),
+                None => None,
+            };
+            Box::pin(driver.end_integration_unit(&key, details.as_ref())).await?;
+        }
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -1942,7 +1981,8 @@ impl Driver {
     fn await_run(&mut self, key: UnitKey, run_id: RunId) {
         let step = self.state.turn(&key.turn_id).map(|t| &t.step.id);
         let looped = step.and_then(|step| card_loop(&self.graph, step));
-        if let Some(card_loop) = looped.filter(|_| key.card_id.is_some()) {
+        let has_card = self.unit_card_id(&key).is_some();
+        if let Some(card_loop) = looped.filter(|_| has_card) {
             let (seen, iteration) = (0, 1);
             let watch = CardRun {
                 key: key.clone(),
@@ -2003,8 +2043,8 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
-            Box::pin(self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }]))
-                .await;
+            let round_end = round_integrated_trigger(&self.state);
+            Box::pin(self.deliver_when_due(&[round_end])).await;
         }
         self.pick_up_requeued().await?;
         self.phases = BTreeMap::new();
@@ -2043,6 +2083,9 @@ impl Driver {
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
+                if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
+                    Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
+                }
                 self.apply(EngineEvent::TurnStarted { key: key.clone() })?;
                 let turn_id = key.turn_id.clone();
                 let event = SessionEvent::TurnStarted {
@@ -2187,7 +2230,7 @@ impl Driver {
                     .await?;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
-                    let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
+                    let round_end = round_integrated_trigger(&self.state);
                     Box::pin(
                         self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted]),
                     )
@@ -2208,9 +2251,15 @@ impl Driver {
     /// passes.
     async fn finish_card(&mut self, card_id: &CardId) -> Result<bool, DaemonError> {
         let found = self.state.cards.iter().find(|c| &c.id == card_id);
-        let Some(from) = found.map(|c| c.column) else {
+        let Some((from, kind)) = found.map(|c| (c.column, c.kind)) else {
             return Ok(false);
         };
+        if self.clean_integration_card(card_id) {
+            Box::pin(self.remove_card_worktrees(card_id)).await?;
+            let finished = CardMoveReason::Finished;
+            let moved = self.move_card(card_id, finished, Mover::Run, None, None, |_| {});
+            return Ok(moved_or_gone(moved.await)? == Some(true));
+        }
         let reviewed = if from == BoardColumn::HumanReview && self.card_approved_at_gate(card_id) {
             self.card_branch_heads(card_id).await?
         } else {
@@ -2263,7 +2312,9 @@ impl Driver {
             along,
         );
         if moved.await?.is_ok() {
-            let merged = DeliveryTrigger::CardMerged { regression: false };
+            let merged = DeliveryTrigger::CardMerged {
+                regression: kind == CardKind::Regression,
+            };
             Box::pin(self.deliver_when_due(&[merged])).await;
         }
         Ok(true)
@@ -2560,7 +2611,8 @@ impl Driver {
             return Ok(Ok(()));
         }
         let returned = CardMoveReason::Returned;
-        if let Err(refused) = check_move(returned, Mover::Person, card.column) {
+        let kind = card.kind.unwrap_or_default();
+        if let Err(refused) = check_move_for(kind, returned, Mover::Person, card.column) {
             return Ok(Err(("card_not_returned", refused.to_string())));
         }
         let cut = Box::pin(self.cut_card_runs(card_id, RETURNED_CUT)).await?;
@@ -2967,6 +3019,7 @@ impl Driver {
         for card in session.cards.iter().filter(|c| {
             c.column == BoardColumn::Done
                 && c.taken_back_delivery_id.is_none()
+                && carries_merged_work(c)
                 && c.folder_id.as_ref().is_none_or(|f| f == &folder.id)
         }) {
             let Some(branch) = &card.branch_name else {
@@ -3734,9 +3787,10 @@ impl Driver {
         let (brief, cards) = (session.as_ref())
             .map(|s| (s.brief.clone(), s.cards.clone()))
             .unwrap_or_default();
+        let unit_card_id = self.unit_card_id(&key);
         let card = cards
             .into_iter()
-            .find(|c| Some(&c.id) == key.card_id.as_ref());
+            .find(|c| Some(&c.id) == unit_card_id.as_ref());
         let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
             (Some(note), Some(session), Some(card)) => {
                 let comments = self
@@ -4173,7 +4227,16 @@ impl Driver {
             };
             let l = &run.card_loop;
             let member = l.checkers.contains(node_id) || l.writers.contains(node_id);
-            let card_id = run.key.card_id.clone().filter(|_| member);
+            let card_id = run
+                .key
+                .card_id
+                .clone()
+                .or_else(|| {
+                    (self.state.integration_turn.as_ref() == Some(&run.key.turn_id))
+                        .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
+                        .flatten()
+                })
+                .filter(|_| member);
             let card = card_id.and_then(|id| self.state.cards.iter().find(|c| c.id == id));
             let Some(card) = card else {
                 return Ok(());
@@ -4428,6 +4491,8 @@ impl Driver {
                 .and_then(|m| m.turn_id.as_ref())
                 == Some(&step.id)
         };
+        let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
+        let unit_card_id = self.unit_card_id(&key);
         if let Ok(details) = &result {
             let (run_id, status) = (details.summary.run_id.clone(), details.summary.status);
             let turn_id = key.turn_id.clone();
@@ -4438,7 +4503,7 @@ impl Driver {
             };
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
-            if let Some(card_id) = &key.card_id {
+            if let Some(card_id) = &unit_card_id {
                 Box::pin(self.record_card_run(card_id, &run_id)).await;
             }
             self.event(event, Some(run_id)).await?;
@@ -4569,7 +4634,7 @@ impl Driver {
         // agent must fix (forbidden files, conflicts) fails the check, so it never reaches Done
         // (a verdict waits for give_verdict). One only the user can unblock passes and waits
         // in Blocked when it would go Done (see `merge_before_done`).
-        if ok.is_some() && found.passed() && verdict.is_none() {
+        if ok.is_some() && found.passed() && verdict.is_none() && !is_integration {
             let record = OutputValidationRecord {
                 expected_kind: kind,
                 delivered_kind: value.as_ref().map(|_| kind),
@@ -4622,7 +4687,8 @@ impl Driver {
             key: key.clone(),
             record: record.clone(),
         })?;
-        if let Some(approved) = verdict
+        if !is_integration
+            && let Some(approved) = verdict
             && self.state.succeeded(&key.turn_id, key.card_id.as_ref())
         {
             let finding = (!approved)
@@ -4664,13 +4730,16 @@ impl Driver {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
-            Box::pin(self.end_card_loop(&key, ended)).await?;
+            if is_integration {
+                Box::pin(self.end_integration_unit(&key, ok)).await?;
+            } else {
+                Box::pin(self.end_card_loop(&key, ended)).await?;
+            }
         }
         let (Some(value), Cp::Succeeded) = (value, state) else {
             return self.event(checked, None).await;
         };
-        let card = key
-            .card_id
+        let card = unit_card_id
             .as_ref()
             .and_then(|id| self.state.cards.iter().find(|c| &c.id == id));
         let card_code = card.map(|c| c.code.clone());
@@ -5320,8 +5389,8 @@ impl Driver {
     /// Work on cards done again (sent back or retried): their earlier QA result no longer
     /// stands, so YOLO does not approve them on it.
     async fn clear_qa(&self, key: &UnitKey) -> Result<(), DaemonError> {
-        let redone: Vec<CardId> = match &key.card_id {
-            Some(card_id) => vec![card_id.clone()],
+        let redone: Vec<CardId> = match self.unit_card_id(key) {
+            Some(card_id) => vec![card_id],
             None => {
                 let turn = self.state.turn(&key.turn_id);
                 let covered = |c: &&EngineCard| turn.is_some_and(|t| self.state.covered(t, &c.id));
@@ -5561,7 +5630,8 @@ impl Driver {
             })
             .collect();
         let turn_id = &key.turn_id;
-        let card_id = key.card_id.as_ref();
+        let unit_card = self.unit_card_id(key);
+        let card_id = unit_card.as_ref();
         self.edit(|s| {
             let card_code = (s.cards.iter())
                 .find(|c| Some(&c.id) == card_id)
@@ -5884,13 +5954,14 @@ impl Driver {
                     return Ok(anyway.then(|| along.events.clone()));
                 };
                 let from = card.column;
+                let kind = card.kind.unwrap_or_default();
                 // A requeue holds only for a card whose delivery is still marked taken back.
                 let unmarked =
                     reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
                 let moved = if unmarked {
                     Err(MoveRefused::WrongColumn { reason, from })
                 } else {
-                    check_move(reason, by, from)
+                    check_move_for(kind, reason, by, from)
                 };
                 outcome = Some((from, moved));
                 let Ok(to) = moved else {
@@ -5934,6 +6005,220 @@ impl Driver {
     fn step(&self, turn_id: &TurnId) -> Result<FlowTurnDef, DaemonError> {
         let step = self.state.turn(turn_id).map(|t| t.step.clone());
         step.ok_or_else(|| DaemonError::NotFound(format!("Turn '{turn_id}'")))
+    }
+
+    fn integration_card_id(&self, turn_id: &TurnId) -> Option<CardId> {
+        (self.state.integration_turn.as_ref() == Some(turn_id))
+            .then(|| self.state.round_integration_card().map(|c| c.id.clone()))
+            .flatten()
+    }
+
+    fn unit_card_id(&self, key: &UnitKey) -> Option<CardId> {
+        key.card_id
+            .clone()
+            .or_else(|| self.integration_card_id(&key.turn_id))
+    }
+
+    fn clean_integration_card(&self, card_id: &CardId) -> bool {
+        let Some(turn_id) = self.state.integration_turn.as_ref() else {
+            return false;
+        };
+        let is_round_card = self
+            .state
+            .round_integration_card()
+            .is_some_and(|c| &c.id == card_id && c.kind == CardKind::Integration);
+        is_round_card
+            && matches!(
+                self.state.integration_end_for(turn_id),
+                Some(IntegrationEnd::Clean) | None
+            )
+    }
+
+    async fn ensure_integration_card(
+        &mut self,
+        turn_id: &TurnId,
+        round: u32,
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        if let Some(existing) = session
+            .cards
+            .iter()
+            .find(|c| c.kind == Some(CardKind::Integration) && c.round == round)
+            .cloned()
+        {
+            if !self.state.cards.iter().any(|c| c.id == existing.id) {
+                self.apply(EngineEvent::CardAdded {
+                    card: engine_card(&existing),
+                })?;
+            }
+            if self.state.integration_cards.get(&round) != Some(&existing.id) {
+                self.apply(EngineEvent::IntegrationCardLinked {
+                    round,
+                    card_id: existing.id,
+                })?;
+            }
+            return Ok(());
+        }
+        let related = integration_due(&self.state).unwrap_or_default();
+        let step = self.step(turn_id)?;
+        let limit = card_loop(&self.graph, &step.id).map_or(1, |l| l.max_iterations);
+        let issued = self.store.db().card_code_high(&self.sid).await?;
+        let (mut chosen, mut added) = (None, false);
+        edit_session_logged(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            (!self.finished, None),
+            |s| {
+                if let Some(existing) = s
+                    .cards
+                    .iter()
+                    .find(|c| c.kind == Some(CardKind::Integration) && c.round == round)
+                    .cloned()
+                {
+                    chosen = Some(existing);
+                    added = false;
+                    return Ok(None);
+                }
+                let code = next_card_code(&s.cards, issued);
+                let card = integration_card(
+                    s.id.clone(),
+                    round,
+                    code.clone(),
+                    related.clone(),
+                    limit,
+                    now_utc_ms(),
+                );
+                let draft = StructuredCardDraft {
+                    code: Some(code.clone()),
+                    title: card.title.clone(),
+                    brief: card.brief.clone(),
+                    acceptance_criteria: None,
+                    tags: Vec::new(),
+                    depends_on_codes: Vec::new(),
+                    assigned_agent_name: None,
+                    group_name: None,
+                    folder_id: None,
+                    group_id: None,
+                    size: Some(card.size),
+                    later: None,
+                };
+                let created = SessionEvent::CardCreated {
+                    card_id: card.id.clone(),
+                    turn_id: turn_id.clone(),
+                    code,
+                    draft,
+                };
+                let int_added = SessionEvent::IntegrationCardAdded {
+                    card_id: card.id.clone(),
+                    round,
+                    related_card_ids: related.clone(),
+                };
+                let events = [created, int_added]
+                    .into_iter()
+                    .map(|e| NewEvent::session(s.id.clone(), None, e))
+                    .collect();
+                s.cards.push(card.clone());
+                chosen = Some(card);
+                added = true;
+                Ok(Some(events))
+            },
+        )
+        .await?;
+        if let Some(card) = chosen {
+            if !self.state.cards.iter().any(|c| c.id == card.id) {
+                self.apply(EngineEvent::CardAdded {
+                    card: engine_card(&card),
+                })?;
+            }
+            if self.state.integration_cards.get(&round) != Some(&card.id) {
+                self.apply(EngineEvent::IntegrationCardLinked {
+                    round,
+                    card_id: card.id.clone(),
+                })?;
+            }
+            if added {
+                Box::pin(self.refresh_estimate()).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn card_changed(&self, card_id: &CardId) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id) else {
+            return Ok(false);
+        };
+        let Some(branch) = own_card_branch(&self.sid, card) else {
+            return Ok(false);
+        };
+        let delivery = self.runs.delivery_driver();
+        for r in card_repos(&self.store, &session).await? {
+            let bases: Vec<&str> = r.bases.iter().map(String::as_str).collect();
+            if delivery
+                .card_commits(&r.repo, &branch, &bases)
+                .await?
+                .is_some_and(|(_, count)| count > 0)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn end_integration_unit(
+        &mut self,
+        key: &UnitKey,
+        details: Option<&RunDetailsResponse>,
+    ) -> Result<(), DaemonError> {
+        let step = self.step(&key.turn_id)?;
+        let (outcome, last_verdict) = match (details, card_loop(&self.graph, &step.id)) {
+            (Some(d), Some(l)) => {
+                let verdicts = d
+                    .nodes
+                    .iter()
+                    .rev()
+                    .filter(|n| l.checkers.contains(&n.node_id) && !n.outputs.is_empty())
+                    .filter_map(|n| step_value(OutputKind::Verdict, &n.outputs));
+                let last = verdicts
+                    .clone()
+                    .find(|v| read_verdict(Some(v)) == Ok(false))
+                    .or_else(|| verdicts.into_iter().next());
+                (loop_outcome(&l, &d.nodes), last)
+            }
+            (Some(_) | None, Some(_) | None) => (LoopOutcome::NoChecker, None),
+        };
+        let card_id = self.integration_card_id(&key.turn_id);
+        let changed = match &card_id {
+            Some(id) => self.card_changed(id).await?,
+            None => false,
+        };
+        if let Some(id) = &card_id {
+            self.edit(|s| {
+                if let Some(c) = s.cards.iter_mut().find(|c| &c.id == id) {
+                    loop_fields(c, &outcome);
+                }
+            })
+            .await?;
+        }
+        let end = integration_end(&outcome, changed, last_verdict.as_ref());
+        self.apply(EngineEvent::IntegrationEnded {
+            key: key.clone(),
+            end,
+        })
+    }
+
+    async fn remove_card_worktrees(&self, card_id: &CardId) -> Result<(), DaemonError> {
+        let Some((merges, _, _)) = self.card_merges(std::slice::from_ref(card_id)).await? else {
+            return Ok(());
+        };
+        let delivery = self.runs.delivery_driver();
+        for m in merges {
+            let _ =
+                remove_clean_card_worktree(&delivery, &m.repo, &m.worktree, &m.card_branch).await;
+        }
+        Ok(())
     }
 
     fn apply(&mut self, event: EngineEvent) -> Result<(), DaemonError> {
@@ -7463,27 +7748,64 @@ pub(crate) fn delivery_view(
     folder_id: &str,
     completing: bool,
 ) -> DeliveryView {
+    let has_integration = session
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snap| session_run_graph(snap).ok().map(|g| (g, &snap.flow.turns)))
+        .is_some_and(|(graph, steps)| {
+            let steps: Vec<FlowTurnDef> = turn_steps(&session.turns, steps)
+                .into_iter()
+                .filter_map(|(t, s)| (t.status != TurnStatus::Skipped).then_some(s).flatten())
+                .cloned()
+                .collect();
+            integration_step(&graph, &steps).is_some()
+        });
+    let verified_by = |card: &SessionCard| {
+        session.cards.iter().any(|int_card| {
+            int_card.kind == Some(CardKind::Integration)
+                && int_card.column == BoardColumn::Done
+                && int_card.round >= card.round
+                && (int_card.id == card.id
+                    || int_card
+                        .related_card_ids
+                        .iter()
+                        .flatten()
+                        .any(|id| id == &card.id))
+        })
+    };
     let delivered = delivered_cards(records, folder_id);
-    let cards = done_cards(session).map(|id| DeliveryCard {
-        delivered: delivered.contains(&id),
-        id,
-        regression: false,
-        verified: false,
+    let cards = done_cards(session).map(|card| DeliveryCard {
+        delivered: delivered.contains(&card.id),
+        id: card.id.clone(),
+        regression: card.kind == Some(CardKind::Regression),
+        verified: verified_by(card),
     });
     DeliveryView {
         policy: session.delivery_policy,
         cards: cards.collect(),
         last_outcome: last.get(folder_id).cloned(),
-        has_integration: false,
+        has_integration,
         completed: completing || session.status == SessionStatus::Completed,
     }
 }
 
-/// The session's `Done` cards whose work is on the session branch (taken-back cards are not).
-fn done_cards(session: &Session) -> impl Iterator<Item = CardId> + '_ {
-    (session.cards.iter())
-        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
-        .map(|c| c.id.clone())
+fn carries_merged_work(card: &SessionCard) -> bool {
+    card.kind != Some(CardKind::Integration)
+        || card
+            .folder_commits
+            .iter()
+            .flatten()
+            .any(|fc| fc.merged_head_sha.is_some())
+}
+
+/// The session's `Done` cards whose work is on the session branch (taken-back cards and clean
+/// Integration cards with no merged commits of their own are not).
+fn done_cards(session: &Session) -> impl Iterator<Item = &SessionCard> + '_ {
+    (session.cards.iter()).filter(|c| {
+        c.column == BoardColumn::Done
+            && c.taken_back_delivery_id.is_none()
+            && carries_merged_work(c)
+    })
 }
 
 /// The cards whose work a delivery not taken back brought into the folder's target.
@@ -7695,6 +8017,7 @@ async fn run_is_live(runs: &RunManager, run_id: &RunId) -> bool {
 }
 
 fn engine_card(card: &SessionCard) -> EngineCard {
+    let kind = card.kind.unwrap_or_default();
     let (id, code, depends_on_codes) = (
         card.id.clone(),
         card.code.clone(),
@@ -7705,8 +8028,8 @@ fn engine_card(card: &SessionCard) -> EngineCard {
         code,
         depends_on_codes,
         column: card.column,
-        selected: true,
-        kind: card.kind.unwrap_or_default(),
+        selected: !matches!(kind, CardKind::Integration | CardKind::FollowUp),
+        kind,
     }
 }
 
@@ -7977,6 +8300,13 @@ async fn move_unit_branch(
     };
     if target == base {
         return Ok(None);
+    }
+    if unit.worktree.is_some() {
+        let base_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await;
+        let target_tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await;
+        if matches!((base_tree, target_tree), (Ok(a), Ok(b)) if a == b) {
+            return Ok(None);
+        }
     }
     let full = format!("refs/heads/{name}");
     if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
