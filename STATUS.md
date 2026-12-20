@@ -32,8 +32,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
   the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
   WORK-01, 07, 08, 09 are in the epic too (15fe8bd4, full gate green). WORK-10 and QA-01 are
-  merged on their branches and go into the epic behind one full gate; then WORK-02, REVIEW-01
-  and WORK-03 can start. DIFF has 01, 02, 04 (schema 32), DIFF-03 is in flight.
+  merged on their branches and go into the epic behind one full gate; then REVIEW-01 and
+  WORK-03 can start, and WORK-02 once BOARD-02C is in the epic too. DIFF-03 is in flight.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
@@ -78,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-365 of 649 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+365 of 650 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

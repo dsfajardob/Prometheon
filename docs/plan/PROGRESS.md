@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 649 | 365 | **56%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 199 | 50 | 25% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 650 | 365 | **56%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 200 | 50 | 25% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 50 | 14 | 28% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 51 | 14 | 27% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
 | 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
-| A2 | 008 | BOARD (01, 02, 02B, 02C, 03) | 5 | 3 | 60% | The daemon part (01, 02, 02B) is in the epic (938a2074): full gate `--rust` green, feature review MERGE. BOARD-02C is dispatched (edit and delete only while the run does not hold the card; one route that tries a blocked merge again); BOARD-03 (the board's UI) follows; the two get a gate and a review of their own | feature/EPC-008-BOARD | 2026-12-20 |
+| A2 | 008 | BOARD (01, 02, 02B, 02C, 02D, 03) | 6 | 3 | 50% | The daemon part (01, 02, 02B) is in the epic (938a2074). BOARD-02C is in its fix run; when merged it goes into the epic behind a full gate, BEFORE WORK-02 starts, so that WORK-02 changes the tests that read a card's moves in one place. BOARD-02D is new (what needs both the held rule and the stored `started` move); BOARD-03 (the UI) follows | feature/EPC-008-BOARD | 2026-12-20 |
 | A2 | 008 | WORK (01-10) | 10 | 5 | 50% | WORK-01, 07, 08, 09 are in the epic (15fe8bd4); WORK-10 is merged on the branch (ce2f4bbd) and goes into the epic with QA-01 behind one full gate of the tree the epic will have. Then WORK-02 (follows QA-01) and WORK-03 | feature/EPC-008-WORK | 2026-12-20 |
 | A2 | 008 | QA (01-04) | 4 | 3 | 75% | QA-01, 03 and 04 merged (ed113e9f); QA-01 goes into the epic with WORK-10, so that WORK-02 and REVIEW-01 can start; QA-02 follows WORK-02 | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF (01-06) | 6 | 3 | 50% | DIFF-01, 02 and 04 merged; the epic is merged in (da1190f4). DIFF-03 (the routes) is dispatched; DIFF-05 follows BOARD-03; DIFF-06 follows REVIEW-02 | feature/EPC-008-DIFF | 2026-12-20 |
