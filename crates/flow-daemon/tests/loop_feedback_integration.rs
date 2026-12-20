@@ -465,7 +465,7 @@ async fn the_teams_card_loop_ends_at_its_limit_when_qa_never_approves() -> TestR
 /// A fake for the shipped loop templates that prints the events of the real CLIs (Claude's
 /// stream-json ending in a `result` event that holds the answer as a string, Codex's
 /// `exec --json` with no result): a checker (its prompt asks for the bare word) rejects with
-/// CHECK_FINDING in its first `@REJECTS@` calls, then approves; the code template's writer and
+/// CHECK_FINDING in its first `@REJECTS@` calls, then approves; the writer (code or fix) and
 /// each checker save each prompt as `<root>/dev.<n>` and `<root>/check.<n>`.
 const TEMPLATE_FAKE: &str = r#"const fs = require('fs');
 const root = '@ROOT@', rejects = @REJECTS@, a = process.argv.slice(2);
@@ -484,7 +484,7 @@ const log = (name) => {
 let text = 'done';
 if (p.includes('bare word approved or rejected')) {
   text = log('check') < rejects ? 'rejected\nFIND-3307 the loop test fails' : 'approved\nAll checks pass.';
-} else if (p.includes('Implement the specified module')) { log('dev'); text = 'built'; }
+} else if (/Implement the (specified module|fix plan)/.test(p)) { log('dev'); text = 'built'; }
 const usage = { input_tokens: 10, output_tokens: 5 };
 out(codex ? [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' },
     { type: 'item.completed', item: { id: 'i', type: 'agent_message', text } }, { type: 'turn.completed', usage }]
@@ -572,17 +572,25 @@ fn loop_end(view: &Value, id: &str) -> (Value, Value) {
 /// The code template's loop ends in the round its checker approves, on Claude's event (whose
 /// `result` holds the answer as a string inside the CLI's final event) and on Codex's (no
 /// `result` port at all); the writer's next round reads the checker's words and nothing of the
-/// event. As shipped before, an approval in round 1 ran five rounds.
+/// event. As shipped before, an approval in round 1 ran five rounds. The small fix's loop ends
+/// the same way (its coder, on Antigravity in the template, moved to Codex).
 #[tokio::test]
 async fn the_code_templates_loop_ends_in_the_round_its_checker_approves() -> TestResult {
-    for (on_codex, rejects) in [(&[][..], 0), (&[], 1), (&["agt_starter_qa"], 1)] {
+    let code = ("tpl_code_qa_loop", "verify-loop", "agent-qa");
+    let fix = ("tpl_small_fix", "fix-loop", "agent-reviewer");
+    for ((template, loop_id, checker), on_codex, rejects, claude_checker) in [
+        (code, &[][..], 0, true),
+        (code, &[], 1, true),
+        (code, &["agt_starter_qa"], 1, false),
+        (fix, &["agt_starter_systems"], 0, true),
+    ] {
         let tmp = tempfile::TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
-        let view = run_template(&root, "tpl_code_qa_loop", on_codex, rejects).await?;
+        let view = run_template(&root, template, on_codex, rejects).await?;
         let (dev, checks) = (saved(&root, "dev"), saved(&root, "check"));
-        let case = format!("on Codex {on_codex:?}, rejecting {rejects}: {dev:?}");
+        let case = format!("{template} on Codex {on_codex:?}, rejecting {rejects}: {dev:?}");
         assert_eq!(
-            (dev.len(), checks.len(), loop_end(&view, "verify-loop")),
+            (dev.len(), checks.len(), loop_end(&view, loop_id)),
             (
                 rejects + 1,
                 rejects + 1,
@@ -595,10 +603,9 @@ async fn the_code_templates_loop_ends_in_the_round_its_checker_approves() -> Tes
         );
         assert!(!dev[0].contains(CHECK_FINDING), "{case}");
         // A Codex checker gives no `result`; a Claude one gives the CLI's whole final event there.
-        let qa =
-            (view["nodes"].as_array().into_iter().flatten()).find(|n| n["node_id"] == "agent-qa");
+        let qa = (view["nodes"].as_array().into_iter().flatten()).find(|n| n["node_id"] == checker);
         let result = qa.and_then(|n| n["outputs"].get("result"));
-        assert_eq!(result.is_some(), on_codex.is_empty(), "{case}");
+        assert_eq!(result.is_some(), claude_checker, "{case}");
         if let Some(second) = dev.get(1) {
             let shown = second.split_once(HANDED_BACK).map(|(_, rest)| rest);
             assert!(
