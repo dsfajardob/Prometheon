@@ -17,6 +17,7 @@ export const MAX_NAME_PARTS = 5;
 
 const STATE_NAME_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+){0,4}$/;
 const ACTOR_FIELDS = ['run_id', 'node_id', 'agent_id', 'turn_id', 'label'];
+const cmpText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fail = (error, message, extra = {}) => ({ ok: false, error, message, ...extra });
 
 export function validateStateName(name) {
@@ -81,7 +82,7 @@ export function deriveSnapshot(history) {
     }
   }
   const values = {};
-  for (const key of [...current.keys()].sort()) values[key] = current.get(key);
+  for (const key of [...current.keys()].sort(cmpText)) values[key] = current.get(key);
   return { schema_version: BRAIN_STATE_SCHEMA_VERSION, last_seq: history.last_seq, updated_at_utc_ms: updatedAt, values };
 }
 
@@ -157,7 +158,7 @@ export function applyClear(history, { name, prefix, actor: rawActor, nowMs = Dat
   const scopeCheck = validateClearScope({ name, prefix });
   if (!scopeCheck.ok) return scopeCheck;
   const before = deriveSnapshot(history);
-  const clearedNames = Object.keys(before.values).filter((k) => clearAffectsName(scopeCheck.scope, k)).sort();
+  const clearedNames = Object.keys(before.values).filter((k) => clearAffectsName(scopeCheck.scope, k)).sort(cmpText);
   if (clearedNames.length === 0) return { ok: true, scope: scopeCheck.scope, cleared_names: [], entry: null, history, snapshot: before };
 
   const seq = history.last_seq + 1;

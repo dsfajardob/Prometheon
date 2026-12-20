@@ -70,7 +70,7 @@ describe('Brain state store: concurrency, retry replacement, undo and clear', ()
     expect(history.entries.map((e: { seq: number }) => e.seq)).toEqual(Array.from({ length: workers * perWorker }, (_, i) => i + 1));
     expect(snapshot).toEqual(deriveSnapshot(history));
     expect(Object.keys(snapshot.values)).toHaveLength(workers * perWorker);
-    expect(fs.readdirSync(store.paths.dir).sort()).toEqual(['history.json', 'state.json']);
+    expect(fs.readdirSync(store.paths.dir).sort((a, b) => a.localeCompare(b))).toEqual(['history.json', 'state.json']);
 
     store.write({ name: 'clock.key', value: 'first', nowMs: 9_000_000 });
     store.write({ name: 'clock.key', value: 'second', nowMs: 1_000 });
