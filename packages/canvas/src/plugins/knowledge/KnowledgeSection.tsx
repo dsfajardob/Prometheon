@@ -153,7 +153,7 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
         const vecObj = asObj(vecRaw);
         const rtStatus = asObj(vecObj?.['vector_status']);
         const rtAt = asNum(vecObj?.['updated_at_utc_ms']);
-        if (parsed !== null && parsed.vector_configured && rtStatus !== null && (parsed.indexed_at_utc_ms === null || rtAt === undefined || rtAt >= parsed.indexed_at_utc_ms)) {
+        if (parsed !== null && parsed.vector_configured && rtStatus !== null && rtAt !== undefined && (parsed.indexed_at_utc_ms === null || rtAt >= parsed.indexed_at_utc_ms)) {
           const reason = asStr(rtStatus['reason']);
           const behind_by = asNum(rtStatus['behind_by']);
           setError(null);

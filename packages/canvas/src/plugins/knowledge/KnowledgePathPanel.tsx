@@ -193,11 +193,14 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
   const { loadJson, refreshTick = 0 } = host;
   const tracePath = traceFileForScope(scope);
   const tracePathRef = useRef<string>(tracePath);
-  tracePathRef.current = tracePath;
   const [loaded, setLoaded] = useState<{ readonly path: string; readonly trace: KnowledgeTrace | null; readonly error: string | null }>({ path: '', trace: null, error: null });
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+
+  useEffect(() => {
+    tracePathRef.current = tracePath;
+  }, [tracePath]);
 
   useEffect(() => {
     let active = true;
@@ -225,7 +228,7 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
       const message = err instanceof Error ? err.message : 'Failed to undo Brain write.';
       setLoaded((prev) => ({ path: requestPath, trace: prev.path === requestPath ? prev.trace : null, error: message }));
     } finally {
-      if (tracePathRef.current === requestPath) setBusyKey(null);
+      setBusyKey((prev) => (prev === token ? null : prev));
     }
   }, [host, tracePath]);
 
@@ -362,14 +365,14 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
                 {trace.brain_writes.length > 0 ? (
                   <ul className="flex flex-col gap-1.5" data-testid="knowledge-path-state-writes">
                     {trace.brain_writes.map((w) => (
-                      <WriteRow key={`state-${String(w.seq)}`} kind="state" seq={w.seq} label={w.name} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:state:${String(w.seq)}`)} busy={busyKey !== null} onUndo={(): void => { void handleUndo('state', w.seq, 'brain_undo', { name: w.name, seq: w.seq }); }} />
+                      <WriteRow key={`state-${String(w.seq)}`} kind="state" seq={w.seq} label={w.name} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:state:${String(w.seq)}`)} busy={busyKey !== null && busyKey.startsWith(`${tracePath}:`)} onUndo={(): void => { void handleUndo('state', w.seq, 'brain_undo', { name: w.name, seq: w.seq }); }} />
                     ))}
                   </ul>
                 ) : null}
                 {trace.brain_note_writes.length > 0 ? (
                   <ul className="flex flex-col gap-1.5" data-testid="knowledge-path-note-writes">
                     {trace.brain_note_writes.map((w) => (
-                      <WriteRow key={`note-${String(w.seq)}`} kind="note" seq={w.seq} label={w.path} note={w.redirected_from !== undefined ? `Written beside ${w.redirected_from}` : undefined} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:note:${String(w.seq)}`)} busy={busyKey !== null} onUndo={(): void => { void handleUndo('note', w.seq, 'brain_undo_note', { path: w.path, seq: w.seq }); }} />
+                      <WriteRow key={`note-${String(w.seq)}`} kind="note" seq={w.seq} label={w.path} note={w.redirected_from !== undefined ? `Written beside ${w.redirected_from}` : undefined} atMs={w.at_utc_ms} undone={w.undone || undoneKeys.has(`${tracePath}:note:${String(w.seq)}`)} busy={busyKey !== null && busyKey.startsWith(`${tracePath}:`)} onUndo={(): void => { void handleUndo('note', w.seq, 'brain_undo_note', { path: w.path, seq: w.seq }); }} />
                     ))}
                   </ul>
                 ) : null}

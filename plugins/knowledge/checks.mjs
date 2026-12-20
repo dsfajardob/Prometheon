@@ -14,11 +14,11 @@ const trimStr = (raw) => (typeof raw === 'string' && raw.trim().length > 0 ? raw
 const sanitizeRunId = (raw) => String(raw || 'default').trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'default';
 const sanitizeCheckId = (raw) => String(raw || '').trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 80);
 const unavailable = (message) => Object.assign(new Error(message), { unavailable: true });
-const readJsonOrNull = (filePath) => {
+const readJsonOrUndefined = (filePath) => {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
-    if (err && typeof err === 'object' && err.code === 'ENOENT') return null;
+    if (err && typeof err === 'object' && err.code === 'ENOENT') return undefined;
     throw new Error(`Failed to read JSON file ${path.basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`);
   }
 };
@@ -197,7 +197,7 @@ export function keepAsCheck({ workspaceRoot, pluginDataDir, runId = 'default', a
   const dataDir = resolveDataDir(workspaceRoot, pluginDataDir);
   let trace;
   try {
-    trace = readJsonOrNull(path.join(dataDir, 'paths', `${sanitizeRunId(args.run_id || runId || 'default')}.json`));
+    trace = readJsonOrUndefined(path.join(dataDir, 'paths', `${sanitizeRunId(args.run_id || runId || 'default')}.json`)) ?? null;
   } catch (err) {
     return { ok: false, error: 'corrupt_trace', message: err instanceof Error ? err.message : 'Trace file could not be read.' };
   }
@@ -210,11 +210,11 @@ export function keepAsCheck({ workspaceRoot, pluginDataDir, runId = 'default', a
   const checksFile = path.join(dataDir, 'checks', 'checks.json');
   let checksDisk;
   try {
-    checksDisk = readJsonOrNull(checksFile);
+    checksDisk = readJsonOrUndefined(checksFile);
   } catch (err) {
     return { ok: false, error: 'corrupt_checks', message: err instanceof Error ? err.message : 'Saved checks file is corrupt.' };
   }
-  if (checksDisk !== null && !Array.isArray(checksDisk?.checks)) {
+  if (checksDisk !== undefined && !Array.isArray(checksDisk?.checks)) {
     return { ok: false, error: 'corrupt_checks', message: 'Saved checks file has an invalid shape (expected a checks array).' };
   }
   const existing = checksDisk?.checks ?? [];
@@ -251,15 +251,15 @@ export function runChecks({ workspaceRoot, pluginDataDir, settings = {}, args = 
   let checksDisk;
   let runsDisk;
   try {
-    checksDisk = readJsonOrNull(path.join(checksDir, 'checks.json'));
-    runsDisk = readJsonOrNull(path.join(checksDir, 'runs.json'));
+    checksDisk = readJsonOrUndefined(path.join(checksDir, 'checks.json'));
+    runsDisk = readJsonOrUndefined(path.join(checksDir, 'runs.json'));
   } catch (err) {
     return { ok: false, error: 'corrupt_checks_data', message: err instanceof Error ? err.message : 'Checks storage is corrupt.' };
   }
-  if (checksDisk !== null && !Array.isArray(checksDisk?.checks)) {
+  if (checksDisk !== undefined && !Array.isArray(checksDisk?.checks)) {
     return { ok: false, error: 'corrupt_checks', message: 'Saved checks file has an invalid shape (expected a checks array).' };
   }
-  if (runsDisk !== null && !Array.isArray(runsDisk?.runs)) {
+  if (runsDisk !== undefined && !Array.isArray(runsDisk?.runs)) {
     return { ok: false, error: 'corrupt_runs', message: 'Checks run history file has an invalid shape (expected a runs array).' };
   }
   const checks = checksDisk?.checks ?? [];

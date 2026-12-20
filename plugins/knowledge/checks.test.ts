@@ -158,7 +158,6 @@ describe('model-free knowledge checks as a declared surface', () => {
     expect(runBadChecks).toMatchObject({ ok: false, error: 'corrupt_checks_data' });
     expect(fs.readFileSync(checksFile, 'utf8')).toBe('{not-json');
 
-    keepAsCheck({ workspaceRoot: root, pluginDataDir: data, args: { id: 'ok', question: 'canary', expected_notes: ['ops/Deploy Runbook.md'] } });
     fs.writeFileSync(checksFile, JSON.stringify({ schema_version: 1, checks: [{ id: 'ok', question: 'canary', expected_notes: ['ops/Deploy Runbook.md'] }] }), 'utf8');
     writeFile(data, 'checks/runs.json', '{broken-runs');
     const runBadRuns = runChecks({ workspaceRoot: root, pluginDataDir: data });
