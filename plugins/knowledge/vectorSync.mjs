@@ -161,7 +161,7 @@ export async function searchWithVectors({
   workspaceRoot, pluginDataDir, runId = 'default', settings = {}, env = process.env, query = '', graphResult = { query: '', results: [] }, indexFile, pathFile, timeoutMs = 15_000,
 } = {}) {
   const { vectorStore, inlineLimit, raw } = parseVectorSettings(settings);
-  const qText = String(query ?? '').trim();
+  const qText = (typeof query === 'string' ? query : '').trim();
   if (vectorStore === 'none' || !qText) return graphResult;
 
   const workspaceRootReal = realRoot(workspaceRoot);
