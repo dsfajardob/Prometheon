@@ -65,7 +65,7 @@ use flow_engine::{
 };
 use flow_git_cas::{
     GitDeliveryDriver,
-    delivery::{CardBranchDeletion, squashed_card_head},
+    delivery::{CardBranchDeletion, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
 use tokio::{sync::oneshot, task::JoinSet};
@@ -5184,16 +5184,17 @@ impl Driver {
             let captured = self.captured_documents(&step.id);
             let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
             let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
-            let may = protectable_documents(&declared, &captured);
-            let kept = capture_unit_documents(&self.store, &storage, unit, &may);
-            let kept = kept.await.map_err(said)?;
             let protected: Vec<&String> = (self.state.turns.iter())
                 .flat_map(|t| t.step.protected_documents.iter().flatten())
                 .collect();
-            let files =
-                (captured.iter()).filter(|p| !declared.contains(p) && protected.contains(p));
+            let files: Vec<&String> = (captured.iter())
+                .filter(|p| !declared.contains(p) && protected.contains(p))
+                .collect();
+            let may = protectable_documents(&declared, files.iter().copied());
+            let kept = capture_unit_documents(&self.store, &storage, unit, &may);
+            let kept = kept.await.map_err(said)?;
             let root = &self.store.paths().workspace_root;
-            let read = capture_protected_files(&storage, files.collect(), root, branch).await?;
+            let read = capture_protected_files(&storage, files, root, branch).await?;
             Ok::<_, String>(kept || read)
         };
         match captured.await {
@@ -5354,12 +5355,12 @@ async fn capture_unit_documents(
 }
 
 /// The largest captured file taken into the session's documents, as for a declared one.
-const MAX_CAPTURED_DOCUMENT_BYTES: usize = 1024 * 1024;
+const MAX_CAPTURED_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
 /// Puts the files a unit's nodes captured at `paths` (exact safe paths, as
 /// [`protectable_documents`] gives them) into the session's documents, read from the unit's
-/// `branch`, else from the workspace folder `root` (never through a link, only a plain file of
-/// at most 1 MiB); `true` when any. A file that is not there is skipped.
+/// `branch` (its bytes untouched), else from the workspace folder `root` (never through a link);
+/// only a plain file of at most 1 MiB; `true` when any. A file that is not there is skipped.
 async fn capture_protected_files(
     storage: &SessionStorage,
     paths: Vec<&String>,
@@ -5370,24 +5371,21 @@ async fn capture_protected_files(
     for path in paths {
         let bytes = match branch {
             Some((repo, name, _)) => {
-                let at = format!("refs/heads/{name}:{path}");
-                git_text(repo, &["show", &at])
-                    .await
-                    .ok()
-                    .map(String::into_bytes)
+                let read = read_branch_file(repo, name, path, MAX_CAPTURED_DOCUMENT_BYTES);
+                read.await
             }
             None => match crate::session_storage::checked(root, path).await {
                 Ok(at)
                     if tokio::fs::symlink_metadata(&at)
                         .await
-                        .is_ok_and(|m| m.is_file()) =>
+                        .is_ok_and(|m| m.is_file() && m.len() <= MAX_CAPTURED_DOCUMENT_BYTES) =>
                 {
                     tokio::fs::read(&at).await.ok()
                 }
                 Ok(_) | Err(_) => None,
             },
         };
-        let Some(bytes) = bytes.filter(|b| b.len() <= MAX_CAPTURED_DOCUMENT_BYTES) else {
+        let Some(bytes) = bytes else {
             continue;
         };
         storage.write_doc(path, &bytes).await?;

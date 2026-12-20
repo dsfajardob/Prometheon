@@ -442,7 +442,24 @@ async fn a_revised_step_that_fails_again_still_waits_after_a_restart() -> TestRe
 #[tokio::test]
 async fn a_document_the_step_captures_by_an_exact_path_is_locked_like_a_declared_one() -> TestResult
 {
+    captured_document_is_locked(false).await
+}
+
+/// The same in a Git workspace, where the file is read from the step's branch byte for byte.
+#[tokio::test]
+async fn in_git_a_document_the_step_captures_is_locked_byte_for_byte() -> TestResult {
+    captured_document_is_locked(true).await
+}
+
+async fn captured_document_is_locked(in_git: bool) -> TestResult {
     let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    if in_git {
+        let ws = dirs.1.path();
+        git(ws, &["init", "-q", "-b", "main"])?;
+        std::fs::write(ws.join("README.md"), "# Repo\n")?;
+        git(ws, &["add", "-A"])?;
+        git(ws, &["commit", "-q", "-m", "init"])?;
+    }
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
          *WRITE_PLAN*) mkdir -p docs; printf '# Spec\\n' > docs/product-spec.md; echo written ;;\n\
@@ -498,7 +515,7 @@ async fn a_document_the_step_captures_by_an_exact_path_is_locked_like_a_declared
             .exists()
     );
     let docs = store.paths().session_docs_dir(&s.id).ok_or("no docs dir")?;
-    assert_eq!(std::fs::read_to_string(docs.join(doc))?, "# Spec\n");
+    assert_eq!(std::fs::read(docs.join(doc))?, b"# Spec\n");
     assert_eq!(count(dirs.2.path(), "build.log"), 2);
     d.shutdown().await;
     Ok(())
