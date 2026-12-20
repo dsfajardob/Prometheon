@@ -25,13 +25,13 @@ use std::{
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     BoardColumn, CardMoveReason, CardReviewEntry, CliProviderDetector, DeliveryOutcome,
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _, GateDecision,
     GateKind, HarnessDetection, HarnessId, LoginState, MergeOutcome, Session, SessionCard,
-    SessionEvent, card_branch_name, session_branch_name, session_runtime::OpenGate,
+    SessionEvent, SessionStatus, card_branch_name, session_branch_name, session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
 use serde_json::{Value, json};
@@ -44,6 +44,7 @@ const WAIT: Duration = Duration::from_secs(90);
 const REJECT_ONCE: &str = "QA sends this card back once.";
 const REJECT_ALWAYS: &str = "QA rejects this card every round.";
 const KEEP_CONFLICT: &str = "Never resolve a merge conflict.";
+const QA_FINDING: &str = "The saved note is not shown after a reload.";
 const NOTE: &str = "NOTE-4417: the empty state needs a sentence.";
 
 struct FakeTeam(PathBuf);
@@ -67,7 +68,12 @@ impl CliProviderDetector for FakeTeam {
     }
 }
 
-async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
+async fn send_raw(
+    d: &RunningDaemon,
+    m: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
     let req = Request::builder()
         .method(m)
         .uri(uri)
@@ -78,6 +84,11 @@ async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResul
     let resp = tokio::time::timeout(WAIT, d.router().oneshot(req)).await??;
     let (status, bytes) = (resp.status(), to_bytes(resp.into_body(), 16 << 20).await?);
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, body))
+}
+
+async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let (status, body) = send_raw(d, m, uri, body).await?;
     if !status.is_success() {
         return Err(format!("{uri}: {status} {body}").into());
     }
@@ -111,6 +122,14 @@ struct Bench {
 }
 
 async fn bench(change: impl FnOnce(&mut Value), cards: &[(&str, &str)]) -> TestResult<Bench> {
+    bench_with(change, |_| {}, cards).await
+}
+
+async fn bench_with(
+    change: impl FnOnce(&mut Value),
+    session_opts: impl FnOnce(&mut Value),
+    cards: &[(&str, &str)],
+) -> TestResult<Bench> {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (bin, ws, prompts) = (root.join("bin"), root.join("ws"), root.join("prompts"));
@@ -153,9 +172,10 @@ async fn bench(change: impl FnOnce(&mut Value), cards: &[(&str, &str)]) -> TestR
     send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
     let req = json!({"name": "Notes", "description": "", "root_path": ws});
     let project = send(&d, Method::POST, "/api/projects", req).await?;
-    let req = json!({"project_id": project["id"], "flow_id": "flw_team_copy", "title": "Notes",
+    let mut req = json!({"project_id": project["id"], "flow_id": "flw_team_copy", "title": "Notes",
         "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user",
         "delivery_policy": "AfterEachCard"});
+    session_opts(&mut req);
     let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
         .as_str()
         .ok_or("no session id")?
@@ -702,6 +722,465 @@ async fn a_second_conflict_blocks_without_repeat_events_and_send_back_clears_ret
             .filter(|e| matches!(e, SessionEvent::CardMerged { card_id, outcome: MergeOutcome::Merged { .. }, .. } if card_id == &bc.id))
             .count();
         assert_eq!(merged, 1);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// Whole Review step keeps a person's gate at its review node (`NodeHumanReview`).
+fn whole_review_node(f: &mut Value) {
+    no_review(f);
+    let nodes = f["agents"].as_array_mut().into_iter().flatten();
+    for node in nodes.filter(|a| a["node_id"] == "agent-review-gate") {
+        node["gate_role"] = json!("HumanReview");
+    }
+}
+
+/// (a) Once every card feeding a whole review is already Done, sending back at that review
+/// gate reaches no builder: the gate reports `sends_back: false`, the decision answers 409
+/// with one plain sentence saying so, the review turn records that sentence, and the gate
+/// stays open until approved.
+#[tokio::test]
+async fn a_send_back_at_a_whole_review_with_all_cards_done_says_so_and_stays_open() -> TestResult {
+    let b = bench(whole_review_node, &[("A", "It works.")]).await?;
+    let outcome = async {
+        let waits =
+            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, waits).await?;
+        let a = card(&s, "A")?.clone();
+        b.decide(
+            gate_of(&gates, &a).ok_or("no gate A")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let review_open = |s: &Session, g: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+                && g.iter().any(|g| g.kind == GateKind::NodeHumanReview)
+        };
+        let (_, gates) = b.wait(false, review_open).await?;
+        let review = gates
+            .iter()
+            .find(|g| g.kind == GateKind::NodeHumanReview)
+            .ok_or("no review gate")?
+            .clone();
+        assert_eq!(review.sends_back, Some(false));
+        let uri = format!("/api/sessions/{}/gates/{}/decide", b.sid, review.gate_id);
+        let body = json!({
+            "expected_version": review.version,
+            "decision": GateDecision::SendBack { note: NOTE.to_owned() }
+        });
+        let (status, resp) = send_raw(&b.d, Method::POST, &uri, body).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+        assert_eq!(resp["reason"], json!("wrong_kind"));
+        let msg = resp["error"].as_str().ok_or("no error sentence")?;
+        assert!(
+            msg.contains("Done") && msg.contains("reaches no builder"),
+            "{msg}"
+        );
+        let s: Session = serde_json::from_value(
+            send(
+                &b.d,
+                Method::GET,
+                &format!("/api/sessions/{}", b.sid),
+                Value::Null,
+            )
+            .await?,
+        )?;
+        let review_turn = s
+            .turns
+            .iter()
+            .find(|t| Some(&t.id) == review.turn_id.as_ref())
+            .ok_or("no review turn")?;
+        assert!(
+            review_turn.activity.iter().any(|a| a.text == msg),
+            "{:?}",
+            review_turn.activity
+        );
+        // Gate stays open; approving it finishes the session.
+        b.decide(&review, GateDecision::Approve).await?;
+        let done = |s: &Session, _: &[OpenGate]| s.status == SessionStatus::Completed;
+        b.wait(false, done).await?;
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// (b) A whole review whose agent hands in a rejecting verdict moves each covered card from
+/// Human review to In progress with the review's finding as the comment, so the card works in
+/// In progress (and Checking in QA) during the next round rather than sitting in Human review.
+#[tokio::test]
+async fn a_rejecting_whole_review_verdict_moves_its_cards_from_human_review_to_in_progress()
+-> TestResult {
+    let rejecting_whole = |f: &mut Value| {
+        if let Some(build) = f["turns"][2].as_object_mut() {
+            build.remove("gate");
+        }
+        if let Some(review) = f["turns"][3].as_object_mut() {
+            review.insert("output_kind".to_owned(), json!("Verdict"));
+            review.remove("step_mode");
+            review.remove("gate");
+        }
+        let prompt = format!(
+            "Review the cards. {REJECT_ALWAYS} Start with the bare word approved or rejected."
+        );
+        for node in f["agents"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["node_id"] == "agent-review-gate")
+        {
+            node["gate_role"] = Value::Null;
+            node["overrides"]["main_prompt"] = json!(prompt);
+        }
+    };
+    let b = bench_with(
+        rejecting_whole,
+        |req| {
+            req["max_rounds"] = json!(2);
+        },
+        &[("A", "It works.")],
+    )
+    .await?;
+    let outcome = async {
+        let stopped = |s: &Session, _: &[OpenGate]| s.status == SessionStatus::StoppedAtLimit;
+        let (s, _) = b.wait(false, stopped).await?;
+        let a = card(&s, "A")?;
+        assert_eq!(a.sent_back_count, 2);
+        let log = b.events().await?;
+        let a_moves = moves(&log, a);
+        let sent_backs: Vec<_> = a_moves
+            .iter()
+            .filter(|m| m.2 == Some(CardMoveReason::SentBack))
+            .collect();
+        assert_eq!(sent_backs.len(), 2, "{a_moves:?}");
+        for m in sent_backs {
+            assert_eq!(
+                (m.0, m.1),
+                (BoardColumn::HumanReview, BoardColumn::InProgress)
+            );
+            assert_eq!(m.3.as_deref(), Some(QA_FINDING));
+        }
+        // Round 2 actually moved InProgress -> ToTest (Checking), proving A was in InProgress
+        // during round 2's rework instead of sitting in HumanReview.
+        let checks = a_moves
+            .iter()
+            .filter(|m| {
+                (m.0, m.1, m.2)
+                    == (
+                        BoardColumn::InProgress,
+                        BoardColumn::ToTest,
+                        Some(CardMoveReason::Checking),
+                    )
+            })
+            .count();
+        assert_eq!(checks, 2, "{a_moves:?}");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// (c) With YOLO approving card gates, a card whose gated step's own checker rejects is never
+/// approved by YOLO even though its earlier loop passed: YOLO sends it back once with the
+/// checker's finding as the note (if the 2nd check approves, YOLO approves it), and a second
+/// rejection leaves the gate open for the person with the card flagged.
+#[tokio::test]
+async fn yolo_sends_back_once_on_gated_checker_rejection_then_leaves_gate_open_flagged()
+-> TestResult {
+    let gated_check = |f: &mut Value| {
+        no_review(f);
+        if let Some(build) = f["turns"][2].as_object_mut() {
+            build.remove("gate");
+        }
+        for (i, turn) in (f["turns"].as_array_mut().into_iter().flatten())
+            .enumerate()
+            .skip(3)
+        {
+            turn["order_index"] = json!(i + 2);
+        }
+        let check = json!({"id": "turn_3b_check", "order_index": 4, "title": "3b Card check",
+            "description": "QA checks each card once more", "output_name": "card_check",
+            "output_kind": "Verdict", "step_mode": "per_card_loop", "gate": {"kind": "approve_card"}});
+        let prompt = "Check the card once more. Start with the bare word approved or rejected.";
+        let checker = json!({"node_id": "agent-qa-card", "label": "QA", "agent_id": "agt_starter_qa",
+            "output_kind": "Verdict", "overrides": {"main_prompt": prompt}, "turn_id": "turn_3b_check",
+            "round_id": null, "parent_loop_id": null, "gate_role": null, "output_globs": [],
+            "position": {"x": 1540, "y": 520}});
+        if let Some(turns) = f["turns"].as_array_mut() {
+            turns.insert(3, check);
+        }
+        if let Some(agents) = f["agents"].as_array_mut() {
+            agents.push(checker);
+        }
+    };
+    let b = bench_with(
+        gated_check,
+        |req| {
+            req["yolo_enabled"] = json!(true);
+            req["yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+        },
+        &[],
+    )
+    .await?;
+    // In `turn_3b_check` only, inject `REJECT_ALWAYS` for R always and for A only until YOLO's
+    // send-back note (`QA_FINDING`) reaches its prompt (handles both claude stdin and codex args).
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+    for binary in ["claude", "codex"] {
+        let script = format!(
+            "#!/bin/sh\ninput=$(cat)\nf=$(mktemp '{}/p.XXXXXX')\nprintf '%s\\n%s' \"$*\" \"$input\" > \"$f\"\n\
+             full=\"$* $input\"\nextra=\"\"\n\
+             case \"$full\" in *'Check the card once more.'*) \
+               case \"$full\" in *'ALWAYS_AT_CHECK'*) extra=\" {REJECT_ALWAYS}\" ;; esac\n\
+               case \"$full\" in *'ONCE_AT_CHECK'*) \
+                 case \"$full\" in *'{QA_FINDING}'*) ;; *) extra=\" {REJECT_ALWAYS}\" ;; esac ;; \
+               esac ;; \
+             esac\n\
+             if [ -n \"$extra\" ]; then\n\
+               printf '%s%s' \"$input\" \"$extra\" | exec node '{}' \"$@\" \"$extra\"\n\
+             else\n\
+               printf '%s' \"$input\" | exec node '{}' \"$@\"\n\
+             fi\n",
+            b.root.join("prompts").display(),
+            fake.display(),
+            fake.display()
+        );
+        std::fs::write(b.root.join("bin").join(binary), script)?;
+        std::fs::set_permissions(
+            b.root.join("bin").join(binary),
+            std::fs::Permissions::from_mode(0o755),
+        )?;
+    }
+    for (code, criteria) in [
+        ("A", "It works. ONCE_AT_CHECK"),
+        ("R", "It works. ALWAYS_AT_CHECK"),
+    ] {
+        let card = json!({"code": code, "title": format!("Card {code}"), "brief": "Written by the person.",
+            "acceptance_criteria": criteria, "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
+        send(
+            &b.d,
+            Method::POST,
+            &format!("/api/sessions/{}/cards", b.sid),
+            card,
+        )
+        .await?;
+    }
+    let outcome = async {
+        // A: 1st reject -> YOLO sends back once -> 2nd approve -> YOLO approves to Done.
+        // R: 1st reject -> YOLO sends back once -> 2nd reject -> gate held open + flagged.
+        let settled = |s: &Session, g: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+                && card(s, "R").is_ok_and(|c| {
+                    c.qa_not_passed_flag == Some(true)
+                        && c.sent_back_count == 1
+                        && gate_of(g, c).is_some()
+                })
+        };
+        let (s, gates) = b.wait(false, settled).await?;
+        let a = card(&s, "A")?;
+        assert_eq!(
+            (a.column, a.auto_approved, a.sent_back_count),
+            (BoardColumn::Done, Some(true), 1)
+        );
+        let r = card(&s, "R")?;
+        assert_eq!(
+            (
+                r.column,
+                r.auto_approved,
+                r.qa_not_passed_flag,
+                r.sent_back_count
+            ),
+            (BoardColumn::HumanReview, None, Some(true), 1)
+        );
+        assert!(gate_of(&gates, r).is_some());
+        let log = b.events().await?;
+        for c in [a, r] {
+            let sent_backs: Vec<_> = moves(&log, c)
+                .into_iter()
+                .filter(|m| m.2 == Some(CardMoveReason::SentBack))
+                .collect();
+            assert_eq!(sent_backs.len(), 1, "{}: {sent_backs:?}", c.code);
+            assert_eq!(sent_backs[0].3.as_deref(), Some(QA_FINDING));
+        }
+        // The checker's finding reached the developer's rework prompt.
+        let reached_dev = std::fs::read_dir(b.root.join("prompts"))?.any(|entry| {
+            entry.ok().is_some_and(|e| {
+                std::fs::read_to_string(e.path())
+                    .is_ok_and(|t| !t.contains("You are the QA reviewer") && t.contains(QA_FINDING))
+            })
+        });
+        assert!(
+            reached_dev,
+            "checker finding never reached developer prompt"
+        );
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// (d) A send back whose first rerun unit ends at once before `card_starts` could see it live
+/// still logs the `sent_back` move, increments `sent_back_count`, and records the reviewed
+/// branch head in the same write.
+#[tokio::test]
+async fn a_send_back_whose_first_rerun_unit_ends_at_once_is_still_counted_and_logged() -> TestResult
+{
+    let b = bench(no_review, &[("A", "It works.")]).await?;
+    let outcome = async {
+        let waits =
+            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, waits).await?;
+        let a = card(&s, "A")?.clone();
+        let g1 = gate_of(&gates, &a).ok_or("no gate A")?.clone();
+        let card_branch = card_branch_name(&s.id, "A").ok_or("no card branch")?;
+        let head_before = git(&b.ws, &["rev-parse", &card_branch])?;
+        // Replace A's card worktree with a plain file so the rerun's `branch_base` fails at
+        // once inside `start_run` without ever entering `self.live`.
+        let wt = git(&b.ws, &["worktree", "list", "--porcelain"])?
+            .split("\n\n")
+            .find(|blk| blk.contains(&card_branch))
+            .and_then(|blk| blk.lines().find_map(|l| l.strip_prefix("worktree ")))
+            .ok_or("no card worktree")?
+            .to_owned();
+        std::fs::remove_dir_all(&wt)?;
+        std::fs::write(&wt, "not a directory")?;
+        b.decide(
+            &g1,
+            GateDecision::SendBack {
+                note: NOTE.to_owned(),
+            },
+        )
+        .await?;
+        let blocked = |s: &Session, _: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Blocked)
+        };
+        let (s, _) = b.wait(false, blocked).await?;
+        let a_now = card(&s, "A")?;
+        assert_eq!(a_now.sent_back_count, 1);
+        let reviewed_heads: Vec<&str> = a_now
+            .folder_commits
+            .iter()
+            .flatten()
+            .filter_map(|e| e.reviewed_sha.as_deref())
+            .collect();
+        assert_eq!(reviewed_heads, [head_before.as_str()]);
+        let log = b.events().await?;
+        let a_moves = moves(&log, a_now);
+        let sent_at = a_moves
+            .iter()
+            .position(|m| {
+                (m.0, m.1, m.2, m.3.as_deref())
+                    == (
+                        BoardColumn::HumanReview,
+                        BoardColumn::InProgress,
+                        Some(CardMoveReason::SentBack),
+                        Some(NOTE),
+                    )
+            })
+            .ok_or(format!("missing SentBack move: {a_moves:?}"))?;
+        let failed_at = a_moves
+            .iter()
+            .position(|m| m.2 == Some(CardMoveReason::Failed))
+            .ok_or(format!("missing Failed move: {a_moves:?}"))?;
+        assert!(sent_at < failed_at, "{a_moves:?}");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// (e) A send back at a per-card review node moves the card with `sent_back` only: never
+/// Blocked as `failed` first, and never with the error sentence "Its agent's run ended with
+/// an error."
+#[tokio::test]
+async fn a_send_back_at_a_review_node_moves_only_with_sent_back_never_failed() -> TestResult {
+    let per_card_review_node = |f: &mut Value| {
+        if let Some(review) = f["turns"][3].as_object_mut() {
+            review.remove("gate");
+        }
+        for node in f["agents"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["node_id"] == "agent-review-gate")
+        {
+            node["gate_role"] = json!("HumanReview");
+        }
+    };
+    let b = bench(per_card_review_node, &[("A", "It works.")]).await?;
+    let outcome = async {
+        // Approve turn_3_impl's card gate so A stays in HumanReview and enters turn_3b_node_review.
+        let impl_gate = |s: &Session, g: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| {
+                g.iter()
+                    .any(|g| g.kind == GateKind::ApproveCard && g.card_id.as_ref() == Some(&c.id))
+            })
+        };
+        let (s, gates) = b.wait(false, impl_gate).await?;
+        let a = card(&s, "A")?.clone();
+        let g1 = gate_of(&gates, &a).ok_or("no impl gate")?.clone();
+        b.decide(&g1, GateDecision::Approve).await?;
+        let node_gate = |_: &Session, g: &[OpenGate]| {
+            g.iter()
+                .any(|g| g.kind == GateKind::NodeHumanReview && g.card_id.as_ref() == Some(&a.id))
+        };
+        let (_, gates) = b.wait(false, node_gate).await?;
+        let g2 = gates
+            .iter()
+            .find(|g| g.kind == GateKind::NodeHumanReview && g.card_id.as_ref() == Some(&a.id))
+            .ok_or("no node review gate")?
+            .clone();
+        b.decide(
+            &g2,
+            GateDecision::SendBack {
+                note: NOTE.to_owned(),
+            },
+        )
+        .await?;
+        let reopened = |_: &Session, g: &[OpenGate]| {
+            g.iter().any(|g| {
+                g.kind == GateKind::NodeHumanReview
+                    && g.card_id.as_ref() == Some(&a.id)
+                    && g.gate_id != g2.gate_id
+            })
+        };
+        let (s, _) = b.wait(false, reopened).await?;
+        let a_now = card(&s, "A")?;
+        assert_eq!(a_now.sent_back_count, 1);
+        let log = b.events().await?;
+        let a_moves = moves(&log, a_now);
+        assert!(
+            !a_moves
+                .iter()
+                .any(|m| m.1 == BoardColumn::Blocked || m.2 == Some(CardMoveReason::Failed)),
+            "unexpected failure move: {a_moves:?}"
+        );
+        assert!(
+            !a_moves.iter().any(|m| m
+                .3
+                .as_deref()
+                .is_some_and(|t| t.contains("ended with an error"))),
+            "unexpected error sentence: {a_moves:?}"
+        );
+        assert!(
+            a_moves.iter().any(|m| {
+                (m.0, m.1, m.2, m.3.as_deref())
+                    == (
+                        BoardColumn::HumanReview,
+                        BoardColumn::InProgress,
+                        Some(CardMoveReason::SentBack),
+                        Some(NOTE),
+                    )
+            }),
+            "missing SentBack move: {a_moves:?}"
+        );
         Ok(())
     }
     .await;

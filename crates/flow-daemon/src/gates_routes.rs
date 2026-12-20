@@ -13,9 +13,9 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    Actor, EventStore, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
-    GateDecisionRequest, GateId, NewEvent, OpenGate, SelectCardsRequest, Session, SessionCard,
-    SessionEvent, SessionId, now_utc_ms,
+    Actor, BoardColumn, CardExecutionState, CardId, EventStore, GateConflict, GateConflictReason,
+    GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind, NewEvent, OpenGate,
+    SelectCardsRequest, Session, SessionCard, SessionEvent, SessionId, now_utc_ms,
 };
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
@@ -31,9 +31,13 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    sessions_db::{finished_by_user, gate_closed_by},
+    session_driver::edit_session,
+    sessions_db::{finished_by_user, gate_closed_by, make_turn_activity_item},
     sessions_routes::{find_session_store_for_write, wake_driver},
 };
+
+/// Shown when a person sends back a whole review whose feeding cards are all Done.
+pub(crate) const ALL_CARDS_DONE_SEND_BACK: &str = "All cards this review covers are already Done, so a send back reaches no builder; approve the review, stop here, or take a Done card back first.";
 
 /// The gate decision routes (nested under `/api`).
 pub fn gates_router() -> Router<AppState> {
@@ -151,6 +155,29 @@ pub async fn decide_in_store_as(
         return Err(Spec002ApiError::not_found(format!("Gate '{gate_id}' not found")).into());
     };
     let open = open && gate_closed_by(session, &gate).is_none();
+    if open
+        && version == gate.version
+        && matches!(decision, GateDecision::SendBack { .. })
+        && all_feeding_cards_done(db, session, &gate).await?
+    {
+        if let Some(turn_id) = gate.turn_id.clone() {
+            let text = ALL_CARDS_DONE_SEND_BACK.to_owned();
+            let _ = edit_session(db, &session.id, None, |s| {
+                let Some(t) = s.turns.iter_mut().find(|t| t.id == turn_id) else {
+                    return Ok(false);
+                };
+                t.activity
+                    .push(make_turn_activity_item(text.clone(), now_utc_ms()));
+                Ok(true)
+            })
+            .await;
+        }
+        return Err(GateRouteError::Conflict(GateConflict {
+            error: ALL_CARDS_DONE_SEND_BACK.to_owned(),
+            reason: GateConflictReason::WrongKind,
+            current_version: gate.version,
+        }));
+    }
     check(&gate, open, version, &decision)?;
     // The note reaches an agent's prompt: it is scanned like any other note before anything
     // is written.
@@ -308,6 +335,43 @@ pub async fn decide_or_take_winner(
     let decisions = db.list_gate_decisions(&session.id).await?;
     let won = decisions.into_iter().rev().find(|d| d.gate_id == gate_id);
     Ok(won.map_or(Taken::GateGone, Taken::TookWinner))
+}
+
+/// Whether `gate` is a whole-step review whose feeding cards this round are all Done, so a
+/// send back reaches no builder.
+async fn all_feeding_cards_done(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate: &OpenGate,
+) -> Result<bool, DaemonError> {
+    if gate.card_id.is_some() {
+        return Ok(false);
+    }
+    let whole_review = (gate.kind == GateKind::NodeHumanReview && gate.sends_back == Some(false))
+        || gate.kind == GateKind::ApproveCard;
+    if !whole_review {
+        return Ok(false);
+    }
+    let cps = db.list_checkpoints(&session.id).await?;
+    let fed_cards: Vec<&CardId> = cps
+        .iter()
+        .filter(|cp| {
+            cp.state == CardExecutionState::Succeeded
+                && cp.round == Some(session.current_round)
+                && Some(&cp.turn_id) != gate.turn_id.as_ref()
+        })
+        .filter_map(|cp| cp.card_id.as_ref())
+        .collect();
+    if fed_cards.is_empty() {
+        return Ok(false);
+    }
+    Ok(fed_cards.into_iter().all(|id| {
+        session
+            .cards
+            .iter()
+            .find(|c| &c.id == id)
+            .is_some_and(|c| c.column == BoardColumn::Done)
+    }))
 }
 
 /// Whether `decision` may close `gate`, answered as a 409 body when it may not.
