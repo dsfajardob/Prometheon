@@ -219,6 +219,26 @@ where
 /// replay their frames onto the restored file; if one cannot be removed, nothing is renamed and
 /// the error says so. Then a copy synced to disk in the same folder is renamed over the store.
 async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
+    let archive = crate::backup::read_verified_archive(backup)
+        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
+    let expected_name = path.file_name().and_then(|n| n.to_str());
+    let db_bytes = expected_name
+        .and_then(|name| archive.files.get(name))
+        .or_else(|| {
+            (archive.files.len() == 1)
+                .then(|| archive.files.values().next())
+                .flatten()
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "pre-migration archive {} does not contain {}",
+                    backup.display(),
+                    expected_name.unwrap_or("database")
+                ),
+            )
+        })?;
     for suffix in ["-wal", "-shm"] {
         let stale = sidecar(path, suffix);
         match tokio::fs::remove_file(&stale).await {
@@ -236,10 +256,22 @@ async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
     }
     let tmp = sidecar(path, ".restore.tmp");
     let copied = async {
-        tokio::fs::copy(backup, &tmp).await?;
-        let file = tokio::fs::OpenOptions::new().write(true).open(&tmp).await?;
-        file.sync_all().await?;
-        drop(file);
+        let tmp_write = tmp.clone();
+        let bytes = db_bytes.to_vec();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, PRIVATE_FILE_MODE);
+            let mut file = opts.open(&tmp_write)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            make_file_private(&tmp_write)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         tokio::fs::rename(&tmp, path).await
     }
     .await;
@@ -279,18 +311,22 @@ async fn back_up(pool: &SqlitePool, path: &Path, from: u32) -> Result<PathBuf, D
         "{name}{BACKUP_MARKER}{}.v{from}.bak",
         now_unix_ms()
     ));
-    let Some(target) = backup.to_str() else {
+    let tmp_sqlite = sidecar(&backup, ".sqlite.tmp");
+    if tmp_sqlite.to_str().is_none() {
         return Err(DaemonError::BadRequest(format!(
             "the store path {} is not valid UTF-8, so it cannot be backed up before its upgrade; \
              move the folder to a UTF-8 path",
             path.display()
         )));
-    };
-    sqlx::query("VACUUM INTO ?1")
-        .bind(target.to_owned())
-        .execute(pool)
-        .await?;
-    make_file_private(&backup)?;
+    }
+    let snap = async {
+        crate::db::vacuum_into_path(pool, &tmp_sqlite).await?;
+        Ok::<Vec<u8>, DaemonError>(tokio::fs::read(&tmp_sqlite).await?)
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&tmp_sqlite).await;
+    let db_bytes = snap?;
+    crate::backup::write_single_db_archive(&backup, name, from, db_bytes)?;
     Ok(backup)
 }
 

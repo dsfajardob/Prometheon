@@ -15,6 +15,7 @@ pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod avatar;
+pub mod backup;
 pub mod breakpoints_routes;
 pub mod builder_db;
 pub mod builder_mcp;
