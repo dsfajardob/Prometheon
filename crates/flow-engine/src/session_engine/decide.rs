@@ -214,14 +214,20 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         .count();
     if let (true, false, Some(turn)) = (out.len() == card_holds, active, open.first()) {
         let stall = stalled(state, turn);
-        let failed = matches!(
-            stall,
-            EngineCommand::Hold {
-                reason: HoldReason::Failed,
-                ..
-            }
-        );
-        if card_holds == 0 || failed {
+        let failed = if let EngineCommand::Hold {
+            turn_id: Some(t),
+            reason: HoldReason::Failed,
+        } = &stall
+        {
+            Some(t.clone())
+        } else {
+            None
+        };
+        // One hold per turn: the failure wins over the gate holds of its own turn.
+        if let Some(t) = &failed {
+            out.retain(|c| !matches!(c, EngineCommand::Hold { turn_id: Some(h), .. } if h == t));
+        }
+        if card_holds == 0 || failed.is_some() {
             out.push(stall);
         }
     }
@@ -288,9 +294,7 @@ fn reenter(state: &SessionState, review: &PlannedTurn, out: &mut Vec<EngineComma
         dispatch_then_hold(state, turn, previous, holds, out);
     }
     let busy = state.units.iter().any(|((t, _), u)| {
-        u.round == state.round
-            && line.iter().any(|l| &l.turn_id == t)
-            && !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed)
+        u.round == state.round && line.iter().any(|l| &l.turn_id == t) && in_flight(&u.phase)
     });
     let uncovered = state
         .open_cards()
@@ -1435,6 +1439,29 @@ pub(super) mod tests {
         };
         let s = run(s, &[approve, to_done])?;
         assert_eq!(decide(&s), [failed]);
+        Ok(())
+    }
+
+    /// A unit of the gated step that fails for good while another card waits at that step's
+    /// gate: the turn gets one hold, the failure, and deciding again gives the same answer.
+    #[test]
+    fn a_failure_and_a_card_gate_on_one_turn_give_one_hold() -> Res<()> {
+        let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("review", 2, gated)?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &[])])?;
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let s = pass(s, &key("impl", Some("C2"), 1)?)?;
+        let impl_id = TurnId::new("trn_impl");
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: impl_id }])?;
+        let s = pass(s, &key("review", Some("C1"), 1)?)?;
+        let s = run(s, &[card_opened("g1", "review", "C1")?])?;
+        let s = fail(s, &key("review", Some("C2"), 1)?)?;
+        let failed = hold(s.turns.get(1), HoldReason::Failed);
+        assert_eq!(decide(&s), [failed]);
+        assert_eq!(decide(&s), decide(&s));
         Ok(())
     }
 
