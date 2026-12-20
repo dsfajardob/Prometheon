@@ -70,6 +70,8 @@ const QUESTION: &str = "Which field comes first?";
 /// The fake CLI (Node): `ONE` asks `w2` and `o1` through the tool endpoint and logs both
 /// outcomes in `asks.log`; a consult (its prompt holds the question) answers `FIELD-ANSWER`;
 /// `CHECK` approves; `PLAN` gives card K-1 tagged `a`; an owner logs `<prompt word> <card>`.
+/// `SPEC_SIZE` answers a Small spec; `MAKE_PLAN` writes `docs/plan.md` and answers three L
+/// cards, two of them put off once its prompt carries the plan check's refusal.
 fn fake_cli(root: &Path) -> TestResult<std::path::PathBuf> {
     let (cli, r) = (root.join("hermes"), root.display());
     let script = format!(
@@ -94,6 +96,14 @@ async function ask(to) {{
   if (p.includes('ONE')) {{ log('asks.log', await ask('w2')); log('asks.log', await ask('o1')); return console.log('one'); }}
   if (p.includes('TWO')) return console.log('two');
   if (p.includes('CHECK')) {{ log('checks.log', 'check'); return console.log('approved'); }}
+  if (p.includes('MAKE_PLAN')) {{
+    const fixed = p.includes('too big for the appetite');
+    fs.mkdirSync('docs', {{ recursive: true }});
+    fs.writeFileSync('docs/plan.md', fixed ? 'plan 2\n' : 'plan 1\n');
+    const card = (n, later) => ({{ code: 'K-' + n, title: 'C' + n, brief: 'x', size: 'L', later }});
+    return console.log(JSON.stringify([card(1, false), card(2, fixed), card(3, fixed)]));
+  }}
+  if (p.includes('SPEC_SIZE')) return console.log('Size: Small\n# Spec');
   if (p.includes('PLAN')) return console.log('[{{"code":"K-1","title":"One","brief":"x","tags":["a"]}}]');
   const owner = p.match(/OWNER_\w+ card=\S+/);
   if (owner) log('runs.log', owner[0]);
@@ -115,12 +125,8 @@ fn talk(id: &str, from: &str, to: &str, step: Option<&str>) -> Value {
     json!({"id": id, "from_node": from, "to_node": to, "direction": "two_way", "turn_id": step})
 }
 
-/// Step `talk` (writers `w1`, `w2`, checked by `chk`), step `plan` (card K-1, no gate) and
-/// the per-card step `build` (router `rt`: tag `a` to `o1`, the rest to `o2`).
-#[tokio::test]
-async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
-    let tmp = tempfile::TempDir::new()?;
-    let root = std::fs::canonicalize(tmp.path())?;
+/// Boots the daemon over the fake CLI with a project of `<root>/ws` (made if missing).
+async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value)> {
     let ws = root.join("ws");
     std::fs::create_dir_all(&ws)?;
     let config = DaemonConfig {
@@ -129,19 +135,20 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let detector = Arc::new(FakeHermes(fake_cli(&root)?));
+    let detector = Arc::new(FakeHermes(fake_cli(root)?));
     let d = start_daemon_with_detector(support::accepted(config), detector).await?;
     let req = json!({"name": "P", "description": "", "root_path": ws});
     let project = send(&d, Method::POST, "/api/projects", req).await?;
+    Ok((d, project))
+}
+
+/// Saves one agent per `(node, step, prompt, kind, output file)` and gives its flow binding.
+async fn add_agents(
+    d: &RunningDaemon,
+    nodes: &[(&str, &str, &str, &str, Option<&str>)],
+) -> TestResult<Vec<Value>> {
     let mut agents = Vec::new();
-    for (node, step, prompt, kind) in [
-        ("w1", "talk", "ONE", "Text"),
-        ("w2", "talk", "TWO", "Text"),
-        ("chk", "talk", "CHECK", "Verdict"),
-        ("n_plan", "plan", "PLAN", "Cards"),
-        ("o1", "build", "OWNER_A card={{card.code}}", "Any"),
-        ("o2", "build", "OWNER_B card={{card.code}}", "Any"),
-    ] {
+    for &(node, step, prompt, kind, file) in nodes {
         let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
         let contract = match kind {
             "Verdict" | "Cards" => json!({"kind": kind.to_lowercase()}),
@@ -150,9 +157,32 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
         let profile = json!({"project_id": null, "name": format!("Talk test {node}"), "role": "Worker", "avatar_cas_hash": null,
             "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
             "output_contract": contract, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
-        let body = send(&d, Method::POST, "/api/agents", profile).await?;
-        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "output_kind": kind, "position": {"x": 1, "y": 0}}));
+        let body = send(d, Method::POST, "/api/agents", profile).await?;
+        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "output_kind": kind,
+            "output_globs": file.into_iter().collect::<Vec<_>>(), "position": {"x": 1, "y": 0}}));
     }
+    Ok(agents)
+}
+
+/// Step `talk` (writers `w1`, `w2`, checked by `chk`), step `plan` (card K-1, no gate) and
+/// the per-card step `build` (router `rt`: tag `a` to `o1`, the rest to `o2`).
+#[tokio::test]
+async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project) = boot(&root).await?;
+    let agents = add_agents(
+        &d,
+        &[
+            ("w1", "talk", "ONE", "Text", None),
+            ("w2", "talk", "TWO", "Text", None),
+            ("chk", "talk", "CHECK", "Verdict", None),
+            ("n_plan", "plan", "PLAN", "Cards", None),
+            ("o1", "build", "OWNER_A card={{card.code}}", "Any", None),
+            ("o2", "build", "OWNER_B card={{card.code}}", "Any", None),
+        ],
+    )
+    .await?;
     let routes = json!([{"id": "r_a", "when": "tag == 'a'", "is_default": false}, {"id": "rest", "is_default": true}]);
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_talk", "name": "talk", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
@@ -207,5 +237,98 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
         talks.contains(QUESTION) && talks.contains("FIELD-ANSWER"),
         "{talks}"
     );
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {out:?}").into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// In a Git workspace the plan check refuses the first plan, whose node (handed the spec step's
+/// workspace) committed its captured file; the repair starts from the session branch, so the
+/// repaired plan and its file go on it, and the selection gate opens.
+#[tokio::test]
+async fn a_repaired_plan_goes_on_the_session_branch() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let (d, project) = boot(&root).await?;
+    let agents = add_agents(
+        &d,
+        &[
+            ("n_spec", "spec", "SPEC_SIZE", "Text", None),
+            ("n_plan", "plan", "MAKE_PLAN", "Cards", Some("docs/plan.md")),
+            ("n_build", "build", "BUILD", "Any", None),
+        ],
+    )
+    .await?;
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_plan", "name": "plan", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "spec", "order_index": 1, "title": "spec", "description": "", "output_kind": "Text"},
+            {"id": "plan", "order_index": 2, "title": "plan", "description": "", "output_kind": "Cards", "gate": {"kind": "select_items"}},
+            {"id": "build", "order_index": 3, "title": "build", "description": "", "step_mode": "per_card_loop"}],
+        "agents": agents, "inputs": [], "loops": [],
+        "connections": [link(("start", "out"), ("n_spec", "prompt")), link(("n_spec", "text"), ("n_plan", "prompt")),
+            link(("n_spec", "workspace"), ("n_plan", "workspace")),
+            link(("n_plan", "text"), ("n_build", "prompt"))],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    send(&d, Method::POST, "/api/flows", graph).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_plan", "title": "p", "brief": "Goal", "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let mut gate = None;
+    for _ in 0..400 {
+        let items = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+        let open = (items.as_array().into_iter().flatten())
+            .any(|i| i["session_id"] == json!(sid) && i["gate"]["kind"] == "select_items");
+        let uri = format!("/api/sessions/{sid}");
+        let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?)?;
+        if open || s.status == SessionStatus::Failed {
+            gate = Some((open, s));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    let (open, s) = gate.ok_or("the session never reached the gate")?;
+    let activity: Vec<&str> = (s.turns.iter().flat_map(|t| &t.activity))
+        .map(|a| a.text.as_str())
+        .collect();
+    assert!(open, "{:?} {activity:?}", s.status);
+    let later: Vec<&str> = (s.cards.iter().filter(|c| c.later == Some(true)))
+        .map(|c| c.code.as_str())
+        .collect();
+    assert_eq!(later, ["K-2", "K-3"]);
+    let branch = git(
+        &ws,
+        &[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "prometheon/session-*",
+        ],
+    )?;
+    let plan = git(&ws, &["show", &format!("{branch}:docs/plan.md")])?;
+    assert_eq!(plan, "plan 2");
     Ok(())
 }

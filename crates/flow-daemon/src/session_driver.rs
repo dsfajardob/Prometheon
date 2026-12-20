@@ -3060,6 +3060,19 @@ impl Driver {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
                 }
+                // Its work must follow its branch: a workspace an earlier run handed on starts
+                // at the branch's head, which holds that work and what this unit committed
+                // since (the first answer of a repair).
+                if let Some(b) = &branch {
+                    for node in &mut slice.graph.nodes {
+                        if let NodeKind::Input {
+                            value: FlowValue::Workspace(snap),
+                        } = &mut node.kind
+                        {
+                            snap.commit_sha.clone_from(&b.base);
+                        }
+                    }
+                }
                 let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
                     Some(from) => {
                         let db = self.store.db();
