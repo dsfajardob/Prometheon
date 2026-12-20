@@ -8,12 +8,15 @@ use std::{
 };
 
 use flow_contracts::{
-    BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, GateKind, OutputFinding,
-    OutputKind, OutputValidationRecord, StepMode, TurnId,
+    BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
+    OutputFinding, OutputKind, OutputValidationRecord, StepId, StepMode, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
-use super::gates::{EngineGate, GateConflictError, apply_gate_decision};
+use super::{
+    gates::{EngineGate, GateConflictError, apply_gate_decision},
+    integration::{IntegrationEnd, all_settled, integration_due, integration_step},
+};
 use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
@@ -93,6 +96,8 @@ pub struct EngineCard {
     pub column: BoardColumn,
     /// Whether the user picked this card for the session's per-card steps.
     pub selected: bool,
+    /// What kind of card this is (`Work` by default).
+    pub kind: CardKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +128,12 @@ pub struct SessionState {
     /// The cards a person returned to the Backlog in this round: the round goes on without
     /// them (none is started again in it) and a later round may take them up.
     pub returned: BTreeSet<CardId>,
+    /// The turn of this flow's integration step (found by shape), when the flow has one.
+    pub integration_turn: Option<TurnId>,
+    /// Each round's Integration card, keyed by round number.
+    pub integration_cards: BTreeMap<u32, CardId>,
+    /// How each integration attempt ended, once its run finished and was classified.
+    pub integration_ends: BTreeMap<UnitKey, IntegrationEnd>,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -183,6 +194,22 @@ pub enum EngineEvent {
         key: UnitKey,
         approved: bool,
     },
+    /// Ties an existing Integration card to `round` (for live runs and log replay).
+    IntegrationCardLinked {
+        round: u32,
+        card_id: CardId,
+    },
+    /// The integration unit's passing run was classified as `Clean`, `FixesToReview`, or
+    /// `NotFixed`.
+    IntegrationEnded {
+        key: UnitKey,
+        end: IntegrationEnd,
+    },
+    /// A round's Integration card was not fixed and became a selected `Backlog` `Regression`
+    /// card for the next round.
+    CardBecameRegression {
+        card_id: CardId,
+    },
 }
 
 /// Why an event does not fit the state.
@@ -228,7 +255,76 @@ impl SessionState {
             default_max_parallel_cards: None,
             reopened: None,
             returned: BTreeSet::new(),
+            integration_turn: None,
+            integration_cards: BTreeMap::new(),
+            integration_ends: BTreeMap::new(),
         }
+    }
+
+    /// Marks the turn whose step id is `step_id` as this session's integration step (`None`
+    /// clears it).
+    pub fn set_integration_step(&mut self, step_id: Option<&StepId>) {
+        self.integration_turn = step_id.and_then(|id| {
+            self.turns
+                .iter()
+                .find(|t| &t.step.id == id)
+                .map(|t| t.turn_id.clone())
+        });
+    }
+
+    /// Finds the integration step by its shape in `graph` (`integration_step`) and marks its
+    /// turn on this state.
+    pub fn set_integration_from_graph(&mut self, graph: &FlowGraph) {
+        let steps: Vec<FlowTurnDef> = self.turns.iter().map(|t| t.step.clone()).collect();
+        let step_id = integration_step(graph, &steps).map(|s| s.step_id);
+        self.set_integration_step(step_id.as_ref());
+    }
+
+    #[must_use]
+    pub fn is_integration_turn(&self, turn: &PlannedTurn) -> bool {
+        self.integration_turn.as_ref() == Some(&turn.turn_id)
+    }
+
+    /// The card linked as the current round's Integration card, if any.
+    #[must_use]
+    pub fn round_integration_card(&self) -> Option<&EngineCard> {
+        let id = self.integration_cards.get(&self.round)?;
+        self.cards.iter().find(|c| &c.id == id)
+    }
+
+    /// How the current round's latest attempt of `turn_id` ended, if classified.
+    #[must_use]
+    pub fn integration_end_for(&self, turn_id: &TurnId) -> Option<&IntegrationEnd> {
+        let unit = self.current_unit(turn_id, None)?;
+        let key = UnitKey {
+            turn_id: turn_id.clone(),
+            card_id: None,
+            attempt: unit.attempt,
+        };
+        self.integration_ends.get(&key)
+    }
+
+    /// The current round's Integration card when the integration step approved it (ended
+    /// `Clean` or its fixes gate was approved) and it is not `Done` yet.
+    #[must_use]
+    pub fn integration_card_to_done(&self) -> Option<CardId> {
+        let turn_id = self.integration_turn.as_ref()?;
+        if self.completed_this_round(turn_id) || !self.succeeded(turn_id, None) {
+            return None;
+        }
+        let card = self.round_integration_card()?;
+        if card.kind != CardKind::Integration || card.column == BoardColumn::Done {
+            return None;
+        }
+        let ready = match self.integration_end_for(turn_id) {
+            Some(IntegrationEnd::Clean) | None => true,
+            Some(IntegrationEnd::FixesToReview) => {
+                self.card_gate(turn_id, &card.id).map(|g| &g.decision)
+                    == Some(&Some(GateDecision::Approve))
+            }
+            Some(IntegrationEnd::NotFixed { .. }) => false,
+        };
+        ready.then(|| card.id.clone())
     }
 
     #[must_use]
@@ -348,12 +444,13 @@ impl SessionState {
         })
     }
 
-    /// The steps that run once over all cards after the first per-card step and review them.
+    /// The steps that run once over all cards after the first per-card step and review them
+    /// (excluding the flow's integration step, which has its own rules).
     pub fn whole_reviews(&self) -> impl Iterator<Item = &PlannedTurn> {
         let first = self.turns.iter().position(PlannedTurn::per_card);
         let after = first.map_or(self.turns.len(), |p| p.saturating_add(1));
         let later = self.turns.iter().skip(after);
-        later.filter(|t| !t.per_card() && t.reviews())
+        later.filter(|t| !t.per_card() && t.reviews() && !self.is_integration_turn(t))
     }
 
     #[must_use]
@@ -528,7 +625,9 @@ impl SessionState {
     /// Whether the user picked any card for the per-card steps.
     #[must_use]
     pub fn has_cards(&self) -> bool {
-        self.cards.iter().any(|c| c.selected)
+        self.cards
+            .iter()
+            .any(|c| c.selected && c.kind != CardKind::Integration)
     }
 
     /// Whether a card with this code is on the board and `Done`.
@@ -539,11 +638,14 @@ impl SessionState {
             .any(|c| c.code == code && c.column == BoardColumn::Done)
     }
 
-    /// The selected cards that still have per-card work, `Done` cards and the cards returned
-    /// to the Backlog this round left out.
+    /// The selected cards that still have per-card work, `Done` cards, `Integration` cards and
+    /// the cards returned to the Backlog this round left out.
     pub fn open_cards(&self) -> impl Iterator<Item = &EngineCard> {
         self.cards.iter().filter(|c| {
-            c.selected && c.column != BoardColumn::Done && !self.returned.contains(&c.id)
+            c.selected
+                && c.kind != CardKind::Integration
+                && c.column != BoardColumn::Done
+                && !self.returned.contains(&c.id)
         })
     }
 
@@ -558,8 +660,34 @@ impl SessionState {
         })
     }
 
+    fn integration_turn_done(&self, turn: &PlannedTurn) -> bool {
+        let Some(unit) = self.current_unit(&turn.turn_id, None) else {
+            return all_settled(self) && integration_due(self).is_none();
+        };
+        if unit.phase != UnitPhase::Succeeded {
+            return false;
+        }
+        let card = self.round_integration_card();
+        match self.integration_end_for(&turn.turn_id) {
+            Some(IntegrationEnd::NotFixed { .. }) => true,
+            Some(IntegrationEnd::FixesToReview) => match card {
+                Some(c) => {
+                    c.column == BoardColumn::Done
+                        && self.card_gate(&turn.turn_id, &c.id).map(|g| &g.decision)
+                            == Some(&Some(GateDecision::Approve))
+                }
+                None => true,
+            },
+            Some(IntegrationEnd::Clean) | None => {
+                card.is_none_or(|c| c.column == BoardColumn::Done)
+            }
+        }
+    }
+
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
-        if self.is_whole_review(turn) {
+        if self.is_integration_turn(turn) {
+            self.integration_turn_done(turn)
+        } else if self.is_whole_review(turn) {
             self.approved(turn, None)
                 && !self.open_cards().any(|c| self.card_approved(&c.id))
                 && self.awaited_by_review(turn).is_empty()
@@ -600,7 +728,22 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 }
             });
             let mut card = card.clone();
-            card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+            match card.kind {
+                CardKind::Integration => {
+                    card.selected = false;
+                    if state.round > 0 {
+                        state.integration_cards.insert(state.round, card.id.clone());
+                    }
+                }
+                CardKind::FollowUp => {
+                    // A FollowUp card is never selected by a round on its own; only an explicit
+                    // selection decision that names it selects it.
+                    card.selected = chosen.is_some_and(|ids| ids.contains(&card.id.0));
+                }
+                CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+                    card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+                }
+            }
             state.cards.push(card);
         }
         EngineEvent::CardMoved { card_id, to } => {
@@ -727,12 +870,70 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             gate_id,
             version,
             decision,
-        } => apply_gate_decision(&mut state, gate_id, *version, decision)?,
+        } => {
+            apply_gate_decision(&mut state, gate_id, *version, decision)?;
+            match decision {
+                GateDecision::Select { .. } => {
+                    for card in &mut state.cards {
+                        if card.kind == CardKind::Integration {
+                            card.selected = false;
+                        }
+                    }
+                }
+                GateDecision::SendBack { .. } => {
+                    let is_int = state.gates.iter().any(|g| {
+                        &g.gate.gate_id == gate_id
+                            && g.gate.turn_id.is_some()
+                            && g.gate.turn_id == state.integration_turn
+                    });
+                    if is_int
+                        && let Some(turn_id) = state.integration_turn.clone()
+                        && let Some(unit) = state.units.get_mut(&(turn_id, None))
+                        && unit.round == state.round
+                        && unit.phase == UnitPhase::Succeeded
+                    {
+                        unit.phase = UnitPhase::Retry;
+                    }
+                }
+                GateDecision::Approve | GateDecision::Stop => {}
+            }
+        }
         EngineEvent::VerdictGiven { key, approved } => {
             if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
                 return Err(ApplyError::UnexpectedUnit(key.clone()));
             }
             state.verdicts.insert(key.clone(), *approved);
+        }
+        EngineEvent::IntegrationCardLinked { round, card_id } => {
+            if !state.cards.iter().any(|c| &c.id == card_id) {
+                return Err(ApplyError::UnknownCard(card_id.clone()));
+            }
+            state.integration_cards.insert(*round, card_id.clone());
+        }
+        EngineEvent::IntegrationEnded { key, end } => {
+            if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            state.integration_ends.insert(key.clone(), end.clone());
+            if matches!(end, IntegrationEnd::NotFixed { .. })
+                && let Some(card_id) = state.integration_cards.get(&state.round).cloned()
+                && let Some(card) = state.cards.iter_mut().find(|c| c.id == card_id)
+                && card.kind == CardKind::Integration
+            {
+                card.kind = CardKind::Regression;
+                card.column = BoardColumn::Backlog;
+                card.selected = true;
+            }
+        }
+        EngineEvent::CardBecameRegression { card_id } => {
+            let card = state
+                .cards
+                .iter_mut()
+                .find(|c| &c.id == card_id)
+                .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?;
+            card.kind = CardKind::Regression;
+            card.column = BoardColumn::Backlog;
+            card.selected = true;
         }
     }
     Ok(state)
