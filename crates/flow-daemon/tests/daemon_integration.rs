@@ -2095,10 +2095,18 @@ async fn asset_routes_resolve_blobs_lazily_across_workspace_list() -> TestResult
             &NodeId::from("n_u"),
         )
         .await?;
+    // The trigger tick (`triggers_service::spawn`) reads every known workspace once a second
+    // and caches its store, from the first instant of a daemon's life: a restarted daemon
+    // would race it to the empty cache below. The emergency stop's hold on triggers is kept
+    // in state.db and restored before the tick starts, so the restarted daemon opens no store
+    // on its own and only the asset route can open one.
+    let held = daemon.state().emergency_stop.stop(daemon.state()).await;
+    assert!(held.triggers_suspended);
     daemon.shutdown().await;
 
     // Restart so no workspace store is cached in memory; GET /api/assets/{hash} resolves lazily.
     let restarted = start_test_daemon(&data_dir, None).await?;
+    assert!(restarted.state().emergency_stop.triggers_suspended());
     assert_eq!(
         restarted
             .state()
