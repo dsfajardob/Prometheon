@@ -293,6 +293,7 @@ pub(crate) fn set_graph_default_yolo(graph: &mut FlowGraph, settings: Option<&Fl
         (None, Some(yolo)) => {
             graph.ui_meta = Some(FlowGraphUiMeta {
                 default_yolo: Some(yolo),
+                requested_brain_write_node_ids: None,
                 ..FlowGraphUiMeta::default()
             });
         }
@@ -1404,9 +1405,15 @@ async fn prepare_imported_flow(
     report.missing_env_names = Some(missing_env_names);
 
     quarantined.is_template = is_template;
-    let graph = TurnRoundFlowEngine
+    let mut graph = TurnRoundFlowEngine
         .compile_config_to_graph(&quarantined)
         .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+    if !report.requested_brain_write_node_ids.is_empty() {
+        graph
+            .ui_meta
+            .get_or_insert_with(Default::default)
+            .requested_brain_write_node_ids = Some(report.requested_brain_write_node_ids.clone());
+    }
     if let Err(errors) = validate_authored_flow(&graph) {
         return Err(DaemonError::Validation(errors));
     }
@@ -1577,6 +1584,7 @@ pub(crate) fn parse_create_flow_payload(
             let step_id = StepId::from("turn_1");
             Some(FlowGraphUiMeta {
                 default_yolo: None,
+                requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     id: step_id.clone(),
                     order_index: 1,

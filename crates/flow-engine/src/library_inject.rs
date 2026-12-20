@@ -17,13 +17,18 @@ use flow_contracts::{
 };
 use serde_json::Value;
 
+use crate::plugin_enablement::{
+    ResolvedHostGrants, filter_grants_for_manifest, resolve_host_grants,
+};
+
 /// Every `PROMETHEON_*` variable the host gives a plugin server.
-pub const PLUGIN_ENV_KEYS: [&str; 11] = [
+pub const PLUGIN_ENV_KEYS: [&str; 12] = [
     "PROMETHEON_PLUGIN_ROOT",
     "PROMETHEON_WORKSPACE_ROOT",
     "PROMETHEON_PLUGIN_DATA_DIR",
     "PROMETHEON_RUN_ID",
     "PROMETHEON_PLUGIN_SETTINGS_JSON",
+    "PROMETHEON_PLUGIN_GRANTS_JSON",
     "PROMETHEON_NODE_ID",
     "PROMETHEON_AGENT_ID",
     "PROMETHEON_SESSION_ID",
@@ -58,6 +63,8 @@ pub struct PluginEnvContext<'a> {
     pub run_id: Option<&'a RunId>,
     /// The settings the plugin is effective with.
     pub settings: &'a BTreeMap<String, Value>,
+    /// Host grants filtered to `permissions.uses_grants`; emitted only when non-empty.
+    pub grants: Option<&'a BTreeMap<String, bool>>,
     pub node_id: Option<&'a NodeId>,
     pub agent_id: Option<&'a AgentId>,
     pub session_id: Option<&'a SessionId>,
@@ -79,12 +86,27 @@ pub fn plugin_server_env(
 ) -> PluginServerEnv {
     let path = |d: &Path| d.to_string_lossy().into_owned();
     let data_dir = WorkspacePaths::of(ctx.data_root).plugin_data_dir(&manifest.plugin_id);
+    let uses = manifest
+        .permissions
+        .as_ref()
+        .map_or(&[][..], |p| p.uses_grants.as_slice());
+    let allowed_grants: Option<BTreeMap<&String, bool>> = ctx.grants.map(|m| {
+        m.iter()
+            .filter(|(k, _)| uses.iter().any(|u| u == *k))
+            .map(|(k, v)| (k, *v))
+            .collect()
+    });
+    let grants_json = allowed_grants
+        .as_ref()
+        .filter(|m| !m.is_empty())
+        .and_then(|m| serde_json::to_string(m).ok());
     let values = [
         ctx.plugin_root.map(path),
         Some(path(ctx.workspace_root)),
         data_dir.as_deref().map(path),
         ctx.run_id.map(|v| v.as_str().to_owned()),
         serde_json::to_string(ctx.settings).ok(),
+        grants_json,
         ctx.node_id.map(|v| v.as_str().to_owned()),
         ctx.agent_id.map(|v| v.as_str().to_owned()),
         ctx.session_id.map(|v| v.as_str().to_owned()),
@@ -352,6 +374,29 @@ pub fn assemble_library_injection(
     run_id: &RunId,
     ctx: &PluginRunContext<'_>,
 ) -> AssembledLibraryInjection {
+    let default_grants = resolve_host_grants(&[], ctx.kind, false, false);
+    assemble_library_injection_with_grants(
+        base_permissions,
+        attached_items,
+        harness_capabilities,
+        workspace_paths,
+        run_id,
+        ctx,
+        Some(&default_grants),
+    )
+}
+
+/// [`assemble_library_injection`] with explicit resolved host grants for the node.
+#[must_use]
+pub fn assemble_library_injection_with_grants(
+    base_permissions: &ToolPermissions,
+    attached_items: &[LibraryInjectionItem],
+    harness_capabilities: &HarnessCapabilities,
+    workspace_paths: &WorkspacePaths,
+    run_id: &RunId,
+    ctx: &PluginRunContext<'_>,
+    host_grants: Option<&ResolvedHostGrants>,
+) -> AssembledLibraryInjection {
     let is_consult = ctx.kind == PluginRunKind::Consult;
     let mut permissions = base_permissions.clone();
     if is_consult {
@@ -465,6 +510,11 @@ pub fn assemble_library_injection(
                     continue;
                 };
                 if let Some(mcp) = m.mcp_server.as_ref().filter(|_| server_plugin == pid) {
+                    let uses = m
+                        .permissions
+                        .as_ref()
+                        .map_or(&[][..], |p| p.uses_grants.as_slice());
+                    let filtered_grants = host_grants.map(|g| filter_grants_for_manifest(g, uses));
                     let built = plugin_server_env(
                         m,
                         &PluginEnvContext {
@@ -473,6 +523,7 @@ pub fn assemble_library_injection(
                             data_root: &workspace_paths.workspace_root,
                             run_id: Some(run_id),
                             settings: &effective.settings,
+                            grants: filtered_grants.as_ref(),
                             node_id: Some(ctx.node_id),
                             agent_id: ctx.agent_id,
                             session_id: ctx.session_id,
@@ -1017,5 +1068,79 @@ mod tests {
         let c = ctx(&node, PluginRunKind::Work, &on);
         let out = assemble_library_injection(&base_perms(), &items, &caps, &ws, &run_id, &c);
         assert!(out.task_prompt_prepend.is_empty());
+    }
+
+    #[test]
+    fn plugin_grants_json_is_emitted_only_for_declared_uses_grants() {
+        let ws = Path::new("/work/app");
+        let settings = BTreeMap::new();
+        let grants = BTreeMap::from([
+            ("brain_write".to_owned(), true),
+            ("knowledge_enabled".to_owned(), false),
+        ]);
+        let mk_manifest = |uses: Value| -> PrometheonPluginManifest {
+            serde_json::from_value(json!({
+                "schema_version": 2,
+                "plugin_id": "p",
+                "name": "P",
+                "version": "1.0.0",
+                "description": "D",
+                "capabilities": [],
+                "env_names": [],
+                "settings_schema": [],
+                "permissions": { "uses_grants": uses }
+            }))
+            .unwrap_or_else(|e| panic!("manifest: {e}"))
+        };
+        let env_for = |uses: Value, g: Option<&BTreeMap<String, bool>>| {
+            plugin_server_env(
+                &mk_manifest(uses),
+                &PluginEnvContext {
+                    plugin_root: None,
+                    workspace_root: ws,
+                    data_root: ws,
+                    run_id: None,
+                    settings: &settings,
+                    grants: g,
+                    node_id: None,
+                    agent_id: None,
+                    session_id: None,
+                    turn_id: None,
+                    invocation_kind: "work",
+                    baseline_env_names: &[],
+                },
+            )
+        };
+
+        let none_declared = env_for(json!([]), Some(&grants));
+        assert!(
+            !none_declared
+                .set
+                .contains_key("PROMETHEON_PLUGIN_GRANTS_JSON")
+        );
+        assert!(
+            none_declared
+                .unset
+                .iter()
+                .any(|k| k == "PROMETHEON_PLUGIN_GRANTS_JSON")
+        );
+
+        let one_declared = env_for(json!(["brain_write"]), Some(&grants));
+        assert_eq!(
+            one_declared
+                .set
+                .get("PROMETHEON_PLUGIN_GRANTS_JSON")
+                .map(String::as_str),
+            Some(r#"{"brain_write":true}"#),
+        );
+
+        let both_declared = env_for(json!(["brain_write", "knowledge_enabled"]), Some(&grants));
+        assert_eq!(
+            both_declared
+                .set
+                .get("PROMETHEON_PLUGIN_GRANTS_JSON")
+                .map(String::as_str),
+            Some(r#"{"brain_write":true,"knowledge_enabled":false}"#),
+        );
     }
 }
