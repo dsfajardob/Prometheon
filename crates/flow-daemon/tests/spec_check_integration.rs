@@ -653,6 +653,76 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     Ok(())
 }
 
+/// In a Git workspace with the document sync off: a later Code step whose agent edits the
+/// locked `spec.md` (neither declared nor captured by that step) is refused once with the file
+/// named, from what Git says its unit changed on its branch; a later step that does not touch
+/// it passes at once.
+#[tokio::test]
+async fn in_git_a_later_step_that_changes_a_locked_document_it_does_not_declare_is_refused()
+-> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (ws, state) = (dirs.1.path(), dirs.2.path());
+    git(ws, &["init", "-q", "-b", "main"])?;
+    std::fs::write(ws.join("README.md"), "# Repo\n")?;
+    git(ws, &["add", "-A"])?;
+    git(ws, &["commit", "-q", "-m", "init"])?;
+    let commit = "git add -A && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=T \
+        -c user.email=t@t.invalid -c commit.gpgsign=false commit -q -m work";
+    let script = format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
+         *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\n\
+         *BUILD*) echo x >> \"$d/build.log\"; echo changed >> spec.md; echo x >> app.txt; {commit}; echo built ;;\n\
+         *OTHER*) echo x >> \"$d/other.log\"; echo y >> other.txt; {commit}; echo done ;;\nesac\n",
+        state.display()
+    );
+    let d = boot_with(&dirs, &script).await?;
+    let code = json!({"kind": "code"});
+    add_agents(
+        &d,
+        &dirs,
+        &[("agt_build", "BUILD", &code), ("agt_other", "OTHER", &code)],
+    )
+    .await?;
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let [writer, checker] = spec_agents();
+    let later = |id: &str, order: u32| json!({"id": id, "order_index": order, "title": id, "description": "", "output_kind": "Code"});
+    let node = |id: &str, agent: &str, step: &str| json!({"node_id": id, "label": id, "agent_id": agent, "turn_id": step, "position": {"x": 2, "y": 0}});
+    let flow = json!({
+        "schema_version": 1, "flow_id": "flw_lock", "name": "lock", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [spec_step(None), later("build", 2), later("other", 3)],
+        "agents": [writer, checker, node("n_build", "agt_build", "build"), node("n_other", "agt_other", "other")],
+        "connections": [link("e1", "start", "out", "n_spec"), link("e2", "n_spec", "text", "n_check"),
+            link("e3", "n_spec", "text", "n_build"), link("e4", "n_build", "text", "n_other")],
+        "inputs": [], "loops": [],
+    });
+    let project = add_flow_and_project(&d, &dirs, flow).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_lock", "title": "l", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let sid = ok(&d, Method::POST, "/api/sessions", req).await?;
+    let sid = sid["id"].as_str().ok_or("no session id")?;
+    let s = wait_for(&d, sid, |s| s.status == SessionStatus::Completed).await?;
+    let refusals = |title: &str| -> TestResult<Vec<String>> {
+        let turn = s.turns.iter().find(|t| t.title == title).ok_or("no turn")?;
+        let texts = turn.activity.iter().map(|a| a.text.clone());
+        Ok(texts.filter(|t| t.starts_with("Refused once")).collect())
+    };
+    let build = refusals("build")?;
+    assert!(
+        build.len() == 1 && build[0].contains("'spec.md' was locked when step 'spec' passed"),
+        "{build:?}"
+    );
+    assert_eq!(count(state, "build.log"), 2, "refused once, then ran again");
+    assert_eq!(
+        (refusals("other")?.len(), count(state, "other.log")),
+        (0, 1)
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
 /// A fake CLI whose writer logs its prompts and whose checker runs `checker` (shell).
 fn checker_script(dirs: &Dirs, checker: &str) -> String {
     format!(

@@ -417,19 +417,30 @@ pub fn protectable_documents<'a>(
     documents_of_record_paths([&text(declared.to_vec()), &captured])
 }
 
+/// A document path as the session's documents are keyed: `/`-separated, without empty or `.`
+/// parts (`./docs/x.md` is `docs/x.md`).
+fn document_key(path: &str) -> String {
+    let parts = path
+        .trim()
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".");
+    parts.collect::<Vec<_>>().join("/")
+}
+
 /// The documents a passing check locks: those both listed in the step's
-/// `protected_documents` and still declared or captured by its own agents, as they are now.
-/// The others are dropped.
+/// `protected_documents` and still declared or captured by its own agents, as they are now,
+/// each under the key the session's documents have ([`document_key`]). The others are dropped.
 fn lock_documents(
     ctx: &CheckContext<'_>,
     now_utc_ms: i64,
 ) -> (Vec<ProtectedDocumentSnapshot>, Vec<String>) {
     let (mut locked, mut dropped) = (Vec::new(), Vec::new());
     for path in ctx.step.protected_documents.iter().flatten() {
-        let hash = ctx.document_hashes.get(path);
-        match hash.filter(|_| ctx.declared_documents.contains(path)) {
+        let key = document_key(path);
+        let declared = (ctx.declared_documents.iter()).any(|d| document_key(d) == key);
+        match ctx.document_hashes.get(&key).filter(|_| declared) {
             Some(hash) => locked.push(ProtectedDocumentSnapshot {
-                path: path.clone(),
+                path: key,
                 content_hash: hash.clone(),
                 step_id: ctx.step.id.clone(),
                 locked_at_utc_ms: now_utc_ms,
@@ -625,6 +636,20 @@ mod tests {
             (1, DOC, 7)
         );
         assert_eq!(dropped, &vec!["docs/old.md".to_owned()]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_protected_path_written_with_a_leading_dot_is_locked_under_the_documents_key() -> Res {
+        assert_eq!(document_key(" ./docs/./spec.md "), DOC);
+        let s = step(json!({"check_by": "checker", "protected_documents": ["./docs/spec.md"]}))?;
+        let events = vec![CheckEvent::WritersFinished, checked(json!("approved"))];
+        let steps = run(&s, false, events)?;
+        let CheckEffect::Lock { locked, dropped } = &steps[1].effect else {
+            return Err("no lock".into());
+        };
+        let paths: Vec<&str> = locked.iter().map(|l| l.path.as_str()).collect();
+        assert_eq!((paths, dropped.len()), (vec![DOC], 0));
         Ok(())
     }
 

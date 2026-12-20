@@ -475,6 +475,26 @@ pub async fn read_branch_file(
         .ok()?)
 }
 
+/// The paths a unit changed on its branch `name` of `repo` since `base`, the commit it started
+/// from (`git diff --name-only -z`: paths as they are, never quoted).
+///
+/// # Errors
+/// A base that is not a commit name, or Git failing.
+pub async fn branch_changed_paths(
+    repo: &Path,
+    base: &str,
+    name: &str,
+) -> ContractResult<std::collections::BTreeSet<String>> {
+    if base.starts_with('-') {
+        return Err(ContractError::InvalidInput(format!(
+            "'{base}' is not a commit"
+        )));
+    }
+    let head = format!("refs/heads/{name}");
+    let args = ["diff", "--name-only", "-z", base, head.as_str(), "--"];
+    Ok(git_paths(repo, &args).await?.into_iter().collect())
+}
+
 /// [`git_raw_env`] for a git that runs the user's hooks: on Unix it gets a process group of its
 /// own, and the whole group is ended when it runs too long or the call is dropped.
 pub(crate) async fn git_with_hooks<I, S>(
