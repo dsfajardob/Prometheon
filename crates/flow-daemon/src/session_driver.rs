@@ -38,6 +38,7 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
+        advice::{AdviserAdvice, AdviserVerdict, advisers, yolo_may_approve},
         card_loop::{
             CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
             round_move, start_move,
@@ -1165,8 +1166,10 @@ impl Driver {
         Ok(commands)
     }
 
-    /// When the gated step `turn_id` hands in a verdict of its own and its latest attempt for
-    /// `card_id` this round rejected the card, returns that checker's finding; `None` otherwise.
+    /// When any adviser of the gated step `turn_id` rejects `card_id` on its latest run this
+    /// round and `yolo_may_approve` refuses approval, returns the finding of the first adviser
+    /// that stops YOLO; `None` otherwise. An adviser whose verdict cannot be read counts as a
+    /// rejection, and its finding says so.
     async fn card_gate_checker_finding(
         &self,
         turn_id: &TurnId,
@@ -1175,7 +1178,7 @@ impl Driver {
         let Some(turn) = self.state.turn(turn_id) else {
             return Ok(None);
         };
-        if turn.step.output_kind != Some(OutputKind::Verdict) {
+        if advisers(&self.graph, &turn.step.id).is_empty() {
             return Ok(None);
         }
         let slot = (turn_id.clone(), Some(card_id.clone()));
@@ -1192,9 +1195,6 @@ impl Driver {
             card_id: Some(card_id.clone()),
             attempt: unit.attempt,
         };
-        if self.state.verdicts.get(&key) != Some(&false) {
-            return Ok(None);
-        }
         let run_id = match self.run_ids.get(&key).cloned() {
             Some(run_id) => Some(run_id),
             None => self
@@ -1211,31 +1211,36 @@ impl Driver {
                 })
                 .and_then(|cp| cp.run_id),
         };
-        let step_id = &turn.step.id;
-        let in_step = |id: &NodeId| {
-            self.graph
-                .nodes
-                .iter()
-                .find(|n| &n.id == id)
-                .and_then(|n| n.ui_meta.as_ref())
-                .and_then(|m| m.turn_id.as_ref())
-                == Some(step_id)
+        let details = match run_id {
+            Some(run_id) => self.runs.get_run_details(&run_id).await.ok().flatten(),
+            None => None,
         };
-        let mut finding = None;
-        if let Some(run_id) = run_id
-            && let Ok(Some(details)) = self.runs.get_run_details(&run_id).await
-            && let Some(node) = details
-                .nodes
-                .iter()
-                .rev()
-                .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
-        {
-            let value = step_value(OutputKind::Verdict, &node.outputs);
-            finding = verdict_finding(value.as_ref());
+        let advice = crate::card_reviews_routes::read_step_advice(
+            &self.graph,
+            &turn.step.id,
+            unit.attempt,
+            details.as_ref(),
+        );
+        let verdicts: Vec<AdviserAdvice> = advice
+            .iter()
+            .map(|entry| AdviserAdvice {
+                stops_yolo: entry.stops_yolo,
+                verdict: if entry.approved {
+                    AdviserVerdict::Approved
+                } else {
+                    AdviserVerdict::Rejected
+                },
+            })
+            .collect();
+        if yolo_may_approve(&verdicts) {
+            return Ok(None);
         }
-        Ok(Some(finding.unwrap_or_else(|| {
-            "The step's checker rejected the card.".to_owned()
-        })))
+        let finding = advice
+            .into_iter()
+            .find(|entry| entry.stops_yolo && !entry.approved)
+            .and_then(|entry| entry.finding)
+            .unwrap_or_else(|| "The step's adviser rejected the card.".to_owned());
+        Ok(Some(finding))
     }
 
     /// YOLO decides the gates it may, each recorded as the system's through the path a click
@@ -7706,30 +7711,53 @@ fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
 /// The plain finding carried by a rejecting verdict output, with a leading `rejected`
 /// marker stripped when prose follows it.
 fn verdict_finding(value: Option<&FlowValue>) -> Option<String> {
+    verdict_note(value, false)
+}
+
+/// The plain prose carried by a verdict output, stripping a leading `approved` or `rejected`
+/// marker when prose follows it. For an approval with no prose, returns `None`.
+pub(crate) fn verdict_note(value: Option<&FlowValue>, approved: bool) -> Option<String> {
     let raw = match value? {
         FlowValue::Text(text) => text.trim().to_owned(),
-        FlowValue::Json(json) => json
-            .get("summary")
-            .or_else(|| json.get("reason"))
-            .or_else(|| json.get("finding"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_else(|| json.to_string()),
+        FlowValue::Json(json) => {
+            if let Some(s) = json
+                .get("summary")
+                .or_else(|| json.get("reason"))
+                .or_else(|| json.get("finding"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                s.to_owned()
+            } else if approved {
+                return None;
+            } else {
+                json.to_string()
+            }
+        }
         FlowValue::Asset(_) | FlowValue::Skip | FlowValue::Workspace(_) => return None,
     };
     if raw.is_empty() {
         return None;
     }
-    let body = raw
-        .strip_prefix("rejected")
-        .or_else(|| raw.strip_prefix("Rejected"))
-        .or_else(|| raw.strip_prefix("REJECTED"))
-        .map(|rest| {
-            rest.trim_start_matches([':', '-', ' ', '\t', '\r', '\n'])
-                .trim()
-        })
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(raw.as_str());
+    let stripped = if approved {
+        raw.strip_prefix("approved")
+            .or_else(|| raw.strip_prefix("Approved"))
+            .or_else(|| raw.strip_prefix("APPROVED"))
+    } else {
+        raw.strip_prefix("rejected")
+            .or_else(|| raw.strip_prefix("Rejected"))
+            .or_else(|| raw.strip_prefix("REJECTED"))
+    }
+    .map(|rest| {
+        rest.trim_start_matches([':', '-', '.', ' ', '\t', '\r', '\n'])
+            .trim()
+    });
+    let body = match stripped {
+        Some(rest) if !rest.is_empty() => rest,
+        Some(_) if approved => return None,
+        Some(_) | None => raw.as_str(),
+    };
     Some(clip_reason(body.to_owned()))
 }
 

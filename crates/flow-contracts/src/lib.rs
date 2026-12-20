@@ -901,6 +901,9 @@ pub struct FlowAgentBindingDef {
     /// See `FlowNodeUiMeta::owned_paths`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// See `FlowNodeUiMeta::stops_yolo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_yolo: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -2044,6 +2047,7 @@ mod tests {
                     },
                 ]),
                 owned_paths: None,
+                stops_yolo: None,
             }],
             loops: Vec::new(),
             routers: Some(vec![FlowRouterBindingDef {

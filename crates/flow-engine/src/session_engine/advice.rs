@@ -1,12 +1,15 @@
 //! Pure review adviser discovery and YOLO approval rule (HC1, HC7, zero I/O).
 //!
 //! An adviser is an enabled agent node with a `Verdict` output inside a step that holds each
-//! card at a card-approval gate (`step_mode: per_card_loop` and `gate: approve_card`).
+//! card at a card-approval gate (`step_mode: per_card_loop` and `gate: approve_card`). A checker
+//! of the step's own loop is no adviser: the loop already acts on its verdict (the card is
+//! reworked, and at the round limit it is held for the person).
 
 use flow_contracts::{
     FlowGraph, FlowNode, FlowTurnDef, GateKind, NodeId, NodeKind, OutputKind, StepId, StepMode,
 };
 
+use super::card_loop::card_loop;
 use crate::disabled_effects::is_disabled;
 
 /// One adviser of a card-gating step together with its effective `stops_yolo` switch.
@@ -93,12 +96,18 @@ fn has_adviser_shape(node: &FlowNode, step: &FlowTurnDef) -> bool {
 
 /// Whether `node` is an adviser of `graph`: an enabled agent node with a `Verdict` output
 /// inside a step that holds each card at an `ApproveCard` gate.
+/// Whether `node` is a checker of the loop of `step` (its answer goes back into the loop node).
+fn checks_the_loop(graph: &FlowGraph, node: &FlowNode, step: &FlowTurnDef) -> bool {
+    card_loop(graph, &step.id).is_some_and(|l| l.checkers.contains(&node.id))
+}
+
 #[must_use]
 pub fn is_adviser(graph: &FlowGraph, node: &FlowNode) -> bool {
     let Some(step_id) = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) else {
         return false;
     };
-    find_step(graph, step_id).is_some_and(|step| is_adviser_in_step(node, step))
+    find_step(graph, step_id)
+        .is_some_and(|step| is_adviser_in_step(node, step) && !checks_the_loop(graph, node, step))
 }
 
 /// Whether `node` may carry `stops_yolo`: an adviser of `graph`, or a node switched off that
@@ -108,7 +117,8 @@ pub fn may_carry_stops_yolo(graph: &FlowGraph, node: &FlowNode) -> bool {
     let Some(step_id) = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) else {
         return false;
     };
-    find_step(graph, step_id).is_some_and(|step| has_adviser_shape(node, step))
+    find_step(graph, step_id)
+        .is_some_and(|step| has_adviser_shape(node, step) && !checks_the_loop(graph, node, step))
 }
 
 /// Lists every adviser of `step_id` in `graph` (in graph order), each with its `stops_yolo`
@@ -124,7 +134,7 @@ pub fn advisers(graph: &FlowGraph, step_id: &StepId) -> Vec<Adviser> {
     graph
         .nodes
         .iter()
-        .filter(|node| is_adviser_in_step(node, step))
+        .filter(|node| is_adviser_in_step(node, step) && !checks_the_loop(graph, node, step))
         .map(|node| Adviser {
             node_id: node.id.clone(),
             stops_yolo: node
@@ -296,6 +306,33 @@ mod tests {
         // Absent stops_yolo serializes identically to before (key omitted).
         let serialized = serde_json::to_value(FlowNodeUiMeta::default());
         assert!(serialized.is_ok_and(|v| v.get("stops_yolo").is_none()));
+    }
+
+    /// The shipped team with its build step holding each card at a gate: the loop's checker has
+    /// an adviser's shape there, and is none.
+    #[test]
+    fn a_checker_of_the_steps_own_loop_is_no_adviser() {
+        use flow_contracts::{FlowConfigFile, FlowEngineBackend as _};
+        let text = include_str!("../../../../definitions/flows/tpl_software_factory.json");
+        let cfg: FlowConfigFile =
+            serde_json::from_str(text).unwrap_or_else(|e| panic!("team fixture: {e}"));
+        let mut graph = crate::TurnRoundFlowEngine
+            .compile_config_to_graph(&cfg)
+            .unwrap_or_else(|e| panic!("the team compiles: {e:?}"));
+        let build = StepId::from("turn_3_impl");
+        for t in graph.ui_meta.iter_mut().flat_map(|m| m.turns.iter_mut()) {
+            if t.id == build {
+                t.gate = serde_json::from_value(json!({ "kind": "approve_card" }))
+                    .unwrap_or_else(|e| panic!("gate fixture: {e}"));
+            }
+        }
+        let step = find_step(&graph, &build).unwrap_or_else(|| panic!("no build step"));
+        let checker = (graph.nodes.iter())
+            .find(|n| n.id.as_str() == "agent-qa")
+            .unwrap_or_else(|| panic!("no checker node"));
+        assert!(step_gates_cards(step) && has_adviser_shape(checker, step));
+        assert!(!is_adviser(&graph, checker) && !may_carry_stops_yolo(&graph, checker));
+        assert!(advisers(&graph, &build).is_empty());
     }
 
     #[test]

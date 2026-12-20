@@ -822,6 +822,20 @@ export type CardActual = {
 };
 
 /**
+ *  One review adviser's verdict for a card in a card-gating step, computed from the latest
+ *  run of the card's unit there when read and never stored.
+ */
+export type CardAdvice = {
+	step_id: StepId,
+	node_id: NodeId,
+	agent_label: string,
+	approved: boolean,
+	finding?: string | null,
+	stops_yolo: boolean,
+	attempt: number,
+};
+
+/**
  *  One dependency between two cards of a session, by card code: `card_code` waits for
  *  `prerequisite_code` (an entry of the card's `depends_on_codes`).
  */
@@ -1942,6 +1956,8 @@ export type FlowAgentBindingDef = {
 	turn_tasks?: FlowNodeTurnTask[] | null,
 	/**  See `FlowNodeUiMeta::owned_paths`. */
 	owned_paths?: string[] | null,
+	/**  See `FlowNodeUiMeta::stops_yolo`. */
+	stops_yolo?: boolean | null,
 };
 
 /**
