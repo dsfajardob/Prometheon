@@ -117,13 +117,15 @@ pub(super) fn apply_gate_decision(
     entry.gate.version = entry.gate.version.saturating_add(1);
     entry.decision = Some(decision.clone());
     let (turn_id, card_id) = (entry.gate.turn_id.clone(), entry.gate.card_id.clone());
+    let every_step = every_step(&entry.gate);
     match decision {
         GateDecision::Approve => {}
         GateDecision::SendBack { .. } => {
             let round = state.round;
-            // A gate on one card sends back only that card's unit.
+            // A gate on one card sends back only that card's unit; a card's own review gate
+            // sends back its unit of every per-card step (their turns open again).
             let units = state.units.iter_mut().filter(|((t, c), u)| {
-                Some(t) == turn_id.as_ref()
+                (every_step || Some(t) == turn_id.as_ref())
                     && card_id.as_ref().is_none_or(|id| Some(id) == c.as_ref())
                     && u.round == round
                     && u.phase == UnitPhase::Succeeded
@@ -140,6 +142,12 @@ pub(super) fn apply_gate_decision(
         GateDecision::Stop => state.stopped = true,
     }
     Ok(())
+}
+
+/// Whether a send back at `gate` runs the card's unit of every per-card step again: the gate
+/// is the card's own review gate.
+fn every_step(gate: &OpenGate) -> bool {
+    gate.kind == GateKind::ApproveCard && gate.card_id.is_some()
 }
 
 /// The cards a card review gate approves: the card it names, else every selected card still
@@ -184,8 +192,21 @@ pub enum GateStep {
 #[must_use]
 pub fn gate_step(state: &SessionState, turn_id: &TurnId, kind: GateKind) -> GateStep {
     let latest = state.gates.iter().rev().find(|g| {
-        g.round == state.round && g.gate.kind == kind && g.gate.turn_id.as_ref() == Some(turn_id)
+        g.round == state.round
+            && g.gate.kind == kind
+            && g.gate.turn_id.as_ref() == Some(turn_id)
+            && g.gate.card_id.is_none()
     });
+    step_of(latest, kind)
+}
+
+/// Where the review gate of `card_id` at `turn_id` stands this round.
+#[must_use]
+pub fn card_gate_step(state: &SessionState, turn_id: &TurnId, card_id: &CardId) -> GateStep {
+    step_of(state.card_gate(turn_id, card_id), GateKind::ApproveCard)
+}
+
+fn step_of(latest: Option<&EngineGate>, kind: GateKind) -> GateStep {
     match latest.map(|g| (g, g.decision.as_ref())) {
         None | Some((_, Some(GateDecision::SendBack { .. }))) => GateStep::Open(kind),
         Some((g, None)) => GateStep::Waiting(g.gate.gate_id.clone()),
@@ -197,8 +218,8 @@ pub fn gate_step(state: &SessionState, turn_id: &TurnId, kind: GateKind) -> Gate
 }
 
 /// The next attempts a send back of `gate` starts: one `Pending` checkpoint after each unit of
-/// its turn whose latest attempt passed in `round`, the way a retry asks for one, so a
-/// restarted driver still runs it. A gate whose turn has not run yet ("wait for me") or whose
+/// its turn (of every per-card step, for a card's own review gate) whose latest attempt passed
+/// in `round`, the way a retry asks for one, so a restarted driver still runs it. A gate whose turn has not run yet ("wait for me") or whose
 /// kind is never sent back starts none.
 #[must_use]
 pub fn send_back_checkpoints(
@@ -210,13 +231,14 @@ pub fn send_back_checkpoints(
     let Some(turn_id) = gate.turn_id.as_ref().filter(|_| sends_back(gate.kind)) else {
         return Vec::new();
     };
-    let mut latest: BTreeMap<Option<&CardId>, &SessionCheckpoint> = BTreeMap::new();
-    let card = gate.card_id.as_ref();
+    let mut latest: BTreeMap<(&TurnId, Option<&CardId>), &SessionCheckpoint> = BTreeMap::new();
+    let (card, every_step) = (gate.card_id.as_ref(), every_step(gate));
     let ours = |cp: &&SessionCheckpoint| {
-        &cp.turn_id == turn_id && card.is_none_or(|id| cp.card_id.as_ref() == Some(id))
+        (every_step || &cp.turn_id == turn_id)
+            && card.is_none_or(|id| cp.card_id.as_ref() == Some(id))
     };
     for cp in checkpoints.iter().filter(ours) {
-        latest.insert(cp.card_id.as_ref(), cp);
+        latest.insert((&cp.turn_id, cp.card_id.as_ref()), cp);
     }
     latest
         .into_values()
@@ -293,6 +315,104 @@ mod tests {
         gate.kind = GateKind::PreTurnWaitForMe;
         assert!(send_back_checkpoints(&gate, &cps, 2, 9).is_empty());
     }
+    /// A send back at a card's own gate writes the next attempt of that card's passed unit of
+    /// every per-card step this round, and of no other card.
+    #[test]
+    fn a_card_gate_send_back_reruns_every_unit_of_its_card() {
+        let at = |turn: &str, card: &str| SessionCheckpoint {
+            turn_id: TurnId::new(turn),
+            ..cp(card, 1, CardExecutionState::Succeeded, 1)
+        };
+        let cps = [
+            at("trn_1", "crd_a"),
+            at("trn_2", "crd_a"),
+            at("trn_1", "crd_b"),
+        ];
+        let gate = OpenGate {
+            gate_id: GateId::new("gat_1"),
+            session_id: SessionId::new("ses_1"),
+            kind: GateKind::ApproveCard,
+            version: NonZeroU32::MIN,
+            prompt: String::new(),
+            turn_id: Some(TurnId::new("trn_2")),
+            card_id: Some(CardId::new("crd_a")),
+            node_id: None,
+            opened_at_utc_ms: 1,
+            closed_note: None,
+            run_id: None,
+            sends_back: None,
+        };
+        let next = send_back_checkpoints(&gate, &cps, 1, 9);
+        let picked: Vec<_> = (next.iter())
+            .map(|c| (c.turn_id.as_str(), c.card_id.clone(), c.attempt.get()))
+            .collect();
+        let a = Some(CardId::new("crd_a"));
+        assert_eq!(picked, [("trn_1", a.clone(), 2), ("trn_2", a, 2)]);
+    }
+
+    /// A card gate rebuilt after a restart stands as it did live: the decision folded after
+    /// the round's units (live) or before them (rebuilt from the gates, then the checkpoints).
+    #[test]
+    fn a_card_gate_decision_rebuilds_in_either_order() -> Result<(), String> {
+        use super::super::decide::{
+            EngineCommand, HoldReason, decide,
+            tests::{card, card_opened, decided, key, pass, run, sess, turn},
+        };
+        use super::super::restore::checkpoint_unit;
+        use serde_json::json;
+        let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("review", 2, gated)?,
+        ];
+        let back = GateDecision::SendBack {
+            note: "again".into(),
+        };
+        // `None`: the gate is still open at the restart.
+        for decision in [Some(GateDecision::Approve), Some(back), None] {
+            let mut gate_events = vec![card_opened("g1", "review", "A")?];
+            if let Some(d) = decision.clone() {
+                gate_events.push(decided("g1", 1, d)?);
+            }
+            let s = sess(plan.clone(), &[card("A", &[])])?;
+            let s = pass(s, &key("impl", Some("A"), 1)?)?;
+            let live = pass(s, &key("review", Some("A"), 1)?)?;
+            let live = run(live, &gate_events)?;
+            let rebuilt = run(sess(plan.clone(), &[card("A", &[])])?, &gate_events)?;
+            let mut cps = vec![at_turn("trn_impl"), at_turn("trn_review")];
+            // The decide route writes a send back's next attempts with its decision.
+            let gate = (rebuilt.gates.first()).ok_or("no gate")?.gate.clone();
+            if matches!(decision, Some(GateDecision::SendBack { .. })) {
+                cps.extend(send_back_checkpoints(&gate, &cps, 1, 9));
+            }
+            let mut rebuilt = rebuilt;
+            for (seq, cp) in (0u64..).zip(&cps) {
+                let unit = checkpoint_unit(cp, seq);
+                rebuilt
+                    .units
+                    .insert((cp.turn_id.clone(), cp.card_id.clone()), unit);
+            }
+            assert_eq!(decide(&rebuilt), decide(&live), "{decision:?}");
+            assert!(!decide(&live).is_empty(), "{decision:?}");
+            let holds = decide(&live).iter().any(|c| {
+                matches!(c, EngineCommand::Hold { reason: HoldReason::Gate(g), .. } if g.as_str() == "g1")
+            });
+            assert_eq!(
+                holds,
+                decision.is_none(),
+                "an open gate holds after the rebuild"
+            );
+        }
+        Ok(())
+    }
+
+    fn at_turn(turn: &str) -> SessionCheckpoint {
+        SessionCheckpoint {
+            turn_id: TurnId::new(turn),
+            ..cp("crd_A", 1, CardExecutionState::Succeeded, 1)
+        }
+    }
+
     #[test]
     fn a_selection_keeps_out_cards_added_after_it_live_and_when_replayed() -> Result<(), String> {
         use super::super::state::{EngineCard, EngineEvent, apply};
