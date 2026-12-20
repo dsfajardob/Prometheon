@@ -24,9 +24,14 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   and a check that cannot be made fails the unit.
 - **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`): BOARD,
   WORK, QA, DIFF, REVIEW, then COMMENT, ADVICE, INTEGRATION (H2 hands COMMENT and INTEGRATION
-  to Line B). The plan's "Carried over" rows from EPC-007 for FTR-WORK, FTR-QA and
-  FTR-INTEGRATION become tasks when their feature opens. First in FTR-WORK: the UI drops
-  about 20 fields of an agent file on import (it loses the user's settings).
+  to Line B). **Its data model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a
+  card's state stays in the session record; one driver method moves a card and writes the card
+  and `CardMoved` in one transaction; the event log is the move history; only
+  `card_file_views` and `review_comments` become tables. Each feature's paragraph in the plan
+  has a "Reshape (2026-12-20)" note (what exists, what is missing, what not to build): rewrite
+  a feature's rows from it when the feature opens (BOARD is done: 01, 02, 02B, 03).
+- WORK-07 (the UI kept 21 of 41 keys of an agent file on import) is merged into
+  `feature/EPC-008-WORK`; that branch needs the epic merged in before WORK-01.
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
   (`task-open.sh <id> --note`) are in the session scratchpad only.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
@@ -66,6 +71,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-351 of 642 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+352 of 643 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
