@@ -46,15 +46,17 @@ use crate::{
     ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
     InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
     LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
-    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
-    OpenGate, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
-    PortSpec, PredictDisabledEffectsRequest, Project, ProjectAgentOverride,
-    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
+    MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
+    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone,
+    ResolvedAgent, ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentId, ReviewCommentPatch, ReviewCommentSide, ReviewCommentState,
     ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
     RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
     RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
@@ -220,6 +222,13 @@ pub fn collect_types() -> Types {
         .register::<SessionId>()
         .register::<TurnId>()
         .register::<CardId>()
+        .register::<ReviewCommentId>()
+        .register::<ReviewCommentSide>()
+        .register::<ReviewCommentState>()
+        .register::<ReviewCommentAnchorStatus>()
+        .register::<ReviewComment>()
+        .register::<NewReviewComment>()
+        .register::<ReviewCommentPatch>()
         .register::<SessionStatus>()
         .register::<DeliveryPolicy>()
         .register::<CommitAuthorMode>()

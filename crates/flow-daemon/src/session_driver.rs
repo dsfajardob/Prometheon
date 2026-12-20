@@ -15,20 +15,21 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardMoveReason, CardSize,
-    CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId,
-    DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity,
-    FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode,
-    FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder,
-    MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
-    RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session,
-    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked,
-    TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet,
-    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardMoveReason,
+    CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver,
+    DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore,
+    FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
+    HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
+    NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
+    OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StoredEvent,
+    StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark,
+    TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus,
+    UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -86,7 +87,7 @@ use crate::{
     },
     db::WorkspaceDb,
     error::{DaemonError, Spec002ApiError},
-    gates_routes::{Taken, decide_or_take_winner},
+    gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
@@ -657,6 +658,9 @@ impl Driver {
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
+            if halt != Some(Halt::Ended) {
+                Box::pin(self.apply_pending_send_backs()).await?;
+            }
             let allowed = |c: &EngineCommand| match halt {
                 None => true,
                 Some(Halt::Paused) => settles(c),
@@ -1004,30 +1008,44 @@ impl Driver {
             .collect()
     }
 
+    /// The review node gate that sent `key`'s run back, if any, with the person's note.
+    async fn sent_back_node_gate(
+        &self,
+        key: &UnitKey,
+    ) -> Result<Option<(OpenGate, String)>, DaemonError> {
+        let Some(run_id) = self.run_ids.get(key) else {
+            return Ok(None);
+        };
+        let db = self.store.db();
+        let decisions = db.list_gate_decisions(&self.sid).await?;
+        let gates = db.list_gates(Some(&self.sid)).await?;
+        let found = gates.into_iter().map(|(g, _)| g).find_map(|g| {
+            if g.kind != GateKind::NodeHumanReview || g.run_id.as_ref() != Some(run_id) {
+                return None;
+            }
+            let note = decisions.iter().find_map(|d| match &d.decision {
+                GateDecision::SendBack { note } if d.gate_id == g.gate_id => Some(note.clone()),
+                GateDecision::SendBack { .. }
+                | GateDecision::Approve
+                | GateDecision::Select { .. }
+                | GateDecision::Stop => None,
+            })?;
+            Some((g, note))
+        });
+        Ok(found)
+    }
+
     /// An attempt whose run was sent back at a review node: the steps that feed the review run
     /// again first (their units of this round that passed), then this unit. Each gets its next
     /// attempt the way a retry asks for one, so it starts at once (and after a restart).
     async fn rerun_sent_back(&mut self, key: &UnitKey) -> Result<(), DaemonError> {
-        let Some(run_id) = self.run_ids.get(key).cloned() else {
-            return Ok(());
-        };
         let slot = (key.turn_id.clone(), key.card_id.clone());
         let failed = (self.state.units.get(&slot))
             .is_some_and(|u| u.phase == UnitPhase::Failed && u.attempt == key.attempt);
         if !failed {
             return Ok(());
         }
-        let db = self.store.db();
-        let decisions = db.list_gate_decisions(&self.sid).await?;
-        let gates = db.list_gates(Some(&self.sid)).await?.into_iter();
-        let sent = gates.map(|(g, _)| g).find(|g| {
-            g.kind == GateKind::NodeHumanReview
-                && g.run_id.as_ref() == Some(&run_id)
-                && decisions.iter().any(|d| {
-                    d.gate_id == g.gate_id && matches!(d.decision, GateDecision::SendBack { .. })
-                })
-        });
-        let Some(gate) = sent else {
+        let Some((gate, _)) = self.sent_back_node_gate(key).await? else {
             return Ok(());
         };
         let feeders = self.feeders(&gate);
@@ -1046,6 +1064,13 @@ impl Driver {
             })
             .map(|(slot, _)| slot.clone())
             .collect();
+        if fed.is_empty() && gate.card_id.is_none() && !feeders.is_empty() {
+            let text = ALL_CARDS_DONE_SEND_BACK.to_owned();
+            self.edit_turn(&key.turn_id, |t, now| {
+                t.activity.push(make_turn_activity_item(text.clone(), now));
+            })
+            .await?;
+        }
         // A feeding turn that runs again is no longer done.
         let reopened: BTreeSet<TurnId> = fed.iter().map(|(t, _)| t.clone()).collect();
         for turn_id in &reopened {
@@ -1058,7 +1083,7 @@ impl Driver {
         for slot in fed.into_iter().chain([slot]) {
             self.next_attempt(slot).await?;
         }
-        Ok(())
+        Box::pin(self.apply_pending_send_backs()).await
     }
 
     /// Asks for the next attempt of the unit in `slot`, as a retry does: a `Pending`
@@ -1140,6 +1165,79 @@ impl Driver {
         Ok(commands)
     }
 
+    /// When the gated step `turn_id` hands in a verdict of its own and its latest attempt for
+    /// `card_id` this round rejected the card, returns that checker's finding; `None` otherwise.
+    async fn card_gate_checker_finding(
+        &self,
+        turn_id: &TurnId,
+        card_id: &CardId,
+    ) -> Result<Option<String>, DaemonError> {
+        let Some(turn) = self.state.turn(turn_id) else {
+            return Ok(None);
+        };
+        if turn.step.output_kind != Some(OutputKind::Verdict) {
+            return Ok(None);
+        }
+        let slot = (turn_id.clone(), Some(card_id.clone()));
+        let Some(unit) = self
+            .state
+            .units
+            .get(&slot)
+            .filter(|u| u.round == self.state.round)
+        else {
+            return Ok(None);
+        };
+        let key = UnitKey {
+            turn_id: turn_id.clone(),
+            card_id: Some(card_id.clone()),
+            attempt: unit.attempt,
+        };
+        if self.state.verdicts.get(&key) != Some(&false) {
+            return Ok(None);
+        }
+        let run_id = match self.run_ids.get(&key).cloned() {
+            Some(run_id) => Some(run_id),
+            None => self
+                .store
+                .db()
+                .list_checkpoints(&self.sid)
+                .await?
+                .into_iter()
+                .rev()
+                .find(|cp| {
+                    &cp.turn_id == turn_id
+                        && cp.card_id.as_ref() == Some(card_id)
+                        && cp.attempt == unit.attempt
+                })
+                .and_then(|cp| cp.run_id),
+        };
+        let step_id = &turn.step.id;
+        let in_step = |id: &NodeId| {
+            self.graph
+                .nodes
+                .iter()
+                .find(|n| &n.id == id)
+                .and_then(|n| n.ui_meta.as_ref())
+                .and_then(|m| m.turn_id.as_ref())
+                == Some(step_id)
+        };
+        let mut finding = None;
+        if let Some(run_id) = run_id
+            && let Ok(Some(details)) = self.runs.get_run_details(&run_id).await
+            && let Some(node) = details
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
+        {
+            let value = step_value(OutputKind::Verdict, &node.outputs);
+            finding = verdict_finding(value.as_ref());
+        }
+        Ok(Some(finding.unwrap_or_else(|| {
+            "The step's checker rejected the card.".to_owned()
+        })))
+    }
+
     /// YOLO decides the gates it may, each recorded as the system's through the path a click
     /// takes, with its cards marked at once; a gate the user decided first goes on with the
     /// user's decision. Then what to do next, within YOLO's safety stops.
@@ -1150,15 +1248,21 @@ impl Driver {
     ) -> Result<Vec<EngineCommand>, DaemonError> {
         let store = Arc::clone(&self.store);
         let db = store.db();
+        let base_qa_passed: BTreeSet<CardId> = (session.cards.iter())
+            .filter(|c| c.qa_passed == Some(true))
+            .map(|c| c.id.clone())
+            .collect();
+        let approve_card_on = settings
+            .auto_resolve_gates
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&GateKind::ApproveCard);
         let mut ctx = YoloContext {
             config: YoloConfig {
                 auto_resolve_gates: settings.auto_resolve_gates.clone(),
                 auto_answer_questions: settings.auto_answer_questions,
             },
-            qa_passed: (session.cards.iter())
-                .filter(|c| c.qa_passed == Some(true))
-                .map(|c| c.id.clone())
-                .collect(),
+            qa_passed: base_qa_passed.clone(),
             plan_limit_hold: self.plan_limit_held(session).await?,
             waiting_delivery: false,
             gone: self.gone.clone(),
@@ -1166,6 +1270,84 @@ impl Driver {
         };
         self.limit_held = ctx.plan_limit_hold;
         'again: loop {
+            ctx.qa_passed = base_qa_passed.clone();
+            let mut gate_rejected = BTreeSet::new();
+            let open_card_gates: Vec<(OpenGate, TurnId, CardId)> = (self.state.gates.iter())
+                .filter(|g| {
+                    g.decision.is_none()
+                        && !self.gone.contains(&g.gate.gate_id)
+                        && g.gate.kind == GateKind::ApproveCard
+                })
+                .filter_map(|g| {
+                    Some((
+                        g.gate.clone(),
+                        g.gate.turn_id.clone()?,
+                        g.gate.card_id.clone()?,
+                    ))
+                })
+                .collect();
+            for (gate, turn_id, card_id) in open_card_gates {
+                let Some(finding) =
+                    Box::pin(self.card_gate_checker_finding(&turn_id, &card_id)).await?
+                else {
+                    continue;
+                };
+                // YOLO never approves a card whose gated step's own checker rejected it:
+                // send it back once with the checker's finding; a second rejection leaves the
+                // gate open for the person with the card flagged.
+                ctx.qa_passed.remove(&card_id);
+                let sent_back_before = self.state.gates.iter().any(|prev| {
+                    prev.round == self.state.round
+                        && prev.gate.kind == GateKind::ApproveCard
+                        && prev.gate.turn_id.as_ref() == Some(&turn_id)
+                        && prev.gate.card_id.as_ref() == Some(&card_id)
+                        && matches!(prev.decision, Some(GateDecision::SendBack { .. }))
+                });
+                if sent_back_before || !approve_card_on {
+                    gate_rejected.insert(card_id);
+                    continue;
+                }
+                let decision = GateDecision::SendBack { note: finding };
+                let control = Arc::clone(&self.control).lock_owned().await;
+                let recorded = decide_or_take_winner(
+                    db,
+                    session,
+                    gate.gate_id.clone(),
+                    gate.version,
+                    decision,
+                    Actor::System,
+                )
+                .await?;
+                drop(control);
+                match recorded {
+                    Taken::Halted => {
+                        self.limit_held = false;
+                        return Ok(decide(&self.state).into_iter().filter(settles).collect());
+                    }
+                    Taken::Decided(record) => {
+                        self.apply(EngineEvent::GateDecided {
+                            gate_id: record.gate_id,
+                            version: record.version,
+                            decision: record.decision,
+                        })?;
+                        Box::pin(self.apply_pending_send_backs()).await?;
+                        continue 'again;
+                    }
+                    Taken::TookWinner(record) => {
+                        self.apply(EngineEvent::GateDecided {
+                            gate_id: record.gate_id,
+                            version: record.version,
+                            decision: record.decision,
+                        })?;
+                        continue 'again;
+                    }
+                    Taken::GateGone => {
+                        self.gone.insert(gate.gate_id.clone());
+                        ctx.gone.insert(gate.gate_id);
+                        continue 'again;
+                    }
+                }
+            }
             ctx.waiting_delivery = delivery_waits(&self.state);
             let out = auto_decide(self.state.clone(), &ctx)
                 .map_err(|err| DaemonError::Internal(format!("session engine refused {err:?}")))?;
@@ -1223,7 +1405,10 @@ impl Driver {
                 }
             }
             // A held card is flagged only when its checks did not pass: an unchecked one is not.
-            let failed = |c: &SessionCard| out.held.contains(&c.id) && c.qa_passed == Some(false);
+            let failed = |c: &SessionCard| {
+                out.held.contains(&c.id)
+                    && (c.qa_passed == Some(false) || gate_rejected.contains(&c.id))
+            };
             let unflagged = |c: &SessionCard| c.qa_not_passed_flag != Some(true);
             if (session.cards.iter()).any(|c| failed(c) && unflagged(c)) {
                 self.edit(|s| {
@@ -1864,7 +2049,12 @@ impl Driver {
                     apply_turn_status_transition(t, TurnStatus::Running, now)
                 })
                 .await?;
-                if key.attempt > NonZeroU32::MIN {
+                // An advisory card-gate step (no loop of its own) never writes `qa_passed`, so
+                // restarting it must not wipe the earlier build loop's QA result.
+                let advisory_gate = self.state.turn(&turn_id).is_some_and(|t| {
+                    t.gates_cards() && card_loop(&self.graph, &t.step.id).is_none()
+                });
+                if key.attempt > NonZeroU32::MIN && !advisory_gate {
                     self.clear_qa(&key).await?;
                 }
                 self.event(event, None).await?;
@@ -2016,7 +2206,12 @@ impl Driver {
         let Some(from) = found.map(|c| c.column) else {
             return Ok(false);
         };
-        let (refused, merges) = self.merge_before_done(card_id).await?;
+        let reviewed = if from == BoardColumn::HumanReview && self.card_approved_at_gate(card_id) {
+            self.card_branch_heads(card_id).await?
+        } else {
+            Vec::new()
+        };
+        let (refused, merges, merged_pairs) = self.merge_before_done(card_id).await?;
         if let Some(refusal) = refused {
             let retry_used = (self.session().await?.cards.iter())
                 .find(|c| &c.id == card_id)
@@ -2024,14 +2219,16 @@ impl Driver {
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
             let may_retry = refusal.agents && (!is_conflict || !retry_used);
-            if may_retry && Box::pin(self.send_card_back(card_id, &refusal, &merges)).await? {
+            if may_retry
+                && Box::pin(self.send_card_back(card_id, &refusal, &merges, &reviewed)).await?
+            {
                 self.replan = true;
                 return Ok(true);
             }
             self.merge_held = true;
             if from != BoardColumn::Blocked {
                 let comment = is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts));
-                Box::pin(self.block_card(card_id, refusal.why, comment, merges)).await?;
+                Box::pin(self.block_card(card_id, refusal.why, comment, merges, &reviewed)).await?;
             } else {
                 for event in self.new_blocked_merge_events(card_id, merges).await? {
                     self.event(event, None).await?;
@@ -2048,7 +2245,18 @@ impl Driver {
             ..Along::default()
         };
         let finished = CardMoveReason::Finished;
-        let moved = self.move_card_with(card_id, finished, Mover::Run, None, |_| {}, along);
+        let moved = self.move_card_with(
+            card_id,
+            finished,
+            Mover::Run,
+            None,
+            |s| {
+                if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                    record_folder_commits(card, &reviewed, &merged_pairs);
+                }
+            },
+            along,
+        );
         if moved.await?.is_ok() {
             let merged = DeliveryTrigger::CardMerged { regression: false };
             Box::pin(self.deliver_when_due(&[merged])).await;
@@ -3273,6 +3481,7 @@ impl Driver {
                     for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
                         (c.taken_back_delivery_id, c.branch_name) = (None, None);
                         (c.commits_count, c.branch_gone) = (0, None);
+                        c.folder_commits = None;
                     }
                 },
             );
@@ -3524,17 +3733,15 @@ impl Driver {
             .into_iter()
             .find(|c| Some(&c.id) == key.card_id.as_ref());
         let feedback = self.feedback(&key);
-        // A review node that no step of the session feeds cannot send back.
+        // A review node that no step (or no open card's builder) of the session feeds cannot
+        // send back.
         let no_send_back = (self.graph.nodes.iter())
             .filter(|n| {
                 let meta = n.ui_meta.as_ref();
                 meta.and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
                     && meta.and_then(|m| m.gate_role) == Some(FlowGateRole::HumanReview)
             })
-            .filter(|n| {
-                let fed_by = review_feeders(&self.graph, &n.id);
-                !self.state.turns.iter().any(|t| fed_by.contains(&t.step.id))
-            })
+            .filter(|n| !self.review_node_reaches_builder(&key, &n.id))
             .map(|n| n.id.clone())
             .collect();
         // A spec or planning step hears the appetite; a planning step of a session held to no
@@ -3796,6 +4003,91 @@ impl Driver {
         }
     }
 
+    /// Whether sending back at review node `node_id` in `key` would reach at least one builder:
+    /// `false` when no step feeds it, or (for a whole review) when every feeding step runs per
+    /// card and no open non-deferred card has a succeeded unit in those steps this round.
+    fn review_node_reaches_builder(&self, key: &UnitKey, node_id: &NodeId) -> bool {
+        let fed_by = review_feeders(&self.graph, node_id);
+        let feeders: Vec<_> = (self.state.turns.iter())
+            .filter(|t| fed_by.contains(&t.step.id))
+            .collect();
+        if feeders.is_empty() {
+            return false;
+        }
+        if key.card_id.is_some() || feeders.iter().any(|t| !t.per_card()) {
+            return true;
+        }
+        let round = self.state.round;
+        let open =
+            |id: &CardId| (self.state.open_cards()).any(|o| &o.id == id && !self.state.deferred(o));
+        self.state.units.iter().any(|((t, c), u)| {
+            feeders.iter().any(|f| &f.turn_id == t)
+                && u.round == round
+                && u.phase == UnitPhase::Succeeded
+                && c.as_ref().is_some_and(open)
+        })
+    }
+
+    /// Moves each card still in Human review whose send-back rerun was asked for (a `Retry`
+    /// unit this round with a send-back gate note) back to In progress (`sent_back`), counting
+    /// the send back, clearing any spent conflict retry, resetting its loop round and recording
+    /// the reviewed branch heads in one store write — before any rerun unit starts (so even a
+    /// unit that ends at once is counted and logged).
+    async fn apply_pending_send_backs(&mut self) -> Result<(), DaemonError> {
+        let round = self.state.round;
+        let review_cards: Vec<CardId> = (self.state.cards.iter())
+            .filter(|c| c.column == BoardColumn::HumanReview)
+            .map(|c| c.id.clone())
+            .collect();
+        for card_id in review_cards {
+            let mut retries: Vec<(u32, TurnId, NonZeroU32)> = (self.state.units.iter())
+                .filter(|((_, c), u)| {
+                    c.as_ref() == Some(&card_id) && u.round == round && u.phase == UnitPhase::Retry
+                })
+                .filter_map(|((t, _), u)| {
+                    let turn = self.state.turn(t)?;
+                    Some((turn.step.order_index, t.clone(), u.attempt))
+                })
+                .collect();
+            retries.sort_by_key(|(order, _, _)| *order);
+            let found = retries.iter().find_map(|(_, turn_id, attempt)| {
+                let key = UnitKey {
+                    turn_id: turn_id.clone(),
+                    card_id: Some(card_id.clone()),
+                    attempt: *attempt,
+                };
+                Some((turn_id.clone(), self.feedback(&key)?))
+            });
+            let Some((first_turn, note)) = found else {
+                continue;
+            };
+            let limit = self
+                .state
+                .turn(&first_turn)
+                .and_then(|t| card_loop(&self.graph, &t.step.id))
+                .map(|l| l.max_iterations);
+            let reviewed = self.card_branch_heads(&card_id).await?;
+            let moved = self.move_card(
+                &card_id,
+                CardMoveReason::SentBack,
+                Mover::Run,
+                Some(note),
+                None,
+                |s| {
+                    if let Some(c) = s.cards.iter_mut().find(|c| c.id == card_id) {
+                        (c.iteration, c.max_iterations) =
+                            start_count(limit, (c.iteration, c.max_iterations));
+                        c.sent_back_count = c.sent_back_count.saturating_add(1);
+                        c.conflict_retry_used = None;
+                        record_folder_commits(c, &reviewed, &[]);
+                    }
+                },
+            );
+            moved_or_gone(Box::pin(moved).await)?;
+        }
+        Ok(())
+    }
+
     /// The moves the per-card units that just started ask of their cards ([`CardStart`]), each
     /// with the card's round, 1 of the unit's own limit (a step with no loop leaves both as they
     /// are), in one store write. A start that asks for no move, or whose move is refused, writes
@@ -3817,18 +4109,7 @@ impl Driver {
             let refused = match start.reason {
                 Some(reason) => {
                     let comment = start.comment.clone();
-                    // A person's send back counts and clears any spent conflict retry, in the
-                    // write that moves the card back.
-                    let sent_back = reason == CardMoveReason::SentBack;
-                    let counted = |s: &mut Session| {
-                        count(s);
-                        let card = s.cards.iter_mut().find(|c| &c.id == card_id);
-                        for c in card.into_iter().filter(|_| sent_back) {
-                            c.sent_back_count = c.sent_back_count.saturating_add(1);
-                            c.conflict_retry_used = None;
-                        }
-                    };
-                    let moved = self.move_card(card_id, reason, Mover::Run, comment, None, counted);
+                    let moved = self.move_card(card_id, reason, Mover::Run, comment, None, count);
                     moved_or_gone(Box::pin(moved).await)? == Some(false)
                 }
                 None => true,
@@ -4316,7 +4597,10 @@ impl Driver {
         if let Some(approved) = verdict
             && self.state.succeeded(&key.turn_id, key.card_id.as_ref())
         {
-            self.give_verdict(&key, approved).await?;
+            let finding = (!approved)
+                .then(|| verdict_finding(value.as_ref()))
+                .flatten();
+            Box::pin(self.give_verdict(&key, approved, finding)).await?;
         }
         // The stored attempt keeps the rejection, so a restart rebuilds it.
         let rejection = not_passed(&key, ended.as_ref()).filter(|_| verdict.is_none());
@@ -4348,7 +4632,7 @@ impl Driver {
             (state == Cp::Failed).then(|| messages.join("; ")),
         )
         .await?;
-        if state == Cp::Failed {
+        if state == Cp::Failed && self.sent_back_node_gate(&key).await?.is_none() {
             Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
@@ -4415,7 +4699,12 @@ impl Driver {
     /// An approval that finishes a card merges it into the session branch first; a card its
     /// agent must fix (forbidden files, conflicts) turns the approval into a rejection. One
     /// only the user can unblock stays approved and waits in Blocked (`merge_before_done`).
-    async fn give_verdict(&mut self, key: &UnitKey, approved: bool) -> Result<(), DaemonError> {
+    async fn give_verdict(
+        &mut self,
+        key: &UnitKey,
+        approved: bool,
+        finding: Option<String>,
+    ) -> Result<(), DaemonError> {
         let mut approved = approved;
         if approved {
             let given = [EngineEvent::VerdictGiven {
@@ -4448,6 +4737,35 @@ impl Driver {
             .turn(&key.turn_id)
             .is_some_and(PlannedTurn::gates_cards)
         {
+            return Ok(());
+        }
+        // A whole review's rejecting verdict moves each covered card waiting in Human review
+        // back to In progress with the review's finding so it does not sit in Human review
+        // through the next round's rework.
+        if !approved && key.card_id.is_none() {
+            for card_id in &reviewed {
+                // Only a card that goes back counts a send back; one that cannot move (it is
+                // not in Human review) keeps the rejection as its QA result and nothing else.
+                let mark = |s: &mut Session, went_back: bool| {
+                    if let Some(c) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                        c.qa_passed = Some(false);
+                        if went_back {
+                            c.sent_back_count = c.sent_back_count.saturating_add(1);
+                        }
+                    }
+                };
+                let moved = self.move_card(
+                    card_id,
+                    CardMoveReason::SentBack,
+                    Mover::Run,
+                    finding.clone(),
+                    None,
+                    |s| mark(s, true),
+                );
+                if moved_or_gone(Box::pin(moved).await)? == Some(false) {
+                    self.edit(|s| mark(s, false)).await?;
+                }
+            }
             return Ok(());
         }
         self.edit(|s| {
@@ -4514,21 +4832,23 @@ impl Driver {
     }
 
     /// Merges an approved card into its session branches right before it goes Done (nothing to
-    /// merge when it is in already), with the `CardMerged` of each merge tried. `Some(refusal)`
-    /// when it cannot be: `agents` when every refusal is its agent's to fix (forbidden files,
-    /// conflicts), with any conflicting `(session_branch, files)` carried as data.
+    /// merge when it is in already), with the `CardMerged` of each merge tried and the merged
+    /// `(folder_id, merged_base_sha, merged_head_sha)` pairs to record with the move to Done.
+    /// `Some(refusal)` when it cannot be: `agents` when every refusal is its agent's to fix
+    /// (forbidden files, conflicts), with any conflicting `(session_branch, files)` carried as
+    /// data.
     async fn merge_before_done(
         &self,
         card_id: &CardId,
-    ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>), DaemonError> {
+    ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
         let ids = std::slice::from_ref(card_id);
         let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
-            return Ok((None, Vec::new()));
+            return Ok((None, Vec::new(), Vec::new()));
         };
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
         let (refused, notes, commits, outcomes) = merged;
-        let events = self.merge_events(outcomes);
+        let (events, pairs) = self.resolve_merge_outcomes(card_id, outcomes).await?;
         let turn = self.card_turn(card_id, &session);
         let locked = (self.documents_back(turn.as_ref(), card_id.as_str(), &commits)).await;
         let mut why = (refused.iter())
@@ -4564,14 +4884,140 @@ impl Driver {
             agents,
             conflicts,
         });
-        Ok((refusal, events))
+        let pairs = if refusal.is_some() { Vec::new() } else { pairs };
+        Ok((refusal, events, pairs))
+    }
+
+    /// Whether `card_id` has an approved card review gate in the current round.
+    fn card_approved_at_gate(&self, card_id: &CardId) -> bool {
+        self.state.gates.iter().any(|g| {
+            g.round == self.state.round
+                && g.gate.kind == GateKind::ApproveCard
+                && g.gate.card_id.as_ref() == Some(card_id)
+                && g.decision == Some(GateDecision::Approve)
+        })
+    }
+
+    /// The head of `card_id`'s branch in each writable Git folder of the session that has it.
+    async fn card_branch_heads(
+        &self,
+        card_id: &CardId,
+    ) -> Result<Vec<(String, String)>, DaemonError> {
+        let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
+            return Ok(Vec::new());
+        };
+        let Some(card) = session.cards.iter().find(|c| &c.id == card_id) else {
+            return Ok(Vec::new());
+        };
+        let Some(card_branch) = card_branch_name(&self.sid, &card.code) else {
+            return Ok(Vec::new());
+        };
+        let delivery = self.runs.delivery_driver();
+        let folders = session_folders(&self.store, &session).await?;
+        let mut heads = Vec::new();
+        for folder in folders
+            .into_iter()
+            .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true))
+        {
+            if let Some(head) = delivery.branch_head(&folder.path, &card_branch).await? {
+                heads.push((folder.id, head));
+            }
+        }
+        Ok(heads)
+    }
+
+    /// The commit SHAs of every `CardMerged::Merged` already logged for `card_id` in this session.
+    async fn logged_merge_commits(
+        &self,
+        card_id: &CardId,
+    ) -> Result<BTreeSet<String>, DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?;
+        Ok(log
+            .into_iter()
+            .filter_map(|stored| match stored.payload {
+                EventPayload::Session(SessionEvent::CardMerged {
+                    card_id: id,
+                    outcome: MergeOutcome::Merged { commit },
+                }) if &id == card_id => Some(commit),
+                EventPayload::Session(_) | EventPayload::Run(_) => None,
+            })
+            .collect())
+    }
+
+    /// Turns each merge outcome of `card_id` into the `CardMerged` event to log (if any) and the
+    /// merged `(folder_id, merged_base_sha, merged_head_sha)` pairs. When `NothingToMerge` comes
+    /// back for a card whose branch is already merged on the session branch, recovers the merge
+    /// commit and its parent shas if no `Merged` event for that commit was logged yet; after a
+    /// logged `Merged`, emits no event.
+    async fn resolve_merge_outcomes(
+        &self,
+        card_id: &CardId,
+        outcomes: Outcomes<'_>,
+    ) -> Result<(Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
+        let has_nothing = outcomes
+            .iter()
+            .any(|(_, o, _)| matches!(o, MergeOutcome::NothingToMerge));
+        let logged = if has_nothing {
+            self.logged_merge_commits(card_id).await?
+        } else {
+            BTreeSet::new()
+        };
+        let mut events = Vec::with_capacity(outcomes.len());
+        let mut pairs = Vec::new();
+        for (m, outcome, before) in outcomes {
+            match outcome {
+                MergeOutcome::Merged { commit } => {
+                    if let Some((base, head)) = before {
+                        pairs.push((m.folder_id.clone(), base, head));
+                    }
+                    events.push(SessionEvent::CardMerged {
+                        card_id: card_id.clone(),
+                        outcome: MergeOutcome::Merged { commit },
+                    });
+                }
+                MergeOutcome::NothingToMerge => {
+                    if let Some((commit, base, head)) =
+                        find_card_merge_commit(&m.repo, &m.session_branch, &m.card_branch).await
+                    {
+                        pairs.push((m.folder_id.clone(), base, head));
+                        if !logged.contains(&commit) {
+                            events.push(SessionEvent::CardMerged {
+                                card_id: card_id.clone(),
+                                outcome: MergeOutcome::Merged { commit },
+                            });
+                        }
+                    } else {
+                        events.push(SessionEvent::CardMerged {
+                            card_id: card_id.clone(),
+                            outcome: MergeOutcome::NothingToMerge,
+                        });
+                    }
+                }
+                MergeOutcome::Conflict { files } => {
+                    events.push(SessionEvent::CardMerged {
+                        card_id: card_id.clone(),
+                        outcome: MergeOutcome::Conflict { files },
+                    });
+                }
+            }
+        }
+        Ok((events, pairs))
     }
 
     /// The `CardMerged` of each card merge tried, for a card the engine knows by its code.
     fn merge_events(&self, outcomes: Outcomes<'_>) -> Vec<SessionEvent> {
         let card_of = |code: &str| (self.state.cards.iter()).find(|c| c.code == code);
         (outcomes.into_iter())
-            .filter_map(|(m, outcome)| {
+            .filter_map(|(m, outcome, _)| {
                 let card_id = card_of(&m.code)?.id.clone();
                 Some(SessionEvent::CardMerged { card_id, outcome })
             })
@@ -4589,6 +5035,7 @@ impl Driver {
         card_id: &CardId,
         refusal: &MergeRefusal,
         merges: &[SessionEvent],
+        reviewed: &[(String, String)],
     ) -> Result<bool, DaemonError> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
@@ -4620,8 +5067,11 @@ impl Driver {
         };
         let update = |s: &mut Session| {
             let now = now_utc_ms();
-            if is_conflict && let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
-                card.conflict_retry_used = Some(true);
+            if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                if is_conflict {
+                    card.conflict_retry_used = Some(true);
+                }
+                record_folder_commits(card, reviewed, &[]);
             }
             for turn_id in &reopened {
                 if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
@@ -4678,6 +5128,7 @@ impl Driver {
         why: String,
         comment: Option<String>,
         events: Vec<SessionEvent>,
+        reviewed: &[(String, String)],
     ) -> Result<(), DaemonError> {
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
@@ -4702,6 +5153,9 @@ impl Driver {
             Mover::Run,
             comment,
             |s| {
+                if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                    record_folder_commits(card, reviewed, &[]);
+                }
                 let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
                 if let Some(t) = turn {
                     t.activity
@@ -4819,6 +5273,7 @@ impl Driver {
                     continue;
                 };
                 merges.push(CardMerge {
+                    folder_id: folder.id.clone(),
                     repo: folder.path.clone(),
                     session_branch: (binding.and_then(|b| b.session_branch.clone()))
                         .unwrap_or_else(|| session_branch_name(&self.sid)),
@@ -7248,6 +7703,36 @@ fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
 
 /// A card's round and round limit once a unit starts with `limit` (its step's loop): round 1 of
 /// it, or `now` unchanged for a step with no loop (the rounds another step counted stay).
+/// The plain finding carried by a rejecting verdict output, with a leading `rejected`
+/// marker stripped when prose follows it.
+fn verdict_finding(value: Option<&FlowValue>) -> Option<String> {
+    let raw = match value? {
+        FlowValue::Text(text) => text.trim().to_owned(),
+        FlowValue::Json(json) => json
+            .get("summary")
+            .or_else(|| json.get("reason"))
+            .or_else(|| json.get("finding"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_else(|| json.to_string()),
+        FlowValue::Asset(_) | FlowValue::Skip | FlowValue::Workspace(_) => return None,
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let body = raw
+        .strip_prefix("rejected")
+        .or_else(|| raw.strip_prefix("Rejected"))
+        .or_else(|| raw.strip_prefix("REJECTED"))
+        .map(|rest| {
+            rest.trim_start_matches([':', '-', ' ', '\t', '\r', '\n'])
+                .trim()
+        })
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(raw.as_str());
+    Some(clip_reason(body.to_owned()))
+}
+
 const fn start_count(limit: Option<u32>, now: (u32, u32)) -> (u32, u32) {
     match limit {
         Some(limit) => (1, limit),
@@ -7672,6 +8157,7 @@ fn reach_sets<'a>(
 
 /// One finished card to merge into the session branch of one repository.
 struct CardMerge {
+    folder_id: String,
     repo: PathBuf,
     session_branch: String,
     code: String,
@@ -7799,8 +8285,99 @@ impl Refusal {
 /// cards' worktrees removed; their branches stay. Returns the refused cards with why, notes on
 /// worktrees kept, the commits made and what each merge tried gave.
 type Commits = Vec<(PathBuf, String)>;
-/// What each merge tried gave: its commit, nothing to merge, or the files of a conflict.
-type Outcomes<'a> = Vec<(&'a CardMerge, MergeOutcome)>;
+/// `(folder_id, merged_base_sha, merged_head_sha)` for one folder a card was merged in.
+type MergedPair = (String, String, String);
+/// What each merge tried gave: its commit, nothing to merge, or the files of a conflict,
+/// and for `Merged` the `(merged_base_sha, merged_head_sha)` read before the Git merge.
+type Outcomes<'a> = Vec<(&'a CardMerge, MergeOutcome, Option<(String, String)>)>;
+
+/// Updates `card.folder_commits` with reviewed heads (`(folder_id, reviewed_sha)`) and merged
+/// pairs (`(folder_id, merged_base_sha, merged_head_sha)`), keeping at most one entry per
+/// folder and leaving untouched fields as they were.
+fn record_folder_commits(
+    card: &mut SessionCard,
+    reviewed: &[(String, String)],
+    merged: &[MergedPair],
+) {
+    if reviewed.is_empty() && merged.is_empty() {
+        return;
+    }
+    let entries = card.folder_commits.get_or_insert_with(Vec::new);
+    for (folder_id, sha) in reviewed {
+        if let Some(entry) = entries.iter_mut().find(|e| &e.folder_id == folder_id) {
+            entry.reviewed_sha = Some(sha.clone());
+        } else {
+            entries.push(CardFolderCommits {
+                folder_id: folder_id.clone(),
+                reviewed_sha: Some(sha.clone()),
+                merged_base_sha: None,
+                merged_head_sha: None,
+            });
+        }
+    }
+    for (folder_id, base, head) in merged {
+        if let Some(entry) = entries.iter_mut().find(|e| &e.folder_id == folder_id) {
+            entry.merged_base_sha = Some(base.clone());
+            entry.merged_head_sha = Some(head.clone());
+        } else {
+            entries.push(CardFolderCommits {
+                folder_id: folder_id.clone(),
+                reviewed_sha: None,
+                merged_base_sha: Some(base.clone()),
+                merged_head_sha: Some(head.clone()),
+            });
+        }
+    }
+}
+
+/// If `card_branch`'s head is an ancestor of `session_branch`, returns the first merge commit
+/// on `session_branch` whose second parent is that head, together with the merge base of its
+/// parents and the card head (`(merge_commit, merged_base_sha, merged_head_sha)`).
+async fn find_card_merge_commit(
+    repo: &Path,
+    session_branch: &str,
+    card_branch: &str,
+) -> Option<(String, String, String)> {
+    let card_ref = format!("refs/heads/{card_branch}^{{commit}}");
+    let session_ref = format!("refs/heads/{session_branch}^{{commit}}");
+    let card_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &card_ref])
+        .await
+        .ok()?;
+    let session_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &session_ref])
+        .await
+        .ok()?;
+    git_text(
+        repo,
+        &["merge-base", "--is-ancestor", &card_head, &session_head],
+    )
+    .await
+    .ok()?;
+    let range = format!("{card_head}..{session_head}");
+    let listed = git_text(
+        repo,
+        &[
+            "rev-list",
+            "--merges",
+            "--ancestry-path",
+            "--reverse",
+            "--parents",
+            &range,
+        ],
+    )
+    .await
+    .ok()?;
+    let (merge_commit, parent1) = listed.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let commit = parts.next()?;
+        let p1 = parts.next()?;
+        let p2 = parts.next()?;
+        (p2 == card_head).then(|| (commit.to_owned(), p1.to_owned()))
+    })?;
+    let base = git_text(repo, &["merge-base", &parent1, &card_head])
+        .await
+        .ok()?;
+    Some((merge_commit, base, card_head))
+}
 
 async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
@@ -7828,6 +8405,7 @@ async fn merge_all_or_none<'a>(
                         MergeOutcome::Conflict {
                             files: files.clone(),
                         },
+                        None,
                     ));
                 }
                 refused.push((m, refusal));
@@ -7845,6 +8423,19 @@ async fn merge_all_or_none<'a>(
             CommitAuthorMode::KeepAgentName => format!("Merge {code}: {title}"),
             CommitAuthorMode::UseGitConfig => format!("{code}: {title}"),
         };
+        let card_ref = format!("refs/heads/{}^{{commit}}", m.card_branch);
+        let before = match (
+            heads.get(&m.repo),
+            git_text(&m.repo, &["rev-parse", "--verify", "--quiet", &card_ref]).await,
+        ) {
+            (Some(session_head), Ok(card_head)) => {
+                git_text(&m.repo, &["merge-base", session_head, &card_head])
+                    .await
+                    .ok()
+                    .map(|base| (base, card_head))
+            }
+            (Some(_), Err(_)) | (None, Ok(_) | Err(_)) => None,
+        };
         let req = MergeCardRequest {
             repo: m.repo.clone(),
             session_branch: m.session_branch.clone(),
@@ -7856,7 +8447,10 @@ async fn merge_all_or_none<'a>(
         };
         let outcome = delivery.merge_card(&req).await;
         if let Ok(outcome) = &outcome {
-            outcomes.push((m, outcome.clone()));
+            let pair = matches!(outcome, MergeOutcome::Merged { .. })
+                .then_some(())
+                .and(before);
+            outcomes.push((m, outcome.clone(), pair));
         }
         let failed = match outcome {
             Ok(MergeOutcome::Merged { commit }) => {
@@ -8603,6 +9197,7 @@ mod merge_tests {
             }
             git(&repo, &["switch", "-q", "main"])?;
             let merge = |code: &str| CardMerge {
+                folder_id: "f1".to_owned(),
                 repo: repo.clone(),
                 session_branch: "prometheon/session-t".to_owned(),
                 code: code.to_owned(),
