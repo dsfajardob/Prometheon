@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { AppSettings, EffectivePreferences, SettingsImportPreview } from '@prometheon/contracts';
-import { useAppSettingsStore, useNavigationStore } from '@prometheon/domain';
-import type { WorkerApiClient } from '@prometheon/domain';
+import type { AppSettings, EffectivePreferences, RestorePreview, SettingsImportPreview, StorageUsageResponse } from '@prometheon/contracts';
+import { Spec002ApiError, useAppSettingsStore, useNavigationStore, useProjectStore } from '@prometheon/domain';
+import type { StorageApiClient, WorkerApiClient } from '@prometheon/domain';
 import AboutSection from './AboutSection';
 import { aboutSectionPlugin, dataStorageSectionPlugin } from './builtinSections';
 import DataStorageSection from './DataStorageSection';
@@ -197,5 +197,113 @@ describe('Data and storage and About sections (1440x900)', () => {
     await waitFor(() => { expect(getSettings).toHaveBeenCalled(); });
     expect(resetSettings).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('settings-data-reset-dialog')).toBeNull();
+  });
+
+  it('shows tabular-nums usage tiles, single primary Back up now destination dialog, restore preview + 409 handling, and daily toggle off by default', async () => {
+    const usage: StorageUsageResponse = {
+      total_bytes: 1_572_864,
+      total_files: 12,
+      categories: [
+        { category: 'database', bytes: 262_144, file_count: 1 },
+        { category: 'assets', bytes: 524_288, file_count: 4 },
+        { category: 'worktrees', bytes: 524_288, file_count: 3 },
+        { category: 'backups', bytes: 131_072, file_count: 2 },
+        { category: 'runs', bytes: 131_072, file_count: 2 },
+      ],
+      workspaces: [
+        { project_id: 'prj_demo', workspace_root: '/work/demo', total_bytes: 1_572_864, total_files: 12, categories: [], measured_at_utc_ms: 10 },
+      ],
+      daily_backup: { enabled: false },
+      measured_at_utc_ms: 10,
+    };
+    const restorePreview: RestorePreview = {
+      archive_version: 1, schema_version: 32, created_at_utc_ms: 10, payload_blake3: 'deadbeef',
+      total_bytes: 131_072, needs_schema_upgrade: false, creates_fallback_snapshot: true,
+      replacements: {
+        replaced: { sessions: 3, runs: 5, cards: 8, agents: 2, documents: 1, assets: 4 },
+        incoming: { sessions: 2, runs: 4, cards: 6, agents: 2, documents: 1, assets: 3 },
+        files_replaced: 3, files_added: 1, files_removed: 2,
+      },
+    };
+    const createBackup = vi.fn(() => Promise.resolve({
+      archive_path: '/tmp/backups/demo-backup.prometheon-backup',
+      manifest: {
+        archive_version: 1, schema_version: 32, created_at_utc_ms: 10, payload_blake3: 'abcd',
+        total_bytes: 131_072, counts: restorePreview.replacements.incoming, entries: [],
+      },
+    }));
+    const previewRestore = vi.fn(() => Promise.resolve(restorePreview));
+    const restoreBackup = vi.fn()
+      .mockRejectedValueOnce(new Spec002ApiError(409, 'Cannot restore a backup while runs are actively executing.', []))
+      .mockResolvedValueOnce({ preview: restorePreview, fallback_backup_path: '/work/demo/.prometheon/backups/pre-restore-fallback.prometheon-backup' });
+    const updateSettings = vi.fn(({ daily_backup_enabled }: { daily_backup_enabled?: boolean | null }) =>
+      Promise.resolve({ daily_backup: { enabled: daily_backup_enabled === true } }),
+    );
+    const storageClient: StorageApiClient = {
+      getUsage: vi.fn(() => Promise.resolve(usage)),
+      createBackup,
+      previewRestore,
+      restoreBackup,
+      updateSettings,
+    };
+    const onBrowseDirectory = vi.fn(() => Promise.resolve({
+      current_path: '/tmp/backups', parent_path: '/tmp', is_writable_on_disk: true, shortcuts: [], entries: [],
+    }));
+    useProjectStore.setState({ projects: [], activeProjectId: null });
+    const { client } = setup();
+    render(
+      <SettingsClientsContext.Provider value={{ workerClient: client, storageClient, onBrowseDirectory }}>
+        <DataStorageSection onDirtyChange={vi.fn()} focusedEntryId={null} />
+      </SettingsClientsContext.Provider>,
+    );
+
+    await waitFor(() => { expect(screen.getByTestId('settings-data-usage-projects-value').textContent).toBe('1.5 MB'); });
+    for (const [id, expected] of [
+      ['projects', '1.5 MB'], ['sessions', '256 KB'], ['blobs', '512 KB'], ['worktrees', '512 KB'], ['backups', '128 KB'],
+    ] as const) {
+      const val = screen.getByTestId(`settings-data-usage-${id}-value`);
+      expect(val.textContent).toBe(expected);
+      expect(val.className).toContain('tabular-nums');
+    }
+    expect(screen.getByTestId('settings-data-folder-path').textContent).toBe('/home/me/.prometheon');
+    const primaryButtons = screen.getByTestId('settings-section-data').querySelectorAll('button.bg-primary-solid');
+    expect(primaryButtons).toHaveLength(1);
+    expect(primaryButtons[0]?.textContent).toBe('Back up now');
+
+    const dailySwitch = screen.getByTestId('settings-data-daily-backup-switch');
+    expect(dailySwitch).toHaveProperty('checked', false);
+    fireEvent.click(dailySwitch);
+    await waitFor(() => { expect(dailySwitch).toHaveProperty('checked', true); });
+    expect(updateSettings).toHaveBeenCalledWith({ daily_backup_enabled: true });
+
+    fireEvent.click(screen.getByTestId('settings-backup-open'));
+    expect(screen.getByTestId('settings-backup-dialog')).toBeTruthy();
+    expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-backup-dialog').outerHTML)).toBe(false);
+    fireEvent.click(screen.getByTestId('settings-backup-browse'));
+    await screen.findByTestId('folder-picker-modal');
+    await waitFor(() => { expect(screen.getByTestId('folder-picker-confirm')).toHaveProperty('disabled', false); });
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-backup-destination')).toHaveProperty('value', '/tmp/backups/demo-backup.prometheon-backup');
+    });
+    fireEvent.click(screen.getByTestId('settings-backup-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('settings-backup-result').textContent).toContain('/tmp/backups/demo-backup.prometheon-backup'); });
+    expect(createBackup).toHaveBeenCalledWith({ project_id: 'prj_demo', destination: '/tmp/backups/demo-backup.prometheon-backup' });
+
+    fireEvent.click(screen.getByTestId('settings-restore-open'));
+    expect(screen.getByTestId('settings-restore-confirm')).toHaveProperty('disabled', true);
+    fireEvent.change(screen.getByTestId('settings-restore-path'), { target: { value: '/tmp/backups/demo-backup.prometheon-backup' } });
+    fireEvent.click(screen.getByTestId('settings-restore-preview-button'));
+    await screen.findByTestId('settings-restore-preview-counts');
+    expect(screen.getByTestId('settings-restore-preview-counts').textContent).toContain('3 files replaced, 1 added, 2 removed');
+    expect(screen.getByTestId('settings-restore-preview-counts').textContent).toContain('3 replaced → 2');
+    expect(screen.getByTestId('settings-restore-fallback-note').textContent).toMatch(/safety fallback snapshot/i);
+    expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-restore-dialog').outerHTML)).toBe(false);
+
+    fireEvent.click(screen.getByTestId('settings-restore-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('settings-restore-conflict').textContent).toMatch(/actively executing/); });
+    fireEvent.click(screen.getByTestId('settings-restore-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('settings-restore-result').textContent).toContain('pre-restore-fallback.prometheon-backup'); });
+    expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-section-data').outerHTML)).toBe(false);
   });
 });

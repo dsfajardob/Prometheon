@@ -130,6 +130,9 @@ export const pluginsSectionPlugin: SettingsSectionPlugin = {
 
 /** The rows of Data and storage the search finds. */
 export const DATA_STORAGE_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'data-usage', label: 'Storage usage', keywords: ['storage', 'disk', 'bytes', 'usage', 'blobs', 'worktrees', 'backups'] },
+  { id: 'data-backup', label: 'Back up and restore', keywords: ['backup', 'restore', 'archive', 'snapshot', 'fallback'] },
+  { id: 'data-daily-backup', label: 'Daily automatic backup', keywords: ['daily', 'automatic', 'schedule', 'backup'] },
   { id: 'data-projects', label: 'Project work', keywords: ['storage', 'folder', '.prometheon', 'projects', 'where'] },
   { id: 'data-export', label: 'Export settings', keywords: ['export', 'backup', 'save', 'file', 'move'] },
   { id: 'data-import', label: 'Import settings', keywords: ['import', 'restore', 'load', 'file', 'reset', 'defaults'] },
