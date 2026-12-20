@@ -368,6 +368,8 @@ pub struct SessionRunContext {
     pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
     /// The owners a card may get in each folder, told to Cards and Verdict agents.
     pub owner_routes: Vec<flow_contracts::AvailableRoutesResponse>,
+    /// The session's appetite, told to its spec and planning steps.
+    pub appetite: Option<ComposedPromptPart>,
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -446,6 +448,7 @@ pub fn apply_session_context(
         let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
             .partition(|p| p.origin == PromptPartOrigin::PluginContext);
+        extra.extend(ctx.appetite.clone());
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
