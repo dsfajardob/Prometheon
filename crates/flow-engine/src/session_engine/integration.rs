@@ -339,10 +339,12 @@ pub fn follow_up_card(
 fn verdict_finding(value: &FlowValue) -> Option<String> {
     let raw = match value {
         FlowValue::Text(text) => text.trim(),
-        FlowValue::Json(Value::Object(map)) => ["summary", "reason", "finding"]
-            .into_iter()
-            .find_map(|k| map.get(k).and_then(Value::as_str).map(str::trim))
-            .filter(|s| !s.is_empty())?,
+        FlowValue::Json(Value::Object(map)) => {
+            ["summary", "reason", "finding"].into_iter().find_map(|k| {
+                let text = map.get(k).and_then(Value::as_str).map(str::trim);
+                text.filter(|s| !s.is_empty())
+            })?
+        }
         FlowValue::Json(Value::String(text)) => text.trim(),
         FlowValue::Json(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_))
         | FlowValue::Asset(_)
@@ -786,5 +788,14 @@ mod tests {
             assert_eq!(fu.related_card_ids, Some(vec![card.id.clone()]));
             assert_eq!(fu.folder_id.as_deref(), Some(folder));
         }
+    }
+
+    #[test]
+    fn a_blank_summary_does_not_hide_the_reason_of_a_finding() {
+        let verdict = FlowValue::Json(json!({"summary": " ", "reason": "the build fails"}));
+        assert_eq!(
+            verdict_finding(&verdict).as_deref(),
+            Some("the build fails")
+        );
     }
 }
