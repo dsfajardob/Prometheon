@@ -23,7 +23,7 @@ use tokio::{task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    DaemonDb, WorkspaceDb, WorkspaceLookup,
+    DaemonDb, WorkspaceDb,
     error::DaemonError,
     session_driver::{card_repos, own_card_branch},
     workspace_stores::{WorkspaceStore, WorkspaceStores},
@@ -292,7 +292,8 @@ async fn refresh_all(
 
 /// The sessions of the workspace at `root` whose stored card Git state Git no longer matches,
 /// with the session version it was read against and what Git says, read through its
-/// read-only store, pushed onto `changes` one session at a time.
+/// read-only store (left out of the cache and closed after), pushed onto `changes` one
+/// session at a time.
 async fn read_workspace(
     workspaces: &WorkspaceStores,
     delivery: &GitDeliveryDriver,
@@ -300,9 +301,19 @@ async fn read_workspace(
     cache: &mut CardCommitsCache,
     changes: &mut Vec<(SessionId, i64, CardGit)>,
 ) {
-    let Ok(WorkspaceLookup::Open(store)) = workspaces.lookup(root).await else {
+    let Some(store) = workspaces.read_uncached(root).await else {
         return;
     };
+    read_sessions(&store, delivery, cache, changes).await;
+    store.db().pool().close().await;
+}
+
+async fn read_sessions(
+    store: &WorkspaceStore,
+    delivery: &GitDeliveryDriver,
+    cache: &mut CardCommitsCache,
+    changes: &mut Vec<(SessionId, i64, CardGit)>,
+) {
     let Ok(sessions) = store.db().list_sessions(None).await else {
         return;
     };
@@ -312,7 +323,7 @@ async fn read_workspace(
     };
     for mut session in sessions.into_iter().filter(live) {
         let read_at = session.updated_at_utc_ms;
-        match read_card_git(&store, delivery, &session, cache).await {
+        match read_card_git(store, delivery, &session, cache).await {
             Ok(Some(read)) if !apply_card_git(&mut session, &read).is_empty() => {
                 changes.push((session.id, read_at, read));
             }
@@ -369,6 +380,32 @@ mod tests {
             .map(|c| c.branch_name.as_deref())
             .collect();
         assert_eq!(shown, [Some("x"), None, Some("new")]);
+        Ok(())
+    }
+
+    /// WORK-08: the start-up pass reads each known workspace's sessions without caching its
+    /// store, so a pass that stores nothing leaves no store open in the daemon.
+    #[tokio::test]
+    async fn the_start_up_pass_keeps_no_store_it_only_read()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let daemon_db = DaemonDb::connect(&tmp.path().join("data")).await?;
+        let ws = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+        let db = WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(&ws).store_db).await?;
+        let session: Session = serde_json::from_value(json!({"id": "ses", "project_name": "P",
+            "title": "S", "brief": "", "status": "Completed", "yolo_enabled": false,
+            "delivered_round": 0, "current_round": 1, "delivery_policy": "Manual",
+            "commit_author_mode": "KeepAgentName", "turns": [], "cards": [], "timeline": [],
+            "assets": [], "created_at_utc_ms": 1, "updated_at_utc_ms": 1}))?;
+        db.create_session(&session).await?;
+        db.pool().close().await;
+        daemon_db.ensure_workspace_registered(&ws).await?;
+        let workspaces = WorkspaceStores::new();
+        let delivery = GitDeliveryDriver::new(flow_git_cas::SharedRepoLocks::default());
+        let deadline = Instant::now() + BOOT_PASS_LIMIT;
+        let stop = CancellationToken::new();
+        refresh_all(&daemon_db, &workspaces, &delivery, &stop, deadline).await;
+        assert!(workspaces.open_stores_snapshot().await.is_empty());
         Ok(())
     }
 

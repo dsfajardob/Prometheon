@@ -26,10 +26,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    CliProviderDetector, HarnessDetection, TriggerConfig, TriggerRunOutcome, now_utc_ms,
+    CliProviderDetector, HarnessDetection, TriggerConfig, TriggerRunOutcome, WorkspacePaths,
+    now_utc_ms,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, start_daemon_with_clock,
+    DaemonConfig, RunningDaemon, acquire_dir_lock, start_daemon_with_clock,
     triggers_service::{TestClock, fire, tick},
 };
 use flow_engine::{TriggerRenderContext, ZoneOffsets};
@@ -804,6 +805,87 @@ async fn a_daily_start_in_the_hour_summer_time_skips_fires_once_at_the_change() 
         assert_eq!(got.len(), want, "{now}: {got:?}");
     }
     assert_eq!(runs(&d, &t).await?[0].0, "started");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Whether a second daemon could write to the workspace at `root` now: it takes the folder
+/// lock, then lets go of it.
+fn lock_free(root: &Path) -> bool {
+    acquire_dir_lock(&WorkspacePaths::of(root).root).is_ok()
+}
+
+/// Ticks at `now`, `now + 1`, … until the folder lock of `root` is free, for 30 s at most.
+async fn tick_until_lock_free(d: &RunningDaemon, root: &Path, now: i64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    for step in 0_i64.. {
+        tick(d.state(), now + step).await;
+        if lock_free(root) || std::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    lock_free(root)
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// WORK-08: while nothing is due the tick reads each known workspace outside the store cache:
+/// a workspace with an enabled trigger not due and one with none keep no store open and no
+/// folder lock, so a second daemon could write to either.
+#[tokio::test]
+async fn a_tick_with_nothing_due_keeps_no_store_and_no_folder_lock() -> TestResult {
+    let (data, with, without) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = new_project(&d, with.path()).await?;
+    new_project(&d, without.path()).await?;
+    let hourly = json!({"kind": "schedule", "schedule": {"every": "interval", "minutes": 60}});
+    let t = trigger(&d, &project, hourly, 9, None).await?;
+    // The routes that made them opened both for writing: a restart would have none open.
+    for ws in [&with, &without] {
+        d.state().workspaces.evict(ws.path()).await;
+    }
+    for s in 1..=5 {
+        tick(d.state(), t.updated_at_utc_ms + s * 1000).await;
+    }
+    assert!(d.state().workspaces.open_stores_snapshot().await.is_empty());
+    for ws in [&with, &without] {
+        assert!(lock_free(ws.path()), "{}", ws.path().display());
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// WORK-08: a due trigger opens the store for writing to record its firing and lets go of it
+/// once nothing holds it; while a run still holds the store the lock stays taken, and the
+/// next tick lets go of it after the run does.
+#[tokio::test]
+async fn a_due_trigger_writes_under_the_lock_and_lets_go_once_nothing_holds_the_store() -> TestResult
+{
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = new_project(&d, ws.path()).await?;
+    let hourly = json!({"kind": "schedule", "schedule": {"every": "interval", "minutes": 60}});
+    let t = trigger(&d, &project, hourly, 9, None).await?;
+    d.state().workspaces.evict(ws.path()).await;
+    let slot = |n: i64| t.updated_at_utc_ms + n * HOUR + 1000;
+    // (held by a run, outcome recorded): the second slot queues behind the first session.
+    for (n, held, want) in [(1, false, "started"), (2, true, "queued")] {
+        let run = if held {
+            let id = flow_contracts::RunId::from("run-work08");
+            Some(d.state().workspaces.open_for_run(ws.path(), id).await?)
+        } else {
+            None
+        };
+        tick(d.state(), slot(n)).await;
+        let got = runs(&d, &t).await?;
+        assert_eq!(got.last().map(|r| r.0.as_str()), Some(want), "{got:?}");
+        if held {
+            assert!(!lock_free(ws.path()), "the run's store keeps its lock");
+        }
+        drop(run);
+        assert!(tick_until_lock_free(&d, ws.path(), slot(n) + 1).await);
+    }
     d.shutdown().await;
     Ok(())
 }
