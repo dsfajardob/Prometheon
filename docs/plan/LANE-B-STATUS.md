@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 done (9/9), B1 EPC-010 done (16/16). B2 EPC-018: `ORPHANS-01` dispatched on `feature/EPC-018-ORPHANS`.
-- Sub-agent: `ORPHANS-01` (default `dispatch.sh` routing).
+- B0 done (9/9), B1 EPC-010 done (16/16). B2 EPC-018: `ORPHANS-01` merged on feature; `ORPHANS-02` dispatched.
+- Sub-agent: `ORPHANS-02` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
@@ -55,10 +55,10 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| ORPHANS-01 | B | implementing | — | — | task/ORPHANS-01 | 2026-12-20 |
+| ORPHANS-02 | B | implementing | — | — | task/ORPHANS-02 | 2026-12-20 |
 
 ## Ledger
 - 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-20 00:16 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 96% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-20 01:51 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 100% rem.
-- Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs (all gate/smoke 0).
+- Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs; `ORPHANS-01` 1 run (gate 0, review PASS w/ f/u).
