@@ -275,27 +275,11 @@ impl OrphanReaper {
             if ro.db().newer_store().is_some() || !visited.insert(paths.workspace_root.clone()) {
                 continue;
             }
-            if ro.is_writable() {
-                if let Ok(r) = sweep_workspace_db(
-                    &paths,
-                    ro.db(),
-                    ro.worktree_driver().as_ref(),
-                    pid,
-                    &active,
-                    self.grace_ms,
-                )
-                .await
-                {
-                    total.add(r);
-                }
-                continue;
-            }
             let needed = workspace_needs_sweep(&paths, ro.db(), &active).await;
             drop(ro);
             if !needed {
                 continue;
             }
-            self.workspaces.evict(&paths.workspace_root).await;
             match sweep_closed_workspace(&paths, &self.workspaces, pid, &active, self.grace_ms)
                 .await
             {
@@ -470,8 +454,12 @@ pub async fn sweep_workspace_db(
                                 Some(&reason),
                             )
                             .await?;
-                        record_orphan_terminated_activity(db, &record, pid, pgid, &reason, now)
-                            .await?;
+                        if let Err(e) =
+                            record_orphan_terminated_activity(db, &record, pid, pgid, &reason, now)
+                                .await
+                        {
+                            tracing::warn!(process_id = %record.id, error = %e, "failed to record orphan termination activity");
+                        }
                         tracing::info!(process_id = %record.id, pid, pgid = ?pgid, executable = %record.executable, "terminated verified orphan process group");
                         report.terminated_orphans += 1;
                     }
@@ -508,18 +496,13 @@ pub async fn sweep_workspace_db(
         .into_iter()
         .filter_map(|p| p.run_id)
         .collect();
-    for (scratch, docs) in
+    for (scratch, run_id) in
         collect_sweepable_scratch_dirs(paths, db, active_run_ids, &open_runs).await
     {
         if tokio::fs::remove_dir_all(&scratch).await.is_ok() {
             report.cleaned_scratch_dirs += 1;
         }
-        if tokio::fs::symlink_metadata(&docs)
-            .await
-            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        {
-            let _ = tokio::fs::remove_dir_all(&docs).await;
-        }
+        crate::session_storage::remove_run_docs(paths, &run_id).await;
     }
     Ok(report)
 }
@@ -590,7 +573,7 @@ async fn collect_sweepable_scratch_dirs(
     db: &WorkspaceDb,
     active: &BTreeSet<RunId>,
     open_proc_runs: &HashSet<RunId>,
-) -> Vec<(PathBuf, PathBuf)> {
+) -> Vec<(PathBuf, RunId)> {
     let is_real_dir = |m: std::fs::Metadata| m.is_dir() && !m.file_type().is_symlink();
     if !tokio::fs::symlink_metadata(&paths.runs)
         .await
@@ -611,19 +594,19 @@ async fn collect_sweepable_scratch_dirs(
         if !tokio::fs::symlink_metadata(&p).await.is_ok_and(is_real_dir)
             || active.contains(&run_id)
             || open_proc_runs.contains(&run_id)
-            || matches!(
-                db.get_run_status(&run_id).await.ok().flatten(),
-                Some(RunStatus::Queued | RunStatus::Running)
-            )
         {
             continue;
+        }
+        match db.get_run_status(&run_id).await {
+            Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_) => continue,
+            Ok(_) => {}
         }
         let scratch = p.join("scratch");
         if tokio::fs::symlink_metadata(&scratch)
             .await
             .is_ok_and(is_real_dir)
         {
-            out.push((scratch, p.join("docs")));
+            out.push((scratch, run_id));
         }
     }
     out

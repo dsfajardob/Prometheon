@@ -415,8 +415,12 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
     let daemon = support::start_daemon_without_clis(cfg).await?;
 
     // Reap orphan_child handle now that OrphanReaper terminated its process group.
-    let _ = tokio::time::timeout(Duration::from_secs(3), orphan_child.wait()).await;
-    orphan_guard.disarm();
+    if tokio::time::timeout(Duration::from_secs(3), orphan_child.wait())
+        .await
+        .is_ok()
+    {
+        orphan_guard.disarm();
+    }
     assert!(
         !is_process_alive(orphan_pid),
         "verified orphan must be terminated"
