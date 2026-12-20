@@ -280,8 +280,14 @@ fn moves(log: &[SessionEvent], c: &SessionCard) -> Vec<Move> {
 /// new gate.
 #[tokio::test]
 async fn an_approval_merges_and_delivers_and_a_send_back_carries_the_note() -> TestResult {
-    // No whole review after the cards: an approved card goes Done at once.
-    let no_review = |f: &mut Value| f["turns"][3]["output_kind"] = json!("Any");
+    // No second review step after Implementation: an approved card goes Done at once.
+    let no_review = |f: &mut Value| {
+        if let Some(review) = f["turns"][3].as_object_mut() {
+            review.insert("output_kind".to_owned(), json!("Any"));
+            review.remove("step_mode");
+            review.remove("gate");
+        }
+    };
     let b = bench(no_review, &[("A", "It works."), ("B", REJECT_ONCE)]).await?;
     let outcome = approve_then_send_back(&b).await;
     b.d.shutdown().await;
