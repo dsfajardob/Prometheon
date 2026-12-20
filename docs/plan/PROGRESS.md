@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 629 | 332 | **53%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 179 | 17 | 9% | A1 EPC-007: ESTIMATE on the epic and in SIZE; SIZE-03 (screens) and SIZE-05 (step value) in work, SIZE-04 next; TEAM-02 and TEAM-06 merged, TEAM-02B in work, TEAM-07 planned (being split) | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 631 | 332 | **53%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 181 | 17 | 9% | A1 EPC-007: ESTIMATE on the epic and in SIZE; SIZE-03 (screens) and SIZE-05 (step value) in work, SIZE-04 next; TEAM-02 and TEAM-06 merged, TEAM-02B in work, TEAM-07 planned (being split) | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 38 | 31 | 82% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed) |
+| 007 Spec and planning | 40 | 31 | 78% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 3 | 50% | in progress | feature/EPC-007-SIZE (f90dc25f, holds all of ESTIMATE) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-08) | 9 | 5 | 56% | in progress | feature/EPC-007-TEAM (764ca153, holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 5 | 45% | in progress | feature/EPC-007-TEAM (764ca153, holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -134,7 +134,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-05 | A | implementing (a step's value was the first output port in name order, so with a CLI that reports a JSON result an "approved" answer and a `Size:` line could not be read; on `dev` too) | — | — | task/SIZE-05, .worktrees/SIZE-05 | 2026-12-19 |
 | SIZE-03 | A | implementing | — | — | task/SIZE-03, .worktrees/SIZE-03 | 2026-12-19 |
 | TEAM-02B | A | implementing | — | — | task/TEAM-02B, .worktrees/TEAM-02B | 2026-12-19 |
-| TEAM-07 | A | planned by an Opus planner: the row asks for things the engine refuses (one node per role, a protected product spec, a router inside a loop); rulings and a split in two rows are next | — | — | — | 2026-12-19 |
+| TEAM-07 | A | planned (Opus planner) and re-scoped by the orchestrator: a role has one node per step it works in; the product spec becomes protectable (TEAM-07B); loops end on `approved == true` (TEAM-07A); no architect route in Implementation (its documents are locked after Spec and it cannot commit); waits for 07A and 07B | — | — | — | 2026-12-19 |
+| TEAM-07A | A | row added (loop and router conditions can read an approval as the verdict check does); waits for a free agent | — | — | — | 2026-12-19 |
+| TEAM-07B | A | row added (protect a captured document; the definitions script knows routers; three tests off the shipped file); waits for a free agent | — | — | — | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-04 | A | done already (no legacy base flow left in any crate, in the bindings or in the definitions; checked by grep on the feature) | covered by the feature gate | — | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-06 | A | merged | green (fast, both runs; definitions only) | FIX (five prompt sentences against the parsers), one fix run, checked by the orchestrator | feature/EPC-007-TEAM (5240d19f) | 2026-12-19 |

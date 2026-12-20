@@ -28,8 +28,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   value by the step's kind).
 - **feature/EPC-007-TEAM** (764ca153, holds SIZE up to 127f786a): TEAM-01, 02, 03, 04, 06
   done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
-  record, no `seed_templates` switch). TEAM-02B holds the two install routes; TEAM-07 raises the flow's `definition_version` to 2 and names
-  it "Standard product team"; TEAM-08 also needs SIZE-03 and SIZE-05.
+  record, no `seed_templates` switch). TEAM-02B holds the two install routes. TEAM-07 (the flow: version 2, "Standard product
+  team") was planned and split: 07A (`approved` in loop and router conditions), 07B (a step
+  may protect a file its node captures; the definitions script knows routers). Rulings: one
+  node per role per step; no architect route in Implementation; plan in
+  `plan-TEAM-07.txt` (scratchpad). TEAM-08 also needs SIZE-03 and SIZE-05.
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
 - **Left over (small; one cleanup row before the epic closes):** ranges have no hours; the two
@@ -70,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-332 of 629 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+332 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
