@@ -291,7 +291,7 @@ export function groundKnowledge({ workspaceRoot, pluginDataDir, runId = 'default
   const [indexFile, pathFile] = [indexFilePath(resolvedDataDir, workspaceRootReal), path.join(resolvedDataDir, 'paths', `${safeRunId}.json`)];
 
   let scan;
-  try { scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, limits); } catch (err) { throw unavailable(err.message); }
+  try { scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, { ...limits, pluginDataDir: resolvedDataDir }); } catch (err) { throw unavailable(err.message); }
   const disk = loadIndex(indexFile, workspaceRootReal);
   const { entries } = refreshEntries(scan.files, disk?.entries ?? {}, parseMarkdownNote);
   const { pointers, byNote } = statPointers(workspaceRootReal, entries);
@@ -336,6 +336,8 @@ export function groundKnowledge({ workspaceRoot, pluginDataDir, runId = 'default
     },
     pinned_context: groundRecord,
     pinned_contexts: pinnedHistory,
+    ...(Array.isArray(existing.brain_writes) ? { brain_writes: existing.brain_writes } : {}),
+    ...(Array.isArray(existing.brain_note_writes) ? { brain_note_writes: existing.brain_note_writes } : {}),
     fallbacks,
   });
 

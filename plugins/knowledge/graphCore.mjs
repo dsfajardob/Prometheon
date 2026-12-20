@@ -25,6 +25,7 @@ export function parseSettings(rawJson) {
     noteLimit: clamp(parsed.note_limit, 15, 1, 100),
     tokenBudget: clamp(parsed.token_budget, DEFAULT_TOKEN_BUDGET, 500, 200_000),
     notesSubdir: parsed.notes_subdir == null ? '.' : String(parsed.notes_subdir),
+    brainNotesDir: parsed.brain_notes_dir == null ? '' : String(parsed.brain_notes_dir).trim(),
     ignoreGlobs: String(parsed.ignore_globs ?? ''),
     maxFiles: clamp(parsed.max_files, MAX_NOTES, 1, 50_000),
     maxFileBytes: clamp(parsed.max_file_kb, MAX_FILE_BYTES / 1024, 1, 10_240) * 1024,
@@ -57,7 +58,7 @@ export function validateNotesSubdir(workspaceRootReal, rawSubdir = '.') {
 }
 
 export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits = {}) {
-  const { maxFiles = MAX_NOTES, maxFileBytes = MAX_FILE_BYTES, ignoreGlobs = '' } = limits;
+  const { maxFiles = MAX_NOTES, maxFileBytes = MAX_FILE_BYTES, ignoreGlobs = '', brainNotesDir = '', pluginDataDir = null } = limits;
   const { normalizedSubdir, scanRoot } = validateNotesSubdir(workspaceRootReal, notesSubdir);
   try {
     if (!fs.statSync(scanRoot).isDirectory()) throw new Error('not a folder');
@@ -70,11 +71,11 @@ export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits 
   const [rejectedSymlinks, oversize] = [[], []];
   let capped = false;
 
-  const walk = (dirPath, inDocs, visitedDirs) => {
+  const walk = (dirPath, inDocs, visitedDirs, boundaryReal = workspaceRootReal, relBase = null) => {
     if (capped || !fs.existsSync(dirPath)) return;
     let dirReal;
     try { dirReal = fs.realpathSync(dirPath); } catch { return; }
-    if (!isInsideRoot(dirReal, workspaceRootReal)) { rejectedSymlinks.push(toPosix(path.relative(workspaceRootReal, dirPath))); return; }
+    if (!isInsideRoot(dirReal, boundaryReal)) { rejectedSymlinks.push(toPosix(path.relative(workspaceRootReal, dirPath))); return; }
     if (visitedDirs.has(dirReal)) return;
     visitedDirs.add(dirReal);
 
@@ -82,17 +83,19 @@ export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits 
       if (capped) break;
       if (!inDocs && SKIPPED_DIRS.has(entry.name)) continue;
       const fullPath = path.join(dirPath, entry.name);
-      const relPosix = toPosix(path.relative(workspaceRootReal, fullPath));
+      const relPosix = relBase
+        ? toPosix(path.posix.join(relBase, toPosix(path.relative(boundaryReal, fullPath))))
+        : toPosix(path.relative(workspaceRootReal, fullPath));
       if (isIgnored(relPosix, entry.name)) continue;
       try {
-        if (entry.isSymbolicLink() && !isInsideRoot(path.resolve(dirPath, fs.readlinkSync(fullPath)), workspaceRootReal)) {
+        if (entry.isSymbolicLink() && !isInsideRoot(path.resolve(dirPath, fs.readlinkSync(fullPath)), boundaryReal)) {
           rejectedSymlinks.push(relPosix);
           continue;
         }
         const realPath = fs.realpathSync(fullPath);
-        if (!isInsideRoot(realPath, workspaceRootReal)) { rejectedSymlinks.push(relPosix); continue; }
+        if (!isInsideRoot(realPath, boundaryReal)) { rejectedSymlinks.push(relPosix); continue; }
         const stat = fs.statSync(realPath);
-        if (stat.isDirectory()) { walk(fullPath, inDocs, visitedDirs); continue; }
+        if (stat.isDirectory()) { walk(fullPath, inDocs, visitedDirs, boundaryReal, relBase); continue; }
         const ext = path.extname(entry.name).toLowerCase();
         if (!stat.isFile() || !(ext === '.md' || ext === '.markdown' || (inDocs && ext === '.txt'))) continue;
         if (stat.size > maxFileBytes) oversize.push(relPosix);
@@ -102,9 +105,37 @@ export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits 
     }
   };
 
-  walk(scanRoot, false, new Set());
+  const visited = new Set();
+  walk(scanRoot, false, visited);
   const docsDir = path.join(workspaceRootReal, '.prometheon', 'documents');
   if (fs.existsSync(docsDir)) walk(docsDir, true, new Set());
+  const rawBrain = typeof brainNotesDir === 'string' ? brainNotesDir.trim() : '';
+  if (rawBrain) {
+    const segs = rawBrain.replace(/[/\\]+$/, '').split(/[/\\]/);
+    let hasCtrl = false;
+    for (let i = 0; i < rawBrain.length; i += 1) if (rawBrain.charCodeAt(i) < 32) hasCtrl = true;
+    const safe = !hasCtrl && !rawBrain.startsWith('/') && !rawBrain.startsWith('\\') && !/^[A-Za-z]:/.test(rawBrain)
+      && segs.length > 0 && segs.every((s) => s && s !== '.' && s !== '..' && !s.startsWith('.'));
+    if (safe) {
+      const brainDir = path.join(workspaceRootReal, ...segs);
+      if (fs.existsSync(brainDir)) walk(brainDir, false, visited);
+    }
+  } else {
+    const defaultBrainDir = pluginDataDir
+      ? path.join(path.resolve(pluginDataDir), 'notes')
+      : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge', 'notes');
+    if (fs.existsSync(defaultBrainDir)) {
+      try {
+        if (fs.lstatSync(defaultBrainDir).isSymbolicLink()) {
+          rejectedSymlinks.push('.prometheon/plugins/knowledge/notes');
+        } else {
+          const brainReal = fs.realpathSync(defaultBrainDir);
+          if (isInsideRoot(brainReal, workspaceRootReal)) walk(defaultBrainDir, false, visited);
+          else walk(defaultBrainDir, false, visited, brainReal, '.prometheon/plugins/knowledge/notes');
+        }
+      } catch { /* ignore unreadable brain notes dir */ }
+    }
+  }
 
   const limitsHit = [];
   if (capped) limitsHit.push({ limit: 'max_files', max: maxFiles, message: `Only the first ${maxFiles} files were indexed; raise max_files to index more.` });
@@ -313,7 +344,7 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
   /** Before every tool call: stat the folder, re-parse only files whose hash changed, drop removed ones. */
   const sync = ({ fresh = false } = {}) => {
     let scan;
-    try { scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, limits); } catch (err) { throw unavailable(err.message); }
+    try { scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, { ...limits, pluginDataDir: resolvedDataDir }); } catch (err) { throw unavailable(err.message); }
     const disk = state || fresh ? null : loadIndex(indexFile, workspaceRootReal);
     if (disk) savedSignature = disk.signature;
     const prevEntries = fresh ? {} : (state?.entries ?? disk?.entries ?? {});
@@ -383,6 +414,7 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
       ...(disk?.pinned_context !== undefined ? { pinned_context: disk.pinned_context } : {}),
       ...(Array.isArray(disk?.pinned_contexts) ? { pinned_contexts: disk.pinned_contexts } : {}),
       ...(Array.isArray(disk?.brain_writes) ? { brain_writes: disk.brain_writes } : {}),
+      ...(Array.isArray(disk?.brain_note_writes) ? { brain_note_writes: disk.brain_note_writes } : {}),
       fallbacks: mergedFallbacks,
     });
   };

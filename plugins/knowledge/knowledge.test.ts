@@ -113,7 +113,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
       permissions: {
         runs: ['node'],
         reads_env: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
-        writes: ['.prometheon/plugins/knowledge'],
+        writes: ['.prometheon/plugins/knowledge', '.prometheon/plugins/knowledge/notes', '${brain_notes_dir}'],
         network_hosts: [],
         uses_grants: ['brain_write', 'knowledge_enabled'],
       },
@@ -121,6 +121,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
         { key: 'token_budget', scopes: ['app', 'project', 'agent'] },
         { key: 'notes_subdir', scopes: ['project'] },
+        { key: 'brain_notes_dir', field_type: 'string', default_value: '', permission: true, scopes: ['app', 'project'] },
         { key: 'ignore_globs', scopes: ['app', 'project'] },
         { key: 'max_files', scopes: ['app', 'project'] },
         { key: 'max_file_kb', scopes: ['app', 'project'] },
@@ -132,13 +133,16 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
       contributes: {
-        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json'],
+        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json'],
         actions: [
           { id: 'reindex', tool: 'knowledge_reindex' },
           { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
           { id: 'brain_undo', tool: 'brain_undo' },
           { id: 'brain_clear', tool: 'brain_clear' },
+          { id: 'brain_undo_note', tool: 'brain_undo_note' },
         ],
+        agents: ['definitions/agents/agt_knowledge_writer.json'],
+        flows: ['definitions/flows/tpl_knowledge_notes.json'],
       },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
       env_names: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
@@ -367,6 +371,85 @@ describe('knowledge MCP stdio server end-to-end (newline JSON-RPC and Content-Le
       expect(fs.existsSync(path.join(pluginDataDir, 'paths', 'mcp-live-run.json'))).toBe(true);
     } finally {
       child.kill();
+    }
+  });
+});
+
+describe('knowledge plugin contributed Brain writer agent and optional closing-step flow template', () => {
+  const asRecord = (value: unknown): Record<string, unknown> => {
+    expect(typeof value === 'object' && value !== null && !Array.isArray(value)).toBe(true);
+    return Object.assign({}, value);
+  };
+
+  it('loads and validates contributed agent and flow definitions with zero hardcoded ids in Rust or TS source', () => {
+    const repoRoot = path.resolve(PLUGIN_DIR, '..', '..');
+    const manifest = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'prometheon-plugin.json'), 'utf8')));
+    const contributes = asRecord(manifest['contributes']);
+    const contribAgents = Array.isArray(contributes['agents']) ? contributes['agents'].filter((x): x is string => typeof x === 'string') : [];
+    const contribFlows = Array.isArray(contributes['flows']) ? contributes['flows'].filter((x): x is string => typeof x === 'string') : [];
+
+    expect(contribAgents).toEqual(['definitions/agents/agt_knowledge_writer.json']);
+    expect(contribFlows).toEqual(['definitions/flows/tpl_knowledge_notes.json']);
+
+    const agentRel = contribAgents[0] ?? '';
+    const agent = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, agentRel), 'utf8')));
+    expect(agent['schema_version']).toBe(1);
+    expect(agent['agent_id']).toBe('agt_knowledge_writer');
+    expect(agent['backing_kind']).toBe('ConfigFile');
+    expect(agent['harness_class']).toBe('ClaudeCodeHarness');
+    expect(agent['brain_write']).toBe(false);
+    const systemPrompt = typeof agent['system_prompt'] === 'string' ? agent['system_prompt'] : '';
+    const mainPrompt = typeof agent['main_prompt'] === 'string' ? agent['main_prompt'] : '';
+    const combinedPrompts = `${systemPrompt}\n${mainPrompt}`.toLowerCase();
+    expect(combinedPrompts).toContain('brain_write');
+    expect(combinedPrompts).toContain('what was built');
+    expect(combinedPrompts).toContain('where');
+    expect(combinedPrompts).toContain('decisions');
+    expect(combinedPrompts).toContain('how to run and test');
+    expect(combinedPrompts).toContain('update your own');
+    expect(combinedPrompts).toContain('link to');
+    expect(combinedPrompts).toContain('without touching');
+
+    const flowRel = contribFlows[0] ?? '';
+    const flow = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, flowRel), 'utf8')));
+    expect(flow['schema_version']).toBe(1);
+    expect(flow['flow_id']).toBe('tpl_knowledge_notes');
+    expect(flow['is_template']).toBe(true);
+    expect(flow['engine_class']).toBe('TurnRoundFlowEngine');
+    const turns = Array.isArray(flow['turns']) ? flow['turns'].map((t) => asRecord(t)) : [];
+    const orderedTurns = [...turns].sort((a, b) => Number(a['order_index'] ?? 0) - Number(b['order_index'] ?? 0));
+    const lastTurn = orderedTurns[orderedTurns.length - 1];
+    expect(lastTurn?.['optional']).toBe(true);
+    const flowAgents = Array.isArray(flow['agents']) ? flow['agents'].map((a) => asRecord(a)) : [];
+    const lastTurnAgents = flowAgents.filter((a) => a['turn_id'] === lastTurn?.['id']);
+    expect(lastTurnAgents.map((a) => a['agent_id'])).toEqual(['agt_knowledge_writer']);
+
+    const shippedFlowsDir = path.join(repoRoot, 'definitions', 'flows');
+    for (const file of fs.readdirSync(shippedFlowsDir).filter((f) => f.endsWith('.json'))) {
+      const content = fs.readFileSync(path.join(shippedFlowsDir, file), 'utf8');
+      expect(content).not.toContain('agt_knowledge_writer');
+      expect(content).not.toContain('tpl_knowledge_notes');
+    }
+
+    const walkSourceFiles = (dir: string, exts: string[]): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'target' || entry.name === 'dist') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkSourceFiles(full, exts));
+        else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(full);
+      }
+      return out;
+    };
+
+    const sourceFiles = [
+      ...walkSourceFiles(path.join(repoRoot, 'crates'), ['.rs']),
+      ...walkSourceFiles(path.join(repoRoot, 'packages'), ['.ts', '.tsx']),
+    ];
+    for (const file of sourceFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content, `${file} must not hardcode agt_knowledge_writer`).not.toContain('agt_knowledge_writer');
+      expect(content, `${file} must not hardcode tpl_knowledge_notes`).not.toContain('tpl_knowledge_notes');
     }
   });
 });

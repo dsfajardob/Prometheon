@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import { BRAIN_NOTE_TOOLS, createBrainNoteToolHandlers, visibleBrainNoteTools } from './brainNotes.mjs';
 import { BRAIN_STATE_TOOLS, createBrainToolHandlers, visibleBrainTools } from './brainTools.mjs';
 import { createKnowledgeSession } from './graphCore.mjs';
 import { DEFAULT_GROUND_BUDGET_TOKENS, groundKnowledge } from './ground.mjs';
@@ -31,7 +32,7 @@ const BASE_MCP_TOOLS = [
   defineTool('brain_trace', 'Return up to 3 shortest link paths (deterministic BFS) between two notes without spending budgets.', { from: { type: 'string', description: 'Starting note id, path, title, or alias.' }, to: { type: 'string', description: 'Target note id, path, title, or alias.' } }, ['from', 'to']),
 ];
 
-export const MCP_TOOLS = [...BASE_MCP_TOOLS, ...BRAIN_STATE_TOOLS];
+export const MCP_TOOLS = [...BASE_MCP_TOOLS, ...BRAIN_STATE_TOOLS, ...BRAIN_NOTE_TOOLS];
 
 export function createMcpDispatcher(env = process.env) {
   let session = null;
@@ -46,7 +47,8 @@ export function createMcpDispatcher(env = process.env) {
       settings: rawSettingsJson,
     }));
   const brainTools = createBrainToolHandlers(env, { onTraceUpdated: () => session?.reconcileTraceFromDisk() });
-  const advertisedTools = [...BASE_MCP_TOOLS, ...visibleBrainTools(env)];
+  const brainNoteTools = createBrainNoteToolHandlers(env, { onTraceUpdated: () => session?.reconcileTraceFromDisk() });
+  const advertisedTools = [...BASE_MCP_TOOLS, ...visibleBrainTools(env), ...visibleBrainNoteTools(env)];
 
   return (msg) => {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
@@ -130,6 +132,8 @@ export function createMcpDispatcher(env = process.env) {
           brain_set: () => brainTools.brain_set(args),
           brain_undo: () => brainTools.brain_undo(args),
           brain_clear: () => brainTools.brain_clear(args),
+          brain_write: () => brainNoteTools.brain_write(args),
+          brain_undo_note: () => brainNoteTools.brain_undo_note(args),
         };
         if (!Object.hasOwn(handlers, toolName)) return fail(-32602, `Unknown tool "${String(toolName ?? '')}".`);
         const resultOrPromise = handlers[toolName]();
