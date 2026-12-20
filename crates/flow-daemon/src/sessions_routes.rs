@@ -3637,12 +3637,12 @@ async fn add_card_dependency(
     Json(req): Json<AddCardDependencyRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let code = req.prerequisite_code.trim().to_owned();
-    edit_card_dependencies(&state, id, card_id, |deps| {
+    Box::pin(edit_card_dependencies(&state, id, card_id, |deps| {
         if !deps.contains(&code) {
             deps.push(code.clone());
         }
         Ok(vec![code.clone()])
-    })
+    }))
     .await
 }
 
@@ -3651,7 +3651,7 @@ async fn remove_card_dependency(
     State(state): State<AppState>,
     AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
 ) -> Result<Json<Session>, Spec002ApiError> {
-    edit_card_dependencies(&state, id, card_id, |deps| {
+    Box::pin(edit_card_dependencies(&state, id, card_id, |deps| {
         let before = deps.len();
         deps.retain(|d| *d != code);
         if deps.len() == before {
@@ -3659,7 +3659,7 @@ async fn remove_card_dependency(
             return Err(Spec002ApiError::not_found(why));
         }
         Ok(Vec::new())
-    })
+    }))
     .await
 }
 

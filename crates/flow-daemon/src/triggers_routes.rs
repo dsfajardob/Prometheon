@@ -236,7 +236,7 @@ async fn run_trigger(
     }
     let now = state.triggers.now_utc_ms();
     let (key, ctx) = call_context(&state, &req, now).await?;
-    if let Some(record) = fire(&state, &store, &config, key.clone(), &ctx, now).await? {
+    if let Some(record) = Box::pin(fire(&state, &store, &config, key.clone(), &ctx, now)).await? {
         return Ok(Json(record));
     }
     // A repeated key already fired: the answer is that firing.
