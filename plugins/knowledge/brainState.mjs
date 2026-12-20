@@ -16,7 +16,7 @@ export const MAX_VALUE_BYTES = 256 * 1024;
 export const MAX_NAME_PARTS = 5;
 
 const STATE_NAME_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+){0,4}$/;
-const ACTOR_FIELDS = ['run_id', 'node_id', 'agent_id', 'turn_id', 'label'];
+const ACTOR_FIELDS = ['session_id', 'run_id', 'node_id', 'agent_id', 'turn_id', 'label'];
 const cmpText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const fail = (error, message, extra = {}) => ({ ok: false, error, message, ...extra });
 

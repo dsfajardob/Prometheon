@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import { BRAIN_STATE_TOOLS, createBrainToolHandlers, visibleBrainTools } from './brainTools.mjs';
 import { createKnowledgeSession } from './graphCore.mjs';
 import { DEFAULT_GROUND_BUDGET_TOKENS, groundKnowledge } from './ground.mjs';
 import { buildVectorIndex, parseVectorSettings, searchWithVectors } from './vectorSync.mjs';
@@ -12,7 +13,7 @@ const defineTool = (name, description, properties, required = []) => ({
   inputSchema: { type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false },
 });
 
-export const MCP_TOOLS = [
+const BASE_MCP_TOOLS = [
   defineTool('knowledge_reindex', 'Rebuild the knowledge index from scratch (Markdown notes, .prometheon/documents/, file pointers) and return counts, duration_ms and any limits_hit.', {}),
   defineTool('knowledge_build_vector_index', 'User-triggered action: embed all missing or changed note chunks into the configured vector database in bounded batches and return counts.', {
     batch_size: { type: 'integer', minimum: 1, maximum: 128, description: 'Optional bounded batch size per embedding request (default 32).' },
@@ -30,6 +31,8 @@ export const MCP_TOOLS = [
   defineTool('brain_trace', 'Return up to 3 shortest link paths (deterministic BFS) between two notes without spending budgets.', { from: { type: 'string', description: 'Starting note id, path, title, or alias.' }, to: { type: 'string', description: 'Target note id, path, title, or alias.' } }, ['from', 'to']),
 ];
 
+export const MCP_TOOLS = [...BASE_MCP_TOOLS, ...BRAIN_STATE_TOOLS];
+
 export function createMcpDispatcher(env = process.env) {
   let session = null;
   const inflight = new Map();
@@ -42,6 +45,8 @@ export function createMcpDispatcher(env = process.env) {
       runId: env.PROMETHEON_RUN_ID || 'default',
       settings: rawSettingsJson,
     }));
+  const brainTools = createBrainToolHandlers(env, { onTraceUpdated: () => session?.reconcileTraceFromDisk() });
+  const advertisedTools = [...BASE_MCP_TOOLS, ...visibleBrainTools(env)];
 
   return (msg) => {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
@@ -61,14 +66,17 @@ export function createMcpDispatcher(env = process.env) {
       return reply({ protocolVersion, capabilities: { tools: {} }, serverInfo: SERVER_INFO });
     }
     if (msg.method === 'ping') return reply({});
-    if (msg.method === 'tools/list') return reply({ tools: MCP_TOOLS });
+    if (msg.method === 'tools/list') return reply({ tools: advertisedTools });
     if (msg.method === 'tools/call') {
       const [toolName, args] = [msg.params?.name, msg.params?.arguments ?? {}];
       const formatPayload = (payload) => {
+        const isError = payload?.ok === false || payload?.error === 'note_not_found' || payload?.error === 'section_not_found';
         const text = toolName === 'knowledge_ground' && typeof payload?.pack === 'string'
           ? payload.pack
-          : JSON.stringify(payload, null, 2);
-        return reply({ content: [{ type: 'text', text }], structuredContent: payload, isError: payload?.error === 'note_not_found' || payload?.error === 'section_not_found' });
+          : payload?.ok === false && typeof payload?.message === 'string'
+            ? payload.message
+            : JSON.stringify(payload, null, 2);
+        return reply({ content: [{ type: 'text', text }], structuredContent: payload, isError });
       };
       const formatError = (err) => {
         if (err?.unavailable) return reply({ content: [{ type: 'text', text: err.message }], structuredContent: { status: 'unavailable', message: err.message }, isError: false });
@@ -116,6 +124,12 @@ export function createMcpDispatcher(env = process.env) {
           brain_open: () => getSession().open(args),
           brain_neighbors: () => getSession().neighbors(args),
           brain_trace: () => getSession().trace(args),
+          brain_get: () => brainTools.brain_get(args),
+          brain_list: () => brainTools.brain_list(args),
+          brain_history: () => brainTools.brain_history(args),
+          brain_set: () => brainTools.brain_set(args),
+          brain_undo: () => brainTools.brain_undo(args),
+          brain_clear: () => brainTools.brain_clear(args),
         };
         if (!Object.hasOwn(handlers, toolName)) return fail(-32602, `Unknown tool "${String(toolName ?? '')}".`);
         const resultOrPromise = handlers[toolName]();

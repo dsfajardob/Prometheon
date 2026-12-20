@@ -382,6 +382,7 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
       },
       ...(disk?.pinned_context !== undefined ? { pinned_context: disk.pinned_context } : {}),
       ...(Array.isArray(disk?.pinned_contexts) ? { pinned_contexts: disk.pinned_contexts } : {}),
+      ...(Array.isArray(disk?.brain_writes) ? { brain_writes: disk.brain_writes } : {}),
       fallbacks: mergedFallbacks,
     });
   };
