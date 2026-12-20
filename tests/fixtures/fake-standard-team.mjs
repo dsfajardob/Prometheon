@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// A fake CLI that plays every role of the shipped "Standard product team" flow
+// (definitions/flows/tpl_software_factory.json), for tests and screenshots only. It speaks the
+// output protocol of the CLI it stands in for (`claude --print --output-format stream-json`, or
+// `codex exec --json`) and decides what to answer ONLY from its prompt and its working folder:
+// no counter file, no environment switch, no state anywhere else.
+//
+// - The product manager in Spec writes docs/product-spec.md beginning with a `Size:` line and
+//   answers the same text. The architect writes docs/architecture.md (no `Size:` line) and, when
+//   its run may consult, asks the same question of the PM (a talk line within Spec) and of the
+//   backend developer (a talk line to a node of a later step); it reports both outcomes in its
+//   answer.
+// - The Spec checker rejects with one finding until both documents hold MARKER; a writer whose
+//   prompt carries that finding adds MARKER (the revision without a person).
+// - The product manager in Planning answers a chain of three cards (backend M, frontend M, backend
+//   L) too large for a Small appetite; when its prompt carries the plan check's refusal it answers
+//   the same cards with those the refusal names marked for later. The first card's brief quotes
+//   the prose of the brief the PM was given (what it plans from).
+// - A developer writes one file named after its prompt and commits it in its working folder
+//   (placeholder identity, no global or system Git configuration); QA approves.
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const FINDING = 'The specification does not say what the user sees when saving fails.';
+const MARKER = 'When saving fails, the user sees why and can try again.';
+const QUESTION = 'Which screen shows the saved note first?';
+const ANSWER = 'The note list shows the saved note first.';
+const REFUSAL_KEY = 'too big for the appetite';
+
+const card = (code, title, tag, size, depends, later, quote = '') => ({
+  code,
+  title,
+  brief: quote ? `${title}, end to end. From the brief: ${quote}` : `${title}, end to end.`,
+  acceptance_criteria: `${title} works and is covered by a test.`,
+  size,
+  depends_on_codes: depends,
+  tags: [tag],
+  ...(later ? { later: true } : {}),
+});
+
+function readStdin() {
+  try {
+    return fs.readFileSync(0, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function read(file) {
+  try {
+    return fs.readFileSync(path.join(process.cwd(), file), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function write(file, text) {
+  const at = path.join(process.cwd(), file);
+  fs.mkdirSync(path.dirname(at), { recursive: true });
+  fs.writeFileSync(at, text, 'utf8');
+}
+
+/** One `ask_agent` call through the run's tool endpoint: `[answered, text]`. */
+async function ask(agentId) {
+  const { PROMETHEON_RUN_TICKET: ticket, PROMETHEON_TOOL_URL: url } = process.env;
+  const body = {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'ask_agent', arguments: { agent_id: agentId, question: QUESTION } },
+  };
+  try {
+    const reply = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ticket}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const result = (await reply.json())?.result ?? {};
+    const content = result.structuredContent ?? {};
+    const text = result.isError ? content.reason : content.text;
+    return [result.isError !== true, String(text ?? JSON.stringify(result))];
+  } catch (err) {
+    return [false, `the question could not be sent: ${err}`];
+  }
+}
+
+/** The prose lines of the brief that follows the planner's `from this brief:`, on one line. */
+function briefProse(prompt) {
+  const key = 'from this brief:';
+  const at = prompt.indexOf(key);
+  if (at < 0) return '';
+  const rest = prompt.slice(at + key.length);
+  const end = rest.search(/\n## /);
+  const lines = (end < 0 ? rest : rest.slice(0, end)).split('\n').map((l) => l.trim());
+  return lines.filter((l) => l && !l.startsWith('#') && !l.startsWith('Size:')).join(' ');
+}
+
+/** The card codes the plan check's refusal in the prompt asks to mark as later (none if none). */
+function refusedCodes(prompt) {
+  const at = prompt.indexOf(REFUSAL_KEY);
+  if (at < 0) return [];
+  const listed = prompt.slice(at).match(/: ([A-Z]+-\d+(?:, [A-Z]+-\d+)*)\./);
+  return listed ? listed[1].split(', ') : [];
+}
+
+/** Writes one file named after the prompt and commits it, when the folder is a Git checkout. */
+function commitWork(prompt) {
+  const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
+  write(`work/${name}.md`, 'The card is implemented.\n');
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 30_000,
+    });
+  try {
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Implement the card');
+  } catch {
+    // Not a Git checkout, or nothing to commit: the answer says what was done either way.
+  }
+}
+
+function specification(revised) {
+  return [
+    'Size: Small',
+    '# Product specification',
+    '',
+    'People who keep short notes can write a note, save it and find it again in their list.',
+    '',
+    '## Behavior',
+    '- Saving a note keeps it and shows it at the top of the list.',
+    ...(revised ? [`- ${MARKER}`] : []),
+    '',
+    '## Look and feel',
+    'A calm single screen: the note being written above, the saved notes below.',
+    '',
+    '## Later',
+    '- Sharing notes.',
+    '',
+  ].join('\n');
+}
+
+async function play(prompt) {
+  const revised = prompt.includes(FINDING);
+  if (prompt.includes(QUESTION)) {
+    return ANSWER;
+  }
+  if (prompt.includes('Check the product specification (docs/product-spec.md)')) {
+    const docs = [read('docs/product-spec.md'), read('docs/architecture.md')];
+    return docs.every((d) => d.includes(MARKER))
+      ? 'approved\nBoth documents say what the user sees when saving fails.'
+      : `rejected\n${FINDING}`;
+  }
+  if (prompt.includes('into a plan of cards')) {
+    const quote = briefProse(prompt);
+    const later = refusedCodes(prompt);
+    const cards = [
+      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote),
+      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2')),
+      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3')),
+    ];
+    return JSON.stringify({ cards });
+  }
+  if (prompt.includes('Write the product specification')) {
+    const spec = specification(revised);
+    write('docs/product-spec.md', spec);
+    return spec;
+  }
+  if (prompt.includes('Design the smallest architecture')) {
+    write(
+      'docs/architecture.md',
+      [
+        '# Architecture',
+        '',
+        '- Notes store: keeps each note with its text and time; saving returns the note or why it failed.',
+        '- Notes screen: writes a note and lists the saved ones.',
+        ...(revised ? ['', MARKER] : []),
+        '',
+      ].join('\n'),
+    );
+    const lines = ['The architecture is recorded in docs/architecture.md.'];
+    if (process.env.PROMETHEON_RUN_TICKET && process.env.PROMETHEON_TOOL_URL) {
+      for (const peer of ['agent-pm-spec', 'agent-backend-dev']) {
+        const [answered, text] = await ask(peer);
+        lines.push(`${answered ? 'Answered by' : 'Refused for'} ${peer}: ${text}`);
+      }
+    }
+    return lines.join('\n');
+  }
+  if (prompt.includes('You are the QA reviewer')) {
+    return 'approved\nEvery acceptance criterion holds.\n\nFollow-ups\n- None.';
+  }
+  commitWork(prompt);
+  return 'Done: the card is implemented and the project checks pass.';
+}
+
+function emitClaude(text) {
+  const session = 'fake-standard-team';
+  const usage = { input_tokens: 1200, output_tokens: 300 };
+  const lines = [
+    { type: 'system', subtype: 'init', session_id: session, model: 'fake-model' },
+    { type: 'assistant', message: { model: 'fake-model', content: [{ type: 'text', text }] } },
+    { type: 'result', subtype: 'success', is_error: false, result: text, session_id: session, usage },
+  ];
+  process.stdout.write(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+}
+
+function emitCodex(text) {
+  const lines = [
+    { type: 'thread.started', thread_id: 'fake-standard-team' },
+    { type: 'turn.started' },
+    { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } },
+    { type: 'turn.completed', usage: { input_tokens: 1200, output_tokens: 300 } },
+  ];
+  process.stdout.write(lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('--version')) {
+    process.stdout.write('fake-standard-team 1.0.0\n');
+    return;
+  }
+  if (args[0] === 'auth' && args[1] === 'status') {
+    process.stdout.write('{"loggedIn":true}\n');
+    return;
+  }
+  if (args[0] === 'login' && args[1] === 'status') {
+    process.stdout.write('Logged in\n');
+    return;
+  }
+  if (args[0] === 'exec') {
+    const at = args.indexOf('--');
+    emitCodex(await play(at >= 0 ? args.slice(at + 1).join('\n') : ''));
+    return;
+  }
+  const at = args.indexOf('--system-prompt');
+  const system = at >= 0 ? (args[at + 1] ?? '') : '';
+  emitClaude(await play(`${system}\n${readStdin()}`));
+}
+
+main().catch((err) => {
+  process.stderr.write(`[fake-standard-team] ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exitCode = 1;
+});
