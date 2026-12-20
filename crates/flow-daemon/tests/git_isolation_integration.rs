@@ -2231,3 +2231,31 @@ async fn a_reopening_cut_short_still_opens_the_gate_after_a_finish_by_the_user()
     d.shutdown().await;
     Ok(())
 }
+
+/// Running a workspace's start probe 50 times in a row leaves `git status --porcelain -uall`
+/// and the user's checkout completely unchanged, never creating a probe file in the workspace root.
+#[tokio::test]
+async fn workspace_run_start_probe_keeps_git_status_clean() -> TestResult {
+    if !isolated_git("workspace_run_start_probe_keeps_git_status_clean")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let before_status = git(&ws, &["status", "--porcelain", "-uall"])?;
+    let before_checkout = checkout_state(&ws)?;
+
+    for _ in 0..50 {
+        let inspected = flow_daemon::folder_probe::inspect_workspace_folder(&ws)
+            .await
+            .map_err(|err| err.message)?;
+        assert!(inspected.is_writable_on_disk);
+        assert_eq!(inspected.git_branch.as_deref(), Some("main"));
+        let status = git(&ws, &["status", "--porcelain", "-uall"])?;
+        assert_eq!(status, before_status);
+        assert!(!status.contains(".prometheon_write_probe_"), "{status}");
+    }
+
+    assert_eq!(checkout_state(&ws)?, before_checkout);
+    Ok(())
+}

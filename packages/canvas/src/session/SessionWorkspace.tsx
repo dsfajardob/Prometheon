@@ -67,7 +67,7 @@ import { CopyToProjectModal } from './CopyToProjectModal';
 import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
-import { CardDiffPage } from './CardDiffPage';
+import { CardReviewPanel } from './CardReviewPanel';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -876,7 +876,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
           </EstimateClientContext>
         )}
         {diffCard === undefined ? null : (
-          <CardDiffPage key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
+          <CardReviewPanel key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
         )}
         {pluginScope === null || diffExpanded ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />

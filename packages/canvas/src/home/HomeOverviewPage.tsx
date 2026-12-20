@@ -1001,9 +1001,12 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           size="sm"
                           testId={`attention-open-session-${item.id}`}
                           onClick={(): void => {
+                            if (gate?.kind === 'approve_card' && gate.card_id != null) {
+                              useSessionStore.getState().openCardDiff(item.session_id, gate.card_id);
+                            }
                             onOpenSession(
                               item.session_id,
-                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items' && !cardGateTurn
+                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items' && gate?.kind !== 'approve_card' && !cardGateTurn
                                 ? 'turn'
                                 : 'board',
                             );

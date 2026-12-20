@@ -40,8 +40,9 @@ use flow_engine::{
     find_agents_blocked_by_local_server,
     library_inject::RunPlugin,
     library_scan::scan_library_tree,
-    resolve_agent, resolve_effective_plugins, trial_flow, validate_authored_flow, validate_flow,
-    validate_flow_diagnostics,
+    resolve_agent, resolve_effective_plugins,
+    session_engine::slice_compiler::ExternalTalk,
+    trial_flow, validate_authored_flow, validate_flow, validate_flow_diagnostics,
 };
 use flow_git_cas::{
     GitDeliveryDriver, IdentityEnv, list_leases_for_run, worktree::probe_git_workspace,
@@ -59,9 +60,9 @@ use crate::{
     InvocationRunner,
     agent_configs::build_harness_overviews,
     agent_executor::{
-        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext, apply_session_context,
-        apply_talk_roster, grant_talk_lines, plan_nodes, refresh_main_parts, set_system_prompts,
-        talk_lines,
+        AgentExecutor, InvocationBridge, PlannedNode, SessionRunContext,
+        apply_session_context_with_peers, apply_talk_roster, grant_talk_lines,
+        plan_answer_only_peers, plan_nodes, refresh_main_parts, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     concurrency_pool::GlobalConcurrencyPool,
@@ -69,7 +70,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     event_store::WorkspaceEventStore,
     flow_configs::read_disabled_nodes_for_flow,
-    folder_probe::inspect_folder,
+    folder_probe::{inspect_workspace_folder, probe_existing_workspace_folder},
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
     library_fetch::walk_library_files,
     node_review_gates::NodeReviewHook,
@@ -80,9 +81,7 @@ use crate::{
     },
     plugins_routes,
     projects_db::ProjectsDbError,
-    projects_routes::{
-        build_project_from_parts, default_workspace_record, refresh_project_folders_live,
-    },
+    projects_routes::{build_project_from_parts, default_workspace_record},
     recovery::CasCutProbe,
     routes::HarnessDetectionCache,
     session_storage::run_docs_snapshot,
@@ -1020,12 +1019,17 @@ async fn validate_run_workspace(
             ),
         ));
     }
-    let inspected = inspect_folder(raw).await.map_err(|err| {
-        StartRunError::Spec002(Spec002ApiError::unprocessable(
-            err.message.clone(),
-            vec![err],
-        ))
-    })?;
+    let workspace = validate_workspace_dir(raw, data_dir)
+        .await
+        .map_err(|err| root_path_validation_error("invalid_directory", err.to_string()))?;
+    let inspected = inspect_workspace_folder(&workspace.workspace_root)
+        .await
+        .map_err(|err| {
+            StartRunError::Spec002(Spec002ApiError::unprocessable(
+                err.message.clone(),
+                vec![err],
+            ))
+        })?;
     if !inspected.is_writable_on_disk {
         return Err(root_path_validation_error(
             "folder_not_writable",
@@ -1035,9 +1039,7 @@ async fn validate_run_workspace(
             ),
         ));
     }
-    validate_workspace_dir(raw, data_dir)
-        .await
-        .map_err(|err| root_path_validation_error("invalid_directory", err.to_string()))
+    Ok(workspace)
 }
 
 impl RunManager {
@@ -1171,7 +1173,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<BTreeMap<AgentId, flow_contracts::HarnessId>, StartRunError> {
-        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, _) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         let cli = |p: AgentProfile| match p.runtime {
             AgentRuntimeConfig::CliHarness { provider, .. } => Some((p.id, provider)),
             AgentRuntimeConfig::CustomProgram { .. } => None,
@@ -1185,7 +1189,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<(crate::session_estimates::AgentClis, Vec<ProjectFlowBinding>), StartRunError> {
-        let (agents, project) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, project) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         let cli = |p: AgentProfile| match p.runtime {
             AgentRuntimeConfig::CliHarness {
                 provider, model, ..
@@ -1201,7 +1207,9 @@ impl RunManager {
         &self,
         workspace_root: &Path,
     ) -> Result<BTreeMap<AgentId, OutputContract>, StartRunError> {
-        let (agents, _) = self.resolve_workspace_project(workspace_root).await?;
+        let (agents, _) = self
+            .resolve_workspace_project(workspace_root, false)
+            .await?;
         Ok(agents
             .into_iter()
             .map(|p| (p.id, p.output_contract))
@@ -1211,6 +1219,7 @@ impl RunManager {
     async fn resolve_workspace_project(
         &self,
         workspace_root: &Path,
+        probe_folders: bool,
     ) -> Result<
         (
             Vec<AgentProfile>,
@@ -1261,7 +1270,11 @@ impl RunManager {
             default_workspace_record(&entry.root_path, entry.updated_at_utc_ms, &entry.id)
         });
         let mut project = build_project_from_parts(entry, record, store_opt.is_some());
-        refresh_project_folders_live(&mut project).await;
+        if probe_folders {
+            for folder in &mut project.linked_folders {
+                probe_existing_workspace_folder(folder).await;
+            }
+        }
         Ok((agents, Some((project, bindings))))
     }
 
@@ -1269,18 +1282,21 @@ impl RunManager {
     /// resolves any project belonging to that workspace root, binds agent nodes once using cached
     /// CLI provider binaries, and then opens the workspace store and spawns [`FlowCoordinator`].
     pub async fn start_run(&self, launch: RunLaunch) -> Result<StartRunResponse, StartRunError> {
-        self.start_run_from(launch, None, None).await
+        self.start_run_from(launch, None, None, ExternalTalk::default())
+            .await
     }
 
     /// [`Self::start_run`]; a session step run with `checkpoint` picks up from the run it
     /// replaces: its finished nodes are not run again and its cut nodes continue their work.
     /// In a Git workspace its node worktrees are leased from `base` (the head of the session's
     /// card or session branch) instead of the checkout's `HEAD` when it is given.
+    /// `external_talk` carries talk lines and answer-only peers outside the slice graph.
     pub async fn start_run_from(
         &self,
         launch: RunLaunch,
         checkpoint: Option<RunCheckpoint>,
         base: Option<String>,
+        mut external_talk: ExternalTalk,
     ) -> Result<StartRunResponse, StartRunError> {
         const MULTI_WS_MSG: &str = "flow declares multiple distinct workspace folders; launch through a project to select the workspace root";
         const MISSING_WS_MSG: &str = "run requires an explicit workspace folder; none was provided";
@@ -1369,7 +1385,7 @@ impl RunManager {
         let is_git_workspace = git_workspace.is_some();
         let workspace_git_head = git_workspace.map(|info| base.unwrap_or(info.head_commit));
         let (agents_list, project_ctx) = self
-            .resolve_workspace_project(&workspace.workspace_root)
+            .resolve_workspace_project(&workspace.workspace_root, true)
             .await?;
         let mut agents_btree: BTreeMap<AgentId, AgentProfile> = agents_list
             .iter()
@@ -1460,6 +1476,13 @@ impl RunManager {
                 let binding = (project_ctx.as_ref()).and_then(|(_, bindings)| {
                     flow_engine::project_rules::apply_slot_assignments(&mut flow, bindings)
                 });
+                if let Some(b) = binding {
+                    for peer in &mut external_talk.peers {
+                        if let Some(assigned) = b.slot_assignments.get(peer.node_id.as_str()) {
+                            peer.agent_id = Some(assigned.clone());
+                        }
+                    }
+                }
                 let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = self
                     .harness_registry
                     .descriptors()
@@ -1570,6 +1593,11 @@ impl RunManager {
                 off_plugin_fields,
             )));
         }
+        external_talk.peers.retain(|p| {
+            p.agent_id
+                .as_ref()
+                .is_some_and(|aid| !inactive.contains_key(aid))
+        });
 
         for node in &mut flow.nodes {
             if let NodeKind::Input {
@@ -1614,14 +1642,23 @@ impl RunManager {
             &node_overrides,
             self.harness_registry.as_ref(),
         );
+        let answer_only_peers = if is_trial {
+            BTreeMap::new()
+        } else {
+            plan_answer_only_peers(
+                &external_talk.peers,
+                &agents_btree,
+                self.harness_registry.as_ref(),
+            )
+        };
         // Talk lines grant their tools before the command lines are built; a trial run has none.
         let project = project_ctx.as_ref().map(|(project, _)| project);
         let mut talk = if is_trial {
             BTreeMap::new()
         } else {
-            talk_lines(&flow, &planned)
+            talk_lines(&flow, &planned, &external_talk.lines, &answer_only_peers)
         };
-        grant_talk_lines(&mut planned, &mut talk);
+        grant_talk_lines(&mut planned, &answer_only_peers, &mut talk);
         let (composed_prompts, consult_prompts, plugin_notes, plugin_servers, plugin_holds) =
             if is_trial {
                 Default::default()
@@ -1813,16 +1850,17 @@ impl RunManager {
             None => BTreeMap::new(),
         };
         let session = match session.zip(project) {
-            Some((ctx, project)) => Some(apply_session_context(
+            Some((ctx, project)) => Some(apply_session_context_with_peers(
                 &mut flow,
                 &mut planned,
+                &answer_only_peers,
                 &ctx,
                 project,
                 &talk,
                 &pinned,
             )),
             None => {
-                apply_talk_roster(&mut flow, &mut planned, &talk);
+                apply_talk_roster(&mut flow, &mut planned, &answer_only_peers, &talk);
                 None
             }
         };
@@ -1853,6 +1891,7 @@ impl RunManager {
             InvocationBridge::new(self.invocation_runner.clone(), Arc::clone(&store), planned)
                 .with_session(session)
                 .with_talk(talk)
+                .with_answer_only_peers(answer_only_peers)
                 .with_read_only(read_only_dirs)
                 .with_submit_commits(is_git_workspace)
                 .with_plugin_servers(plugin_servers),

@@ -772,7 +772,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </div>
                       ) : null}
 
-                      {reviewGate !== null && sendBack?.cardId === card.id ? (
+                      {reviewGate !== null && reviewGate.kind !== 'approve_card' && sendBack?.cardId === card.id ? (
                         <form
                           className="mt-2 flex gap-1.5"
                           onSubmit={(event) => {
@@ -795,7 +795,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </form>
                       ) : null}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {reviewGate !== null ? (
+                        {reviewGate !== null && reviewGate.kind === 'approve_card' ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            testId={`board-review-${card.code}`}
+                            onClick={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}
+                          >
+                            Review
+                          </Button>
+                        ) : reviewGate !== null ? (
                           <div className="flex items-center gap-1">
                             <Button
                               variant="secondary"

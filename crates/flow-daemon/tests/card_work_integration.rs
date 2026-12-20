@@ -160,6 +160,10 @@ fn gated_team(change: impl FnOnce(&mut Value)) -> TestResult<Value> {
     flow["flow_id"] = json!("flw_team_copy");
     flow["is_template"] = json!(false);
     flow["turns"][2]["gate"] = json!({"kind": "approve_card"});
+    if let Some(review) = flow["turns"][3].as_object_mut() {
+        review.remove("step_mode");
+        review.remove("gate");
+    }
     change(&mut flow);
     Ok(flow)
 }
@@ -595,7 +599,20 @@ async fn on_the_shipped_team_a_card_qa_never_approves_is_never_merged_across_a_r
         at("A", BoardColumn::HumanReview) && at("C", BoardColumn::Blocked) && r_done
     };
     let outcome = async {
-        let (sid, _) = launch(&d, &b.ws, None, json!({}), &cards).await?;
+        let whole_review = gated_team(|f| {
+            if let Some(build) = f["turns"][2].as_object_mut() {
+                build.remove("gate");
+            }
+            if let Some(agents) = f["agents"].as_array_mut() {
+                for a in agents
+                    .iter_mut()
+                    .filter(|a| a["node_id"] == "agent-review-gate")
+                {
+                    a["gate_role"] = json!("HumanReview");
+                }
+            }
+        })?;
+        let (sid, _) = launch(&d, &b.ws, Some(whole_review), json!({}), &cards).await?;
         let s = wait_for(&d, &sid, left).await?;
         let all = moves_of(&d, &b.ws, &s).await?;
         let last =
