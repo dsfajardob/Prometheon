@@ -1,4 +1,5 @@
 import type {
+  ActiveNodeState,
   SessionEvent,
   GitIdentitySource,
   AfterRestartPolicy,
@@ -81,6 +82,7 @@ import type {
   SessionToTriggerRequest,
   TurnActivityItem,
   TurnAgentExecution,
+  TurnCardProgress,
   TurnConversationItem,
   TurnId,
   TurnOutputRecord,
@@ -147,7 +149,7 @@ export interface CardMove {
 
 const CARD_MOVED = 'card_moved' satisfies SessionEvent['type'];
 
-function parseCardMoveReason(value: unknown): CardMoveReason | null {
+function parseCardMoveReason(value: unknown, field: string): CardMoveReason | null {
   switch (value) {
     case undefined:
     case null:
@@ -158,6 +160,7 @@ function parseCardMoveReason(value: unknown): CardMoveReason | null {
       return value;
     default:
       // A reason this build does not know has no words yet; the move itself still counts.
+      expectString(value, field);
       return null;
   }
 }
@@ -169,7 +172,7 @@ function parseCardMoved(type: string, event: Record<string, unknown>, ts: unknow
     cardId: expectString(event['card_id'], `${at}.card_id`),
     from: parseBoardColumn(event['from'], `${at}.from`),
     to: parseBoardColumn(event['to'], `${at}.to`),
-    reason: parseCardMoveReason(event['reason']),
+    reason: parseCardMoveReason(event['reason'], `${at}.reason`),
     comment: expectNullableString(event['comment'], `${at}.comment`),
     atUtcMs: expectNumber(ts, 'StoredEvent.ts_utc_ms'),
   };
@@ -829,6 +832,21 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
     ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+    ...(rec['card_progress'] != null ? { card_progress: parseTurnCardProgress(rec['card_progress'], `${field}.card_progress`) } : {}),
+  };
+}
+
+function parseTurnCardProgress(value: unknown, field: string): TurnCardProgress {
+  const rec = expectRecord(value, field);
+  return { moved_on: expectNumber(rec['moved_on'], `${field}.moved_on`), selected: expectNumber(rec['selected'], `${field}.selected`) };
+}
+
+function parseActiveNodeState(value: unknown, field: string): ActiveNodeState {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    card_ids: expectStringArray(rec['card_ids'], `${field}.card_ids`),
+    active_count: expectNumber(rec['active_count'], `${field}.active_count`),
   };
 }
 
@@ -912,6 +930,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
+    ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
   };
 }
 
@@ -1336,6 +1355,7 @@ export function parseSession(
     ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
+    ...(rec['active_nodes'] != null ? { active_nodes: expectArray(rec['active_nodes'], `${field}.active_nodes`).map((n, i) => parseActiveNodeState(n, `${field}.active_nodes[${String(i)}]`)) } : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),

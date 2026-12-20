@@ -555,17 +555,41 @@ function createInitialData(): SessionStoreData {
   };
 }
 
+/**
+ * `answer` as the store keeps it. Only the session read (`GET /api/sessions/{id}`) fills the
+ * active nodes and a turn's card progress; every other answer (the list, create, a check
+ * answer, the breakpoint routes) carries the session without them, so the last read's values
+ * stay until the next read.
+ */
+function keepReadValues(previous: Session | undefined, answer: Session): Session {
+  if (previous === undefined) return answer;
+  const progress = new Map(previous.turns.flatMap((t) => (t.card_progress != null ? [[t.id, t.card_progress] as const] : [])));
+  return {
+    ...answer,
+    ...(answer.active_nodes == null && previous.active_nodes != null ? { active_nodes: previous.active_nodes } : {}),
+    turns: answer.turns.map((t) => {
+      const kept = t.card_progress == null ? progress.get(t.id) : undefined;
+      return kept === undefined ? t : { ...t, card_progress: kept };
+    }),
+  };
+}
+
+/** Puts an answer other than the session read into the list (see `keepReadValues`). */
 function upsertSessionInList(
   sessions: readonly Session[],
   updated: Session,
 ): readonly Session[] {
-  const exists = sessions.some((session) => session.id === updated.id);
-  if (!exists) {
+  const previous = sessions.find((session) => session.id === updated.id);
+  if (previous === undefined) {
     return [updated, ...sessions];
   }
-  return sessions.map((session) =>
-    session.id === updated.id ? updated : session,
-  );
+  const kept = keepReadValues(previous, updated);
+  return sessions.map((session) => (session.id === updated.id ? kept : session));
+}
+
+/** Puts a session read into the list as it is: the read is the one source of its derived values. */
+function putSessionRead(sessions: readonly Session[], fresh: Session): readonly Session[] {
+  return sessions.some((s) => s.id === fresh.id) ? sessions.map((s) => (s.id === fresh.id ? fresh : s)) : [fresh, ...sessions];
 }
 
 function findNextActiveTurnId(turns: readonly SessionTurn[]): TurnId | null {
@@ -755,12 +779,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ loading: true, errorMessage: null });
       try {
         const fetched = await activeClient.listSessions(projectId);
-        set({
-          sessions: fetched,
+        set((state) => ({
+          sessions: fetched.map((s) => keepReadValues(state.sessions.find((p) => p.id === s.id), s)),
           loading: false,
           errorMessage: null,
-        });
-        return fetched;
+        }));
+        return get().sessions;
       } catch (err: unknown) {
         set({
           loading: false,
@@ -918,7 +942,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             }));
             if (busy && activeClient !== undefined) {
               const fresh = await activeClient.getSession(sessionId).catch(() => null);
-              if (fresh !== null) set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+              if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
             }
             // The queue goes on: a switch clicked meanwhile is sent now, on top of the session
             // as it is.
@@ -1607,7 +1631,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       try {
         await activeClient.retrySessionTurn(sessionId, turnId);
         const fresh = await activeClient.getSession(sessionId);
-        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
         return true;
       } catch (err: unknown) {
         set({ errorMessage: extractErrorMessage(err) });
@@ -1690,6 +1714,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
       let refreshing = false;
       let again = false;
+      let refreshQueued = false;
       const refresh = async (): Promise<void> => {
         if (refreshing) {
           again = true;
@@ -1704,11 +1729,20 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
             }));
           } while (again);
-        } catch (err: unknown) {
-          set({ errorMessage: extractErrorMessage(err) });
+        } catch {
+          // A read that fails changes nothing: the session stays as last read until the next event.
         } finally {
           refreshing = false;
         }
+      };
+      // Every event of one frame (a burst of card moves, a step's run starting) makes one read.
+      const queueRefresh = (): void => {
+        if (refreshQueued) return;
+        refreshQueued = true;
+        nextFrame(() => {
+          refreshQueued = false;
+          void refresh();
+        });
       };
       let pendingMoves: Readonly<Record<CardId, CardMove>> | null = null;
       const flushMoves = (): void => {
@@ -1745,7 +1779,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;
-          void refresh();
+          queueRefresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
           if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
           if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
@@ -1808,7 +1842,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       await get().loadGates(activeClient);
       try {
         const fresh = await activeClient.getSession(gate.session_id);
-        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
       } catch (err: unknown) {
         set({ errorMessage: extractErrorMessage(err) });
       }
@@ -1995,7 +2029,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (client !== null) {
         // The take-back happened: a failed read here only leaves the old board until the next event.
         await client.getSession(sessionId).then((fresh) => {
-          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+          set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
         }).catch(() => undefined);
         if (client.getDeliveryStatus !== undefined) await get().loadDeliveryStatus(sessionId, client);
       }

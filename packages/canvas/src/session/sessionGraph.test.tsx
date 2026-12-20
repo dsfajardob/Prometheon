@@ -1,26 +1,36 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { getViewportForBounds } from '@xyflow/react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentProfile,
   AttemptEnd,
+  CardMoveReason,
+  FlowConfigFile,
   Session,
   SessionStatus,
   TurnId,
 } from '@prometheon/contracts';
 import {
+  createSpec003ApiClient,
   createStarterAgents,
+  parseSession,
+  parseSessionEventFrame,
   useAgentRosterStore,
+  useSessionStore,
 } from '@prometheon/domain';
+import type { SessionEventHandlers } from '@prometheon/domain';
+import { HomeOverviewPage } from '../home/HomeOverviewPage';
+import { SessionWorkspace } from './SessionWorkspace';
+import { TurnView } from './TurnView';
 import {
   makeCard,
   makeExec,
   makeSession,
   makeTurn,
 } from '@prometheon/domain/testing';
-import { BoardView } from './BoardView';
+import { BoardView, moveReasonWords } from './BoardView';
 import {
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
@@ -946,5 +956,166 @@ describe('waiting to resume after a pause or restart (RECOVERY-06)', () => {
       expect(el.className).toContain('text-status-warning');
       expect(el.className).not.toContain('animate-pulse');
     }
+  });
+});
+
+describe('where each card is (WORK-04)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+  });
+  const TOKEN_VIOLATION = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|transition-all/;
+  const FLOW: FlowConfigFile = {
+    schema_version: 1, flow_id: 'flw_w', name: 'W', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+    start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+    end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+    turns: [], inputs: [], loops: [], connections: [],
+    agents: [{ node_id: 'n_dev', label: 'Dev', agent_id: 'agt_dev', turn_id: 'step_build', position: { x: 0, y: 0 } }],
+  };
+  const codes = ['C-1', 'C-2', 'C-3', 'C-4', 'C-5'];
+  const working = (extra: Partial<Session> = {}): Session => makeSession({
+    id: 'ses_w', status: 'Running',
+    launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 },
+    active_nodes: [{ node_id: 'n_dev', card_ids: codes.map((c) => `crd_${c}`), active_count: 5 }],
+    turns: [makeTurn({ id: 'trn_build', session_id: 'ses_w', step_id: 'step_build', status: 'Running', agents: [makeExec({ agent_id: 'agt_dev', agent_name: 'Dev', status: 'Running' })] })],
+    cards: codes.map((code, i) => makeCard({ code, session_id: 'ses_w', column: 'InProgress', iteration: 2, max_iterations: 3, sent_back_count: i === 0 ? 2 : 0 })),
+    ...extra,
+  });
+
+  it('parses the derived values, refuses a wrong type with its field named, and words every move reason', () => {
+    const wire: Record<string, unknown> = { ...working({ cards: [makeCard({ code: 'C-1', conflict_retry_used: true })], turns: [makeTurn({ card_progress: { moved_on: 2, selected: 5 } })] }) };
+    const parsed = parseSession(wire);
+    expect(parsed.active_nodes?.[0]?.card_ids).toHaveLength(5);
+    expect(parsed.turns[0]?.card_progress).toEqual({ moved_on: 2, selected: 5 });
+    expect(parsed.cards[0]?.conflict_retry_used).toBe(true);
+    const broken: ReadonlyArray<[(w: Record<string, unknown>) => void, string]> = [
+      [(w) => { w['active_nodes'] = [{ node_id: 'n', card_ids: 'x', active_count: 1 }]; }, 'Session.active_nodes[0].card_ids'],
+      [(w) => { w['turns'] = [{ ...(parsed.turns[0] ?? {}), card_progress: { moved_on: '2', selected: 5 } }]; }, 'Session.turns[0].card_progress.moved_on'],
+      [(w) => { w['cards'] = [{ ...(parsed.cards[0] ?? {}), conflict_retry_used: 'yes' }]; }, 'Session.cards[0].conflict_retry_used'],
+    ];
+    for (const [breakIt, field] of broken) {
+      const copy = { ...wire };
+      breakIt(copy);
+      expect(() => parseSession(copy)).toThrow(field);
+    }
+    expect(() => parseSessionEventFrame({ seq: 1, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'c', from: 'Backlog', to: 'InProgress', by: 'User', reason: 5 } } })).toThrow('StoredEvent.payload.event.reason');
+    const words: ReadonlyArray<[CardMoveReason, string]> = [
+      ['finished', 'Done'], ['requeued', 'Back on the Backlog after a take-back'], ['sent_back_to_fix', 'Sent back to fix'],
+      ['merge_blocked', 'Merge needs attention'], ['returned', 'Returned to the Backlog'], ['started', 'Started'], ['checking', 'Being checked'],
+      ['findings_returned', 'QA sent it back'], ['passed_checks', 'Passed its checks'], ['checks_not_passed', 'Did not pass its checks'],
+      ['next_round', 'Runs again next round'], ['failed', 'Its run failed'], ['sent_back', 'Sent back'], ['prerequisite_blocked', 'Waits for a card that cannot finish'],
+    ];
+    for (const [reason, said] of words) expect(moveReasonWords(reason)).toBe(said);
+  });
+
+  it('shows a working node its pulsing light, its count and one chip per card on the graph', () => {
+    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
+    render(<GraphHarness session={working()} />);
+    const light = screen.getByTestId('graph-agent-light-trn_build-agt_dev');
+    expect(light.className).toContain('size-2');
+    expect(light.className).toContain('animate-pulse');
+    expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').textContent).toBe('5 cards');
+    expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').querySelector('.tabular-nums')?.textContent).toBe('5');
+    expect(screen.getByTestId('graph-card-chip-C-1').textContent).toBe('C-1 2/32');
+    expect(screen.getByTestId('graph-card-sent-back-C-1')).toBeDefined();
+    expect(screen.queryByTestId('graph-card-chip-C-5')).toBeNull();
+    const row = screen.getByTestId('graph-agent-cards-trn_build-agt_dev');
+    expect(row.textContent).toContain('+1');
+    for (const el of [light, row, ...row.querySelectorAll('*')]) expect(el.getAttribute('class') ?? '').not.toMatch(TOKEN_VIOLATION);
+    cleanup();
+    render(<GraphHarness session={working({ active_nodes: null })} />);
+    expect(screen.queryByTestId('graph-agent-cards-trn_build-agt_dev')).toBeNull();
+  });
+
+  it('says how many selected cards moved on in a per-card turn, and its agents while the cards are being chosen', () => {
+    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
+    const view = (session: Session) => <TurnView session={session} agents={[]} flows={[]} selectedTurnId="trn_build" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />;
+    const turn = working().turns[0];
+    render(view(working({ turns: turn === undefined ? [] : [{ ...turn, card_progress: { moved_on: 2, selected: 5 } }] })));
+    expect(screen.getByTestId('turn-card-progress').textContent).toBe('2 of 5 cards have moved on');
+    expect(screen.queryByText('Agents')).toBeNull();
+    cleanup();
+    render(view(working()));
+    expect(screen.queryByTestId('turn-card-progress')).toBeNull();
+    expect(screen.getByText('Agents')).toBeDefined();
+  });
+
+  it('pulses on the Board exactly the cards worked on now, flags QA not passed and words the last move', () => {
+    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
+    const cards = [
+      makeCard({ code: 'A-1', session_id: 'ses_w', column: 'InProgress' }),
+      makeCard({ code: 'A-2', session_id: 'ses_w', column: 'InProgress', qa_not_passed_flag: true }),
+      makeCard({ code: 'A-3', session_id: 'ses_w', column: 'HumanReview' }),
+      makeCard({ code: 'A-4', session_id: 'ses_w', column: 'Backlog', depends_on_codes: ['A-1'] }),
+    ];
+    const board = (active: NonNullable<Session['active_nodes']> | null) => <BoardView session={working({ cards, active_nodes: active })} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} />;
+    const pulsing = (): readonly string[] => cards.map((c) => c.code).filter((code) => screen.getByTestId(`board-card-light-${code}`).className.includes('animate-pulse'));
+    useSessionStore.setState({ cardMoves: { ses_w: { 'crd_A-3': { cardId: 'crd_A-3', from: 'ToTest', to: 'HumanReview', reason: 'passed_checks', comment: 'Looks right', atUtcMs: 1 } } } });
+    render(board([{ node_id: 'n_dev', card_ids: ['crd_A-1', 'crd_A-3'], active_count: 2 }]));
+    expect(pulsing()).toEqual(['A-1', 'A-3']);
+    expect(screen.getByTestId('board-card-light-A-2').dataset['tone']).toBe('warning');
+    expect(screen.getByTestId('board-card-qa-A-2').textContent).toBe('QA not passed');
+    expect(screen.getByTestId('board-card-last-move-A-3').textContent).toBe('Passed its checks · Looks right');
+    act(() => { useSessionStore.setState({ gates: [{ gate_id: 'g_sel', session_id: 'ses_w', kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 }] }); });
+    fireEvent.click(screen.getByTestId('board-choose-A-4'));
+    expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('Card A-4 waits for the card A-1, which is not done: choose A-1 too');
+    cleanup();
+    // An answer without the active nodes: the column decides, as before.
+    render(board(null));
+    expect(pulsing()).toEqual(['A-1']);
+  });
+
+  it('keeps the last read values when another answer replaces the session, and reads once per burst of events', async () => {
+    const read = working({ turns: [makeTurn({ id: 'trn_build', session_id: 'ses_w', card_progress: { moved_on: 1, selected: 5 } })] });
+    const bare: Session = { ...read, active_nodes: null, turns: read.turns.map((t) => ({ ...t, card_progress: null })) };
+    let handlers: SessionEventHandlers | null = null;
+    const getSession = vi.fn(async (): Promise<Session> => read);
+    useSessionStore.setState({ sessions: [read], client: {
+      ...createSpec003ApiClient('http://127.0.0.1:1'), getSession,
+      listSessions: vi.fn(async () => [bare]),
+      controlSession: vi.fn(async () => ({ ...bare, status: 'Paused' as const })),
+      connectSessionEvents: (_id: string, h: SessionEventHandlers): (() => void) => { handlers = h; return (): void => {}; },
+    } });
+    const kept = (): readonly unknown[] => { const s = useSessionStore.getState().sessions[0]; return [s?.active_nodes?.length, s?.turns[0]?.card_progress?.moved_on]; };
+    await useSessionStore.getState().loadSessions();
+    expect(kept()).toEqual([1, 1]);
+    await useSessionStore.getState().controlSession('ses_w', 'pause');
+    expect(useSessionStore.getState().sessions[0]?.status).toBe('Paused');
+    expect(kept()).toEqual([1, 1]);
+    const stop = useSessionStore.getState().watchSession('ses_w');
+    for (const [seq, event] of [
+      [1, { type: 'card_moved', card_id: 'crd_C-1', from: 'Backlog', to: 'InProgress', by: 'User', reason: 'started' }],
+      [2, { type: 'step_run_started', turn_id: 'trn_build', run_id: 'run_1' }],
+      [3, { type: 'step_run_finished', turn_id: 'trn_build', run_id: 'run_1', status: 'Succeeded' }],
+    ] as const) act(() => { handlers?.onEvent(parseSessionEventFrame({ seq, ts_utc_ms: 1, payload: { stream: 'session', event } })); });
+    await waitFor(() => { expect(getSession).toHaveBeenCalledTimes(1); });
+    // A read that fails changes nothing.
+    getSession.mockImplementation(async () => { throw new Error('offline'); });
+    act(() => { handlers?.onEvent(parseSessionEventFrame({ seq: 4, payload: { stream: 'session', event: { type: 'step_run_started', turn_id: 'trn_build', run_id: 'run_2' } } })); });
+    await waitFor(() => { expect(getSession).toHaveBeenCalledTimes(2); });
+    expect(kept()).toEqual([1, 1]);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+    // The read is the source: a turn it sends without progress (cards being chosen) shows none.
+    getSession.mockImplementation(async () => bare);
+    act(() => { handlers?.onEvent(parseSessionEventFrame({ seq: 5, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'InProgress', to: 'ToTest', by: 'User' } } })); });
+    await waitFor(() => { expect(kept()).toEqual([undefined, undefined]); });
+    stop();
+  });
+
+  it("counts in the header's Needs you the rows Home lists for the session", () => {
+    vi.stubGlobal('fetch', vi.fn(async (): Promise<Response> => new Response('[]', { status: 200 })));
+    const session = makeSession({
+      id: 'ses_n', status: 'NeedsYou',
+      turns: [makeTurn({ id: 'trn_f', session_id: 'ses_n', status: 'Failed' })],
+      cards: ['Blocked', 'Blocked', 'HumanReview', 'HumanReview'].map((column, i) => makeCard({ code: `N-${String(i)}`, session_id: 'ses_n', column: column === 'Blocked' ? 'Blocked' : 'HumanReview' })),
+    });
+    useSessionStore.setState({ sessions: [session] });
+    render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    const rows = document.querySelectorAll('[data-testid^="attention-item-"]').length;
+    expect(rows).toBe(5);
+    cleanup();
+    render(<SessionWorkspace session={session} activeTab="summary" agents={[]} flows={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
+    expect(screen.getByTestId('session-needs-you').textContent).toBe(`Needs you: ${String(rows)}`);
   });
 });

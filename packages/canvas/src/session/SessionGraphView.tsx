@@ -7,6 +7,7 @@ import type {
   HeldBreakpoint,
   OpenGate,
   Session,
+  SessionCard,
   SessionTurn,
   SessionViewProps,
   TurnAgentExecution,
@@ -56,6 +57,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  CornerUpLeft,
   Cpu,
   Diamond,
   List as ListIcon,
@@ -243,6 +245,8 @@ export type GraphTurnNodeData = {
   readonly queueAhead?: Readonly<Record<string, number>> | undefined;
   /** Agents of this turn off the round's team (no card this round), by agent key. */
   readonly offRoundAgentKeys?: ReadonlySet<string> | undefined;
+  /** The cards this turn's agents work on now, by agent key (the session's active nodes). */
+  readonly activeCards?: Readonly<Record<string, ActiveAgentCards>> | undefined;
   readonly selectedAgentKey: string | null;
   readonly globalSelectedAgentKey?: string | null | undefined;
   readonly globalSelectedAgentName?: string | null | undefined;
@@ -742,6 +746,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       consultConversations = [],
       queueAhead,
       offRoundAgentKeys,
+      activeCards,
     } = data;
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
@@ -781,6 +786,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const execConsultTargets = collectAgentConsultTargets(exec);
       const showCanTalkFooter = showTalkLines && execConsultTargets.length > 0;
       const offRound = offRoundAgentKeys?.has(agentKey) === true;
+      const working = activeCards?.[agentKey];
       return (
         <div
           key={agentKey}
@@ -815,7 +821,15 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             <span className="truncate font-medium text-card-foreground">
               {exec.agent_name}
             </span>
-            {renderAgentStatusIndicator(exec.status)}
+            {working !== undefined ? (
+              <span
+                data-testid={`graph-agent-light-${turn.id}-${agentKey}`}
+                aria-hidden="true"
+                className={`size-2 shrink-0 rounded-full bg-status-running ${turn.status === 'Running' ? 'motion-safe:animate-pulse' : ''}`}
+              />
+            ) : (
+              renderAgentStatusIndicator(exec.status)
+            )}
           </div>
           <div className="mt-0.5 truncate text-[9px] text-muted-foreground">
             {exec.model_label}
@@ -826,6 +840,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {offRound ? (
             <span data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-[9px] text-muted-foreground">No card this round</span>
           ) : null}
+          {working !== undefined ? renderActiveCards(working, `${turn.id}-${agentKey}`) : null}
           {queueAhead?.[agentKey] !== undefined ? (
             <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-[9px] text-muted-foreground">
               <Clock className="h-2.5 w-2.5 shrink-0" />
@@ -1077,6 +1092,37 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
   },
 );
 
+/** Chips shown on one agent before the rest are counted as '+N'. */
+const MAX_CARD_CHIPS = 4;
+
+function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement {
+  const more = working.cards.length - MAX_CARD_CHIPS;
+  return (
+    <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-[9px] text-muted-foreground">
+      <span data-testid={`graph-agent-card-count-${key}`}>
+        <span className="tabular-nums">{String(working.count)}</span> {working.count === 1 ? 'card' : 'cards'}
+      </span>
+      {working.cards.slice(0, MAX_CARD_CHIPS).map((card) => (
+        <span
+          key={card.id}
+          data-testid={`graph-card-chip-${card.code}`}
+          title={`${card.code}: loop ${String(card.iteration)} of ${String(card.max_iterations)}${card.sent_back_count > 0 ? `, sent back ${String(card.sent_back_count)} times` : ''}`}
+          className="inline-flex items-center gap-0.5 rounded-sm bg-status-running/10 px-1 py-px font-mono tabular-nums text-card-foreground"
+        >
+          {card.code} {String(card.iteration)}/{String(card.max_iterations)}
+          {card.sent_back_count > 0 ? (
+            <span data-testid={`graph-card-sent-back-${card.code}`} className="inline-flex items-center text-status-warning">
+              <CornerUpLeft aria-label="Sent back" className="h-2.5 w-2.5" />
+              {String(card.sent_back_count)}
+            </span>
+          ) : null}
+        </span>
+      ))}
+      {more > 0 ? <span className="tabular-nums">+{String(more)}</span> : null}
+    </div>
+  );
+}
+
 const GRAPH_NODE_TYPES: NodeTypes = {
   'graph-terminal': GraphTerminalNode,
   'graph-turn': GraphTurnNode,
@@ -1128,6 +1174,42 @@ export function computeQueueAhead(
     if (exec !== undefined) ahead[resolveTurnAgentKey(exec)] = Math.max(0, q.position - 1);
   }
   return Object.keys(ahead).length > 0 ? ahead : undefined;
+}
+
+/** What one agent of a turn works on now: how many cards the daemon counts, and which. */
+export interface ActiveAgentCards {
+  readonly count: number;
+  readonly cards: readonly SessionCard[];
+}
+
+/**
+ * The cards each agent of a turn works on now, from the session's active nodes: a node is found
+ * through the launched flow's binding (its agent and step), as for the queue above. A finished
+ * or skipped turn works on nothing.
+ */
+export function computeActiveCards(session: Session, turn: SessionTurn): Readonly<Record<string, ActiveAgentCards>> | undefined {
+  const active = session.active_nodes ?? [];
+  if (active.length === 0 || turn.status === 'Done' || turn.status === 'Skipped') return undefined;
+  const bindings = session.launch_snapshot?.flow.agents ?? [];
+  const byAgent: Record<string, { count: number; ids: Set<string> }> = {};
+  for (const node of active) {
+    const binding = bindings.find((b) => b.node_id === node.node_id);
+    if (binding === undefined) continue;
+    if ((binding.turn_id ?? null) !== null && (turn.step_id ?? null) !== null && binding.turn_id !== turn.step_id) continue;
+    const exec = turn.agents.find((e) =>
+      (binding.agent_id ?? null) !== null ? e.agent_id === binding.agent_id : e.agent_name === binding.label,
+    );
+    if (exec === undefined) continue;
+    const entry = (byAgent[resolveTurnAgentKey(exec)] ??= { count: 0, ids: new Set() });
+    entry.count += node.active_count;
+    for (const id of node.card_ids) entry.ids.add(id);
+  }
+  const keys = Object.keys(byAgent);
+  if (keys.length === 0) return undefined;
+  return Object.fromEntries(keys.map((key) => {
+    const entry = byAgent[key];
+    return [key, { count: entry?.count ?? 0, cards: session.cards.filter((c) => entry?.ids.has(c.id) === true) }];
+  }));
 }
 
 /**
@@ -1315,6 +1397,7 @@ export function buildSessionGraphTopology(params: {
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
         offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
+        activeCards: computeActiveCards(session, turn),
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
