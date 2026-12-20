@@ -32,7 +32,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **Feature branches** (each from the epic branch): BOARD has 01 and 02; after 02B its daemon
   part goes into the epic behind a full gate (`--rust`) and a review, so that WORK-01 and
   DIFF-03 can start (they need the move path); then 02C and 03. DIFF has 01, 02, 04 (schema
-  32). QA has 03. WORK has 07. A branch merges the epic in before a task that needs BOARD.
+  32). QA has 03. WORK has 07 and 08. A branch merges the epic in before a task that needs BOARD.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01); a text handed over on a connection is dropped when the prompt
@@ -77,6 +77,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-358 of 646 plan rows done (55%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+359 of 646 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
