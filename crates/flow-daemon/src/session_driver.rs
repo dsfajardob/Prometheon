@@ -4433,7 +4433,14 @@ impl Driver {
                     return Ok(None);
                 };
                 let from = card.column;
-                let moved = check_move(reason, by, from);
+                // A requeue holds only for a card whose delivery is still marked taken back.
+                let unmarked =
+                    reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
+                let moved = if unmarked {
+                    Err(MoveRefused::WrongColumn { reason, from })
+                } else {
+                    check_move(reason, by, from)
+                };
                 outcome = Some((from, moved));
                 let Ok(to) = moved else {
                     return Ok(None);

@@ -15,9 +15,8 @@ use flow_contracts::{
     Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
     GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, RunId,
     Session, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, StoredEvent, TokenUsage, TurnActivityItem,
-    TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
-    session_runtime::CutRunRecord,
+    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
+    TurnStatus, generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -868,19 +867,19 @@ impl WorkspaceDb {
         session: &Session,
         read_version: i64,
     ) -> Result<Option<Session>, DaemonError> {
-        let written = self.update_session_logged(session, read_version, Vec::new());
-        Ok(written.await?.map(|(session, _)| session))
+        self.update_session_logged(session, read_version, Vec::new())
+            .await
     }
 
     /// [`Self::update_session`] that appends `events` to the log in the same transaction: the
     /// session and its events are written together or not at all (a version conflict leaves no
-    /// event behind). The events are broadcast after the commit and answered as stored.
+    /// event behind). The events are broadcast after the commit.
     pub async fn update_session_logged(
         &self,
         session: &Session,
         read_version: i64,
         events: Vec<NewEvent>,
-    ) -> Result<Option<(Session, Vec<StoredEvent>)>, DaemonError> {
+    ) -> Result<Option<Session>, DaemonError> {
         let log = self.event_store();
         let _writer = if events.is_empty() {
             None
@@ -940,7 +939,7 @@ impl WorkspaceDb {
         close_stale_gates(&mut tx, &session).await?;
         tx.commit().await?;
         stored.iter().for_each(|event| log.announce(event));
-        Ok(Some((session, stored)))
+        Ok(Some(session))
     }
 
     /// Marks every checkpoint left `running` whose run is not in `live` as failed with
@@ -1646,10 +1645,13 @@ mod tests {
                 SessionEvent::RoundStarted { round },
             )
         };
-        let written = db
-            .update_session_logged(&session, 1, vec![event(1)])
-            .await?;
-        let (_, stored) = written.ok_or("no session")?;
+        let written = db.update_session_logged(&session, 1, vec![event(1)]);
+        written.await?.ok_or("no session")?;
+        let filter = flow_contracts::EventFilter {
+            session_id: Some(session.id.clone()),
+            run_id: None,
+        };
+        let stored = db.event_store().replay(&filter, 0, 10).await?;
         assert_eq!(stored.len(), 1);
         assert_eq!(live.try_recv().ok().as_ref(), stored.first());
         let stale = db.update_session_logged(&session, 1, vec![event(2)]).await;

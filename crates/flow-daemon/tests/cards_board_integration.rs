@@ -73,12 +73,13 @@ async fn send(
     ))
 }
 
-/// A daemon with one flow (a per-card step run by an agent that answers after `sleep_ms`), a
+/// A daemon with one flow (a per-card build step; with `held`, a second per-card step that
+/// waits for the user before it starts, so the card cannot pass until the test says so), a
 /// session of it with card C-1 on the Backlog, and the session.
 async fn session_with_a_card(
     data: &Path,
     ws: &Path,
-    sleep_ms: u32,
+    held: bool,
 ) -> TestResult<(RunningDaemon, Session)> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
@@ -89,7 +90,7 @@ async fn session_with_a_card(
     let agent: AgentProfile = serde_json::from_value(json!({
         "id": "agt_build", "project_id": null, "name": "agt_build", "role": "worker", "avatar_cas_hash": null,
         "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-            "system_prompt": "", "main_prompt": format!("#fake sleep_ms={sleep_ms}\nGo"), "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
         "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
         "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
     }))?;
@@ -97,7 +98,8 @@ async fn session_with_a_card(
     persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
         .await
         .map_err(|e| format!("{e:?}"))?;
-    let config: FlowConfigFile = serde_json::from_value(json!({
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let mut flow = json!({
         "schema_version": 1, "flow_id": "flw_board", "name": "flw_board", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
@@ -105,8 +107,18 @@ async fn session_with_a_card(
         "turns": [{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
         "inputs": [], "loops": [],
         "agents": [{"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 1, "y": 0}}],
-        "connections": [{"id": "e_build", "from_node": "start", "from_port": "out", "to_node": "n_build", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
-    }))?;
+        "connections": [link("e_build", "start", "out", "n_build")],
+    });
+    if held {
+        let check = json!({"id": "check", "order_index": 2, "title": "check", "description": "", "output_kind": "Any",
+            "step_mode": "per_card_loop", "gate": {"kind": "pre_turn_wait_for_me"}});
+        let node = json!({"node_id": "n_check", "label": "n_check", "agent_id": "agt_build", "turn_id": "check", "position": {"x": 2, "y": 0}});
+        (flow["turns"].as_array_mut().ok_or("turns")?).push(check);
+        (flow["agents"].as_array_mut().ok_or("agents")?).push(node);
+        let edge = link("e_check", "n_build", "text", "n_check");
+        (flow["connections"].as_array_mut().ok_or("connections")?).push(edge);
+    }
+    let config: FlowConfigFile = serde_json::from_value(flow)?;
     let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
     assert_eq!(
         send(&d, Method::POST, "/api/flows", graph).await?.0,
@@ -190,7 +202,7 @@ async fn wait_for(
 #[tokio::test]
 async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let (d, s) = session_with_a_card(data.path(), ws.path(), 0).await?;
+    let (d, s) = session_with_a_card(data.path(), ws.path(), false).await?;
     let done = wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
     let card = done.cards.first().ok_or("no card")?.clone();
     let history = moves(&d, ws.path(), &s).await?;
@@ -244,48 +256,48 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
     Ok(())
 }
 
+/// A column a person changed in the store while the driver held the card is the `from` of the
+/// driver's next move of it, never the column the driver last wrote. (Here the driver's next
+/// pass reads the change before it decides; a change that lands between that read and the
+/// write is refused by the write's version check and decided again.)
 #[tokio::test]
 async fn a_column_changed_in_the_store_is_the_from_of_the_drivers_next_move() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let (d, s) = session_with_a_card(data.path(), ws.path(), 1500).await?;
+    let (d, s) = session_with_a_card(data.path(), ws.path(), true).await?;
     let store = d.state().workspaces.open(ws.path()).await?;
-    let filter = EventFilter {
-        session_id: Some(s.id.clone()),
-        run_id: None,
-    };
-    let mut started = false;
-    for _ in 0..100 {
-        let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
-        started = (events.iter()).any(|e| {
-            matches!(
-                e.payload,
-                EventPayload::Session(SessionEvent::StepRunStarted { .. })
-            )
-        });
-        if started {
+    // The card cannot pass its second step until the test approves the gate before it.
+    let mut gate = None;
+    for _ in 0..600 {
+        let gates = store.db().list_gates(Some(&s.id)).await?;
+        gate = gates.into_iter().find_map(|(g, open)| open.then_some(g));
+        if gate.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(started, "the card's run never started");
+    let gate = gate.ok_or("the wait-for-me gate never opened")?;
     let read = store
         .db()
         .get_session(&s.id, None)
         .await?
         .ok_or("no session")?;
-    let card = read.cards.first().ok_or("no card")?.id.clone();
-    // While the card's run works, its column changes behind the driver's back.
-    let uri = format!("/api/sessions/{}/cards/{card}", s.id);
+    let card = read.cards.first().ok_or("no card")?;
+    assert_eq!(
+        card.column,
+        BoardColumn::Backlog,
+        "the card is held off Done"
+    );
+    let uri = format!("/api/sessions/{}/cards/{}", s.id, card.id);
     let (st, body) = send(&d, Method::PATCH, &uri, json!({"column": "ToTest"})).await?;
+    assert!(st.is_success(), "{body}");
+    let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
+    let approve = json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+    let (st, body) = send(&d, Method::POST, &uri, approve).await?;
     assert!(st.is_success(), "{body}");
     wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
     let history = moves(&d, ws.path(), &s).await?;
     let froms: Vec<_> = history.iter().map(|m| (m.1, m.2)).collect();
-    assert_eq!(
-        froms,
-        [(BoardColumn::ToTest, BoardColumn::Done)],
-        "never a move from a column the card was not in"
-    );
+    assert_eq!(froms, [(BoardColumn::ToTest, BoardColumn::Done)]);
     d.shutdown().await;
     Ok(())
 }
