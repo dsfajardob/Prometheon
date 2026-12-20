@@ -13,6 +13,7 @@ import type {
   FlowSummary,
   FlowTemplateId,
   HarnessOverview,
+  InstantiateTemplateResponse,
   PluginRegistry,
   Project,
   ProjectId,
@@ -750,6 +751,11 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     setFlowTemplates((await resolvedHarnessClient.listFlowGraphTemplates()).map(normalizeLoadedFlowLayout));
   }, [resolvedHarnessClient]);
 
+  // A flow made from a template on the daemon may come with new agents: the roster reads them.
+  const handleTemplateInstantiated = useCallback(async (result: InstantiateTemplateResponse): Promise<void> => {
+    if (result.created_agents.length > 0) await useAgentRosterStore.getState().loadAgents(resolvedSpec002Client);
+  }, [resolvedSpec002Client]);
+
   const handleDeleteTemplate = useCallback(
     async (templateId: FlowId): Promise<void> => {
       if (resolvedHarnessClient.deleteFlowTemplate !== undefined) {
@@ -766,12 +772,14 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
-  // The Flows page has already imported the file through the harness client: this only shows it.
+  // The Flows page has already imported the file through the harness client: this only lists it,
+  // and opens it unless `open` is false (a flow held for review is listed before it is opened).
   const handleImportFlow = useCallback(
     (
       _config: FlowConfigFile,
       persistedGraph: FlowGraph,
       asTemplate: boolean,
+      open: boolean = true,
     ): void => {
       const normalizedGraph =
         (persistedGraph.ui_meta?.turns.length ?? 0) > 0
@@ -786,9 +794,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         return;
       }
 
-      disconnectRunStream();
-      useRunTelemetryStore.getState().reset();
-      setApiErrors([]);
       setDeletedFlowIds((prev) => {
         if (!prev.has(normalizedGraph.id)) {
           return prev;
@@ -801,6 +806,12 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         normalizedGraph,
         ...prev.filter((flow) => flow.id !== normalizedGraph.id),
       ]);
+      if (!open) {
+        return;
+      }
+      disconnectRunStream();
+      useRunTelemetryStore.getState().reset();
+      setApiErrors([]);
       setActiveTurnFilter(null);
       loadFlow(normalizedGraph);
       setFlowsSubView('graph');
@@ -1223,6 +1234,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   versionsClient={resolvedVersionsClient}
                   onDeletedItemRestored={handleDeletedItemRestored}
                   harnessClient={resolvedHarnessClient}
+                  onTemplateInstantiated={handleTemplateInstantiated}
                   onTemplatesChanged={handleReloadTemplates}
                 />
               ) : (

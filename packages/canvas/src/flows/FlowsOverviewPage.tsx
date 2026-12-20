@@ -72,11 +72,13 @@ export interface FlowsOverviewPageProps {
     template: FlowGraph,
   ) => void | Promise<void>;
   readonly onDeleteTemplate: (templateId: FlowId) => void | Promise<void>;
+  /** Lists a flow the daemon has taken (or one validated here without a daemon) and opens it unless `open` is false. */
   readonly onImportFlow?:
     | ((
         config: FlowConfigFile,
         graph: FlowGraph,
         asTemplate: boolean,
+        open?: boolean,
       ) => void | Promise<void>)
     | undefined;
   readonly errorMessages?: readonly string[] | undefined;
@@ -601,16 +603,14 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
           graph,
           asTemplate,
         ): Promise<ImportFlowResult> => {
+          // The daemon has taken the file: it is listed at once; a flow held for review is
+          // opened by "Review in Flow" only.
           if (harnessClient?.importFlowConfigWithReport !== undefined) {
             const result = await harnessClient.importFlowConfigWithReport(
               config,
               asTemplate,
             );
-            if (!hasQuarantineItems(result.quarantine)) {
-              await onImportFlow?.(config, result.flow, asTemplate);
-            } else if (onRefreshFlows !== undefined) {
-              await onRefreshFlows();
-            }
+            await onImportFlow?.(config, result.flow, asTemplate, !hasQuarantineItems(result.quarantine));
             return result;
           }
           if (harnessClient?.importFlowConfig !== undefined) {
@@ -622,11 +622,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
               config,
               importedGraph,
             );
-            if (!hasQuarantineItems(fallback)) {
-              await onImportFlow?.(config, importedGraph, asTemplate);
-            } else if (onRefreshFlows !== undefined) {
-              await onRefreshFlows();
-            }
+            await onImportFlow?.(config, importedGraph, asTemplate, !hasQuarantineItems(fallback));
             return { flow: importedGraph, quarantine: fallback };
           }
           const fallback = deriveQuarantineReportFromFlowConfig(config, graph);
@@ -637,12 +633,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
         }}
         onOpenFlowInEditor={(flow, config, asTemplate): void => {
           setIsImportModalOpen(false);
-          if (
-            harnessClient?.importFlowConfigWithReport === undefined &&
-            harnessClient?.importFlowConfig === undefined &&
-            onImportFlow !== undefined &&
-            config !== undefined
-          ) {
+          if (onImportFlow !== undefined && config !== undefined) {
             void onImportFlow(config, flow, asTemplate ?? false);
             return;
           }

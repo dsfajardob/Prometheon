@@ -5,19 +5,26 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
+  AgentOverride,
   AgentProfile,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
+  FlowAgentBindingDef,
   FlowCodeBindingDef,
   FlowConfigFile,
+  FlowConnectionDef,
   FlowGraph,
   FlowNode,
   FlowOverviewResponse,
+  FlowRouterBindingDef,
+  FlowSettings,
   FlowSummary,
+  FlowTalkLineDef,
+  FlowTurnDef,
   NodeAgentState,
   OutputKind,
 } from '@prometheon/contracts';
-import { createFlowApiClient } from './apiClient';
+import { createFlowApiClient, parseFlowGraph } from './apiClient';
 import { parseAndValidateFlowConfigJson } from './definitionRegistry';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
@@ -905,16 +912,58 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
       turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
     };
+    // Every nested value Required too: a field the parser drops fails the deep equality below.
+    const overrides: Required<AgentOverride> = {
+      provider: 'codex', model: 'gpt-5', effort: 'high', temperature: 0.2, system_prompt: 'Be brief.', main_prompt: 'Review it.',
+      tools: { read: true, edit: false, shell: true, web: false, library_item_ids: ['lib_a'] }, sub_agents: true,
+      items_added: ['lib_b'], items_removed: ['lib_c'], knowledge_enabled: true, brain_write: false,
+      budgets: { timeout_secs: 600, max_turns: 4, max_consults: 2 }, fallback_models: ['gpt-5-mini'],
+      fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',
+      env_names: ['HOME'], enabled: true,
+      plugins: { plg_notes: { enabled: true, settings: { depth: 2, tags: ['a'] }, context_providers: ['recent'] } },
+    };
+    const agent: Required<FlowAgentBindingDef> = {
+      node_id: 'agent_1', label: 'Reviewer', agent_id: 'agt_reviewer', output_kind: 'Verdict', turn_id: 'turn_1', round_id: 'round_1',
+      parent_loop_id: 'loop_1', gate_role: 'HumanReview', consult_agent_names: ['Writer'], output_globs: ['docs/**'], position: { x: 3, y: 4 },
+      overrides, override_patch: { ...overrides, model: 'gpt-5-mini' }, enabled: true,
+      turn_tasks: [{ turn_id: 'turn_1', task_prompt: 'Check', output_kind: 'Text', position: { x: 5, y: 6 }, parent_loop_id: 'loop_1' }],
+      owned_paths: ['docs/review.md'],
+    };
+    const turn: Required<FlowTurnDef> = {
+      id: 'turn_1', order_index: 0, title: 'Review', description: 'Check the work', output_name: 'verdict', output_kind: 'Verdict',
+      conversation_turns: 2, gate: { kind: 'approve_output', prompt: 'Ship it?' }, requires: ['turn_0'],
+      app_tools: ['ask_agent', 'host_module_tool', 'plugin_tool'], optional: true, parallel_fan_out: false, conversations_allowed: true,
+      skippable_when: 'input_is_spec', step_mode: 'standard', prerequisite_outputs: ['spec'], max_parallel_cards: 2, check_by: 'agent_1',
+      max_check_retries: 1, protected_documents: ['docs/spec.md'], forbid_protected_doc_edits: true, allow_off_round_consults: true,
+    };
+    const settings: Required<FlowSettings> = {
+      auto_resolve_gates: ['approve_card'], auto_answer_questions: true, max_rounds: 2, delivery_policy: 'AfterEachCard', commit_author_mode: 'UseGitConfig',
+    };
+    const talkLine: Required<FlowTalkLineDef> = {
+      id: 'tl_1', from_node: 'agent_1', to_node: 'agent_2', direction: 'two_way', turn_id: 'turn_1', enabled: true, max_messages: 3,
+      purpose: 'Ask about the spec', step_overrides: [{ turn_id: 'turn_1', enabled: false, max_messages: 1 }],
+    };
+    const connection: Required<FlowConnectionDef> = {
+      id: 'e_1', from_node: 'agent_1', from_port: 'out', to_node: 'router_1', to_port: 'in', kind: 'Forward', interaction: 'OutputHandoff',
+      when: 'approved', is_default: false, fan_out: true, handoff_mode: 'summary',
+    };
+    const router: Required<FlowRouterBindingDef> = {
+      node_id: 'router_1', label: 'Route', turn_id: 'turn_1', round_id: 'round_1', parent_loop_id: 'loop_1', route_field: 'verdict',
+      routes: [{ id: 'r_1', label: 'Yes', when: 'approved', is_default: true, target_port: 'yes' }], position: { x: 7, y: 8 }, enabled: true,
+    };
     // Typed Required: a field added to the generated type fails to compile until it is given here.
     const full: Required<FlowConfigFile> = {
       ...base,
       template_badge: 'Team',
       rounds: [],
-      routers: [],
+      turns: [turn],
+      agents: [agent],
+      routers: [router],
       code_nodes: [codeNode],
-      talk_lines: [],
+      connections: [connection],
+      talk_lines: [talkLine],
       prerequisites: ['git'],
-      settings: { max_rounds: 2 },
+      settings,
       sort_index: 3,
       appetite: { small_minutes: 30, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.25 },
       definition_version: 2,
@@ -922,6 +971,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
     expect(parsed).toEqual(full);
+
+    // The read path: a graph as the daemon sends it keeps a node's provider override.
+    const graph = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
+    const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
+    expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
   });
 
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {

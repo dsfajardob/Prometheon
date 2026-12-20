@@ -101,9 +101,13 @@ describe('Plan selection gate appetite (1440x900)', () => {
   };
   const GATE: OpenGate = { gate_id: 'gt_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 };
   const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan'], onAddTurn: () => {} });
-  const session = (over: Partial<Session>, min = 120, max = 360): Session => makeSession({
+  /** C-2 estimated; C-3 estimated too when `both` (each card takes min to max), else not estimated. */
+  const session = (over: Partial<Session>, min = 120, max = 360, both = false): Session => makeSession({
     id: S, cards: [card('C-2'), card('C-3'), card('C-4', true)],
-    current_estimate: { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(min, max) }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 1 }, ...over,
+    current_estimate: both
+      ? { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(min, max), 'crd_C-3': est(min, max) }, computed_at_utc_ms: 1 }
+      : { duration_secs: { min: 0, max: 0 }, cards: { 'crd_C-2': est(min, max) }, unestimated_card_ids: ['crd_C-3'], computed_at_utc_ms: 1 },
+    ...over,
   });
   // Ratio 1.25, not the default 1.5: the warning starts at 25 min for Small, 112.5 min for Medium.
   const RATIO: FlowAppetitePolicy = { ...POLICY, overflow_ratio: 1.25 };
@@ -121,19 +125,22 @@ describe('Plan selection gate appetite (1440x900)', () => {
   });
 
   it.each([
-    ['puts the chosen work beside the appetite', session({ resolved_appetite: 'small' }), '2 to 6 min · Small appetite of 20 min', false],
-    ['stays plain past the appetite until the plan check refuses', session({ resolved_appetite: 'small' }, 1_200, 1_500), '20 to 25 min · Small appetite of 20 min', false],
+    ['puts the chosen work beside the appetite', session({ resolved_appetite: 'small' }), '2 min to 6 min · Small appetite of 20 min', false],
+    ['stays plain past the appetite until the plan check refuses', session({ resolved_appetite: 'small' }, 1_200, 1_500), '20 min to 25 min · Small appetite of 20 min', false],
     ['stays plain at the limit itself', session({ resolved_appetite: 'small' }, 1_500, 1_500), '25 min · Small appetite of 20 min', false],
-    ['takes the warning tone past the limit', session({ resolved_appetite: 'small' }, 1_500, 1_530), '25 to 26 min · Too big for the Small appetite of 20 min', true],
-    ['shows the size chosen before the team resolves it', session({ appetite: 'large' }), '2 to 6 min · Large appetite of 5 h', false],
-    ['says Medium is counted while the team has not sized the work', session({ appetite: 'auto' }), '2 to 6 min · Not sized yet, counted as the Medium appetite of 1 h 30 min', false],
-    ['warns at the Medium limit while not sized', session({}, 6_000, 7_600), '100 to 127 min · Too big for the Medium appetite of 1 h 30 min (not sized yet)', true],
+    ['one card over the limit stays plain', session({ resolved_appetite: 'small' }, 1_500, 1_530), '25 min to 26 min · Small appetite of 20 min', false],
+    ['takes the warning tone past the limit', session({ resolved_appetite: 'small' }, 750, 765, true), '25 min to 26 min · Too big for the Small appetite of 20 min', true],
+    ['shows the size chosen before the team resolves it', session({ appetite: 'large' }), '2 min to 6 min · Large appetite of 5 h', false],
+    ['says Medium is counted while the team has not sized the work', session({ appetite: 'auto' }), '2 min to 6 min · Not sized yet, counted as the Medium appetite of 1 h 30 min', false],
+    ['warns at the Medium limit while not sized', session({}, 3_000, 3_800, true), '1 h 40 min to 2 h 7 min · Too big for the Medium appetite of 1 h 30 min (not sized yet)', true],
   ])('%s', async (_name, s, want, warns) => {
     useSessionStore.setState({ sessions: [s] });
     render(mount(s));
+    const both = s.current_estimate?.cards['crd_C-3'] !== undefined;
+    if (both) fireEvent.click(await screen.findByTestId('plan-card-select-C-3'));
     await waitFor(() => { expect(screen.getByTestId('plan-appetite').textContent).toBe(` · ${want}`); });
     expect(screen.getByTestId('plan-appetite').className.includes('text-status-warning')).toBe(warns);
-    expect(screen.getByTestId('plan-select-gate').textContent).toContain('1 chosen · 1 put off for later');
+    expect(screen.getByTestId('plan-select-gate').textContent).toContain(`${both ? '2' : '1'} chosen · 1 put off for later`);
     expect(screen.getByTestId('plan-implement-selected').hasAttribute('disabled')).toBe(false);
   });
 
@@ -144,7 +151,7 @@ describe('Plan selection gate appetite (1440x900)', () => {
     await screen.findByTestId('plan-card-select-C-3');
     await waitFor(() => { expect(screen.getByTestId('plan-appetite').textContent).toContain('Medium appetite of 1 h 30 min'); });
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
-    expect(screen.getByTestId('plan-appetite').textContent).toBe(' · 2 to 6 min · 1 not estimated · Medium appetite of 1 h 30 min');
+    expect(screen.getByTestId('plan-appetite').textContent).toBe(' · 2 min to 6 min · 1 not estimated · Medium appetite of 1 h 30 min');
   });
 
   it('shows the size once after launch with no selection open', async () => {

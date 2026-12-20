@@ -8,7 +8,7 @@ import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
-import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, formatMinutesRange, heldSize, isPartial, selectedTotal } from './estimateFormat';
+import { PARTIAL_LABEL, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
@@ -156,14 +156,21 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const counted = held ?? 'medium';
   const appetiteMins = appetitePolicy !== null ? appetiteMinutes(appetitePolicy, counted) : null;
   // Only a tone, where the daemon's fit check refuses: the cards' midpoints past the appetite
-  // times the flow's overflow ratio, in half-seconds as it sums them. The daemon decides what a
-  // plan may hold, so the button stays as it is.
+  // times the flow's overflow ratio, in half-seconds as it sums them. It refuses only when it has
+  // to put a card off, and never the first, so one estimated card alone never warns. The daemon
+  // decides what a plan may hold, so the button stays as it is.
   const limitHalfSecs = appetitePolicy !== null && appetiteMins !== null ? Math.round(appetitePolicy.overflow_ratio * appetiteMins * 120) : null;
-  const aboveAppetite = work !== null && limitHalfSecs !== null && work.min + work.max > limitHalfSecs;
+  const aboveAppetite = work !== null && chosenEstimates.length > 1 && limitHalfSecs !== null && work.min + work.max > limitHalfSecs;
   const sizeText = `${appetiteLabel(counted)} appetite${appetiteMins !== null ? ` of ${formatAppetiteMinutes(appetiteMins)}` : ''}`;
   const appetiteText = aboveAppetite ? `Too big for the ${sizeText}${held === null ? ' (not sized yet)' : ''}`
     : held === null ? `Not sized yet, counted as the ${sizeText}` : sizeText;
-  const appetiteLine = [...(work !== null ? [formatMinutesRange(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
+  // The work in the appetite's own format, as the daemon's sentences say both.
+  const workText = (r: { readonly min: number; readonly max: number }): string => {
+    if (r.max < 60) return 'under 1 min';
+    const [lo, hi] = [formatAppetiteMinutes(r.min / 60), formatAppetiteMinutes(r.max / 60)];
+    return lo === hi ? lo : `${lo} to ${hi}`;
+  };
+  const appetiteLine = [...(work !== null ? [workText(work)] : []), ...(notEstimated > 0 ? [`${String(notEstimated)} not estimated`] : []), appetiteText].join(' · ');
 
   const lanes: Lane[] = plan === null ? [] : [
     { key: 'done', label: 'Done', cards: session.cards.filter((c) => c.column === 'Done'), cap: null },

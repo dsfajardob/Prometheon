@@ -5,6 +5,7 @@ import type {
   AgentProfile,
   DefinitionUpdate,
   DefinitionUpdates,
+  DeliveryPolicy,
   EntityVersionDetail,
   EntityVersionSummary,
   ExportSecretWarning,
@@ -806,6 +807,15 @@ function parseFlowConnectionDef(
   };
 }
 
+/** Every delivery policy, keyed so the compiler refuses this list when the union changes. */
+const DELIVERY_POLICIES: { readonly [K in DeliveryPolicy]: true } = {
+  AfterEachCard: true, AfterEachRoundIntegration: true, AfterFinalTurn: true, Manual: true,
+};
+
+function isDeliveryPolicy(value: string): value is DeliveryPolicy {
+  return Object.hasOwn(DELIVERY_POLICIES, value);
+}
+
 function parseFlowSettings(value: unknown, field: string): FlowSettings {
   const rec = expectRecord(value, field);
   const maxRounds = rec['max_rounds'];
@@ -817,7 +827,7 @@ function parseFlowSettings(value: unknown, field: string): FlowSettings {
     ...(delivery !== undefined
       ? {
           delivery_policy:
-            delivery === null || delivery === 'AfterEachRoundIntegration' || delivery === 'AfterFinalTurn' || delivery === 'Manual'
+            delivery === null || (typeof delivery === 'string' && isDeliveryPolicy(delivery))
               ? delivery
               : invalid(`DeliveryPolicy for ${field}.delivery_policy`),
         }
