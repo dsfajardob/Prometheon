@@ -37,8 +37,12 @@ use tokio_util::sync::CancellationToken;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn spawn_sleeper() -> TestResult<(tokio::process::Child, ProcessTreeGuard, u32, OsProcessIdentity)>
-{
+fn spawn_sleeper() -> TestResult<(
+    tokio::process::Child,
+    ProcessTreeGuard,
+    u32,
+    OsProcessIdentity,
+)> {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
@@ -157,7 +161,10 @@ async fn processes_table_lives_only_in_workspace_store_persists_before_launch_an
     )
     .fetch_one(daemon_db.pool())
     .await?;
-    assert_eq!(in_daemon, 0, "HC8: processes table must not live in state.db");
+    assert_eq!(
+        in_daemon, 0,
+        "HC8: processes table must not live in state.db"
+    );
 
     let user_ver: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(ws_db.pool())
@@ -166,9 +173,15 @@ async fn processes_table_lives_only_in_workspace_store_persists_before_launch_an
 
     let adapter = HeadlessHarnessAdapter::new(100).with_process_registry(Arc::new(ws_db.clone()));
     let (program, args) = if cfg!(windows) {
-        ("cmd".to_owned(), vec!["/C".to_owned(), "ping -n 2 127.0.0.1 >NUL".to_owned()])
+        (
+            "cmd".to_owned(),
+            vec!["/C".to_owned(), "ping -n 2 127.0.0.1 >NUL".to_owned()],
+        )
     } else {
-        ("sh".to_owned(), vec!["-c".to_owned(), "sleep 0.35".to_owned()])
+        (
+            "sh".to_owned(),
+            vec!["-c".to_owned(), "sleep 0.35".to_owned()],
+        )
     };
     let req = HarnessRequest {
         run_id: RunId::from("run_live_persist"),
@@ -188,11 +201,8 @@ async fn processes_table_lives_only_in_workspace_store_persists_before_launch_an
         tool_access: None,
     };
     let (log_tx, _log_rx) = mpsc::channel(32);
-    let exec_task = tokio::spawn(async move {
-        adapter
-            .execute(req, log_tx, CancellationToken::new())
-            .await
-    });
+    let exec_task =
+        tokio::spawn(async move { adapter.execute(req, log_tx, CancellationToken::new()).await });
 
     let mut saw_running_row = false;
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -208,14 +218,20 @@ async fn processes_table_lives_only_in_workspace_store_persists_before_launch_an
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    assert!(saw_running_row, "expected live process row in SQLite during execution");
+    assert!(
+        saw_running_row,
+        "expected live process row in SQLite during execution"
+    );
 
     let outcome = exec_task.await??;
     assert_eq!(outcome.exit_code, 0);
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM processes")
         .fetch_one(ws_db.pool())
         .await?;
-    assert_eq!(remaining, 0, "normal exit must delete the tracked process row");
+    assert_eq!(
+        remaining, 0,
+        "normal exit must delete the tracked process row"
+    );
     Ok(())
 }
 
@@ -248,7 +264,12 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
         .create_session(&sample_session(&sid, &tid, &crashed_run_id))
         .await?;
     ws_db
-        .insert_run(&crashed_run_id, &sample_flow("flw_crashed"), RunStatus::Running, 1_000)
+        .insert_run(
+            &crashed_run_id,
+            &sample_flow("flw_crashed"),
+            RunStatus::Running,
+            1_000,
+        )
         .await?;
     ws_db
         .update_run_tokens(
@@ -281,7 +302,12 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
         .await?;
 
     ws_db
-        .insert_run(&finished_run_id, &sample_flow("flw_done"), RunStatus::Succeeded, 1_000)
+        .insert_run(
+            &finished_run_id,
+            &sample_flow("flw_done"),
+            RunStatus::Succeeded,
+            1_000,
+        )
         .await?;
     let finished_scratch = paths
         .run_scratch_dir(&finished_run_id, &NodeId::from("worker"))
@@ -298,30 +324,31 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
     tokio::fs::write(&finished_log, "kept log").await?;
 
     let now = now_utc_ms();
-    let base_rec = |id: &str, daemon_pid: u32, pid: u32, os_id: OsProcessIdentity, run_id: Option<RunId>| {
-        TrackedProcessRecord {
-            id: id.to_owned(),
-            daemon_pid,
-            executable: os_id.executable.clone().unwrap_or_else(|| "sh".to_owned()),
-            state: TrackedProcessState::Running,
-            pid: Some(pid),
-            pgid: os_id.pgid,
-            os_identity: Some(os_id),
-            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
-            run_id,
-            session_id: Some(sid.clone()),
-            turn_id: Some(tid.clone()),
-            card_id: None,
-            node_id: Some(NodeId::from("worker")),
-            agent_id: None,
-            harness_id: None,
-            invocation_id: None,
-            registered_at_utc_ms: now,
-            spawned_at_utc_ms: Some(now),
-            finished_at_utc_ms: None,
-            resolution_note: None,
-        }
-    };
+    let base_rec =
+        |id: &str, daemon_pid: u32, pid: u32, os_id: OsProcessIdentity, run_id: Option<RunId>| {
+            TrackedProcessRecord {
+                id: id.to_owned(),
+                daemon_pid,
+                executable: os_id.executable.clone().unwrap_or_else(|| "sh".to_owned()),
+                state: TrackedProcessState::Running,
+                pid: Some(pid),
+                pgid: os_id.pgid,
+                os_identity: Some(os_id),
+                working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+                run_id,
+                session_id: Some(sid.clone()),
+                turn_id: Some(tid.clone()),
+                card_id: None,
+                node_id: Some(NodeId::from("worker")),
+                agent_id: None,
+                harness_id: None,
+                invocation_id: None,
+                registered_at_utc_ms: now,
+                spawned_at_utc_ms: Some(now),
+                finished_at_utc_ms: None,
+                resolution_note: None,
+            }
+        };
     ws_db
         .upsert_tracked_process(&base_rec(
             "prc_verified_orphan",
@@ -390,12 +417,30 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
     // Reap orphan_child handle now that OrphanReaper terminated its process group.
     let _ = tokio::time::timeout(Duration::from_secs(3), orphan_child.wait()).await;
     orphan_guard.disarm();
-    assert!(!is_process_alive(orphan_pid), "verified orphan must be terminated");
-    assert!(is_process_alive(mismatch_pid), "mismatched PID must remain untouched");
-    assert!(is_process_alive(live_none_pid), "live daemon run_id=None process must remain untouched");
-    assert!(!owner_path.exists(), "dead lock owner file must be cleaned and lock released");
-    assert!(!finished_scratch.exists(), "finished run scratch folder must be removed");
-    assert!(finished_log.is_file(), "finished run log file must be preserved");
+    assert!(
+        !is_process_alive(orphan_pid),
+        "verified orphan must be terminated"
+    );
+    assert!(
+        is_process_alive(mismatch_pid),
+        "mismatched PID must remain untouched"
+    );
+    assert!(
+        is_process_alive(live_none_pid),
+        "live daemon run_id=None process must remain untouched"
+    );
+    assert!(
+        !owner_path.exists(),
+        "dead lock owner file must be cleaned and lock released"
+    );
+    assert!(
+        !finished_scratch.exists(),
+        "finished run scratch folder must be removed"
+    );
+    assert!(
+        finished_log.is_file(),
+        "finished run log file must be preserved"
+    );
 
     // Clean up surviving test sleepers immediately before asserting DB records.
     let _ = mismatch_child.kill().await;
@@ -422,17 +467,21 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
         "partial token usage must be preserved when marking crashed run Interrupted"
     );
 
-    let states: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, state, resolution_note FROM processes ORDER BY id ASC",
-    )
-    .fetch_all(store.db().pool())
-    .await?;
+    let states: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, state, resolution_note FROM processes ORDER BY id ASC")
+            .fetch_all(store.db().pool())
+            .await?;
     assert_eq!(states.len(), 3);
     assert_eq!(states[0].0, "prc_live_none_run");
     assert_eq!(states[0].1, "running");
     assert_eq!(states[1].0, "prc_mismatched_pid");
     assert_eq!(states[1].1, "retired");
-    assert!(states[1].2.as_deref().is_some_and(|n| n.contains("start_token mismatch")));
+    assert!(
+        states[1]
+            .2
+            .as_deref()
+            .is_some_and(|n| n.contains("start_token mismatch"))
+    );
     assert_eq!(states[2].0, "prc_verified_orphan");
     assert_eq!(states[2].1, "terminated_orphan");
 
@@ -444,7 +493,14 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
     let events = store
         .db()
         .event_store()
-        .replay(&EventFilter { session_id: Some(sid.clone()), run_id: None }, 0, 50)
+        .replay(
+            &EventFilter {
+                session_id: Some(sid.clone()),
+                run_id: None,
+            },
+            0,
+            50,
+        )
         .await?;
     assert!(events.iter().any(|ev| matches!(
         &ev.payload,

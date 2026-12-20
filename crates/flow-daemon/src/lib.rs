@@ -410,7 +410,7 @@ async fn start_daemon_inner(
         Arc::clone(&harness_registry),
         detection_cache.clone(),
     ));
-    process_registry.attach_run_manager(Arc::clone(&run_manager));
+    process_registry.attach_run_manager(&run_manager);
     // Reads through the runs' delivery driver, so a reading is what its commits are made as.
     let identity_probe = git_identity_cache::GitProbe {
         driver: run_manager.delivery_driver(),

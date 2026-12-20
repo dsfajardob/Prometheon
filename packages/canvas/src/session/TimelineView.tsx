@@ -7,7 +7,6 @@ import type {
   SessionTimelineSpan,
   SessionViewProps,
   TimelineSpanKind,
-  TurnId,
 } from '@prometheon/contracts';
 import { Flag, Zap, ZoomIn, ZoomOut } from 'lucide-react';
 import { Badge, Button } from '@prometheon/ui';
@@ -20,14 +19,10 @@ import {
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
 
-const PROCESS_CLEANUP_ID_PREFIX = 'act_orphan_';
-const PROCESS_CLEANUP_TEXT_PREFIX = 'Process cleanup:';
-
 export interface TimelineActivityEntry {
   readonly id: string;
   readonly text: string;
   readonly timestamp_utc_ms: number;
-  readonly turnId: TurnId | null;
   readonly turnTitle: string | null;
   readonly isProcessCleanup: boolean;
 }
@@ -39,32 +34,24 @@ export function formatOrphanProcessTerminatedActivity(
     event.pgid !== null && event.pgid !== undefined
       ? `${event.executable} (pid ${String(event.pid)}, pgid ${String(event.pgid)})`
       : `${event.executable} (pid ${String(event.pid)})`;
-  return `${PROCESS_CLEANUP_TEXT_PREFIX} terminated leftover ${proc} — ${event.reason}`;
+  return `Process cleanup: terminated leftover ${proc} — ${event.reason}`;
 }
 
-export function collectTimelineActivityEntries(
-  session: Session,
-): readonly TimelineActivityEntry[] {
+export function collectTimelineActivityEntries(session: Session): readonly TimelineActivityEntry[] {
   const entries: TimelineActivityEntry[] = [];
   for (const turn of session.turns) {
     for (const item of turn.activity) {
-      const isProcessCleanup =
-        item.id.startsWith(PROCESS_CLEANUP_ID_PREFIX) ||
-        item.text.startsWith(PROCESS_CLEANUP_TEXT_PREFIX);
       entries.push({
         id: item.id,
         text: item.text,
         timestamp_utc_ms: item.timestamp_utc_ms,
-        turnId: turn.id,
         turnTitle: turn.title,
-        isProcessCleanup,
+        isProcessCleanup:
+          item.id.startsWith('act_orphan_') || item.text.startsWith('Process cleanup:'),
       });
     }
   }
-  entries.sort(
-    (a, b) =>
-      a.timestamp_utc_ms - b.timestamp_utc_ms || a.id.localeCompare(b.id),
-  );
+  entries.sort((a, b) => a.timestamp_utc_ms - b.timestamp_utc_ms || a.id.localeCompare(b.id));
   return entries;
 }
 
@@ -400,51 +387,29 @@ export function TimelineView(props: SessionViewProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Cleanup and turn activity lines */}
       {activityEntries.length > 0 ? (
-        <section
-          data-testid="timeline-activity-section"
-          className="rounded-lg border border-border bg-card px-4 py-3 shadow-card"
-        >
+        <section data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="text-xs font-medium text-foreground">Activity</h3>
-            <span className="text-[11px] tabular-nums text-muted-foreground">
-              {String(activityEntries.length)}
-            </span>
+            <span className="text-[11px] tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
           </div>
           <ul className="divide-y divide-border text-xs">
             {activityEntries.map((entry) => (
               <li
                 key={entry.id}
                 data-testid={`timeline-activity-${entry.id}`}
-                data-activity-kind={
-                  entry.isProcessCleanup ? 'process_cleanup' : 'turn_activity'
-                }
+                data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : 'turn_activity'}
                 className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {entry.isProcessCleanup ? (
-                    <Badge
-                      tone="warning"
-                      variant="outline"
-                      testId={`timeline-activity-cleanup-badge-${entry.id}`}
-                    >
-                      Process cleanup
-                    </Badge>
+                    <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>Process cleanup</Badge>
                   ) : entry.turnTitle !== null ? (
-                    <Badge
-                      tone="neutral"
-                      variant="outline"
-                      testId={`timeline-activity-turn-badge-${entry.id}`}
-                    >
-                      {entry.turnTitle}
-                    </Badge>
+                    <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
                   ) : null}
                   <span className="text-foreground">{entry.text}</span>
                 </div>
-                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                  {formatDateTimeStamp(entry.timestamp_utc_ms)}
-                </span>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
               </li>
             ))}
           </ul>

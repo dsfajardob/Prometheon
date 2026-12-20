@@ -1045,7 +1045,10 @@ async fn validate_run_workspace(
 
 impl RunManager {
     /// Returns the workspace DB and optional session ID for a currently active run.
-    pub async fn active_run_context(&self, run_id: &RunId) -> Option<(WorkspaceDb, Option<SessionId>)> {
+    pub async fn active_run_context(
+        &self,
+        run_id: &RunId,
+    ) -> Option<(WorkspaceDb, Option<SessionId>)> {
         let reg = self.registry.read().await;
         reg.handles
             .get(run_id)

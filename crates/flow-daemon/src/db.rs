@@ -7,13 +7,13 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, CardId, CommitAuthorMode,
+    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, BreakReason, CommitAuthorMode,
     ComposedSystemPrompt, ContractError, ContractResult, DeliveryPolicy, EventStore, FlowGraph,
-    FlowId, FlowSummary, FlowValue, HarnessId, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckResult, PortId, ProjectId, QuotaStatus,
-    RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, RunSummary, Session,
-    SessionId, TimelineSpanKind, TokenUsage, TrackedProcessRecord, TrackedProcessState,
-    TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid,
+    FlowId, FlowSummary, FlowValue, LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, OutputCheckResult, PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent,
+    RunId, RunResultBranch, RunStatus, RunSummary, Session, SessionId, TimelineSpanKind,
+    TokenUsage, TrackedProcessRecord, TrackedProcessState, TrialRunSummary, TrialRunView,
+    generate_prefixed_ulid,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -200,7 +200,7 @@ pub fn asset_kind_from_str(raw: &str) -> Result<AssetKind, DaemonError> {
     }
 }
 
-/// Pure serialization of [`TrackedProcessState`] to its canonical SQLite text representation.
+/// Pure serialization of [`TrackedProcessState`] to its SQLite text value.
 #[must_use]
 pub const fn tracked_process_state_to_str(state: TrackedProcessState) -> &'static str {
     match state {
@@ -209,20 +209,6 @@ pub const fn tracked_process_state_to_str(state: TrackedProcessState) -> &'stati
         TrackedProcessState::Exited => "exited",
         TrackedProcessState::TerminatedOrphan => "terminated_orphan",
         TrackedProcessState::Retired => "retired",
-    }
-}
-
-/// Pure parser from SQLite text representation to [`TrackedProcessState`].
-pub fn tracked_process_state_from_str(raw: &str) -> Result<TrackedProcessState, DaemonError> {
-    match raw {
-        "launching" => Ok(TrackedProcessState::Launching),
-        "running" => Ok(TrackedProcessState::Running),
-        "exited" => Ok(TrackedProcessState::Exited),
-        "terminated_orphan" => Ok(TrackedProcessState::TerminatedOrphan),
-        "retired" => Ok(TrackedProcessState::Retired),
-        other => Err(DaemonError::Database(format!(
-            "unrecognized TrackedProcessState in database: '{other}'"
-        ))),
     }
 }
 
@@ -552,9 +538,8 @@ impl WorkspaceDb {
         Ok(failed)
     }
 
-    /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Interrupted`,
-    /// preserving the highest recorded partial token counts from `runs` / `node_runs` and
-    /// appending one terminal [`RunEvent::RunStateChanged`] event before updating `runs`.
+    /// Marks every non-active `Queued`/`Running` run `Interrupted`, preserving partial tokens
+    /// and appending its terminal event before updating `runs`.
     pub async fn interrupt_crashed_runs(
         &self,
         active_run_ids: &HashSet<RunId>,
@@ -562,12 +547,10 @@ impl WorkspaceDb {
     ) -> Result<Vec<RunId>, DaemonError> {
         let rows: Vec<(String, i64, i64)> = sqlx::query_as(
             "SELECT id, input_tokens, output_tokens FROM runs
-             WHERE status IN ('Queued', 'Running')
-             ORDER BY started_at_ms ASC, id ASC",
+             WHERE status IN ('Queued', 'Running') ORDER BY started_at_ms ASC, id ASC",
         )
         .fetch_all(&self.pool)
         .await?;
-
         let mut interrupted = Vec::new();
         for (raw_id, run_in, run_out) in rows {
             let run_id = RunId::new(raw_id);
@@ -575,15 +558,11 @@ impl WorkspaceDb {
                 continue;
             }
             let (node_in, node_out): (i64, i64) = sqlx::query_as(
-                "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
-                 FROM node_runs WHERE run_id = ?1",
+                "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0) FROM node_runs WHERE run_id = ?1",
             )
             .bind(run_id.as_str())
             .fetch_one(&self.pool)
             .await?;
-            let preserved_in = run_in.max(node_in).max(0);
-            let preserved_out = run_out.max(node_out).max(0);
-            let session_id = self.find_session_for_run(&run_id).await?;
             let finished_at_ms = now_unix_ms();
             let event = RunEvent::RunStateChanged {
                 run_id: run_id.clone(),
@@ -591,25 +570,23 @@ impl WorkspaceDb {
                 timestamp_unix_ms: finished_at_ms,
                 error: Some(reason.to_owned()),
             };
+            let sid = self.find_session_for_run(&run_id).await?;
             self.event_store
-                .append(NewEvent::run(run_id.clone(), session_id, event))
+                .append(NewEvent::run(run_id.clone(), sid, event))
                 .await
                 .map_err(DaemonError::Contract)?;
-
             let res = sqlx::query(
-                "UPDATE runs
-                 SET status = ?1, finished_at_ms = ?2, input_tokens = ?3, output_tokens = ?4, error = ?5
+                "UPDATE runs SET status = ?1, finished_at_ms = ?2, input_tokens = ?3, output_tokens = ?4, error = ?5
                  WHERE id = ?6 AND status IN ('Queued', 'Running')",
             )
             .bind(run_status_to_str(RunStatus::Interrupted))
             .bind(u64_to_i64(finished_at_ms))
-            .bind(preserved_in)
-            .bind(preserved_out)
+            .bind(run_in.max(node_in).max(0))
+            .bind(run_out.max(node_out).max(0))
             .bind(reason)
             .bind(run_id.as_str())
             .execute(&self.pool)
             .await?;
-
             if res.rows_affected() > 0 {
                 interrupted.push(run_id);
             }
@@ -626,40 +603,22 @@ impl WorkspaceDb {
         raw.as_deref().map(run_status_from_str).transpose()
     }
 
-    /// Looks up the owning [`SessionId`] for `run_id` from workspace invocations, events, or
-    /// sessions when available.
+    /// Resolves the owning [`SessionId`] for `run_id` from invocations, events, or sessions.
     pub async fn find_session_for_run(
         &self,
         run_id: &RunId,
     ) -> Result<Option<SessionId>, DaemonError> {
-        let from_inv: Option<String> = sqlx::query_scalar(
-            "SELECT session_id FROM invocations
-             WHERE run_id = ?1 AND session_id IS NOT NULL LIMIT 1",
+        let sid: Option<String> = sqlx::query_scalar(
+            "SELECT COALESCE(
+                (SELECT session_id FROM invocations WHERE run_id = ?1 AND session_id IS NOT NULL LIMIT 1),
+                (SELECT session_id FROM events WHERE run_id = ?1 AND session_id IS NOT NULL LIMIT 1),
+                (SELECT id FROM sessions WHERE json_extract(session_json, '$.linked_run_id') = ?1 LIMIT 1)
+             )",
         )
         .bind(run_id.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_one(&self.pool)
         .await?;
-        if let Some(sid) = from_inv {
-            return Ok(Some(SessionId::new(sid)));
-        }
-        let from_events: Option<String> = sqlx::query_scalar(
-            "SELECT session_id FROM events
-             WHERE run_id = ?1 AND session_id IS NOT NULL LIMIT 1",
-        )
-        .bind(run_id.as_str())
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some(sid) = from_events {
-            return Ok(Some(SessionId::new(sid)));
-        }
-        let from_session: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM sessions
-             WHERE json_extract(session_json, '$.linked_run_id') = ?1 LIMIT 1",
-        )
-        .bind(run_id.as_str())
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(from_session.map(SessionId::new))
+        Ok(sid.map(SessionId::new))
     }
 
     /// Inserts or updates a [`TrackedProcessRecord`] in this workspace's `processes` table.
@@ -667,36 +626,18 @@ impl WorkspaceDb {
         &self,
         record: &TrackedProcessRecord,
     ) -> Result<(), DaemonError> {
-        let os_identity_json = record
-            .os_identity
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
+        let record_json = serde_json::to_string(record)?;
         sqlx::query(
             "INSERT INTO processes (
-                id, daemon_pid, executable, state, pid, pgid, os_identity_json, working_dir,
-                run_id, session_id, turn_id, card_id, node_id, agent_id, harness_id, invocation_id,
-                registered_at_utc_ms, spawned_at_utc_ms, finished_at_utc_ms, resolution_note
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                id, daemon_pid, executable, state, pid, pgid, run_id, session_id,
+                registered_at_utc_ms, finished_at_utc_ms, resolution_note, record_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET
-                daemon_pid = excluded.daemon_pid,
-                executable = excluded.executable,
-                state = excluded.state,
-                pid = excluded.pid,
-                pgid = excluded.pgid,
-                os_identity_json = excluded.os_identity_json,
-                working_dir = excluded.working_dir,
-                run_id = excluded.run_id,
-                session_id = COALESCE(excluded.session_id, processes.session_id),
-                turn_id = COALESCE(excluded.turn_id, processes.turn_id),
-                card_id = COALESCE(excluded.card_id, processes.card_id),
-                node_id = COALESCE(excluded.node_id, processes.node_id),
-                agent_id = COALESCE(excluded.agent_id, processes.agent_id),
-                harness_id = COALESCE(excluded.harness_id, processes.harness_id),
-                invocation_id = COALESCE(excluded.invocation_id, processes.invocation_id),
-                spawned_at_utc_ms = COALESCE(excluded.spawned_at_utc_ms, processes.spawned_at_utc_ms),
+                daemon_pid = excluded.daemon_pid, executable = excluded.executable,
+                state = excluded.state, pid = excluded.pid, pgid = excluded.pgid,
+                run_id = excluded.run_id, session_id = COALESCE(excluded.session_id, processes.session_id),
                 finished_at_utc_ms = excluded.finished_at_utc_ms,
-                resolution_note = excluded.resolution_note",
+                resolution_note = excluded.resolution_note, record_json = excluded.record_json",
         )
         .bind(&record.id)
         .bind(i64::from(record.daemon_pid))
@@ -704,20 +645,12 @@ impl WorkspaceDb {
         .bind(tracked_process_state_to_str(record.state))
         .bind(record.pid.map(i64::from))
         .bind(record.pgid.map(i64::from))
-        .bind(os_identity_json.as_deref())
-        .bind(record.working_dir.as_deref())
         .bind(record.run_id.as_ref().map(RunId::as_str))
         .bind(record.session_id.as_ref().map(SessionId::as_str))
-        .bind(record.turn_id.as_ref().map(TurnId::as_str))
-        .bind(record.card_id.as_ref().map(CardId::as_str))
-        .bind(record.node_id.as_ref().map(NodeId::as_str))
-        .bind(record.agent_id.as_ref().map(AgentId::as_str))
-        .bind(record.harness_id.as_ref().map(HarnessId::as_str))
-        .bind(record.invocation_id.as_deref())
         .bind(record.registered_at_utc_ms)
-        .bind(record.spawned_at_utc_ms)
         .bind(record.finished_at_utc_ms)
         .bind(record.resolution_note.as_deref())
+        .bind(&record_json)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -733,38 +666,42 @@ impl WorkspaceDb {
     }
 
     /// Lists all open (`launching` / `running`) tracked process rows in registration order.
-    pub async fn list_open_tracked_processes(&self) -> Result<Vec<TrackedProcessRecord>, DaemonError> {
-        let rows = sqlx::query(
-            "SELECT id, daemon_pid, executable, state, pid, pgid, os_identity_json, working_dir,
-                    run_id, session_id, turn_id, card_id, node_id, agent_id, harness_id,
-                    invocation_id, registered_at_utc_ms, spawned_at_utc_ms, finished_at_utc_ms,
-                    resolution_note
-             FROM processes
-             WHERE state IN ('launching', 'running')
-             ORDER BY registered_at_utc_ms ASC, id ASC",
+    pub async fn list_open_tracked_processes(
+        &self,
+    ) -> Result<Vec<TrackedProcessRecord>, DaemonError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT record_json FROM processes
+             WHERE state IN ('launching', 'running') ORDER BY registered_at_utc_ms ASC, id ASC",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(row_to_tracked_process).collect()
+        rows.iter()
+            .map(|raw| serde_json::from_str(raw).map_err(DaemonError::from))
+            .collect()
     }
 
     /// Marks an open tracked process row resolved (`TerminatedOrphan` or `Retired`).
     pub async fn resolve_tracked_process(
         &self,
-        process_id: &str,
+        record: &TrackedProcessRecord,
         state: TrackedProcessState,
         finished_at_utc_ms: i64,
         resolution_note: Option<&str>,
     ) -> Result<bool, DaemonError> {
+        let mut updated = record.clone();
+        updated.state = state;
+        updated.finished_at_utc_ms = Some(finished_at_utc_ms);
+        updated.resolution_note = resolution_note.map(str::to_owned);
+        let record_json = serde_json::to_string(&updated)?;
         let res = sqlx::query(
-            "UPDATE processes
-             SET state = ?1, finished_at_utc_ms = ?2, resolution_note = ?3
-             WHERE id = ?4 AND state IN ('launching', 'running')",
+            "UPDATE processes SET state = ?1, finished_at_utc_ms = ?2, resolution_note = ?3, record_json = ?4
+             WHERE id = ?5 AND state IN ('launching', 'running')",
         )
         .bind(tracked_process_state_to_str(state))
         .bind(finished_at_utc_ms)
         .bind(resolution_note)
-        .bind(process_id)
+        .bind(&record_json)
+        .bind(&record.id)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)
@@ -1603,49 +1540,6 @@ fn extract_session_flow_ids(raw: &str) -> Option<(String, String, HashSet<String
         }
     }
     Some((parsed.id, parsed.title, flow_ids))
-}
-
-fn row_to_tracked_process(row: &SqliteRow) -> Result<TrackedProcessRecord, DaemonError> {
-    let state_raw: String = row.try_get("state")?;
-    let os_identity_raw: Option<String> = row.try_get("os_identity_json")?;
-    let os_identity = os_identity_raw
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()?;
-    Ok(TrackedProcessRecord {
-        id: row.try_get("id")?,
-        daemon_pid: i64_to_u32(row.try_get::<i64, _>("daemon_pid")?),
-        executable: row.try_get("executable")?,
-        state: tracked_process_state_from_str(&state_raw)?,
-        pid: row.try_get::<Option<i64>, _>("pid")?.map(i64_to_u32),
-        pgid: row.try_get::<Option<i64>, _>("pgid")?.map(i64_to_u32),
-        os_identity,
-        working_dir: row.try_get("working_dir")?,
-        run_id: row.try_get::<Option<String>, _>("run_id")?.map(RunId::new),
-        session_id: row
-            .try_get::<Option<String>, _>("session_id")?
-            .map(SessionId::new),
-        turn_id: row
-            .try_get::<Option<String>, _>("turn_id")?
-            .map(TurnId::new),
-        card_id: row
-            .try_get::<Option<String>, _>("card_id")?
-            .map(CardId::new),
-        node_id: row
-            .try_get::<Option<String>, _>("node_id")?
-            .map(NodeId::new),
-        agent_id: row
-            .try_get::<Option<String>, _>("agent_id")?
-            .map(AgentId::new),
-        harness_id: row
-            .try_get::<Option<String>, _>("harness_id")?
-            .map(HarnessId::new),
-        invocation_id: row.try_get("invocation_id")?,
-        registered_at_utc_ms: row.try_get("registered_at_utc_ms")?,
-        spawned_at_utc_ms: row.try_get("spawned_at_utc_ms")?,
-        finished_at_utc_ms: row.try_get("finished_at_utc_ms")?,
-        resolution_note: row.try_get("resolution_note")?,
-    })
 }
 
 fn row_to_flow_summary(row: &SqliteRow) -> Result<FlowSummary, DaemonError> {
