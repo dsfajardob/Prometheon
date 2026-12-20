@@ -250,6 +250,8 @@ agy_nice="${AGY_NICE:-10}"
 export CARGO_BUILD_JOBS="$agy_jobs" GOMAXPROCS="$agy_jobs"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wt-$(basename "$cwd")}"
+# Tests of the worktree read the worktree's own plugins, not the main checkout's (see gate.sh).
+if [ -d "$cwd/plugins" ]; then export FLOW_PLUGINS_DIR="$(cd "$cwd" && pwd)/plugins"; fi
 "$ROOT/scripts/orchestration/target-seed.sh" "$CARGO_TARGET_DIR" > /dev/null 2>&1 || true
 if command -v sccache >/dev/null 2>&1 && [ -z "${RUSTC_WRAPPER:-}" ]; then
   export RUSTC_WRAPPER="sccache"

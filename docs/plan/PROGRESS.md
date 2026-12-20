@@ -34,9 +34,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 661 | 398 | **60%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 211 | 83 | 39% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
-| **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
+| **Whole plan** | 661 | 435 | **66%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 211 | 84 | 40% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
+| **Line B** (second harness) | 145 | 36 | 25% | B0 to B3 are on `dev` with checkpoint M1 (a1bccaea); B4 waits for H2 | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
 
@@ -44,11 +44,11 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
-| 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 62 | 47 | 76% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
-| 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
+| 018 Local trust | 27 | 15 | 56% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev |
+| 008 Card completion | 62 | 48 | 77% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 012 Run visibility | 52 | 4 | 8% | PINS on dev (M1); the rest is B5, after H3 |
 | 011 Human coordination | 27 | 0 | 0% | — |
-| 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
+| 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 40 | 0 | 0% | — |
 | 016 Workspace navigation | 22 | 0 | 0% | — |
@@ -67,9 +67,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | QA (01-09) | 9 | 9 | 100% | Every row is in the epic (07a24945, full gate part 7 green on 2026-12-20, second run). The feature review as a whole is next | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF (01-06, 05B) | 7 | 7 | 100% | Every row is in the epic (923d5980, full gate part 8 green on 2026-12-20). The feature review as a whole is next | feature/EPC-008-DIFF | 2026-12-20 |
 | A2 | 008 | REVIEW (01, 01B, 01C, 02, 02B, 02C, 03-05) | 9 | 9 | 100% | Every row is in the epic (923d5980, full gate part 8 green on 2026-12-20). The feature review as a whole is next | feature/EPC-008-REVIEW | 2026-12-20 |
-| A2 | 008 | COMMENT (H2) | 3 | 3 | 100% | Every row is merged on the branch (c8054038): COMMENT-03 came back once for three findings. In the part 9 sync tree; its full gate is running | feature/EPC-008-COMMENT | 2026-12-20 |
-| A2 | 008 | ADVICE | 3 | 2 | 67% | ADVICE-01 and ADVICE-02 are merged on the branch (d3cbe227) and in the part 9 sync tree. ADVICE-03 (UI) is rewritten and dispatched once part 9 is in the epic (it touches the panel COMMENT-03 changed) | feature/EPC-008-ADVICE | 2026-12-20 |
-| A2 | 008 | INTEGRATION (H2) | 7 | 0 | 0% | Rows 01 to 05 rewritten for the code as built: the round's Integration card is a card (no table, no branch name of its own). On Antigravity: INTEGRATION-01 (contract). Rows 06 and 07 are rewritten when 05 lands | feature/EPC-008-INTEGRATION | 2026-12-20 |
+| A2 | 008 | COMMENT (H2) | 3 | 3 | 100% | Every row is in the epic (fd2b7454, full gate part 9 green on 2026-12-20). Reaches `dev`, and Line B as H2, with the epic | epic/EPC-008-card-completion | 2026-12-20 |
+| A2 | 008 | ADVICE | 3 | 2 | 67% | ADVICE-01 and 02 are in the epic (fd2b7454). On Antigravity: ADVICE-03 (the switch in the flow editor and the advice beside the diff), its row rewritten for the code as built | feature/EPC-008-ADVICE | 2026-12-20 |
+| A2 | 008 | INTEGRATION (H2) | 7 | 1 | 14% | INTEGRATION-01 (contract) merged on the branch (03517135). On Antigravity: INTEGRATION-02 (the pure rules). Rows 06 and 07 are rewritten when 05 lands | feature/EPC-008-INTEGRATION | 2026-12-20 |
 | A3 | 012 | EVENTS (H3) | 5 | 0 | 0% | queued | — | |
 | A3 | 012 | INSPECT (H3) | 5 | 0 | 0% | queued | — | |
 | A3 | 012 | LIVE | 5 | 0 | 0% | queued | — | |
@@ -89,10 +89,10 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | ~10 | 0 | 0% | not started | now | |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | queued | now | |
-| B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | |
-| B3 | 012 | PINS | 4 | 0 | 0% | queued | now | |
+| B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
+| B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
+| B3 | 012 | PINS | 4 | 4 | 100% | on `dev` with checkpoint M1 (a1bccaea) | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
@@ -168,8 +168,11 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ADVICE-01 | A | merged (6ee1272c), built by Antigravity (Neon high, one run, 19 minutes) with one fix by the orchestrator (an adviser that is switched off keeps its switch, so turning one off does not make the flow invalid) | green when the orchestrator ran it, on the delivery and again with the fix (tsc, oxlint, vitest 1047, Specta, cargo check of the workspace, clippy and tests of contracts and engine) | PASS by the orchestrator's read of the rule, the validator and the schema field | feature/EPC-008-ADVICE | 2026-12-20 |
 | ADVICE-02 | A | merged (d3cbe227), built by Antigravity (Neon high, one run, 16 minutes) with one change by the orchestrator: a checker of the step's own loop is no adviser | red on the first run (`card_work_integration`: YOLO sent a card back after its loop had used up its rounds; the task's narrow checks did not run that test), green on the second (tsc, oxlint, vitest 1047, Specta, clippy, every test of contracts, engine and daemon; +246 non-test lines) | PASS by the orchestrator's read of the non-test diff, with that change; the rule and two leftovers carried in the plan | feature/EPC-008-ADVICE | 2026-12-20 |
 | COMMENT-03 | A | merged (c8054038), built by Antigravity (Neon high, two runs: 9 minutes, then a fix round of 4 minutes) | green on the delivery; green on the fix with the size allowed by the orchestrator (+757 non-test lines over four UI surfaces, `[size-ok]` in its row; tsc, oxlint, vitest, tokens) | first read: sent back for three findings (the composer opened on any click on a line, a comment off screen was invisible though counted, Delete had no confirm); second read: PASS; three leftovers carried in the plan | feature/EPC-008-COMMENT | 2026-12-20 |
-| EPC-008 full gate, part 9 | A | sync tree built from the epic, COMMENT (c8054038) and ADVICE (d3cbe227), merged without a conflict (35847d2e) | running | - | sync/EPC-008-part9 | 2026-12-20 |
-| INTEGRATION-01 | A | dispatched (Antigravity, Neon): a card's kind and related cards, three events, no behaviour; from the part 9 sync commit | - | - | task/INTEGRATION-01 | 2026-12-20 |
+| EPC-008 full gate, part 9 | A | merged into the epic (fd2b7454; its tree equals the gated tree): COMMENT complete, ADVICE-01 and 02 | green on the first run (tsc, oxlint, vitest, tokens, definitions, rustfmt, Specta, clippy, cargo test) | - | epic/EPC-008-card-completion | 2026-12-20 |
+| INTEGRATION-01 | A | merged (03517135), built by Antigravity (Neon high, one run, 9 minutes; +233 lines over 12 files) | green on the first run (tsc, oxlint, vitest, Specta, clippy, every test of contracts, engine and daemon) | PASS by the orchestrator's read of the wire types and events | feature/EPC-008-INTEGRATION | 2026-12-20 |
+| INTEGRATION-02 | A | dispatched (Antigravity, Neon): the pure rules of a round's integration (its step, when it is due, how it ends, follow-ups, the regression card) | - | - | task/INTEGRATION-02 | 2026-12-20 |
+| ADVICE-03 | A | dispatched (Antigravity, Neon): the adviser's switch in the flow editor and the advice panel beside the diff, its row rewritten for the code as built | - | - | task/ADVICE-03 | 2026-12-20 |
+| Line B checkpoint M1 | B | merged into `dev` by a fast-forward to the gated merge (a1bccaea = dev 2d19dd65 + lane-b 9efa0b1b: B0 to B3 with M1 FIX-1, the cleanups that followed it and the `BEGIN IMMEDIATE` fix); asked by the user through the tab 3 session | full gate on the merged tree: red once on two daemon tests that read the main checkout's plugins instead of the worktree's (environment; `gate.sh` and `agy-run.sh` now name the worktree's own), green on the second run (vitest 1127, Specta, clippy, cargo test) | reviewed in the tab 3 session (one finding, the orphan sweep race, fixed as M1 FIX-1); the fix read again by Line A: PASS | lane-b | 2026-12-20 |
 | Shared machine setup (user directive) | A | done on `dev`: a lock so one full gate runs at a time across both lines and at most two fast gates; thread caps per gate; Antigravity runs niced with 4 build jobs and a brief block for narrow verification; target folders seeded with compiled third-party crates (sccache is not installed) | lock: a held full gate makes the next one wait, two held fast gates make a third wait; seed: a new folder compiles 0 third-party crates for the daemon's lint (40 s) | - | dev | 2026-12-20 |
 | BOARD (03, 04) into the epic | A | merged into the epic (ab303b63); the epic's tree equals the gated tree (a4510208) | green (full without Rust, the diff against the epic was UI only: tsc, oxlint, vitest 1021, design tokens, definitions) | each task's own review; screens of the Board, Home, the Summary and the dialogs in both themes looked at: right. Two small things seen went to rows (the header's count against Home's; an output listed twice on the Summary) | epic/EPC-008-card-completion | 2026-12-20 |
 | LINT-01 (Line B's Q2) | A | merged into `dev` (c1210a39) and into the epic (ce38a1c1): five lint warnings (three intended effect dependencies get the one-line exception with its reason, a shadowed name in the definitions script is renamed). The gate did not show them: the linter prints no count line in this environment; `gate.sh` now runs it with `--deny-warnings` (1be985a0) | green (fast: tsc, oxlint with 0 warnings in the default format, vitest 989, design tokens, definitions) | the orchestrator's look (comments and a rename, no behaviour) | dev | 2026-12-20 |

@@ -83,6 +83,10 @@ export GOMAXPROCS="${GOMAXPROCS:-$GATE_JOBS}"
 ts_checkers=4; [ "$GATE_JOBS" -ge 4 ] || ts_checkers="$GATE_JOBS"
 
 cd "$dir" || exit 2
+# The daemon looks for its plugins folder upward from the running binary when nothing names it
+# (library_db.rs, resolve_plugins_dir), and the target folders live under the main checkout: a
+# worktree's tests would read the main checkout's plugins. Name the worktree's own.
+if [ -d "$PWD/plugins" ]; then export FLOW_PLUGINS_DIR="$PWD/plugins"; fi
 BIN="$ROOT/node_modules/.bin"
 O="$ROOT/scripts/orchestration"
 tmp="$ROOT/.worktrees/_orchestration/logs/gate-$$"
