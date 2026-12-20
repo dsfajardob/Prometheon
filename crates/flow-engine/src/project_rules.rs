@@ -3138,4 +3138,95 @@ mod tests {
         );
         Ok(())
     }
+
+    /// The project's binding for the graph's flow puts its agent on each assigned node, keeping
+    /// the node's overrides; an unassigned node keeps its agent; an assignment naming an agent
+    /// that does not exist is put as it is (the binder reports it); another flow's binding and
+    /// no binding change nothing.
+    #[test]
+    fn apply_slot_assignments_puts_the_assigned_agent_on_each_assigned_node() {
+        use flow_contracts::{AgentOverride, FlowId, FlowNode, NodePosition};
+        let overrides = Some(AgentOverride {
+            model: Some("own-model".to_owned()),
+            ..AgentOverride::default()
+        });
+        let node = |id: &str, agent: &str| FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            kind: NodeKind::Agent {
+                agent_id: Some(AgentId::from(agent)),
+                overrides: overrides.clone(),
+                output_globs: Vec::new(),
+                required_output: None,
+            },
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            position: NodePosition { x: 0.0, y: 0.0 },
+            ui_meta: None,
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("flw_bound"),
+            name: "Bound".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                node("assigned", "agt_authored"),
+                node("unassigned", "agt_authored"),
+                node("ghost", "agt_authored"),
+            ],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let binding = |flow: &str| ProjectFlowBinding {
+            project_id: ProjectId::from("prj_01TESTPROJECT00000000000000"),
+            flow_template_id: FlowTemplateId::new(flow),
+            slot_assignments: HashMap::from([
+                ("assigned".to_owned(), AgentId::from("agt_project")),
+                ("ghost".to_owned(), AgentId::from("agt_does_not_exist")),
+            ]),
+            updated_at_utc_ms: 1,
+        };
+        let agents_of = |g: &FlowGraph| {
+            (g.nodes.iter())
+                .filter_map(|n| {
+                    let NodeKind::Agent {
+                        agent_id,
+                        overrides,
+                        ..
+                    } = &n.kind
+                    else {
+                        return None;
+                    };
+                    Some((
+                        n.id.as_str().to_owned(),
+                        agent_id.clone(),
+                        overrides.clone(),
+                    ))
+                })
+                .collect::<Vec<_>>()
+        };
+        let authored = agents_of(&graph);
+        let with =
+            |id: &str, agent: &str| (id.to_owned(), Some(AgentId::from(agent)), overrides.clone());
+        // (bindings, the binding applied, each node's agent after)
+        let bound = [binding("flw_other"), binding("flw_bound")];
+        let cases: [(&[ProjectFlowBinding], Option<&str>, Vec<_>); 3] = [
+            (
+                &bound,
+                Some("flw_bound"),
+                vec![
+                    with("assigned", "agt_project"),
+                    with("unassigned", "agt_authored"),
+                    with("ghost", "agt_does_not_exist"),
+                ],
+            ),
+            (&bound[..1], None, authored.clone()),
+            (&[], None, authored),
+        ];
+        for (bindings, applied, want) in cases {
+            let mut g = graph.clone();
+            let got = apply_slot_assignments(&mut g, bindings);
+            let got = got.map(|b| b.flow_template_id.as_str());
+            assert_eq!((got, agents_of(&g)), (applied, want), "{bindings:?}");
+        }
+    }
 }

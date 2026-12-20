@@ -2988,6 +2988,8 @@ impl Driver {
                 None => Vec::new(),
             },
             appetite,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -3124,6 +3126,13 @@ impl Driver {
                     }
                     None => None,
                 };
+                // Each node's prompt follows its own output kind; in the spec step only the
+                // writers no other writer feeds are asked for the size.
+                context.node_kinds = crate::agent_executor::node_kinds(&slice.graph);
+                if let Some(s) = session.as_ref() {
+                    let skipped = crate::appetite_planning::appetite_skipped;
+                    context.no_appetite = skipped(s, &step, &slice.graph);
+                }
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -3520,10 +3529,12 @@ impl Driver {
         let label = step.output_name.clone().unwrap_or(step.title.clone());
         let card_code = &card_code;
         self.edit_turn(&turn_id, |t, now| {
-            let text = if let FlowValue::Text(text) = &value {
-                text.clone()
-            } else {
-                format!("{value:?}")
+            let text = match &value {
+                FlowValue::Text(text) => text.clone(),
+                FlowValue::Asset(file) => file.filename.clone(),
+                FlowValue::Json(_) | FlowValue::Skip | FlowValue::Workspace(_) => {
+                    format!("{value:?}")
+                }
             };
             let summary = text.chars().take(280).collect();
             let id = generate_prefixed_ulid("out");
@@ -3546,6 +3557,17 @@ impl Driver {
             let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
             let text = out.and_then(|n| n.outputs.get(&port));
             let spec = text.unwrap_or(&value);
+            // Else the first answer of a writer that was asked for the line, in run order.
+            let writers: BTreeSet<&NodeId> = (self.graph.nodes.iter())
+                .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+                .filter(|n| step.check_by.as_ref() != Some(&n.id))
+                .map(|n| &n.id)
+                .collect();
+            let answers = (ok.iter().flat_map(|d| &d.nodes))
+                .filter(|n| writers.contains(&n.node_id))
+                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
+            let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
             let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
             Box::pin(read).await;
         }
@@ -4694,6 +4716,8 @@ impl Driver {
             breakpoints: None,
             owner_routes: Vec::new(),
             appetite: None,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

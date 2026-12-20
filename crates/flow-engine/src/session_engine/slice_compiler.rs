@@ -236,7 +236,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::conditions::{ConditionContext, evaluate_condition, parse_condition};
+    use crate::{conditions::parse_condition, expr::eval_expr};
 
     fn node(id: &str, kind: NodeKind, step: Option<&str>) -> FlowNode {
         let (inputs, outputs) = default_ports_for_kind(&kind);
@@ -513,18 +513,9 @@ mod tests {
         );
         // A loop condition reads each card's own counter.
         let again = parse_condition("iteration < 2").map_err(|e| e.to_string())?;
-        let ctx = |iteration| ConditionContext {
-            iteration,
-            ..ConditionContext::default()
-        };
-        assert!(!evaluate_condition(
-            &again,
-            &ctx(count(Some("crd_a")).unwrap_or(0))
-        ));
-        assert!(evaluate_condition(
-            &again,
-            &ctx(count(Some("crd_b")).unwrap_or(0))
-        ));
+        let ctx = |iteration: u32| json!({ "iteration": iteration });
+        assert!(!eval_expr(&again, &ctx(count(Some("crd_a")).unwrap_or(0))));
+        assert!(eval_expr(&again, &ctx(count(Some("crd_b")).unwrap_or(0))));
         Ok(())
     }
 }
