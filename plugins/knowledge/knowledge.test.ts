@@ -113,7 +113,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
       permissions: {
         runs: ['node'],
         reads_env: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
-        writes: ['.prometheon/plugins/knowledge'],
+        writes: ['.prometheon/plugins/knowledge', '.prometheon/plugins/knowledge/notes', '${brain_notes_dir}'],
         network_hosts: [],
         uses_grants: ['brain_write', 'knowledge_enabled'],
       },
@@ -121,6 +121,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
         { key: 'token_budget', scopes: ['app', 'project', 'agent'] },
         { key: 'notes_subdir', scopes: ['project'] },
+        { key: 'brain_notes_dir', field_type: 'string', default_value: '', permission: true, scopes: ['app', 'project'] },
         { key: 'ignore_globs', scopes: ['app', 'project'] },
         { key: 'max_files', scopes: ['app', 'project'] },
         { key: 'max_file_kb', scopes: ['app', 'project'] },
@@ -132,12 +133,13 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
       contributes: {
-        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json'],
+        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json'],
         actions: [
           { id: 'reindex', tool: 'knowledge_reindex' },
           { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
           { id: 'brain_undo', tool: 'brain_undo' },
           { id: 'brain_clear', tool: 'brain_clear' },
+          { id: 'brain_undo_note', tool: 'brain_undo_note' },
         ],
       },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
