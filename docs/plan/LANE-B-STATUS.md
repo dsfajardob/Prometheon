@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED` done; `STATE`: `STATE-01..03` merged on feature, preparing `STATE-04`.
-- No sub-agents running.
+- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED` done; `STATE`: `STATE-01..03` merged on feature, dispatching `STATE-04`.
+- Sub-agent: `STATE-04` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint` warnings on `dev` (`7ecf11c7`).
@@ -57,7 +57,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| STATE-04 | B | queued | — | — | feature/EPC-010-STATE | 2026-12-19 |
+| STATE-04 | B | implementing | — | — | task/STATE-04 | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
