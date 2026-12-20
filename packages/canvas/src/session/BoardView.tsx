@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent, ReactElement, ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { DragEvent, ReactElement } from 'react';
 import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
@@ -47,7 +47,6 @@ import {
 } from '@prometheon/ui';
 import { formatBoardColumnLabel, formatRelativeTime, formatTokensCompact } from './sessionFormatters';
 import { HOVER_CLASS, cardEdges, hoverMarks } from './PlanDependencyOverlay';
-import type { HoverMark } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
@@ -189,6 +188,17 @@ function ReturnDialog(props: { readonly session: Session; readonly card: Session
   );
 }
 
+/** The move each card element last slid in for, so that a render never slides it twice. */
+const slidFor = new WeakMap<HTMLElement, CardMove>();
+
+/** A fresh move into the card's column slides it in; a move that starts and ends in one column does not. */
+function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: BoardColumn): void {
+  if (el === null || move === undefined || move.to !== column || slidFor.get(el) === move) return;
+  slidFor.set(el, move);
+  if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || prefersStill()) return;
+  el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration: MOVE_MS, easing: 'ease-out' });
+}
+
 export function BoardView(props: SessionViewProps): ReactElement {
   const { session, agents, onSelectTurn, onOpenView } = props;
 
@@ -242,6 +252,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
     </p>
   ) : null);
+
   const retryMerge = (card: SessionCard): void => {
     setMergeBusy(card.id);
     setMergeError(null);
@@ -293,22 +304,54 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const distinctAgents = useMemo<readonly string[]>(() => {
     const names = new Set<string>();
     for (const card of session.cards) {
-      if (card.assigned_agent_name != null && card.assigned_agent_name.length > 0) names.add(card.assigned_agent_name);
+      if (
+        card.assigned_agent_name !== null &&
+        card.assigned_agent_name !== undefined &&
+        card.assigned_agent_name.length > 0
+      ) {
+        names.add(card.assigned_agent_name);
+      }
     }
     return Array.from(names).sort();
   }, [session.cards]);
 
-  const distinctTags = useMemo<readonly string[]>(() => Array.from(new Set(session.cards.flatMap((c) => c.tags))).sort(), [session.cards]);
+  const distinctTags = useMemo<readonly string[]>(() => {
+    const tags = new Set<string>();
+    for (const card of session.cards) {
+      for (const tag of card.tags) {
+        tags.add(tag);
+      }
+    }
+    return Array.from(tags).sort();
+  }, [session.cards]);
 
-  const distinctRounds = useMemo<readonly number[]>(() => Array.from(new Set(session.cards.map((c) => c.round))).sort((a, b) => a - b), [session.cards]);
+  const distinctRounds = useMemo<readonly number[]>(() => {
+    const rounds = new Set<number>();
+    for (const card of session.cards) {
+      rounds.add(card.round);
+    }
+    return Array.from(rounds).sort((a, b) => a - b);
+  }, [session.cards]);
 
   const filteredCards = useMemo<readonly SessionCard[]>(() => {
     const needle = searchQuery.trim().toLowerCase();
     return session.cards.filter((card) => {
-      if (needle.length > 0 && !card.title.toLowerCase().includes(needle) && !card.code.toLowerCase().includes(needle)) return false;
-      if (agentFilter !== 'ALL' && card.assigned_agent_name !== agentFilter) return false;
-      if (tagFilter !== 'ALL' && !card.tags.includes(tagFilter)) return false;
-      if (roundFilter !== 'ALL' && String(card.round) !== roundFilter) return false;
+      if (needle.length > 0) {
+        const matchesTitle = card.title.toLowerCase().includes(needle);
+        const matchesCode = card.code.toLowerCase().includes(needle);
+        if (!matchesTitle && !matchesCode) {
+          return false;
+        }
+      }
+      if (agentFilter !== 'ALL' && card.assigned_agent_name !== agentFilter) {
+        return false;
+      }
+      if (tagFilter !== 'ALL' && !card.tags.includes(tagFilter)) {
+        return false;
+      }
+      if (roundFilter !== 'ALL' && String(card.round) !== roundFilter) {
+        return false;
+      }
       return !takenBackOnly || card.taken_back_delivery_id != null;
     });
   }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
@@ -344,23 +387,62 @@ export function BoardView(props: SessionViewProps): ReactElement {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); }}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+              }}
               placeholder="Search by title or ID"
               className={`${FIELD_CLASS} w-56 pl-8`}
             />
           </div>
-          <select aria-label="Filter by agent" value={agentFilter} onChange={(e) => { setAgentFilter(e.target.value); }} className={FIELD_CLASS}>
+
+          <select
+            aria-label="Filter by agent"
+            value={agentFilter}
+            onChange={(e) => {
+              setAgentFilter(e.target.value);
+            }}
+            className={FIELD_CLASS}
+          >
             <option value="ALL">All agents</option>
-            {distinctAgents.map((name) => <option key={name} value={name}>{name}</option>)}
+            {distinctAgents.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
           </select>
-          <select aria-label="Filter by tag" value={tagFilter} onChange={(e) => { setTagFilter(e.target.value); }} className={FIELD_CLASS}>
+
+          <select
+            aria-label="Filter by tag"
+            value={tagFilter}
+            onChange={(e) => {
+              setTagFilter(e.target.value);
+            }}
+            className={FIELD_CLASS}
+          >
             <option value="ALL">All tags</option>
-            {distinctTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+            {distinctTags.map((tag) => (
+              <option key={tag} value={tag}>
+                {tag}
+              </option>
+            ))}
           </select>
-          <select aria-label="Filter by round" value={roundFilter} onChange={(e) => { setRoundFilter(e.target.value); }} className={`${FIELD_CLASS} tabular-nums`}>
+
+          <select
+            aria-label="Filter by round"
+            value={roundFilter}
+            onChange={(e) => {
+              setRoundFilter(e.target.value);
+            }}
+            className={`${FIELD_CLASS} tabular-nums`}
+          >
             <option value="ALL">All rounds</option>
-            {distinctRounds.map((round) => <option key={round} value={String(round)}>Round {String(round)}</option>)}
+            {distinctRounds.map((round) => (
+              <option key={round} value={String(round)}>
+                Round {String(round)}
+              </option>
+            ))}
           </select>
+
           {takenBackCards.length > 0 || takenBackOnly ? (
             <Button variant="ghost" size="sm" testId="board-filter-taken-back" ariaPressed={takenBackOnly} onClick={() => { setTakenBackOnly((on) => !on); }} className={takenBackOnly ? 'bg-primary/14' : undefined}>
               Taken back <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
@@ -373,6 +455,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
             </Button>
           ) : null}
         </div>
+
         <Button variant="secondary" testId="board-add-card-toggle" onClick={() => { setEditing({ card: null }); }}>
           <Plus />
           Add card
@@ -382,7 +465,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {backlogErrorLine('all')}
 
       {bannerMessage !== null ? (
-        <div data-testid="board-error-banner" className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error">
+        <div
+          data-testid="board-error-banner"
+          className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
+        >
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-3.5 shrink-0 text-status-error" />
             <span>{bannerMessage}</span>
@@ -390,7 +476,9 @@ export function BoardView(props: SessionViewProps): ReactElement {
           <button
             type="button"
             data-testid="board-error-dismiss"
-            onClick={() => { useSessionStore.getState().clearError(); }}
+            onClick={() => {
+              useSessionStore.getState().clearError();
+            }}
             className="shrink-0 text-[11px] font-medium text-status-error underline hover:opacity-80"
           >
             Dismiss
@@ -403,34 +491,33 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {selectGate !== null ? (
-        <div data-testid="board-select-gate" className="space-y-1 rounded-lg bg-status-warning/10 px-3.5 py-2 text-xs">
-          <div className="flex items-center gap-3">
-            <p className="min-w-0 flex-1 text-foreground">
-              {selectGate.prompt}{' '}
-              <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
-            </p>
-            <Button
-              variant="primary"
-              size="sm"
-              testId="board-select-gate-submit"
-              disabled={chosenCardIds.length === 0 || busyGateId === selectGate.gate_id}
-              onClick={() => {
-                void decideOnBoard(selectGate, { decision: 'select', item_ids: [...chosenCardIds] }).then((ok) => {
-                  if (ok) setChosen({ gateId: null, ids: [] });
-                });
-              }}
-            >
-              Start the chosen cards
-            </Button>
-          </div>
-          {unchosenPrereqs.length > 0 ? (
-            <p data-testid="board-select-gate-warning" className="text-status-warning">{unchosenPrereqs.join(' ')}</p>
-          ) : null}
+        <div data-testid="board-select-gate" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+          <p className="min-w-0 flex-1 text-foreground">
+            {selectGate.prompt}{' '}
+            <span className="tabular-nums text-muted-foreground">{String(chosenCardIds.length)} chosen</span>
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            testId="board-select-gate-submit"
+            disabled={chosenCardIds.length === 0 || busyGateId === selectGate.gate_id}
+            onClick={() => {
+              void decideOnBoard(selectGate, { decision: 'select', item_ids: [...chosenCardIds] }).then((ok) => {
+                if (ok) setChosen({ gateId: null, ids: [] });
+              });
+            }}
+          >
+            Start the chosen cards
+          </Button>
+          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.join(' ')}</p> : null}
         </div>
       ) : null}
 
       {session.cards.length === 0 ? (
-        <div data-testid="board-empty-state" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div
+          data-testid="board-empty-state"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2"
+        >
           <p className="text-[13px] text-muted-foreground">
             No cards yet. Cards from card-producing turns appear here, or add
             one by hand.
@@ -455,46 +542,173 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {/* Lanes */}
       <div className="grid grid-cols-6 gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
-          const columnCards = filteredCards.filter((card) => card.column === column);
+          const columnCards = filteredCards.filter(
+            (card) => card.column === column,
+          );
+          // While a card is dragged only the Backlog shows itself as a target.
           const target = dragging !== null && column === 'Backlog';
           return (
             <div
               key={column}
               data-testid={`board-col-${column}`}
-              data-drop-target={target ? 'true' : undefined}
               onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
               onDrop={(e) => { e.preventDefault(); dropOn(column); }}
               className={`flex min-w-[200px] flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
             >
               <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
-                <span className="text-xs font-medium text-foreground">{formatBoardColumnLabel(column)}</span>
-                <span className="text-xs tabular-nums text-muted-foreground">{String(columnCards.length)}</span>
+                <span className="text-xs font-medium text-foreground">
+                  {formatBoardColumnLabel(column)}
+                </span>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {String(columnCards.length)}
+                </span>
               </div>
 
               <div className="flex-1 space-y-2 p-2">
                 {columnCards.map((card) => {
+                  const wave = waveByCardId.get(card.id) ?? 1;
+                  const unmetDeps = getUnmetCardDependencies(
+                    card,
+                    session.cards,
+                  );
                   const reviewGate = sessionGates.find((g) => g.card_id === card.id) ?? null;
+                  const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
                   const isChosen = chosenCardIds.includes(card.id);
+                  const move = moves?.[card.id];
+                  const light = cardLight(card);
+                  // The reason and comment of the card's last move stay while it went back for something.
+                  const reason = move?.to === card.column ? (move.reason ?? null) : null;
+                  const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
                   const waitedFor = session.cards.some((c) => c.id !== card.id && c.depends_on_codes.includes(card.code));
                   return (
-                    <BoardCard
+                    <div
                       key={card.id}
-                      session={session}
-                      card={card}
-                      move={moves?.[card.id]}
-                      wave={waveByCardId.get(card.id) ?? 1}
-                      unmetDeps={getUnmetCardDependencies(card, session.cards)}
-                      folderLabel={severalFolders && card.folder_id ? (folderLabelById.get(card.folder_id) ?? card.folder_id) : null}
-                      nowMs={Math.max(renderClockMs, session.updated_at_utc_ms)}
-                      hover={hoverOf(card.code)}
-                      onHover={setHovered}
-                      onDragStart={startDrag}
+                      ref={(el) => { slideIn(el, move, card.column); }}
+                      data-testid={`board-card-${card.code}`}
+                      data-hover={hoverOf(card.code)}
+                      draggable={card.column !== 'Backlog'}
+                      onDragStart={(e) => { startDrag(e, card); }}
                       onDragEnd={() => { setDragging(null); }}
-                      choose={selectGate !== null && card.column === 'Backlog' ? {
-                        chosen: isChosen,
-                        toggle: () => { setChosen({ gateId: selectGateId, ids: isChosen ? chosenCardIds.filter((id) => id !== card.id) : [...chosenCardIds, card.id] }); },
-                      } : null}
+                      onMouseEnter={() => { setHovered(card.code); }}
+                      onMouseLeave={() => { setHovered(null); }}
+                      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}`}
                     >
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {selectGate !== null && card.column === 'Backlog' ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Choose ${card.code}`}
+                              data-testid={`board-choose-${card.code}`}
+                              checked={isChosen}
+                              onChange={() => {
+                                setChosen({ gateId: selectGateId, ids: isChosen ? chosenCardIds.filter((id) => id !== card.id) : [...chosenCardIds, card.id] });
+                              }}
+                              className="size-3.5 accent-primary"
+                            />
+                          ) : null}
+                          {card.code}
+                        </span>
+                        <span data-testid={`board-card-light-${card.code}`} data-tone={light.tone} role="img" aria-label={light.label} title={light.label} className={`size-2 rounded-full ${LIGHT_CLASS[light.tone]}`} />
+                      </div>
+
+                      <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
+                        {card.title}
+                      </h4>
+
+                      {card.acceptance_criteria !== null &&
+                      card.acceptance_criteria !== undefined &&
+                      card.acceptance_criteria.trim().length > 0 ? (
+                        <p
+                          data-testid={`board-card-ac-${card.code}`}
+                          className="mt-1.5 text-[11px] leading-snug text-muted-foreground"
+                        >
+                          {card.acceptance_criteria}
+                        </p>
+                      ) : null}
+
+                      {showMove ? (
+                        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
+                          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{MOVE_REASON_LABEL[reason]}</p>
+                          {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
+                          {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
+                        </div>
+                      ) : null}
+
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
+                        {card.sent_back_count > 0 ? (
+                          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>Sent back <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
+                        ) : null}
+                        {card.auto_approved === true ? (
+                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
+                            <Zap className="size-2.5" aria-hidden="true" />
+                            Auto-approved
+                          </Badge>
+                        ) : null}
+                        {card.column === 'Done' && card.taken_back_delivery_id != null ? (
+                          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title="Its delivery was taken back">Taken back</Badge>
+                        ) : null}
+                        {isWaitingToResume(session, card) ? (
+                          <span
+                            data-testid={`board-card-waiting-${card.code}`}
+                            className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
+                          >
+                            Waiting to resume
+                          </span>
+                        ) : null}
+                        {card.column === 'Backlog' ? (
+                          <span
+                            data-testid={`board-card-wave-${card.code}`}
+                            className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
+                          >
+                            Wave {String(wave)}
+                          </span>
+                        ) : null}
+                        {card.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                        {severalFolders && card.folder_id ? (
+                          <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
+                            <Folder className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
+                          </span>
+                        ) : null}
+                        {card.group_id ? (
+                          <span data-testid={`board-card-group-id-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-status-accent/14 font-medium text-status-accent`}>
+                            <Link2 className="size-2.5" aria-hidden="true" />{card.group_id}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      {unmetDeps.length > 0 ? (
+                        <div
+                          data-testid={`board-card-blocked-deps-${card.code}`}
+                          className={`mt-1.5 inline-flex items-center gap-1 ${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
+                        >
+                          Waiting on {unmetDeps.join(', ')}
+                        </div>
+                      ) : null}
+
+                      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span className="truncate">
+                          {card.assigned_agent_name ?? 'No agent yet'}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                          <span title="Loop">{String(card.iteration)}/{String(card.max_iterations)}</span> &middot;{' '}
+                          {formatTokensCompact(card.total_tokens)} tok
+                          {card.column_entered_at_utc_ms != null ? (
+                            <span data-testid={`board-card-since-${card.code}`} title={`In ${formatBoardColumnLabel(card.column)} since`}>
+                              {' '}&middot; {formatRelativeTime(card.column_entered_at_utc_ms, Math.max(renderClockMs, session.updated_at_utc_ms))}
+                            </span>
+                          ) : null}
+                        </span>
+                      </div>
+
                       {reviewGate !== null && sendBack?.cardId === card.id ? (
                         <form
                           className="mt-2 flex gap-1.5"
@@ -514,24 +728,30 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             placeholder="What should change?"
                             className={`${FIELD_CLASS} h-7 min-w-0 flex-1 text-xs`}
                           />
-                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={busyGateId === reviewGate.gate_id}>Send</Button>
+                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>Send</Button>
                         </form>
                       ) : null}
-                      <div className="mt-2 flex items-center justify-between gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
                         {reviewGate !== null ? (
                           <div className="flex items-center gap-1">
                             <Button
                               variant="secondary"
                               size="xs"
                               testId={`board-approve-${card.code}`}
-                              disabled={busyGateId === reviewGate.gate_id}
+                              disabled={reviewBusy}
                               onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
                               className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
                             >
                               Approve
                             </Button>
                             {gateCanSendBack(reviewGate) ? (
-                              <Button variant="ghost" size="xs" testId={`board-send-back-${card.code}`} disabled={busyGateId === reviewGate.gate_id} onClick={() => { setSendBack({ cardId: card.id, note: '' }); }}>
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                testId={`board-send-back-${card.code}`}
+                                disabled={reviewBusy}
+                                onClick={() => { setSendBack({ cardId: card.id, note: '' }); }}
+                              >
                                 Send back
                               </Button>
                             ) : null}
@@ -541,7 +761,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             <RotateCcw />
                             Back to Backlog
                           </Button>
-                        ) : card.column === 'Blocked' && moves?.[card.id]?.reason === 'merge_blocked' ? (
+                        ) : card.column === 'Blocked' && reason === 'merge_blocked' ? (
                           <Button variant="ghost" size="xs" testId={`board-retry-merge-${card.code}`} disabled={mergeBusy === card.id} onClick={() => { retryMerge(card); }}>
                             <RotateCcw />
                             Try the merge again
@@ -549,6 +769,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         ) : (
                           <span />
                         )}
+
                         {card.column === 'Backlog' && !isChosen ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
                             <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem>
@@ -562,7 +783,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       </div>
                       {mergeError?.cardId === card.id ? <p role="alert" data-testid={`board-retry-merge-error-${card.code}`} className="mt-1.5 text-[11px] text-status-error">{mergeError.text}</p> : null}
                       {backlogErrorLine(card.id)}
-                    </BoardCard>
+                    </div>
                   );
                 })}
               </div>
@@ -596,124 +817,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
-  );
-}
-
-interface BoardCardProps {
-  readonly session: Session;
-  readonly card: SessionCard;
-  readonly move: CardMove | undefined;
-  readonly wave: number;
-  readonly unmetDeps: readonly string[];
-  /** Set only when the session has several folders. */
-  readonly folderLabel: string | null;
-  readonly nowMs: number;
-  readonly hover: HoverMark | undefined;
-  readonly onHover: (code: string | null) => void;
-  readonly onDragStart: (event: DragEvent<HTMLElement>, card: SessionCard) => void;
-  readonly onDragEnd: () => void;
-  readonly choose: { readonly chosen: boolean; readonly toggle: () => void } | null;
-  readonly children: ReactNode;
-}
-
-/** One card's face: what the run does to it, shown rather than offered. */
-function BoardCard(props: BoardCardProps): ReactElement {
-  const { session, card, move, wave, unmetDeps, folderLabel, nowMs, hover, choose } = props;
-  const ref = useRef<HTMLDivElement>(null);
-  // A fresh move into this column slides in; a move that starts and ends in one column does not.
-  useEffect(() => {
-    const el = ref.current;
-    if (el === null || move === undefined || move.from === move.to || move.to !== card.column) return;
-    if (Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || prefersStill()) return;
-    el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration: MOVE_MS, easing: 'ease-out' });
-  }, [move, card.column]);
-  const light = cardLight(card);
-  const lastMove = move !== undefined && move.to === card.column ? move : undefined;
-  const reason = lastMove?.reason ?? null;
-  const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
-  const entered = card.column_entered_at_utc_ms ?? null;
-  return (
-    <div
-      ref={ref}
-      data-testid={`board-card-${card.code}`}
-      data-hover={hover}
-      draggable={card.column !== 'Backlog'}
-      onDragStart={(e) => { props.onDragStart(e, card); }}
-      onDragEnd={props.onDragEnd}
-      onMouseEnter={() => { props.onHover(card.code); }}
-      onMouseLeave={() => { props.onHover(null); }}
-      className={`rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hover ?? 'none']}`}
-    >
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-          {choose !== null ? (
-            <input type="checkbox" aria-label={`Choose ${card.code}`} data-testid={`board-choose-${card.code}`} checked={choose.chosen} onChange={choose.toggle} className="size-3.5 accent-primary" />
-          ) : null}
-          {card.code}
-        </span>
-        <span data-testid={`board-card-light-${card.code}`} data-tone={light.tone} role="img" aria-label={light.label} title={light.label} className={`size-2 rounded-full ${LIGHT_CLASS[light.tone]}`} />
-      </div>
-
-      <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">{card.title}</h4>
-
-      {card.acceptance_criteria != null && card.acceptance_criteria.trim().length > 0 ? (
-        <p data-testid={`board-card-ac-${card.code}`} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">{card.acceptance_criteria}</p>
-      ) : null}
-
-      {showMove ? (
-        <div data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-[11px] leading-snug">
-          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{MOVE_REASON_LABEL[reason]}</p>
-          {lastMove?.comment != null ? <p className="text-muted-foreground">{lastMove.comment}</p> : null}
-          {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
-        </div>
-      ) : null}
-
-      <div className="mt-2 flex flex-wrap gap-1">
-        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>QA not passed</Badge> : null}
-        {card.sent_back_count > 0 ? (
-          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>Sent back <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
-        ) : null}
-        {card.auto_approved === true ? (
-          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title="YOLO approved this card; review it later" className="gap-1">
-            <Zap className="size-2.5" aria-hidden="true" />
-            Auto-approved
-          </Badge>
-        ) : null}
-        {card.column === 'Done' && card.taken_back_delivery_id != null ? (
-          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title="Its delivery was taken back">Taken back</Badge>
-        ) : null}
-        {isWaitingToResume(session, card) ? (
-          <span data-testid={`board-card-waiting-${card.code}`} className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}>Waiting to resume</span>
-        ) : null}
-        {card.column === 'Backlog' ? (
-          <span data-testid={`board-card-wave-${card.code}`} className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}>Wave {String(wave)}</span>
-        ) : null}
-        {unmetDeps.length > 0 ? (
-          <span data-testid={`board-card-blocked-deps-${card.code}`} className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}>Waiting on {unmetDeps.join(', ')}</span>
-        ) : null}
-        {card.tags.map((tag) => <span key={tag} className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}>{tag}</span>)}
-        {folderLabel !== null ? (
-          <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
-            <Folder className="size-2.5" aria-hidden="true" />{folderLabel}
-          </span>
-        ) : null}
-        {card.group_id ? (
-          <span data-testid={`board-card-group-id-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-status-accent/14 font-medium text-status-accent`}>
-            <Link2 className="size-2.5" aria-hidden="true" />{card.group_id}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="truncate">{card.assigned_agent_name ?? 'No agent yet'}</span>
-        <span className="shrink-0 tabular-nums">
-          <span title="Loop">{String(card.iteration)}/{String(card.max_iterations)}</span>
-          {' · '}{formatTokensCompact(card.total_tokens)} tok
-          {entered !== null ? <span data-testid={`board-card-since-${card.code}`} title={`In ${formatBoardColumnLabel(card.column)} since then`}>{' · '}{formatRelativeTime(entered, nowMs)}</span> : null}
-        </span>
-      </div>
-      {props.children}
     </div>
   );
 }
