@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 624 | 321 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 174 | 6 | 3% | A1 EPC-007: ESTIMATE-03 fix in re-review; SIZE-02 split in two (02, 02B), their contract commit in its gate | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 174 | 6 | 3% | A1 EPC-007: ESTIMATE-03 re-reviewed and fixed, in its gate; SIZE-02 split in two (02, 02B), their contract commit in its gate | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -125,7 +125,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| ESTIMATE-03 | A | fix re-review | green (fast, after the fix; +497 non-test lines) | FIX, fix done (bcd9afce); re-review running | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
+| ESTIMATE-03 | A | gate (after the orchestrator fix) | running | FIX, one fix run; re-review FIX (a cut run never became history), fixed by the orchestrator (54e828ae) | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
