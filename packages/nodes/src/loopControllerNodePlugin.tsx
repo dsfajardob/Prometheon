@@ -717,7 +717,11 @@ function LoopControllerNodeConfigEditor(
             }}
             className="h-3.5 w-3.5 rounded border-input bg-muted accent-primary focus:ring-ring"
           />
-          <span>Ends when the checker approves</span>
+          <span>
+            {endCondition.hasExitWhen && !endCondition.isCheckerApproval
+              ? 'Ends on its own condition'
+              : 'Ends when the checker approves'}
+          </span>
         </label>
         {endCondition.hasExitWhen &&
         !endCondition.isCheckerApproval &&

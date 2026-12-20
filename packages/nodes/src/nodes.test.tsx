@@ -755,6 +755,9 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       "Ends when: verdict == 'pass'",
     );
     expect(screen.queryByTestId('loop-no-end-condition')).toBeNull();
+    // The switch never says the checker decides while another expression does.
+    expect(screen.getByLabelText('Ends on its own condition')).toBe(screen.getByTestId('loop-exit-when-toggle'));
+    expect(screen.queryByLabelText('Ends when the checker approves')).toBeNull();
     fireEvent.click(screen.getByTestId('loop-exit-when-toggle'));
     const clearedCustom = onChange.mock.calls[2]?.[0];
     if (clearedCustom !== undefined && 'LoopController' in clearedCustom.kind) {
