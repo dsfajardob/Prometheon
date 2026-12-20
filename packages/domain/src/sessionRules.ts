@@ -1,7 +1,9 @@
 import type {
   AgentProfile,
   AttentionItem,
+  GateKind,
   ModelPrice,
+  OpenGate,
   Session,
   SessionCard,
   SessionId,
@@ -197,13 +199,32 @@ function isHumanSpeaker(speaker: string): boolean {
   );
 }
 
+/** The gates that review the work of a session as a whole: their turn's item speaks for its cards. */
+const SESSION_REVIEW_GATES: ReadonlySet<GateKind> = new Set<GateKind>(['approve_output', 'approve_card', 'node_human_review']);
+
+/**
+ * Whether a person may delete `card` from `cards`, as the Board and the daemon decide it: a
+ * Backlog card that no other card waits for.
+ */
+export function cardDeletable(card: SessionCard, cards: readonly SessionCard[]): boolean {
+  return card.column === 'Backlog' && !cards.some((c) => c.id !== card.id && c.depends_on_codes.includes(card.code));
+}
+
+/**
+ * The items of Home's "Needs you". A card is approved only at its own open gate (`gates`, the
+ * daemon's open gates): a card in Human review that a review gate of the whole session holds is
+ * left to that gate's turn item, and one with no gate, like a Blocked card, only opens the board.
+ */
 export function computeAttentionItems(
   sessions: readonly Session[],
   agents: readonly AgentProfile[] = [],
+  gates: readonly OpenGate[] = [],
 ): readonly AttentionItem[] {
   const items: AttentionItem[] = [];
 
   for (const session of sessions) {
+    const sessionGates = gates.filter((g) => g.session_id === session.id && (g.closed_note ?? null) === null);
+    const sessionReview = sessionGates.some((g) => (g.card_id ?? null) === null && SESSION_REVIEW_GATES.has(g.kind));
     for (const turn of session.turns) {
       if (turn.status === 'WaitingForYou') {
         items.push({
@@ -274,7 +295,8 @@ export function computeAttentionItems(
     }
 
     for (const card of session.cards) {
-      if (card.column === 'HumanReview') {
+      const ownGate = sessionGates.some((g) => g.card_id === card.id);
+      if (card.column === 'HumanReview' && (ownGate || !sessionReview)) {
         items.push({
           id: `attn-review-${session.id}-${card.id}`,
           kind: 'HumanReviewGate',
@@ -285,7 +307,7 @@ export function computeAttentionItems(
           turn_id: null,
           card_code: card.code,
           sentence: `Card ${card.code} (${card.title}) is waiting for human review`,
-          action_label: 'Approve card',
+          action_label: 'Open the board',
           waiting_since_utc_ms: card.updated_at_utc_ms,
         });
       } else if (card.column === 'Blocked') {
@@ -299,7 +321,7 @@ export function computeAttentionItems(
           turn_id: null,
           card_code: card.code,
           sentence: `Card ${card.code} (${card.title}) is blocked`,
-          action_label: 'Unblock card',
+          action_label: 'Open the board',
           waiting_since_utc_ms: card.updated_at_utc_ms,
         });
       }

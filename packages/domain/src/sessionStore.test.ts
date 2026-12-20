@@ -623,7 +623,7 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     expect(afterReq?.status).toBe('Completed');
   });
 
-  it('resolves attention items for human review card and waiting gate turn', async () => {
+  it('never approves a review card with no gate open: the card stays and the reason is said', async () => {
     const fixture = makeSampleSessionFixture(1_700_000_500_000);
     const fixtureWithPendingFollowup: Session = {
       ...fixture,
@@ -654,11 +654,8 @@ describe('useSessionStore personalized turns, cards, and attention resolution', 
     const updated = useSessionStore
       .getState()
       .sessions.find((s) => s.id === fixtureWithPendingFollowup.id);
-    expect(updated?.cards.find((c) => c.code === 'C-3')?.column).toBe('Done');
-    expect(updated?.turns.find((t) => t.id === 'trn_review')?.status).toBe(
-      'Done',
-    );
-    expect(updated?.status).toBe('Running');
+    expect(updated?.cards.find((c) => c.code === 'C-3')?.column).toBe('HumanReview');
+    expect(useSessionStore.getState().errorMessage).toBe('Nothing waits for your approval on C-3 now.');
   });
 
   it('uses the stored client fallback when addCard is called without a client argument', async () => {

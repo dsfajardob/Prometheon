@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,6 +18,7 @@ import type {
   OutputContract,
   Project,
   Session,
+  SessionCard,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionViewTab,
@@ -25,8 +27,12 @@ import {
   createSpec003ApiClient,
   createStarterAgents,
   defaultDefinitionRegistry,
+  parseSessionEventFrame,
+  Spec002ApiError,
   useSessionStore,
 } from '@prometheon/domain';
+import { Toaster, clearToasts } from '@prometheon/ui';
+import { BoardView, MOVE_REASON_LABEL } from './BoardView';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { NewSessionModal, SessionWorkspace } from './index';
 
@@ -705,68 +711,9 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       'Pass integration suite',
     );
 
-    // Attempting to move C-2 to InProgress before C-1 is Done is blocked with banner naming C-1
-    fireEvent.change(screen.getByLabelText('Move C-2 stage'), {
-      target: { value: 'InProgress' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('board-error-banner').textContent).toContain(
-        'C-1',
-      );
-    });
-    fireEvent.click(screen.getByTestId('board-error-dismiss'));
-    expect(screen.queryByTestId('board-error-banner')).toBeNull();
-
-    // Start Ready Wave promotes only C-1 (Wave 1) to InProgress
-    fireEvent.click(screen.getByTestId('board-promote-ready-wave'));
-    await waitFor(() => {
-      const current = useSessionStore
-        .getState()
-        .sessions.find((s) => s.id === 'ses_sync_a');
-      expect(current?.cards.find((c) => c.code === 'C-1')?.column).toBe(
-        'InProgress',
-      );
-      expect(current?.cards.find((c) => c.code === 'C-2')?.column).toBe(
-        'Backlog',
-      );
-    });
-
-    // Move C-1 -> HumanReview -> Send back -> InProgress with sent_back_count === 1
-    fireEvent.change(screen.getByLabelText('Move C-1 stage'), {
-      target: { value: 'HumanReview' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('board-send-back-C-1')).toBeDefined();
-      expect(screen.getByTestId('board-approve-C-1')).toBeDefined();
-    });
-    fireEvent.click(screen.getByTestId('board-send-back-C-1'));
-    await waitFor(() => {
-      const c1 = useSessionStore
-        .getState()
-        .sessions.find((s) => s.id === 'ses_sync_a')
-        ?.cards.find((c) => c.code === 'C-1');
-      expect(c1?.column).toBe('InProgress');
-      expect(c1?.sent_back_count).toBe(1);
-    });
-
-    // Move C-1 -> HumanReview -> Approve -> Done, unlocking C-2
-    fireEvent.change(screen.getByLabelText('Move C-1 stage'), {
-      target: { value: 'HumanReview' },
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('board-approve-C-1')).toBeDefined();
-    });
-    fireEvent.click(screen.getByTestId('board-approve-C-1'));
-    await waitFor(() => {
-      const current = useSessionStore
-        .getState()
-        .sessions.find((s) => s.id === 'ses_sync_a');
-      expect(current?.cards.find((c) => c.code === 'C-1')?.column).toBe('Done');
-      expect(screen.queryByTestId('board-card-blocked-deps-C-2')).toBeNull();
-      expect(screen.getByTestId('board-card-wave-C-2').textContent).toBe(
-        'Wave 1',
-      );
-    });
+    // No free move is offered: no stage menu and no wave to promote.
+    expect(screen.queryByLabelText('Move C-2 stage')).toBeNull();
+    expect(screen.queryByTestId('board-promote-ready-wave')).toBeNull();
 
     // Session B remains strictly isolated with 0 cards
     const isolatedB = useSessionStore
@@ -774,7 +721,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
       .sessions.find((s) => s.id === 'ses_isolated_b');
     expect(isolatedB?.cards).toHaveLength(0);
 
-    // Manual + Add card form accepts acceptance criteria and depends_on_codes
+    // The card dialog creates a Backlog card with acceptance criteria and what it waits for
     fireEvent.click(screen.getByTestId('board-add-card-toggle'));
     fireEvent.change(screen.getByPlaceholderText('Card title...'), {
       target: { value: 'Manual follow-up check' },
@@ -794,6 +741,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
         screen.getByTestId('board-card-blocked-deps-C-3').textContent,
       ).toBe('Waiting on C-2');
     });
+    expect(screen.getByTestId('board-col-Backlog').textContent).toContain('Manual follow-up check');
   });
 
   it('loads declarative session templates with capability-gated Kanban badges and validates imported template JSON', async () => {
@@ -1057,5 +1005,158 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     expect(
       screen.getByTestId('new-session-template-select').textContent,
     ).not.toContain('Software Factory Session');
+  });
+});
+
+describe('The Board offers only what the daemon will do (BOARD-03)', () => {
+  const S = 'ses_board03';
+  const card = (code: string, column: SessionCard['column'], more: Partial<SessionCard> = {}): SessionCard => ({
+    id: `crd_${code}`, session_id: S, code, title: `Card ${code}`, brief: '', column, tags: [], depends_on_codes: [],
+    author_name: 'Planner', round: 1, iteration: 1, max_iterations: 3, size: 'M', commits_count: 0,
+    passed_qa_first_try: true, sent_back_count: 0, total_tokens: 0, updated_at_utc_ms: NOW_MS, ...more,
+  });
+  const board = (cards: readonly SessionCard[], status: Session['status'] = 'Running'): Session => ({ ...makeSession({ id: S, title: 'Board', status, turns: [] }), cards: [...cards] });
+  const client = {
+    ...createSpec003ApiClient('http://127.0.0.1:1'),
+    listAttention: vi.fn(() => Promise.reject(new Error('offline'))),
+    returnSessionCard: vi.fn((_s: string, _c: string, _comment: string | null) => Promise.resolve(board([]))),
+    retryCardMerge: vi.fn((_s: string, _c: string) => Promise.resolve(board([]))),
+    updateSessionCard: vi.fn((): Promise<Session> => Promise.reject(new Spec002ApiError(409, 'A unit of this round works on it.', [{ field: 'card_id', code: 'card_held', message: 'A unit of this round works on it.' }]))),
+  };
+  const show = (cards: readonly SessionCard[], status: Session['status'] = 'Running'): void => {
+    useSessionStore.setState({ sessions: [board(cards, status)], client, gates: [] });
+    render(<><BoardView session={board(cards, status)} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} /><Toaster /></>);
+  };
+  const drag = (code: string, to: string): void => {
+    fireEvent.dragStart(screen.getByTestId(`board-card-${code}`), { dataTransfer: { setData: vi.fn() } });
+    fireEvent.dragOver(screen.getByTestId(`board-col-${to}`));
+    fireEvent.drop(screen.getByTestId(`board-col-${to}`));
+  };
+  beforeEach(() => { useSessionStore.getState().reset(); vi.clearAllMocks(); clearToasts(); });
+  afterEach(() => { cleanup(); clearToasts(); vi.useRealTimers(); useSessionStore.getState().reset(); });
+
+  it('returns a card dropped on the Backlog with its comment, refuses any other drop with a toast, and offers Delete only on the Backlog', async () => {
+    show([card('C-1', 'InProgress'), card('C-2', 'Done'), card('C-3', 'Backlog')]);
+    drag('C-1', 'InProgress');
+    expect(screen.queryByTestId('prometheon-toaster')).toBeNull();
+    drag('C-1', 'ToTest');
+    expect((await screen.findByTestId('prometheon-toaster')).textContent).toContain('Only the Backlog takes a card');
+    fireEvent.dragStart(screen.getByTestId('board-card-C-2'), { dataTransfer: { setData: vi.fn() } });
+    expect(screen.getByTestId('prometheon-toaster').textContent).toContain('A Done card stays Done');
+    drag('C-1', 'Backlog');
+    fireEvent.change(screen.getByTestId('board-return-comment'), { target: { value: 'Not ready yet' } });
+    fireEvent.click(screen.getByTestId('board-return-submit'));
+    await waitFor(() => { expect(client.returnSessionCard).toHaveBeenCalledWith(S, 'crd_C-1', 'Not ready yet'); });
+    fireEvent.click(screen.getByTestId('board-card-menu-C-1'));
+    expect(screen.getByTestId('board-return-C-1')).toBeDefined();
+    expect(screen.queryByTestId('board-delete-C-1')).toBeNull();
+    expect(screen.queryByTestId('board-card-menu-C-2')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
+    expect(screen.getByTestId('board-delete-C-3')).toBeDefined();
+  });
+
+  it('shows the daemon sentence of a 409 card_held in the edit dialog', async () => {
+    show([card('C-3', 'Backlog')]);
+    fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
+    fireEvent.click(screen.getByTestId('board-edit-C-3'));
+    fireEvent.change(screen.getByPlaceholderText('Card title...'), { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+    expect((await screen.findByTestId('card-edit-error')).textContent).toBe('A unit of this round works on it.');
+    expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_C-3', { title: 'Renamed' });
+  });
+
+  it('says what a half-saved edit saved, and Save again sends only what is left', async () => {
+    let live = board([card('C-1', 'Backlog'), card('C-2', 'Backlog'), card('C-3', 'Backlog', { depends_on_codes: ['C-1', 'C-2'] })]);
+    const c3 = (): SessionCard | undefined => live.cards.find((c) => c.code === 'C-3');
+    const change = (to: Partial<SessionCard>): Promise<Session> => {
+      live = { ...live, cards: live.cards.map((c) => (c.code === 'C-3' ? { ...c, ...to } : c)) };
+      return Promise.resolve(live);
+    };
+    const calls = {
+      updateSessionCard: vi.fn((_s: string, _c: string, req: { readonly title?: string | null }) => change({ title: req.title ?? '' })),
+      removeCardDependency: vi.fn((_s: string, _c: string, code: string) => change({ depends_on_codes: (c3()?.depends_on_codes ?? []).filter((d) => d !== code) })),
+      addCardDependency: vi.fn((): Promise<Session> => Promise.reject(new Spec002ApiError(422, 'Card validation failed', [{ field: 'depends_on_codes', code: 'unknown_card', message: 'No card of this session has the code C-9' }]))),
+    };
+    show(live.cards);
+    useSessionStore.setState({ client: { ...client, ...calls } });
+    fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
+    fireEvent.click(screen.getByTestId('board-edit-C-3'));
+    fireEvent.change(screen.getByPlaceholderText('Card title...'), { target: { value: 'Renamed' } });
+    fireEvent.change(screen.getByTestId('board-add-card-deps'), { target: { value: 'C-2, C-9' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+    expect((await screen.findByTestId('card-edit-error')).textContent).toBe('No card of this session has the code C-9 Your other changes were saved.');
+    fireEvent.change(screen.getByTestId('board-add-card-deps'), { target: { value: 'C-2' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+    await waitFor(() => { expect(screen.queryByTestId('card-edit-dialog')).toBeNull(); });
+    expect(calls.updateSessionCard).toHaveBeenCalledTimes(1);
+    expect(calls.removeCardDependency).toHaveBeenCalledTimes(1);
+    expect(c3()?.depends_on_codes).toEqual(['C-2']);
+  });
+
+  it('pulses only while the session runs, and moves the time in the column on one clock a minute', () => {
+    show([card('C-6', 'InProgress')], 'Paused');
+    const light = screen.getByTestId('board-card-light-C-6');
+    expect(light.dataset['tone']).toBe('idle');
+    expect(light.className).not.toContain('animate-pulse');
+    cleanup();
+    vi.useFakeTimers({ now: NOW_MS });
+    show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS, total_tokens: 12_300 })]);
+    expect(screen.getByTestId('board-card-light-C-5').className).toContain('animate-pulse');
+    // The column is the heading: the line shows the loop and the time alone; its title adds the tokens.
+    const line = (): readonly [string, string, string] => {
+      const el = screen.getByTestId('board-card-line-C-5');
+      const shown = Array.from(el.childNodes).filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only')));
+      return [shown.map((n) => n.textContent).join(''), el.querySelector('.sr-only')?.textContent ?? '', el.title];
+    };
+    expect(line()).toEqual(['Loop 1/3 · under 1m', 'In progress for under 1m', 'In progress for under 1m · 12.3k tok']);
+    act(() => { vi.advanceTimersByTime(120_000); });
+    expect(line()).toEqual(['Loop 1/3 · 2m', 'In progress for 2m', 'In progress for 2m · 12.3k tok']);
+  });
+
+  it('says why a merge blocked a card and tries the merge again through its route', async () => {
+    show([card('C-4', 'Blocked')]);
+    act(() => { useSessionStore.setState({ cardMoves: { [S]: { 'crd_C-4': { cardId: 'crd_C-4', from: 'InProgress', to: 'Blocked', reason: 'merge_blocked', comment: 'Conflict in a.ts', atUtcMs: 1 } } } }); });
+    const note = screen.getByTestId('board-card-move-C-4').textContent;
+    expect(note).toContain('Merge needs attention');
+    expect(note).toContain('Conflict in a.ts');
+    expect(note).toContain('tried again when the session goes on');
+    fireEvent.click(screen.getByTestId('board-retry-merge-C-4'));
+    await waitFor(() => { expect(client.retryCardMerge).toHaveBeenCalledWith(S, 'crd_C-4'); });
+  });
+
+  it('reads CardMoved and slides a card only when its column changed, never under reduced motion', () => {
+    const frame = parseSessionEventFrame({ seq: 3, ts_utc_ms: 7, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'Backlog', to: 'InProgress', by: 'User', reason: 'started' } } });
+    expect(frame.cardMoved).toEqual({ cardId: 'crd_C-1', from: 'Backlog', to: 'InProgress', reason: 'started', comment: null, atUtcMs: 7 });
+    const unknown = parseSessionEventFrame({ seq: 4, ts_utc_ms: 8, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'InProgress', to: 'Blocked', by: 'User', reason: 'a_new_reason' } } });
+    expect(unknown.cardMoved?.reason).toBeNull();
+    const animate = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'animate', { value: animate, configurable: true });
+    const move = (from: SessionCard['column'], to: SessionCard['column']): void => {
+      act(() => { useSessionStore.setState({ cardMoves: { [S]: { 'crd_C-1': { cardId: 'crd_C-1', from, to, reason: 'returned', comment: null, atUtcMs: Date.now() } } } }); });
+    };
+    show([card('C-1', 'Backlog')]);
+    move('Backlog', 'Backlog');
+    expect(animate).not.toHaveBeenCalled();
+    move('InProgress', 'Backlog');
+    expect(animate).toHaveBeenCalledTimes(1);
+    document.documentElement.dataset['motion'] = 'reduced';
+    move('Blocked', 'Backlog');
+    expect(animate).toHaveBeenCalledTimes(1);
+    delete document.documentElement.dataset['motion'];
+    Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+  });
+
+  it('renders and filters 200 cards, warns about a prerequisite not chosen, and words every move reason', () => {
+    show(Array.from({ length: 200 }, (_, i) => card(`K-${String(i + 1)}`, 'Backlog', i === 1 ? { depends_on_codes: ['K-1'] } : {})));
+    const cards = (): number => document.querySelectorAll('[data-testid^="board-card-K-"]').length;
+    expect(cards()).toBe(200);
+    fireEvent.change(screen.getByPlaceholderText('Search by title or ID'), { target: { value: 'K-19' } });
+    expect(cards()).toBe(11);
+    fireEvent.change(screen.getByPlaceholderText('Search by title or ID'), { target: { value: '' } });
+    act(() => { useSessionStore.setState({ gates: [{ gate_id: 'g_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 }] }); });
+    fireEvent.click(screen.getByTestId('board-choose-K-2'));
+    expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('K-2 waits for K-1, which is not chosen.');
+    for (const label of Object.values(MOVE_REASON_LABEL)) expect(label).toMatch(/^[A-Z][A-Za-z ,-]+$/);
+    expect(Object.keys(MOVE_REASON_LABEL)).toHaveLength(14);
   });
 });

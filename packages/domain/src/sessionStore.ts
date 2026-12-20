@@ -48,7 +48,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
+import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
@@ -108,6 +108,14 @@ interface SessionStoreData {
   readonly ownersChecked: Readonly<Record<SessionId, boolean>>;
   /** The daemon's words when the last card add or edit had no owner route (422 no_owner_route). */
   readonly ownerRouteRefusal: string | null;
+  /** Per watched session, the last move of each card its event stream reported. */
+  readonly cardMoves: Readonly<Record<SessionId, Readonly<Record<CardId, CardMove>>>>;
+}
+
+/** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */
+function nextFrame(run: () => void): void {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 16);
 }
 
 /** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
@@ -115,10 +123,16 @@ export function ownerRoutesKey(sessionId: SessionId, folderId: string | null): s
   return `${sessionId}/${folderId ?? ''}`;
 }
 
-/** A refused card add or edit: the no-owner-route message goes by the form, anything else to the banner. */
+/** A refused card add or edit: the no-owner-route message goes by the form, anything else is the daemon's sentence. */
 function cardRefusal(err: Spec002ApiError): Partial<SessionStoreData> {
   const refusal = err.fields.find((f) => f.code === 'no_owner_route')?.message;
-  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: err.detail };
+  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: refusalSentence(err) };
+}
+
+/** The daemon's own sentence for a refusal: its first field's message says more than a generic detail. */
+function refusalSentence(err: unknown): string {
+  const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+  return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -279,8 +293,7 @@ export function specCheckWaits(turn: SessionTurn | undefined): boolean {
 export type AttentionResolutionDecision =
   | 'approve'
   | 'retry'
-  | 'continue'
-  | 'unblock';
+  | 'continue';
 
 export interface SessionStoreState extends SessionStoreData {
   readonly setClient: (client: Spec003ApiClient | null) => void;
@@ -356,6 +369,10 @@ export interface SessionStoreState extends SessionStoreData {
     cardId: CardId,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
+  /** Returns the card to the Backlog with the person's comment; answers the daemon's refusal in its own words, or null. */
+  readonly returnCard: (sessionId: SessionId, cardId: CardId, comment: string | null, client?: Spec003ApiClient) => Promise<string | null>;
+  /** Tries the merge of a card a failed merge left in Blocked again; answers the daemon's refusal, or null. */
+  readonly retryCardMerge: (sessionId: SessionId, cardId: CardId, client?: Spec003ApiClient) => Promise<string | null>;
   readonly syncTurnCards: (
     sessionId: SessionId,
     turnId: TurnId,
@@ -534,6 +551,7 @@ function createInitialData(): SessionStoreData {
     ownerRoutes: {},
     ownersChecked: {},
     ownerRouteRefusal: null,
+    cardMoves: {},
   };
 }
 
@@ -1364,7 +1382,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set({ errorMessage: refusalSentence(err) });
             return null;
           }
         }
@@ -1385,6 +1403,38 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: upsertSessionInList(state.sessions, updated),
       }));
       return updated;
+    },
+
+    async returnCard(sessionId: SessionId, cardId: CardId, comment: string | null, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active === null) {
+        // No daemon: only the board changes, as the daemon's rule for a session without a flow.
+        const target = get().sessions.find((s) => s.id === sessionId);
+        if (target === undefined) return null;
+        const cards = target.cards.map((c) => (c.id === cardId ? { ...c, column: 'Backlog' as const, column_entered_at_utc_ms: Date.now() } : c));
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, { ...target, cards }) }));
+        return null;
+      }
+      if (active.returnSessionCard === undefined) return 'Returning a card needs the Prometheon daemon.';
+      try {
+        const saved = await active.returnSessionCard(sessionId, cardId, comment);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalSentence(err);
+      }
+    },
+
+    async retryCardMerge(sessionId: SessionId, cardId: CardId, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.retryCardMerge === undefined) return 'Trying a merge again needs the Prometheon daemon.';
+      try {
+        const saved = await active.retryCardMerge(sessionId, cardId);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalSentence(err);
+      }
     },
 
     async syncTurnCards(
@@ -1493,60 +1543,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             }
             return;
           }
-          if (item.card_code !== null && item.card_code !== undefined) {
-            const card = session.cards.find(
-              (c) => c.code === item.card_code,
-            );
-            if (
-              card !== undefined &&
-              (decision === 'approve' || decision === 'continue')
-            ) {
-              const updatedSession = await get().updateCard(
-                session.id,
-                card.id,
-                { column: 'Done' },
-                client,
-              );
-              // If the session also has a WaitingForYou human-gate turn and no review/blocked cards remain, advance the gate turn.
-              if (updatedSession !== null) {
-                const hasMoreGateCards = updatedSession.cards.some(
-                  (c) => c.column === 'HumanReview' || c.column === 'Blocked',
-                );
-                const waitingGateTurn = updatedSession.turns.find(
-                  (t) => t.status === 'WaitingForYou' && t.human_gate,
-                );
-                if (!hasMoreGateCards && waitingGateTurn !== undefined) {
-                  await get().executeOrAdvanceTurn(
-                    updatedSession.id,
-                    waitingGateTurn.id,
-                    null,
-                    client,
-                  );
-                }
-              }
-            }
-          }
-          return;
-        }
-        case 'BlockedCard': {
-          if (item.card_code !== null && item.card_code !== undefined) {
-            const card = session.cards.find(
-              (c) => c.code === item.card_code,
-            );
-            if (
-              card !== undefined &&
-              (decision === 'unblock' ||
-                decision === 'retry' ||
-                decision === 'continue')
-            ) {
-              await get().updateCard(
-                session.id,
-                card.id,
-                { column: 'InProgress' },
-                client,
-              );
-            }
-          }
+          // A card is approved only at its gate, handled above; with none open nothing waits on it.
+          if (item.card_code !== null && item.card_code !== undefined) set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
           return;
         }
         case 'FailedTurn': {
@@ -1580,6 +1578,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }
           return;
         }
+        // A blocked card is answered on the Board, which knows why it is blocked.
+        case 'BlockedCard':
         case 'QuotaWarning':
         case 'ModelRemoved':
         case 'BreakpointReached':
@@ -1710,6 +1710,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           refreshing = false;
         }
       };
+      let pendingMoves: Readonly<Record<CardId, CardMove>> | null = null;
+      const flushMoves = (): void => {
+        const batch = pendingMoves;
+        pendingMoves = null;
+        if (batch !== null) set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], ...batch } } }));
+      };
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
           if (frame.stream !== 'session') return;
@@ -1730,6 +1736,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
                 [sessionId]: { ...state.identityChanges[sessionId], [identity.folderId]: identity.source },
               },
             }));
+          }
+          // The log read again on connect brings many moves: they reach the Board together, once a frame.
+          const moved = frame.cardMoved;
+          if (moved !== undefined) {
+            if (pendingMoves === null) nextFrame(flushMoves);
+            pendingMoves = { ...pendingMoves, [moved.cardId]: moved };
           }
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;
