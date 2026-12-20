@@ -35,8 +35,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); INTEGRATION-06 and 07 still name old ids: rewrite them first.
 - **Feature branches** (epic fd2b7454, part 9 green: BOARD, WORK, QA, DIFF, REVIEW, COMMENT
-  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-02 (01 merged). Next: `dev`
-  (schema 33 with M1) into the epic, whose two schema steps become 34 and 35.
+  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-03 (01, 02 merged). Part 10
+  (`dev` with M1 into the epic, its schema steps 34 and 35) is in its full gate.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
@@ -78,6 +78,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-435 of 661 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+436 of 661 plan rows done (66%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
