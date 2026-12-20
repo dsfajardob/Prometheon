@@ -1,0 +1,489 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! Workspace-scoped SQLite persistence for Round Dashboard pins, points, and the 20-round
+//! unpinned KPI retention window (`<workspace>/.prometheon/store.db`, HC8).
+
+use std::collections::{BTreeMap, HashSet};
+
+use flow_contracts::{
+    DashboardPointRecord, DashboardValueKind, FlowDefaultPinDef, PinDashboardMetricRequest,
+    ReportKpiToolArgs, SessionDashboardPin, SessionDashboardResponse, SessionId,
+};
+use flow_engine::dashboard_pins::{
+    available_unpinned_kpis, min_retained_unpinned_round, pin_metric_with_backfill,
+    prune_unpinned_points,
+};
+use serde_json::Value;
+use sqlx::{Row, Sqlite, SqliteExecutor, Transaction, sqlite::SqliteRow};
+
+use crate::{db::WorkspaceDb, error::DaemonError};
+
+/// Mutation requested by `PUT /api/sessions/{id}/pins`.
+#[derive(Clone, Debug)]
+pub enum SessionPinsUpdate {
+    Replace(Vec<PinDashboardMetricRequest>),
+    Delta {
+        pin: Vec<PinDashboardMetricRequest>,
+        unpin: Vec<String>,
+    },
+}
+
+const UPSERT_PINNED_SQL: &str = "INSERT INTO dashboard_points
+    (session_id, round, pin_name, value_json, value_kind, unit, flow_version_id, recorded_at_utc_ms)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    ON CONFLICT(session_id, round, pin_name) DO UPDATE SET
+        value_json = excluded.value_json, value_kind = excluded.value_kind,
+        unit = excluded.unit, flow_version_id = excluded.flow_version_id,
+        recorded_at_utc_ms = excluded.recorded_at_utc_ms";
+
+const UPSERT_UNPINNED_SQL: &str = "INSERT INTO unpinned_kpis
+    (session_id, round, kpi_name, value_json, value_kind, unit, flow_version_id, recorded_at_utc_ms)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    ON CONFLICT(session_id, round, kpi_name) DO UPDATE SET
+        value_json = excluded.value_json, value_kind = excluded.value_kind,
+        unit = excluded.unit, flow_version_id = excluded.flow_version_id,
+        recorded_at_utc_ms = excluded.recorded_at_utc_ms";
+
+const SELECT_PINNED_SQL: &str = "SELECT session_id, round, pin_name AS name, value_json,
+    value_kind, unit, flow_version_id, recorded_at_utc_ms
+    FROM dashboard_points WHERE session_id = ?1 ORDER BY round ASC, pin_name ASC";
+
+const SELECT_UNPINNED_SQL: &str = "SELECT session_id, round, kpi_name AS name, value_json,
+    value_kind, unit, flow_version_id, recorded_at_utc_ms
+    FROM unpinned_kpis WHERE session_id = ?1 ORDER BY round ASC, kpi_name ASC";
+
+#[must_use]
+pub const fn dashboard_value_kind_to_str(kind: DashboardValueKind) -> &'static str {
+    match kind {
+        DashboardValueKind::Number => "number",
+        DashboardValueKind::List => "list",
+        DashboardValueKind::Text => "text",
+        DashboardValueKind::Boolean => "boolean",
+        DashboardValueKind::Json => "json",
+    }
+}
+
+pub fn dashboard_value_kind_from_str(raw: &str) -> Result<DashboardValueKind, DaemonError> {
+    match raw {
+        "number" => Ok(DashboardValueKind::Number),
+        "list" => Ok(DashboardValueKind::List),
+        "text" => Ok(DashboardValueKind::Text),
+        "boolean" => Ok(DashboardValueKind::Boolean),
+        "json" => Ok(DashboardValueKind::Json),
+        other => Err(DaemonError::Database(format!(
+            "invalid value_kind: '{other}'"
+        ))),
+    }
+}
+
+/// Guards 1-indexed round persistence and API boundaries against `round == 0`.
+pub fn ensure_valid_round(round: u32) -> Result<(), DaemonError> {
+    if round == 0 {
+        return Err(DaemonError::Unprocessable(
+            "round must be at least 1".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn trim_opt(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn row_to_point(row: &SqliteRow) -> Result<DashboardPointRecord, DaemonError> {
+    let raw_round: i64 = row.try_get("round")?;
+    let round = u32::try_from(raw_round)
+        .map_err(|_| DaemonError::Database(format!("invalid round: {raw_round}")))?;
+    ensure_valid_round(round)?;
+    let kind_raw: String = row.try_get("value_kind")?;
+    Ok(DashboardPointRecord {
+        session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
+        round,
+        pin_name: row.try_get("name")?,
+        value_json: row.try_get("value_json")?,
+        value_kind: dashboard_value_kind_from_str(&kind_raw)?,
+        unit: row.try_get("unit")?,
+        flow_version_id: row.try_get("flow_version_id")?,
+        recorded_at_utc_ms: row.try_get("recorded_at_utc_ms")?,
+    })
+}
+
+/// Inserts initial `session_pins` from a flow's `default_pins` inside an existing transaction.
+pub(crate) async fn init_default_pins_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    session_id: &SessionId,
+    default_pins: &[FlowDefaultPinDef],
+    pinned_at_utc_ms: i64,
+) -> Result<(), DaemonError> {
+    for pin in default_pins {
+        let name = pin.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO session_pins (session_id, pin_name, label, unit, is_default, pinned_at_utc_ms)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5) ON CONFLICT(session_id, pin_name) DO NOTHING",
+        )
+        .bind(session_id.as_str())
+        .bind(name)
+        .bind(trim_opt(pin.label.as_deref()))
+        .bind(trim_opt(pin.unit.as_deref()))
+        .bind(pinned_at_utc_ms)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn load_pins<'e, E: SqliteExecutor<'e>>(
+    exec: E,
+    sid: &SessionId,
+) -> Result<Vec<SessionDashboardPin>, DaemonError> {
+    let rows = sqlx::query(
+        "SELECT pin_name, label, unit, is_default, pinned_at_utc_ms FROM session_pins
+         WHERE session_id = ?1 ORDER BY pinned_at_utc_ms ASC, pin_name ASC",
+    )
+    .bind(sid.as_str())
+    .fetch_all(exec)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            let is_default: i64 = r.try_get("is_default")?;
+            Ok(SessionDashboardPin {
+                pin_name: r.try_get("pin_name")?,
+                label: r.try_get("label")?,
+                unit: r.try_get("unit")?,
+                is_default: is_default != 0,
+                pinned_at_utc_ms: r.try_get("pinned_at_utc_ms")?,
+            })
+        })
+        .collect()
+}
+
+async fn load_points<'e, E: SqliteExecutor<'e>>(
+    exec: E,
+    sid: &SessionId,
+    pinned: bool,
+) -> Result<Vec<DashboardPointRecord>, DaemonError> {
+    let sql = if pinned {
+        SELECT_PINNED_SQL
+    } else {
+        SELECT_UNPINNED_SQL
+    };
+    let rows = sqlx::query(sql).bind(sid.as_str()).fetch_all(exec).await?;
+    rows.iter().map(row_to_point).collect()
+}
+
+async fn upsert_point_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    point: &DashboardPointRecord,
+    pinned: bool,
+) -> Result<(), DaemonError> {
+    ensure_valid_round(point.round)?;
+    let sql = if pinned {
+        UPSERT_PINNED_SQL
+    } else {
+        UPSERT_UNPINNED_SQL
+    };
+    sqlx::query(sql)
+        .bind(point.session_id.as_str())
+        .bind(i64::from(point.round))
+        .bind(point.pin_name.trim())
+        .bind(&point.value_json)
+        .bind(dashboard_value_kind_to_str(point.value_kind))
+        .bind(trim_opt(point.unit.as_deref()))
+        .bind(trim_opt(point.flow_version_id.as_deref()))
+        .bind(point.recorded_at_utc_ms)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn prune_unpinned_before_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    sid: &SessionId,
+    min_round: u32,
+) -> Result<(), DaemonError> {
+    if min_round > 1 {
+        sqlx::query("DELETE FROM unpinned_kpis WHERE session_id = ?1 AND round < ?2")
+            .bind(sid.as_str())
+            .bind(i64::from(min_round))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+impl WorkspaceDb {
+    /// Initializes `session_pins` from `FlowConfigFile.default_pins` idempotently.
+    pub async fn init_session_pins(
+        &self,
+        sid: &SessionId,
+        default_pins: &[FlowDefaultPinDef],
+        pinned_at_utc_ms: i64,
+    ) -> Result<(), DaemonError> {
+        if default_pins.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool().begin().await?;
+        init_default_pins_in_tx(&mut tx, sid, default_pins, pinned_at_utc_ms).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Reads the Round Dashboard state for `sid` (strictly read-only).
+    pub async fn get_session_dashboard(
+        &self,
+        sid: &SessionId,
+    ) -> Result<SessionDashboardResponse, DaemonError> {
+        let pins = load_pins(self.pool(), sid).await?;
+        let points = load_points(self.pool(), sid, true).await?;
+        let unpinned = load_points(self.pool(), sid, false).await?;
+        let available_unpinned_kpis = available_unpinned_kpis(&unpinned, &pins);
+        Ok(SessionDashboardResponse {
+            session_id: sid.clone(),
+            pins,
+            points,
+            available_unpinned_kpis,
+        })
+    }
+
+    /// Persists one KPI from `report_kpi` into `dashboard_points` (if pinned) or `unpinned_kpis`.
+    pub async fn record_reported_kpi(
+        &self,
+        point: &DashboardPointRecord,
+    ) -> Result<(), DaemonError> {
+        ensure_valid_round(point.round)?;
+        let name = point.pin_name.trim();
+        if name.is_empty() {
+            return Err(DaemonError::Unprocessable(
+                "pin_name must not be empty".to_owned(),
+            ));
+        }
+        let mut tx = self.pool().begin().await?;
+        let is_pinned: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM session_pins WHERE session_id = ?1 AND pin_name = ?2",
+        )
+        .bind(point.session_id.as_str())
+        .bind(name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        upsert_point_tx(&mut tx, point, is_pinned.is_some()).await?;
+        if is_pinned.is_none() {
+            let max_r: Option<i64> = sqlx::query_scalar(
+                "SELECT MAX(r) FROM (
+                    SELECT MAX(round) AS r FROM dashboard_points WHERE session_id = ?1
+                    UNION ALL SELECT MAX(round) AS r FROM unpinned_kpis WHERE session_id = ?1)",
+            )
+            .bind(point.session_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            let latest = max_r
+                .and_then(|r| u32::try_from(r).ok())
+                .unwrap_or(point.round)
+                .max(point.round);
+            prune_unpinned_before_tx(
+                &mut tx,
+                &point.session_id,
+                min_retained_unpinned_round(latest),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Lists KPIs recorded during `round` so `SessionDriver` can feed `extract_round_dashboard_points`.
+    pub async fn list_round_reported_kpis(
+        &self,
+        sid: &SessionId,
+        round: u32,
+    ) -> Result<Vec<ReportKpiToolArgs>, DaemonError> {
+        ensure_valid_round(round)?;
+        let rows = sqlx::query(
+            "SELECT kpi_name AS name, value_json, unit, recorded_at_utc_ms
+             FROM unpinned_kpis WHERE session_id = ?1 AND round = ?2
+             UNION ALL
+             SELECT pin_name AS name, value_json, unit, recorded_at_utc_ms
+             FROM dashboard_points WHERE session_id = ?1 AND round = ?2
+             ORDER BY recorded_at_utc_ms ASC, name ASC",
+        )
+        .bind(sid.as_str())
+        .bind(i64::from(round))
+        .fetch_all(self.pool())
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let name: String = row.try_get("name")?;
+            let raw: String = row.try_get("value_json")?;
+            let unit: Option<String> = row.try_get("unit")?;
+            if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+                out.push(ReportKpiToolArgs { name, value, unit });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Persists extracted points for a completed `round` and prunes unpinned KPIs past 20 rounds.
+    pub async fn record_round_dashboard_points(
+        &self,
+        sid: &SessionId,
+        round: u32,
+        extracted: &[DashboardPointRecord],
+    ) -> Result<(), DaemonError> {
+        ensure_valid_round(round)?;
+        for point in extracted {
+            ensure_valid_round(point.round)?;
+        }
+        let mut tx = self.pool().begin().await?;
+        let active_pins = load_pins(&mut *tx, sid).await?;
+        let pinned_names: HashSet<&str> = active_pins.iter().map(|p| p.pin_name.trim()).collect();
+        let existing_unpinned = load_points(&mut *tx, sid, false).await?;
+        let max_pinned: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(round) FROM dashboard_points WHERE session_id = ?1")
+                .bind(sid.as_str())
+                .fetch_one(&mut *tx)
+                .await?;
+        let latest = max_pinned
+            .and_then(|r| u32::try_from(r).ok())
+            .unwrap_or(round)
+            .max(round);
+        let mut merged: BTreeMap<(u32, String), DashboardPointRecord> = existing_unpinned
+            .into_iter()
+            .map(|p| ((p.round, p.pin_name.trim().to_owned()), p))
+            .collect();
+        for point in extracted {
+            let name = point.pin_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if pinned_names.contains(name) {
+                upsert_point_tx(&mut tx, point, true).await?;
+            } else {
+                merged.insert((point.round, name.to_owned()), point.clone());
+            }
+        }
+        let all_unpinned: Vec<_> = merged.into_values().collect();
+        let retention = prune_unpinned_points(&all_unpinned, &active_pins, latest);
+        for point in &retention.retained {
+            if !pinned_names.contains(point.pin_name.trim()) {
+                upsert_point_tx(&mut tx, point, false).await?;
+            }
+        }
+        prune_unpinned_before_tx(&mut tx, sid, retention.min_unpinned_round).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Applies dynamic pin/unpin changes with 20-round backfill from `unpinned_kpis`.
+    pub async fn update_session_pins(
+        &self,
+        sid: &SessionId,
+        update: SessionPinsUpdate,
+        now_utc_ms: i64,
+    ) -> Result<SessionDashboardResponse, DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        let existing_pins = load_pins(&mut *tx, sid).await?;
+        let pinned_pts = load_points(&mut *tx, sid, true).await?;
+        let unpinned_pts = load_points(&mut *tx, sid, false).await?;
+        let latest = pinned_pts
+            .iter()
+            .chain(&unpinned_pts)
+            .map(|p| p.round)
+            .max()
+            .unwrap_or(0);
+        let retained_all: Vec<_> = pinned_pts.iter().chain(&unpinned_pts).cloned().collect();
+        let (to_pin, to_unpin): (Vec<PinDashboardMetricRequest>, Vec<String>) = match update {
+            SessionPinsUpdate::Replace(reqs) => {
+                let wanted: HashSet<String> =
+                    reqs.iter().map(|r| r.pin_name.trim().to_owned()).collect();
+                let remove = existing_pins
+                    .iter()
+                    .filter(|p| !wanted.contains(p.pin_name.trim()))
+                    .map(|p| p.pin_name.clone())
+                    .collect();
+                (reqs, remove)
+            }
+            SessionPinsUpdate::Delta { pin, unpin } => {
+                let kept: HashSet<String> =
+                    pin.iter().map(|r| r.pin_name.trim().to_owned()).collect();
+                let remove = unpin
+                    .into_iter()
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty() && !kept.contains(n))
+                    .collect();
+                (pin, remove)
+            }
+        };
+
+        let min_unpinned = min_retained_unpinned_round(latest);
+        for name in &to_unpin {
+            let trimmed = name.trim();
+            sqlx::query("DELETE FROM session_pins WHERE session_id = ?1 AND pin_name = ?2")
+                .bind(sid.as_str())
+                .bind(trimmed)
+                .execute(&mut *tx)
+                .await?;
+            for pt in pinned_pts
+                .iter()
+                .filter(|p| p.pin_name.trim() == trimmed && p.round >= min_unpinned)
+            {
+                upsert_point_tx(&mut tx, pt, false).await?;
+            }
+            sqlx::query("DELETE FROM dashboard_points WHERE session_id = ?1 AND pin_name = ?2")
+                .bind(sid.as_str())
+                .bind(trimmed)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for req in &to_pin {
+            let res = pin_metric_with_backfill(req, &existing_pins, &retained_all, now_utc_ms)
+                .map_err(|err| DaemonError::Unprocessable(err.to_string()))?;
+            sqlx::query(
+                "INSERT INTO session_pins (session_id, pin_name, label, unit, is_default, pinned_at_utc_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(session_id, pin_name) DO UPDATE SET
+                    label = excluded.label, unit = excluded.unit,
+                    is_default = excluded.is_default, pinned_at_utc_ms = excluded.pinned_at_utc_ms",
+            )
+            .bind(sid.as_str())
+            .bind(res.pin.pin_name.trim())
+            .bind(trim_opt(res.pin.label.as_deref()))
+            .bind(trim_opt(res.pin.unit.as_deref()))
+            .bind(i64::from(res.pin.is_default))
+            .bind(res.pin.pinned_at_utc_ms)
+            .execute(&mut *tx)
+            .await?;
+            for pt in &res.backfilled_points {
+                upsert_point_tx(&mut tx, pt, true).await?;
+            }
+            sqlx::query("DELETE FROM unpinned_kpis WHERE session_id = ?1 AND kpi_name = ?2")
+                .bind(sid.as_str())
+                .bind(&res.pin.pin_name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if latest > 0 {
+            prune_unpinned_before_tx(&mut tx, sid, min_unpinned).await?;
+        }
+        let pins = load_pins(&mut *tx, sid).await?;
+        let points = load_points(&mut *tx, sid, true).await?;
+        let unpinned = load_points(&mut *tx, sid, false).await?;
+        let available_unpinned_kpis = available_unpinned_kpis(&unpinned, &pins);
+        tx.commit().await?;
+        Ok(SessionDashboardResponse {
+            session_id: sid.clone(),
+            pins,
+            points,
+            available_unpinned_kpis,
+        })
+    }
+}

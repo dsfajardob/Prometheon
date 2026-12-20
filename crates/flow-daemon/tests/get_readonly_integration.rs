@@ -813,6 +813,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/dashboard",
+            format!("/api/sessions/{}/dashboard", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/deliveries",
             format!("/api/sessions/{}/deliveries", session.id),
             StatusCode::OK,

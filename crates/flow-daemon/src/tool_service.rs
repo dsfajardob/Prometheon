@@ -24,14 +24,16 @@ use std::{
 
 use flow_contracts::{
     AgentToolName, AgentToolResult, ArtifactRecord, ArtifactType, AskAgentToolArgs, AssetKind,
-    AssetStore, Blake3Hash, CardId, FlowAgentBindingDef, GetArtifactToolArgs, NodeId,
-    OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind, PluginToolOutcome,
-    RunId, RunTicket, SaveArtifactToolArgs, SessionId, SubmitOutputToolArgs, ToolCallRecord,
-    ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, WorkspacePaths, is_safe_relative_path, now_utc_ms,
-    projects_agents::SubmitOutputPayload, session_runtime::InvocationKind,
+    AssetStore, Blake3Hash, CardId, DashboardPointRecord, FlowAgentBindingDef, GetArtifactToolArgs,
+    NodeId, OutputContract, OutputEvidence, PluginCallReason, PluginId, PluginRunKind,
+    PluginToolOutcome, ReportKpiToolArgs, RunId, RunTicket, SaveArtifactToolArgs, SessionId,
+    SubmitOutputToolArgs, ToolCallRecord, ToolGrantSet, TurnId, WORKSPACE_DIR_NAME, WorkspacePaths,
+    is_safe_relative_path, now_utc_ms, projects_agents::SubmitOutputPayload,
+    session_runtime::InvocationKind,
 };
 use flow_engine::{
     artifact_rules::{ARTIFACT_DB_MAX_BYTES, truncate_for_db_utf8},
+    dashboard_pins::infer_value_kind,
     library_inject::{RunPlugin, is_safe_plugin_tool_id},
     output_checks::validate_submission,
 };
@@ -57,11 +59,12 @@ use crate::{
 };
 
 /// The tools this service answers. A granted tool outside this list is refused as a tool error.
-pub const SERVED_TOOLS: [AgentToolName; 4] = [
+pub const SERVED_TOOLS: [AgentToolName; 5] = [
     AgentToolName::AskAgent,
     AgentToolName::SubmitOutput,
     AgentToolName::SaveArtifact,
     AgentToolName::GetArtifact,
+    AgentToolName::ReportKpi,
 ];
 
 /// Everything the service knows about the invocation a ticket stands for.
@@ -409,11 +412,11 @@ impl AgentToolService {
                 },
                 Err(reply) => reply,
             },
+            AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
             AgentToolName::AskUser
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
-            | AgentToolName::ReportKpi
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
         };
@@ -908,6 +911,78 @@ async fn get_artifact(ctx: &ToolContext, args: Value) -> ToolReply {
         }
         Err(err) => refused(format!("Could not read '{}': {err}", args.path)),
     }
+}
+
+const MAX_KPI_NAME_BYTES: usize = 128;
+const MAX_KPI_UNIT_BYTES: usize = 64;
+const MAX_KPI_VALUE_BYTES: usize = 16 * 1024;
+
+async fn report_kpi(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -> ToolReply {
+    let args: ReportKpiToolArgs = match parse(args) {
+        Ok(args) => args,
+        Err(reply) => return reply,
+    };
+    if let Err(err) = crate::secret_scan::ensure_no_secret(&args) {
+        return refused(err.message);
+    }
+    let name = args.name.trim();
+    if name.is_empty() {
+        return refused("KPI name must not be empty.");
+    }
+    if name.len() > MAX_KPI_NAME_BYTES {
+        return refused(format!("KPI name exceeds {MAX_KPI_NAME_BYTES} bytes."));
+    }
+    if args.value.is_null() {
+        return refused("KPI value must not be null.");
+    }
+    let Ok(value_json) = serde_json::to_string(&args.value) else {
+        return refused("KPI value could not be serialized as JSON.");
+    };
+    if value_json.len() > MAX_KPI_VALUE_BYTES {
+        return refused(format!(
+            "KPI value exceeds {MAX_KPI_VALUE_BYTES} bytes serialized."
+        ));
+    }
+    let unit = args
+        .unit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if unit.as_ref().is_some_and(|u| u.len() > MAX_KPI_UNIT_BYTES) {
+        return refused(format!("KPI unit exceeds {MAX_KPI_UNIT_BYTES} bytes."));
+    }
+    if let Some(session_id) = &ctx.session_id {
+        let Some(session) = (match store.db().get_session(session_id, None).await {
+            Ok(session) => session,
+            Err(err) => return refused(format!("Could not load session: {err}")),
+        }) else {
+            return refused("Session not found.");
+        };
+        let round = session.current_round;
+        if round == 0 {
+            return refused("Session round must be at least 1.");
+        }
+        let flow_version_id = session
+            .launch_snapshot
+            .as_ref()
+            .and_then(|snap| snap.flow.definition_version)
+            .map(|v| format!("v{v}"));
+        let point = DashboardPointRecord {
+            session_id: session_id.clone(),
+            round,
+            pin_name: name.to_owned(),
+            value_json,
+            value_kind: infer_value_kind(&args.value),
+            unit,
+            flow_version_id,
+            recorded_at_utc_ms: now_utc_ms(),
+        };
+        if let Err(err) = store.db().record_reported_kpi(&point).await {
+            return refused(format!("KPI could not be recorded: {err}"));
+        }
+    }
+    reply(&AgentToolResult::Accepted { note: None }, false)
 }
 
 impl WorkspaceDb {
