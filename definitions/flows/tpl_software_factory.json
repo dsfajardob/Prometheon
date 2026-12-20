@@ -53,7 +53,10 @@
       "description": "The PM turns the specification into cards, each with its owner",
       "output_name": "cards",
       "output_kind": "Cards",
-      "skippable_when": "user_authored_cards"
+      "skippable_when": "user_authored_cards",
+      "gate": {
+        "kind": "select_items"
+      }
     },
     {
       "id": "turn_3_impl",
