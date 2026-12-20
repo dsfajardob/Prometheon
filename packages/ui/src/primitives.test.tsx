@@ -10,9 +10,11 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
+  ActionMenu,
   Dialog,
   DialogContent,
   DialogTitle,
+  DropdownMenuItem,
   DrawerShell,
   ErrorBanner,
   NodeStatusBadge,
@@ -535,5 +537,31 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     fireEvent.keyDown(name, { key: 'Escape' });
     expect(screen.queryByTestId('trap-dialog')).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('gives the focus back to the menu trigger when a menu item opened the dialog', () => {
+    function FromMenu(): ReactElement {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <ActionMenu ariaLabel="More actions" testId="menu-trigger">
+            <DropdownMenuItem testId="menu-edit" onSelect={(): void => { setOpen(true); }}>Edit</DropdownMenuItem>
+          </ActionMenu>
+          <Dialog open={open} onOpenChange={setOpen}>
+            <DialogContent testId="menu-dialog"><DialogTitle>Edit</DialogTitle></DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+    render(<FromMenu />);
+    const trigger = screen.getByTestId('menu-trigger');
+    trigger.focus();
+    fireEvent.click(trigger);
+    screen.getByTestId('menu-edit').focus();
+    fireEvent.click(screen.getByTestId('menu-edit'));
+    expect(screen.getByTestId('menu-dialog')).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.queryByTestId('menu-dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

@@ -307,7 +307,7 @@ export function computeAttentionItems(
           turn_id: null,
           card_code: card.code,
           sentence: `Card ${card.code} (${card.title}) is waiting for human review`,
-          action_label: ownGate ? 'Approve card' : 'Open the board',
+          action_label: 'Open the board',
           waiting_since_utc_ms: card.updated_at_utc_ms,
         });
       } else if (card.column === 'Blocked') {

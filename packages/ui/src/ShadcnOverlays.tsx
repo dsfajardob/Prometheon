@@ -9,7 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './Button';
 import { cn } from './classNames';
 
@@ -291,11 +291,11 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   const ctx = useContext(DialogContext);
   const panelRef = useRef<HTMLDivElement>(null);
   // Read while the dialog first renders, before any control of it takes the focus.
-  const [opener] = useState<Element | null>(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const [opener] = useState<Element | null>(() => document.activeElement);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel).focus();
+    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel.parentElement)?.focus();
     return (): void => {
       const active = document.activeElement;
       const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
@@ -323,8 +323,11 @@ export function DialogContent(props: DialogContentProps): ReactElement {
   };
 
   return (
+    // The backdrop takes the keys too, so a click on it does not let Tab reach the page behind.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 outline-none backdrop-blur-xs"
+      tabIndex={-1}
+      onKeyDown={keepFocusInside}
       onClick={(event): void => {
         if (event.target === event.currentTarget && role !== 'alertdialog') {
           ctx?.onOpenChange(false);
@@ -335,8 +338,6 @@ export function DialogContent(props: DialogContentProps): ReactElement {
         ref={panelRef}
         role={role}
         aria-modal="true"
-        tabIndex={-1}
-        onKeyDown={keepFocusInside}
         {...(ariaLabel !== undefined
           ? { 'aria-label': ariaLabel }
           : ctx !== null
@@ -344,7 +345,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
             : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop outline-none',
+          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
           className,
         )}
       >
@@ -461,6 +462,7 @@ export const AlertDialogFooter: (props: DialogSectionProps) => ReactElement =
 interface PopoverContextValue {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
+  readonly containerRef: RefObject<HTMLDivElement | null>;
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
@@ -522,7 +524,7 @@ export function Popover(props: PopoverProps): ReactElement {
   }, [open, setOpen]);
 
   return (
-    <PopoverContext.Provider value={{ open, setOpen }}>
+    <PopoverContext.Provider value={{ open, setOpen, containerRef }}>
       <div ref={containerRef} className={cn('relative inline-block', className)}>
         {children}
       </div>
@@ -673,6 +675,8 @@ export function DropdownMenuItem(props: DropdownMenuItemProps): ReactElement {
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       onClick={(): void => {
         if (!disabled) {
+          // The menu closes: its trigger takes the focus, so a dialog opened here gives it back there.
+          ctx?.containerRef.current?.querySelector<HTMLElement>('[aria-expanded]')?.focus();
           onSelect?.();
           ctx?.setOpen(false);
         }

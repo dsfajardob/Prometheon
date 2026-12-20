@@ -1611,6 +1611,9 @@ describe('Summary: first version and the cards an ended session left', () => {
       [true, false, null],
       [true, true, null],
     ]);
+    cleanup();
+    render(<SummaryView session={base({ cards: [{ ...cardU, keep_unfinished_branch: true }] })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.getByTestId('summary-return-first-U-1').textContent).toBe('To delete it, return it to the Backlog on the Board first.');
   });
 
   it('Keep is saved on the daemon and the card then shows its branch kept', async () => {

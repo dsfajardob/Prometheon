@@ -608,14 +608,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   // Each fact shows once there is something to show: a card that never ran shows none.
                   const ran = card.column !== 'Backlog' || card.iteration > 1 || card.total_tokens > 0;
                   const entered = card.column_entered_at_utc_ms ?? null;
-                  // The column is the heading already: the line shows the time alone, the sentence is its name.
+                  // The column is the heading already: the line shows the loop and the time alone; the
+                  // sentence is its name, and the title adds the tokens, shown nowhere else.
+                  const loop = ran ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
                   const age = entered === null ? null : columnAge(entered, nowMs);
-                  const label = formatBoardColumnLabel(card.column);
-                  const ageSentence = `${label.startsWith('In ') ? '' : 'In '}${label} for ${age ?? ''}`;
-                  const facts = [
-                    ...(ran ? [`Loop ${String(card.iteration)}/${String(card.max_iterations)}`] : []),
-                    ...(card.total_tokens > 0 ? [`${formatTokensCompact(card.total_tokens)} tok`] : []),
-                  ];
+                  const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
+                  const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
+                  const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   return (
                     <div
                       key={card.id}
@@ -728,17 +727,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </div>
                       ) : null}
 
-                      {facts.length > 0 || age !== null || card.assigned_agent_name != null ? (
+                      {loop !== null || age !== null || card.assigned_agent_name != null ? (
                         <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                           <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
-                          <span className="min-w-0 truncate tabular-nums">
-                            {[...facts, ...(age === null ? [] : [''])].join(' · ')}
-                            {age === null ? null : (
-                              <span data-testid={`board-card-age-${card.code}`} title={ageSentence}>
-                                <span aria-hidden="true">{age}</span>
-                                <span className="sr-only">{ageSentence}</span>
-                              </span>
-                            )}
+                          <span data-testid={`board-card-line-${card.code}`} className="shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
+                            {loop}
+                            {loop !== null && age !== null ? ' · ' : null}
+                            {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
                           </span>
                         </div>
                       ) : null}

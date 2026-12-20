@@ -939,11 +939,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               {listedItems.map((item) => {
                 const notice = item.kind === 'AppetiteExceeded';
                 const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
-                // A card is decided only at its open gate; without one its row only opens the board.
-                const cardItem = (item.card_code ?? null) !== null;
+                // A card is decided only at its open gate; without one its row only opens the board. So
+                // does the row of a turn that waits at a card's gate: the daemon refuses to go on with it.
+                const cardGateTurn = gate === null && (item.turn_id ?? null) !== null
+                  && (gates ?? []).some((g) => g.session_id === item.session_id && g.turn_id === item.turn_id && (g.card_id ?? null) !== null);
+                const boardOnly = (item.card_code ?? null) !== null || cardGateTurn;
                 const resolution =
                   gate === null
-                    ? cardItem ? null : getAttentionDecision(item.kind)
+                    ? boardOnly ? null : getAttentionDecision(item.kind)
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
@@ -1000,13 +1003,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           onClick={(): void => {
                             onOpenSession(
                               item.session_id,
-                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items'
+                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items' && !cardGateTurn
                                 ? 'turn'
                                 : 'board',
                             );
                           }}
                         >
-                          {cardItem ? 'Open the board' : 'Open session'}
+                          {boardOnly ? 'Open the board' : 'Open session'}
                         </Button>
                       ) : null}
 

@@ -482,6 +482,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
   it('wires Needs you attention pill on Home nav item, renders SessionWorkspace slot when openSession is called, and shows Starter Packs on Library without legacy template buttons', async () => {
     const fixtureSessions = makeHomeSessionsFixture();
     useSessionStore.getState().setSessions(fixtureSessions);
+    // A review gate of the whole session speaks for its Human review card: Home and the sidebar leave it out.
+    useSessionStore.setState({ gates: [{ gate_id: 'gat_rev', session_id: 'ses_fixture_active', kind: 'approve_output', version: 1, prompt: 'Approve the review', turn_id: 'trn_review', card_id: null, opened_at_utc_ms: 1 }] });
 
     render(
       <FlowWorkbench
@@ -495,6 +497,8 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     // Home nav item displays attention badge
     const attnBadge = screen.getByTestId('nav-home-attention-count');
     expect(Number(attnBadge.textContent)).toBeGreaterThan(0);
+    expect(screen.queryByTestId('attention-item-attn-review-ses_fixture_active-crd_2')).toBeNull();
+    expect(attnBadge.textContent).toBe(screen.getByTestId('home-needs-you-count').textContent);
 
     // Clicking Continue opens renderSessionWorkspace
     fireEvent.click(
@@ -681,5 +685,14 @@ describe('Needs you offers for a card only what the daemon does', () => {
     show(gates);
     const row = screen.queryByTestId('attention-item-attn-review-ses_c-crd_r');
     expect(row === null ? null : within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(buttons);
+  });
+
+  it('the turn that waits at a card gate only opens the board: the daemon refuses to go on with it', () => {
+    const { onOpenSession, onResolveAttention } = show([gate({})]);
+    const row = screen.getByTestId('attention-item-attn-turn-ses_c-trn_rev');
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open the board']);
+    fireEvent.click(within(row).getByText('Open the board'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'board');
+    expect(onResolveAttention).not.toHaveBeenCalled();
   });
 });
