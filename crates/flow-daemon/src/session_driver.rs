@@ -58,7 +58,7 @@ use flow_engine::{
             resolve_fix_card_owner, route_of,
         },
         run_graph::{session_run_graph, turn_steps},
-        slice_compiler::{EntryInputs, compile_turn_slice},
+        slice_compiler::{EntryInputs, ExternalTalk, compile_turn_slice, external_talk_peers},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
             protectable_documents, refused_protected_edits, resume_phase, step_check,
@@ -3647,6 +3647,7 @@ impl Driver {
                         limit: card_loop(&slice.graph, &step.id).map(|l| l.max_iterations),
                     });
                 }
+                let external_talk = external_talk_peers(&slice.graph, &self.graph, &self.overrides);
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -3654,7 +3655,10 @@ impl Driver {
                     session: Some(context),
                 };
                 let base = branch.as_ref().map(|b| b.base.clone());
-                let started = (self.runs.start_run_from(launch, checkpoint, base).await)
+                let started = (self
+                    .runs
+                    .start_run_from(launch, checkpoint, base, external_talk)
+                    .await)
                     .map_err(|e| DaemonError::from(e).to_string());
                 if started.is_ok() {
                     self.branches.insert(key.clone(), branch);
@@ -5593,7 +5597,8 @@ impl Driver {
             workspace_root: Some(self.store.paths().workspace_root.clone()),
             session: Some(context),
         };
-        let started = (self.runs).start_run_from(launch, None, base.map(|b| b.base));
+        let started =
+            (self.runs).start_run_from(launch, None, base.map(|b| b.base), ExternalTalk::default());
         Ok(started
             .await
             .map_err(|e| DaemonError::from(e).to_string())?
