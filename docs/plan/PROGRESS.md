@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 640 | 348 | **54%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 190 | 33 | 17% | A1 EPC-007, TEAM: in work: TEAM-10 (in review: does a locked document hold when a unit is refused with sync off?), TEAM-12C (three more load-sensitive tests). Then the TEAM feature gate and review, the epic merge | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 641 | 348 | **54%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 191 | 33 | 17% | A1 EPC-007, TEAM: in work: TEAM-10 (fix run: the locked text is put back on every finding), TEAM-12C (in review), TEAM-12D (the loop clock a test can hold still). Then the TEAM feature gate and review, the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 49 | 47 | 96% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
+| 007 Spec and planning | 50 | 47 | 94% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 20 | 18 | 90% | in progress | feature/EPC-007-TEAM (f870b340, holds the whole epic) | 2026-12-20 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 18 | 86% | in progress | feature/EPC-007-TEAM (f870b340, holds the whole epic) | 2026-12-20 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -147,7 +147,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-12 | A | merged (5801e63a): the take-back test waits for a signal instead of a fixed sleep; the routes test's own store write reads again; two estimate tests | green (fast: +0 non-test lines, +181 test lines; checked again with the feature tip) | SHIP; it confirmed the daemon race in eleven handlers (row TEAM-12B) | feature/EPC-007-TEAM | 2026-12-20 |
 | TEAM-12B | A | merged (f2750662): a session route does not answer 409 to a caller that sent no version; two transactions open write-first | green (fast, run by the orchestrator on the branch with the feature tip: +460 non-test lines, most of them moved, +249 test lines) | FIX, two findings fixed in one run and checked | feature/EPC-007-TEAM | 2026-12-20 |
 | TEAM-10 | A | fix (run 2 of 2) | red only on a test whose fix was not in its branch yet (+246 non-test lines, +179 test lines); the tip is merged in | FIX, the centre of the task did not hold: a refused change to a locked document was not put back on the unit's branch, so the second attempt passed with the change in it and it reached the session branch (sync off: steps and cards; sync on: whole steps were not even checked); a rename got past the check. Required: put the locked text back on every finding, `--no-renames`, the sync path's key mapping, and tests that read what the session branch ends with. Items 2 to 8 right | task/TEAM-10, .worktrees/TEAM-10 | 2026-12-20 |
-| TEAM-12C | A | implementing (three tests that fail only under load: the cause first, then the test) | — | — | task/TEAM-12C, .worktrees/TEAM-12C | 2026-12-20 |
+| TEAM-12C | A | review (Opus) | the implementer's fast gate was red only on the trigger test that POOL-01 fixed on `dev` (+0 non-test lines, +28 test lines; each changed file 15 of 15 under load) | running. Causes named: the daemon's own trigger tick fills the store cache the asset test expects empty; a gate is visible before its checkpoint has the run id; the workbench journey built real HTTP clients. The engine's wall-clock tests were measured and left: they need the clock change of TEAM-12D | task/TEAM-12C (ff3ba5aa), .worktrees/TEAM-12C | 2026-12-20 |
+| TEAM-12D | A | implementing (the coordinator's clock comes from tokio, so the timeout tests run on a paused clock) | — | — | task/TEAM-12D, .worktrees/TEAM-12D | 2026-12-20 |
 | TEAM-07D | A | merged (f43de595): the prompt names the output the node asks for; one Spec writer is asked for the Size line | green (fast, the orchestrator's run on the branch with the feature tip: +160 non-test lines, +392 test lines) | FIX, both findings fixed in one run and checked | feature/EPC-007-TEAM | 2026-12-20 |
 | TEAM-07A | A | merged | green (fast; +60 non-test lines; engine tests green; no golden file changed) | SHIP | feature/EPC-007-TEAM (03094065) | 2026-12-19 |
 | TEAM-07B | A | merged | green (fast; +193 non-test lines, +267 test lines), and verified by the orchestrator together with the feature tip | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (e6a0b189) | 2026-12-19 |
