@@ -13,7 +13,7 @@
 //! answers that one file of the diff on screen with its hunks, large or generated (DIFF-05B).
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -29,8 +29,9 @@ use axum::{
 };
 use flow_contracts::{
     CardDiffResponse, CardFolderCommits, CardId, ContractError, DiffFileStat, DiffLinesResponse,
-    DiffSummary, FieldValidationError, SessionId, UpdateViewedFilesRequest, card_branch_name,
-    is_safe_relative_path, session_branch_name,
+    DiffSummary, FieldValidationError, LinkedFolder, ReviewComment, ReviewCommentSide, Session,
+    SessionCard, SessionId, UpdateViewedFilesRequest, card_branch_name, is_safe_relative_path,
+    session_branch_name,
 };
 use flow_git_cas::{
     CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff,
@@ -91,8 +92,8 @@ struct CardInFolder {
     commits: Option<CardFolderCommits>,
 }
 
-/// 422 naming `field`: a bad query.
-fn bad(field: &str, code: &str, why: &str) -> Spec002ApiError {
+/// 422 naming `field`: a bad query or body field.
+pub(crate) fn bad(field: &str, code: &str, why: &str) -> Spec002ApiError {
     let field = FieldValidationError {
         field: field.to_owned(),
         code: code.to_owned(),
@@ -120,6 +121,141 @@ fn git_err(err: ContractError) -> Spec002ApiError {
         return refused("diff", "diff_unavailable", why.clone());
     }
     DaemonError::Contract(err).into()
+}
+
+fn card_in_folder(
+    store: Arc<WorkspaceStore>,
+    session: &Session,
+    card: &SessionCard,
+    folder: LinkedFolder,
+) -> CardInFolder {
+    let binding = (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
+    let commits = (card.folder_commits.iter().flatten()).find(|c| c.folder_id == folder.id);
+    CardInFolder {
+        card_branch: card_branch_name(&session.id, &card.code),
+        session_branch: (binding.and_then(|b| b.session_branch.clone()))
+            .unwrap_or_else(|| session_branch_name(&session.id)),
+        commits: commits.cloned(),
+        store,
+        session_id: session.id.clone(),
+        card_id: card.id.clone(),
+        folder_id: folder.id,
+        repo: folder.path,
+    }
+}
+
+/// The card's first folder of `session` that currently has a non-empty diff, falling back to
+/// `card.folder_id` or the session's first folder when no folder has a diff yet.
+pub(crate) async fn default_comment_folder_id(
+    store: &Arc<WorkspaceStore>,
+    session: &Session,
+    card: &SessionCard,
+) -> ApiResult<String> {
+    let folders = session_folders(store, session).await?;
+    let mut candidates = Vec::with_capacity(folders.len());
+    if let Some(preferred) = card.folder_id.as_deref()
+        && let Some(folder) = folders.iter().find(|f| f.id == preferred)
+    {
+        candidates.push(folder.clone());
+    }
+    for folder in &folders {
+        if card.folder_id.as_deref() != Some(folder.id.as_str()) {
+            candidates.push(folder.clone());
+        }
+    }
+    if require_git().await.is_ok() {
+        for folder in &candidates {
+            if !detect_git_repo_readonly(&folder.path) {
+                continue;
+            }
+            let cif = card_in_folder(Arc::clone(store), session, card, folder.clone());
+            if let Ok((diff, _, _)) = current(&cif, false, None).await
+                && !diff.files.is_empty()
+            {
+                return Ok(cif.folder_id);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .map(|f| f.id)
+        .ok_or_else(|| Spec002ApiError::not_found("This session has no folder."))
+}
+
+/// Re-anchors a card's inline review comments against the head of the card's branch (or its
+/// recorded merged head) in each comment's folder, reading only Git objects and writing nothing.
+pub(crate) async fn reanchor_card_comments(
+    store: &WorkspaceStore,
+    session: &Session,
+    card: &SessionCard,
+    comments: &[ReviewComment],
+) -> Result<Vec<ReviewComment>, DaemonError> {
+    if !comments.iter().any(|c| c.side == ReviewCommentSide::New) {
+        return Ok(comments.to_vec());
+    }
+    let folders = session_folders(store, session).await?;
+    let mut paths_by_folder: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for comment in comments {
+        if comment.side == ReviewCommentSide::New {
+            paths_by_folder
+                .entry(comment.folder_id.as_str())
+                .or_default()
+                .insert(comment.path.as_str());
+        }
+    }
+    let card_branch = card_branch_name(&session.id, &card.code);
+    let mut files_by_folder: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for (folder_id, paths) in paths_by_folder {
+        let Some(folder) = folders.iter().find(|f| f.id == folder_id) else {
+            continue;
+        };
+        if !detect_git_repo_readonly(&folder.path) {
+            continue;
+        }
+        let commits = (card.folder_commits.iter().flatten()).find(|c| c.folder_id == folder.id);
+        let head = commits
+            .and_then(|c| {
+                c.merged_base_sha
+                    .as_deref()
+                    .zip(c.merged_head_sha.as_deref())
+            })
+            .map(|(_, head)| head.to_owned())
+            .or_else(|| {
+                card_branch
+                    .as_deref()
+                    .and_then(|b| branch_head_readonly(&folder.path, b))
+            });
+        let Some(head) = head else {
+            continue;
+        };
+        let mut files = BTreeMap::new();
+        for path in paths {
+            if safe_path(path).is_err() {
+                continue;
+            }
+            if let Ok(bytes) = file_raw(&folder.path, &head, path).await {
+                let lines = String::from_utf8_lossy(&bytes)
+                    .split_terminator('\n')
+                    .map(str::to_owned)
+                    .collect();
+                files.insert(path.to_owned(), lines);
+            }
+        }
+        files_by_folder.insert(folder_id, files);
+    }
+    let empty = BTreeMap::new();
+    let mut reanchored = Vec::with_capacity(comments.len());
+    for comment in comments {
+        let files = files_by_folder
+            .get(comment.folder_id.as_str())
+            .unwrap_or(&empty);
+        reanchored.extend(flow_engine::review_comments::reanchor_comments(
+            std::slice::from_ref(comment),
+            files,
+        ));
+    }
+    Ok(reanchored)
 }
 
 /// The session's card `card_id` and its folder: the query's `folder`, else the card's own,
@@ -150,7 +286,7 @@ async fn find(
             .await?
             .into_write_result(format!("Session '{session_id}' not found"))?
     };
-    let Some(card) = session.cards.iter().find(|c| c.id == card_id) else {
+    let Some(card) = session.cards.iter().find(|c| c.id == card_id).cloned() else {
         return Err(Spec002ApiError::not_found(format!(
             "Card '{card_id}' not found"
         )));
@@ -170,19 +306,7 @@ async fn find(
         return Err(refused("folder", "not_a_git_repository", why));
     }
     require_git().await?;
-    let binding = (session.folder_bindings.iter().flatten()).find(|b| b.folder_id == folder.id);
-    let commits = (card.folder_commits.iter().flatten()).find(|c| c.folder_id == folder.id);
-    Ok(CardInFolder {
-        card_branch: card_branch_name(&session_id, &card.code),
-        session_branch: (binding.and_then(|b| b.session_branch.clone()))
-            .unwrap_or_else(|| session_branch_name(&session_id)),
-        commits: commits.cloned(),
-        store,
-        session_id,
-        card_id,
-        folder_id: folder.id,
-        repo: folder.path,
-    })
+    Ok(card_in_folder(store, &session, &card, folder))
 }
 
 /// Whether the Git on `PATH` is 2.44 or newer (`check-attr --source`, `GIT_NO_LAZY_FETCH`),
@@ -363,7 +487,7 @@ async fn get_diff(
 
 /// `path` when it is a relative path inside the folder that names one file exactly, else 422,
 /// before any Git is asked.
-fn safe_path(path: &str) -> ApiResult<&str> {
+pub(crate) fn safe_path(path: &str) -> ApiResult<&str> {
     if !is_safe_relative_path(path) {
         return Err(bad(
             "path",

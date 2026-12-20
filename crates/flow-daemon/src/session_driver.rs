@@ -3732,7 +3732,30 @@ impl Driver {
         let card = cards
             .into_iter()
             .find(|c| Some(&c.id) == key.card_id.as_ref());
-        let feedback = self.feedback(&key);
+        let feedback = match (self.feedback(&key), session.as_ref(), card.as_ref()) {
+            (Some(note), Some(session), Some(card)) => {
+                let comments = self
+                    .store
+                    .db()
+                    .list_review_comments(&self.sid, &card.id)
+                    .await?;
+                let reanchored = Box::pin(crate::diff_routes::reanchor_card_comments(
+                    &self.store,
+                    session,
+                    card,
+                    &comments,
+                ))
+                .await?;
+                let brief = flow_engine::review_comments::open_comments_brief(&reanchored);
+                let combined = match (note.trim().is_empty(), brief.is_empty()) {
+                    (_, true) => note,
+                    (true, false) => brief,
+                    (false, false) => format!("{}\n\n{brief}", note.trim()),
+                };
+                Some(combined)
+            }
+            (feedback, _, _) => feedback,
+        };
         // A review node that no step (or no open card's builder) of the session feeds cannot
         // send back.
         let no_send_back = (self.graph.nodes.iter())

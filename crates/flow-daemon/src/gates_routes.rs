@@ -13,9 +13,10 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    Actor, BoardColumn, CardExecutionState, CardId, EventStore, GateConflict, GateConflictReason,
-    GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind, NewEvent, OpenGate,
-    SelectCardsRequest, Session, SessionCard, SessionEvent, SessionId, now_utc_ms,
+    Actor, BoardColumn, CardExecutionState, CardId, EventStore, FieldValidationError, GateConflict,
+    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
+    NewEvent, OpenGate, ReviewCommentState, SelectCardsRequest, Session, SessionCard, SessionEvent,
+    SessionId, now_utc_ms,
 };
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
@@ -86,7 +87,16 @@ async fn decide_gate(
     Json(req): Json<GateDecisionRequest>,
 ) -> Result<Accepted, GateRouteError> {
     let (sid, gate_id) = (SessionId::new(id), GateId::new(gate_id));
-    record_decision(&state, sid, gate_id, req.expected_version, req.decision).await
+    let confirm = req.confirm_open_comments.unwrap_or(false);
+    record_decision(
+        &state,
+        sid,
+        gate_id,
+        req.expected_version,
+        req.decision,
+        confirm,
+    )
+    .await
 }
 
 async fn select_cards(
@@ -97,7 +107,7 @@ async fn select_cards(
     let (sid, gate_id) = (SessionId::new(id), GateId::new(gate_id));
     let item_ids = req.card_ids.into_iter().map(|c| c.0).collect();
     let decision = GateDecision::Select { item_ids };
-    record_decision(&state, sid, gate_id, req.expected_version, decision).await
+    record_decision(&state, sid, gate_id, req.expected_version, decision, false).await
 }
 
 async fn record_decision(
@@ -106,9 +116,19 @@ async fn record_decision(
     gate_id: GateId,
     version: NonZeroU32,
     decision: GateDecision,
+    confirm_open_comments: bool,
 ) -> Result<Accepted, GateRouteError> {
     let (store, session) = find_session_store_for_write(state, &sid).await?;
-    let decided = decide_in_store(store.db(), &session, gate_id, version, decision).await;
+    let decided = decide_in_store_as_inner(
+        store.db(),
+        &session,
+        gate_id,
+        version,
+        decision,
+        Actor::User,
+        confirm_open_comments,
+    )
+    .await;
     // A gate already closed may have been decided by a daemon that stopped before it woke
     // the driver: waking it again is harmless.
     let closed = matches!(&decided, Err(GateRouteError::Conflict(c)) if c.reason == GateConflictReason::Closed);
@@ -139,9 +159,10 @@ pub async fn decide_in_store(
 /// (`Actor::System`) may select no card when the Backlog is empty.
 ///
 /// # Errors
-/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate or the
-/// wrong kind of decision, 422 for an empty selection, a card not on the board or (for the
-/// user's choice) a card put off for later or waiting on a card that does not exist.
+/// 404 for an unknown gate, 409 ([`GateConflict`]) for a stale version, a closed gate, the
+/// wrong kind of decision or open inline comments, 422 for an empty send-back note without drafts,
+/// an empty selection, a card not on the board or (for the user's choice) a card put off for later
+/// or waiting on a card that does not exist.
 pub async fn decide_in_store_as(
     db: &WorkspaceDb,
     session: &Session,
@@ -150,6 +171,19 @@ pub async fn decide_in_store_as(
     decision: GateDecision,
     by: Actor,
 ) -> Result<GateDecisionRecord, GateRouteError> {
+    decide_in_store_as_inner(db, session, gate_id, version, decision, by, false).await
+}
+
+async fn decide_in_store_as_inner(
+    db: &WorkspaceDb,
+    session: &Session,
+    gate_id: GateId,
+    version: NonZeroU32,
+    decision: GateDecision,
+    by: Actor,
+    confirm_open_comments: bool,
+) -> Result<GateDecisionRecord, GateRouteError> {
+    let by_person = by == Actor::User;
     let gates = db.list_gates(Some(&session.id)).await?;
     let Some((gate, open)) = gates.into_iter().find(|(g, _)| g.gate_id == gate_id) else {
         return Err(Spec002ApiError::not_found(format!("Gate '{gate_id}' not found")).into());
@@ -180,12 +214,55 @@ pub async fn decide_in_store_as(
     }
     check(&gate, open, version, &decision)?;
     // The note reaches an agent's prompt: it is scanned like any other note before anything
-    // is written.
-    if let GateDecision::SendBack { note } = &decision
-        && let Err(mut err) = ensure_no_secret(note)
+    // is written. An empty note is accepted on a card gate only when the card has draft comments.
+    if let GateDecision::SendBack { note } = &decision {
+        if let Err(mut err) = ensure_no_secret(note) {
+            err.field = "decision.note".to_owned();
+            return Err(Spec002ApiError::from(err).into());
+        }
+        if note.trim().is_empty() {
+            let has_drafts = match gate.card_id.as_ref() {
+                Some(card_id) => db
+                    .list_review_comments(&session.id, card_id)
+                    .await?
+                    .iter()
+                    .any(|c| c.state == ReviewCommentState::Draft),
+                None => false,
+            };
+            if !has_drafts {
+                let why = "Add a note explaining what to change, or leave at least one inline draft comment.";
+                return Err(Spec002ApiError::unprocessable(
+                    why,
+                    vec![FieldValidationError {
+                        field: "decision.note".to_owned(),
+                        code: "empty_note".to_owned(),
+                        message: why.to_owned(),
+                    }],
+                )
+                .into());
+            }
+        }
+    }
+    if matches!(decision, GateDecision::Approve)
+        && by == Actor::User
+        && !confirm_open_comments
+        && let Some(card_id) = gate.card_id.as_ref()
     {
-        err.field = "decision.note".to_owned();
-        return Err(Spec002ApiError::from(err).into());
+        let open_count = db.count_open_review_comments(&session.id, card_id).await?;
+        if open_count > 0 {
+            let plural = if open_count == 1 {
+                "comment"
+            } else {
+                "comments"
+            };
+            return Err(GateRouteError::Conflict(GateConflict {
+                error: format!(
+                    "This card still has {open_count} open review {plural}; confirm approval to continue anyway."
+                ),
+                reason: GateConflictReason::OpenComments,
+                current_version: gate.version,
+            }));
+        }
     }
     if let GateDecision::Select { item_ids } = &decision {
         let unknown = item_ids
@@ -224,6 +301,14 @@ pub async fn decide_in_store_as(
             reason: GateConflictReason::Stale,
             current_version: now.version,
         }));
+    }
+    // Only a person's send back releases the person's drafts; the system's own leaves them.
+    if matches!(decision, GateDecision::SendBack { .. })
+        && by_person
+        && let Some(card_id) = gate.card_id.as_ref()
+    {
+        db.promote_draft_review_comments(&session.id, card_id, record.decided_at_utc_ms)
+            .await?;
     }
     let event = SessionEvent::GateResolved {
         gate_id,

@@ -1797,7 +1797,7 @@ function parseGateConflict(value: unknown): GateConflict | null {
   const reason = value['reason'];
   const version = value['current_version'];
   const error = value['error'];
-  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind') || typeof version !== 'number' || typeof error !== 'string') {
+  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind' && reason !== 'open_comments') || typeof version !== 'number' || typeof error !== 'string') {
     return null;
   }
   return { error, reason, current_version: version };
