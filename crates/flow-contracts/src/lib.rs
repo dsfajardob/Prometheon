@@ -152,9 +152,12 @@ pub use sessions_turns::{
 };
 pub use settings::AppSettings;
 pub use storage::{
-    AGENT_FILE_SCHEMA_VERSION, DaemonSettingsFile, FLOW_FILE_SCHEMA_VERSION,
-    PROJECT_SETTINGS_SCHEMA_VERSION, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
-    StorageVersionHeader, UnknownKeys,
+    AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
+    BackupContentCounts, DAILY_BACKUP_INTERVAL_MS, DaemonSettingsFile, DailyBackupSchedule,
+    FLOW_FILE_SCHEMA_VERSION, PROJECT_SETTINGS_SCHEMA_VERSION, RestorePreview,
+    RestoreReplacementCounts, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
+    StorageUsageBreakdown, StorageUsageCategory, StorageUsageCategoryEntry, StorageVersionHeader,
+    UnknownKeys,
 };
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
