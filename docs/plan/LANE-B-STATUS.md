@@ -4,7 +4,7 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 in progress (`B0-00`, `B0-01`, `B0-06`, `B0-02`, `B0-04`, `B0-05`, `B0-03A` done; `B0-03B` implementing; `B0-03C` committed & waiting to gate; next: B1 EPC-010).
+- B0 finishing (`B0-00`, `B0-01`, `B0-06`, `B0-02`, `B0-04`, `B0-05`, `B0-03A`, `B0-03B` done; `B0-03C` gating; next: B1 EPC-010).
 - No sub-agents running.
 
 ## Done on lane-b
@@ -14,7 +14,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-02` — Fixed test-side races in 3 flaky tests (`wait_completed`, POSIX `sleep 10` shim, orphan reap poll); `--fast` gate exit 0 + 15/15 stress runs passed (`90fece8b`).
 - `B0-04` — Added Tauri `on_download` handler (pure URL/path guards + unit tests) and deferred blob URL revoke in `DataStorageSection.tsx` (`--fast` gate exit 0 incl. `flow-tauri`; `66221955`).
 - `B0-05` — Trigger follow-ups: `day_zones` boundary inheritance, 7-day chunked bounded `missed_slots` offset probes, `preexisting_files` metadata-only `ctime` guard + Unix test, `SessionWorkspace` dropped-attachment toast + test (spring-forward test already existed on `dev`); `--fast` gate exit 0 (`e5159dd6`).
-- `B0-03A` — Prompt Lab backend: `PluginRefusal::PluginUninstalling`, fenced judge prompt outputs, `PUT /limits` + `labApiClient.putLimits`, label-only rename keeps outputs, `adopt` `before: null` when history write did not record a new revision, global agent `Original` baseline recorded only after save succeeds (`--fast` gate exit 0 incl. Specta; merged in this commit).
+- `B0-03A` — Prompt Lab backend: `PluginRefusal::PluginUninstalling`, fenced judge prompt outputs, `PUT /limits` + `labApiClient.putLimits`, label-only rename keeps outputs, `adopt` `before: null` when history write did not record a new revision, global agent `Original` baseline recorded only after save succeeds (`--fast` gate exit 0 incl. Specta; `51ab6a06`).
+- `B0-03B` — Prompt Lab backend integration tests covering plugin-off during limit hold, `put_mark` 409/`no_such_cell`, label-only rename & `PUT /limits`, `plugin_uninstalling` 409, `adopt` `before: null`, and failed global save writing no baseline (`--fast` gate exit 0; merged in this commit).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
@@ -32,7 +33,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | ~9 | 7 | 78% | in progress | now | 2026-12-19 |
+| B0 | — | Setup, flaky tests, backlog | ~9 | 8 | 89% | in progress | now | 2026-12-19 |
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | queued | now | 2026-12-19 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
@@ -53,9 +54,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| B0-03B | B | implementing | — | — | task/B0-03B | 2026-12-19 |
-| B0-03C | B | queued | — | — | task/B0-03C | 2026-12-19 |
+| B0-03C | B | gate | — | — | task/B0-03C | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
-- Runs per task: none yet (direct edits under 25 non-test lines per `RULES.md` Routing for B0-01/02/06).
+- 2026-12-19 19:50 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 97% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
+- Runs per task: none yet (direct edits for B0-00..06).
