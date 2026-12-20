@@ -702,6 +702,8 @@ pub enum PluginRefusal {
     DataFileTooLarge,
     /// A run, a plugin call or a session hook is using the plugin right now.
     RunInProgress,
+    /// The plugin is being uninstalled right now and accepts no new work.
+    PluginUninstalling,
     /// A known project's store cannot be opened, so the change cannot be made there.
     ProjectUnavailable {
         workspace: PathBuf,
