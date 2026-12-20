@@ -1,17 +1,16 @@
 //! A card's loop inside a per-card step, read from the flow's graph, and what each of its
 //! rounds and its end mean for the card (HC7, zero I/O). The loop is found by the graph's shape
 //! only: a checker is a member of the step with a `LoopBack` edge into the step's loop node,
-//! a writer any other agent member of the step.
+//! a writer any other agent member of the step that has no gate role.
 
 use std::num::NonZeroU32;
 
 use flow_contracts::{
     BoardColumn, BreakReason, CardId, CardMoveReason, EdgeKind, FlowGraph, FlowNode, FlowTurnDef,
     NodeExecutionSnapshot, NodeId, NodeKind, PortId, StepId, StepMode, ports,
-    session_runtime::GateKind,
 };
 
-use super::state::SessionState;
+use super::state::{PlannedTurn, SessionState};
 use crate::output_checks::answer_approval;
 
 /// The loop of one step.
@@ -23,7 +22,7 @@ pub struct CardLoop {
     pub max_iterations: u32,
     /// The members whose answer goes back into the loop node, in graph order.
     pub checkers: Vec<NodeId>,
-    /// The step's other agent members, in graph order.
+    /// The step's other agent members without a gate role, in graph order.
     pub writers: Vec<NodeId>,
 }
 
@@ -76,6 +75,7 @@ pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
         .collect();
     let writers = (members.iter())
         .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| n.ui_meta.as_ref().is_none_or(|m| m.gate_role.is_none()))
         .filter(|n| !checkers.contains(&n.id))
         .map(|n| n.id.clone())
         .collect();
@@ -125,6 +125,28 @@ pub fn round_move(
     RoundMove { reason, iteration }
 }
 
+/// The move a card in `column` asks for when a unit of its per-card step starts: `verdict_step`
+/// says the step hands in a verdict, `sent_back` that this attempt follows a send back at a
+/// gate. A card in the Backlog or Blocked is `started`; one In progress is `checking` when the
+/// step hands in a verdict, else it starts again where it stood; one in To test is `started`
+/// again by a writing step (a unit that starts over, or the next writing step of the card); one
+/// in Human review goes back to work only after a send back (`sent_back`). Done moves nothing.
+#[must_use]
+pub const fn start_move(
+    column: BoardColumn,
+    verdict_step: bool,
+    sent_back: bool,
+) -> Option<CardMoveReason> {
+    match column {
+        BoardColumn::Backlog | BoardColumn::Blocked => Some(CardMoveReason::Started),
+        BoardColumn::InProgress if verdict_step => Some(CardMoveReason::Checking),
+        BoardColumn::ToTest if !verdict_step => Some(CardMoveReason::Started),
+        BoardColumn::HumanReview if sent_back => Some(CardMoveReason::SentBack),
+        BoardColumn::InProgress | BoardColumn::ToTest | BoardColumn::HumanReview => None,
+        BoardColumn::Done => None,
+    }
+}
+
 /// How the loop ended in a run whose node snapshots are `nodes`, with the loop node's rounds.
 /// A loop that broke on its data condition (`DataConditionMet`) is approved, whatever its
 /// checker answered: the flow declared that condition as the loop's good end and the engine
@@ -158,21 +180,23 @@ pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> Lo
     }
 }
 
-/// The move of a card that left its per-card line: `passed_checks` when it passed its
-/// per-card steps and a later step still reviews it, `checks_not_passed` when it did not pass
-/// and a per-card step declares a card gate, else `next_round`. `None` when nothing still
-/// reviews it: it goes Done.
+/// The move of a card that left its per-card line: `passed_checks` when the checks of its
+/// per-card steps passed and a later step or a card gate still reviews it, `checks_not_passed`
+/// when they did not and a per-card step declares a card gate, else `next_round`. `None` when
+/// nothing still reviews it: it goes Done.
 #[must_use]
 pub fn left_line_move(state: &SessionState, card_id: &CardId) -> Option<CardMoveReason> {
     if state.card_approved(card_id) {
         return None;
     }
-    if state.passed(card_id) {
+    let per_card = state.turns.iter().filter(|t| t.per_card());
+    if per_card
+        .clone()
+        .all(|t| state.checks_passed(t, Some(card_id)))
+    {
         return Some(CardMoveReason::PassedChecks);
     }
-    let gated = (state.turns.iter()).any(|t| {
-        t.per_card() && (t.step.gate.as_ref()).is_some_and(|g| g.kind == GateKind::ApproveCard)
-    });
+    let gated = per_card.clone().any(PlannedTurn::gates_cards);
     Some(if gated {
         CardMoveReason::ChecksNotPassed
     } else {
@@ -245,6 +269,15 @@ mod tests {
         };
         assert_eq!(found, expected);
         assert_eq!(card_loop(&graph, &StepId::from("turn_1_spec")), None);
+        // A node with a gate role in the step is no writer.
+        let mut gated = graph;
+        let front = (gated.nodes.iter_mut()).find(|n| n.id.as_str() == "agent-frontend-dev");
+        let meta = front
+            .and_then(|n| n.ui_meta.as_mut())
+            .ok_or("no frontend dev")?;
+        meta.gate_role = Some(flow_contracts::FlowGateRole::HumanReview);
+        let found = card_loop(&gated, &StepId::from(IMPL)).ok_or("no loop")?;
+        assert_eq!(found.writers, ids(&["agent-backend-dev"]));
         Ok(())
     }
 
@@ -288,6 +321,70 @@ mod tests {
                 "{node} {iteration} {column:?}"
             );
         }
+    }
+
+    #[test]
+    fn start_move_says_what_a_starting_unit_asks_of_its_card() {
+        use BoardColumn::{Backlog, Blocked, Done, HumanReview, InProgress, ToTest};
+        use CardMoveReason::{Checking, SentBack, Started};
+        // (column, the step hands in a verdict, after a send back, the move)
+        for (column, verdict, sent_back, reason) in [
+            (Backlog, false, false, Some(Started)),
+            (Backlog, true, false, Some(Started)),
+            (Blocked, false, false, Some(Started)),
+            (Blocked, true, true, Some(Started)),
+            (InProgress, false, false, None),
+            (InProgress, true, false, Some(Checking)),
+            (ToTest, false, false, Some(Started)),
+            (ToTest, true, false, None),
+            (HumanReview, false, true, Some(SentBack)),
+            (HumanReview, true, true, Some(SentBack)),
+            (HumanReview, false, false, None),
+            (Done, false, true, None),
+            (Done, true, false, None),
+        ] {
+            let got = start_move(column, verdict, sent_back);
+            assert_eq!(got, reason, "{column:?} {verdict} {sent_back}");
+        }
+    }
+
+    /// A daemon restart in the middle of a loop leaves the card in To test and starts the
+    /// unit's run again at round 1: the start puts the card back In progress, so the checker's
+    /// first start moves it to To test again and the writer's second round brings it back.
+    #[test]
+    fn a_unit_started_again_in_the_middle_of_its_loop_moves_its_card_as_a_first_run() {
+        use super::super::cards::{Mover, check_move};
+        let l = CardLoop {
+            loop_node: NodeId::from("loop"),
+            max_iterations: 3,
+            checkers: ids(&["check"]),
+            writers: ids(&["dev"]),
+        };
+        let mut column = BoardColumn::ToTest;
+        let mut moves = Vec::new();
+        let mut apply = |column: &mut BoardColumn, reason: Option<CardMoveReason>| {
+            if let Some(reason) = reason
+                && let Ok(to) = check_move(reason, Mover::Run, *column)
+            {
+                moves.push((reason, to));
+                *column = to;
+            }
+        };
+        let first = start_move(column, false, false);
+        apply(&mut column, first);
+        for (node, iteration) in [("dev", 1), ("check", 1), ("dev", 2), ("check", 2)] {
+            let found = round_move(&l, &NodeId::from(node), iteration, column).reason;
+            apply(&mut column, found);
+        }
+        use BoardColumn::{InProgress, ToTest};
+        use CardMoveReason::{Checking, FindingsReturned, Started};
+        let want = [
+            (Started, InProgress),
+            (Checking, ToTest),
+            (FindingsReturned, InProgress),
+            (Checking, ToTest),
+        ];
+        assert_eq!(moves, want);
     }
 
     fn snapshot(
@@ -407,6 +504,9 @@ mod tests {
             (&per_card, true, None, Some(PassedChecks)),
             (&per_card, false, Some(false), Some(NextRound)),
             (&gate, false, Some(false), Some(ChecksNotPassed)),
+            // Its card gate still reviews a card that passed: it does not go Done yet.
+            (&gate, false, Some(true), Some(PassedChecks)),
+            (&gate, false, None, Some(PassedChecks)),
         ] {
             let mut turns = vec![turn("impl", 1, impl_step.clone())?];
             if reviewed {

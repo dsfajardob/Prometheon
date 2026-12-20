@@ -799,6 +799,32 @@ impl WorkspaceDb {
         }))
     }
 
+    /// The nodes of `run_ids` whose latest iteration is running now, in one query.
+    pub async fn running_nodes(
+        &self,
+        run_ids: &[RunId],
+    ) -> Result<Vec<(RunId, NodeId)>, DaemonError> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = run_ids.iter().map(RunId::as_str).collect();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT nr.run_id, nr.node_id FROM node_runs nr
+             WHERE nr.run_id IN (SELECT value FROM json_each(?1)) AND nr.status = ?2
+               AND nr.iteration = (SELECT MAX(iteration) FROM node_runs
+                                   WHERE run_id = nr.run_id AND node_id = nr.node_id)
+             ORDER BY nr.run_id, nr.node_id",
+        )
+        .bind(serde_json::to_string(&ids)?)
+        .bind(node_run_status_to_str(NodeRunStatus::Running))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(run, node)| (RunId::new(run), NodeId(node)))
+            .collect())
+    }
+
     /// Returns `true` if a run record with `run_id` exists in this workspace store.
     pub async fn run_exists(&self, run_id: &RunId) -> Result<bool, DaemonError> {
         let row = sqlx::query("SELECT 1 AS present FROM runs WHERE id = ?1 LIMIT 1")

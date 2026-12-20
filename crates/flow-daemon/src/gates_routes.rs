@@ -21,6 +21,7 @@ use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
     session_engine::{
         lifecycle::is_ended,
+        progress::unchosen_prerequisite,
         waves::{compute_waves, transitive_prerequisites},
     },
 };
@@ -213,7 +214,8 @@ pub async fn decide_in_store_as(
 
 /// Why the first chosen card that can never be implemented is refused: it is put off for
 /// later (or waits on such a card), or it waits, directly or through other cards, on a code no
-/// card of the session has. `None` when every chosen card may run.
+/// card of the session has, or a card of the session it waits for directly is neither Done
+/// nor chosen too. `None` when every chosen card may run.
 fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
     let cards = session.cards.as_slice();
     let later = compute_waves(session.id.clone(), cards, &[], None).later_codes;
@@ -243,7 +245,10 @@ fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
             ));
         }
     }
-    None
+    unchosen_prerequisite(cards, item_ids).map(|(card, prerequisite)| {
+        let (code, before) = (&card.code, &prerequisite.code);
+        format!("Card {code} waits for the card {before}, which is not done: choose {before} too")
+    })
 }
 
 /// How a decision of the system on a gate ended ([`decide_or_take_winner`]).

@@ -744,6 +744,7 @@ mod tests {
         let gate = EngineCommand::OpenGate {
             turn_id: TurnId::new("trn_plan"),
             kind: GateKind::SelectItems,
+            card_id: None,
         };
         assert_eq!(decide(&s), vec![gate]);
         let s = run(s, &[opened("g2", "plan", GateKind::SelectItems)?])?;
