@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
-import type { Actor, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
+import type { Actor, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
-import { Button, Textarea } from '@prometheon/ui';
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  Textarea,
+} from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
 import { formatDateTimeStamp } from './sessionFormatters';
@@ -53,12 +62,18 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const [identity, setIdentity] = useState<{ readonly key: string; readonly name: string | null } | null>(null);
   const [reviews, setReviews] = useState<readonly CardReviewEntry[]>([]);
+  const [comments, setComments] = useState<readonly ReviewComment[]>([]);
+  const [commentsVersion, setCommentsVersion] = useState<number>(0);
+  const [openCommentsDialog, setOpenCommentsDialog] = useState<{ readonly count: number; readonly message: string } | null>(null);
   const [historyExpanded, setHistoryExpanded] = useState<boolean | null>(null);
   const [sendBackOpen, setSendBackOpen] = useState<boolean>(false);
   const [note, setNote] = useState<string>('');
   const [busy, setBusy] = useState<boolean>(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const reviewReq = useRef(0);
+
+  const draftCount = comments.filter((c) => c.state === 'Draft').length;
+  const openCount = comments.filter((c) => c.state === 'Open').length;
 
   const cardFolderId = card.folder_id ?? folders[0]?.id ?? null;
   const identityKey = openGate === null ? null : `${openGate.gate_id}:${cardFolderId ?? ''}`;
@@ -96,13 +111,28 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     return (): void => { cancelled = true; };
   }, [client, identityKey, session.project_id, cardFolderId]);
 
-  const decide = (decision: GateDecision): void => {
+  const decide = (decision: GateDecision, options?: { readonly confirmOpenComments?: boolean | undefined }): void => {
     if (openGate === null || busy) return;
     setBusy(true);
     setRefusal(null);
-    void useSessionStore.getState().decideGate(openGate, decision, client ?? undefined).then((ok) => {
-      if (ok) { setSendBackOpen(false); setNote(''); fetchReviews(); }
-      else { const st = useSessionStore.getState(); setRefusal(st.lastGateError ?? st.errorMessage ?? 'The decision could not be saved.'); }
+    void useSessionStore.getState().decideGate(openGate, decision, client ?? undefined, options).then((ok) => {
+      if (ok) {
+        setSendBackOpen(false);
+        setNote('');
+        setOpenCommentsDialog(null);
+        fetchReviews();
+        setCommentsVersion((v) => v + 1);
+        return;
+      }
+      const st = useSessionStore.getState();
+      if (decision.decision === 'approve' && options?.confirmOpenComments !== true && st.lastGateConflictReason === 'open_comments') {
+        const message = st.lastGateError ?? 'This card still has open review comments.';
+        const match = /\b(\d+)\s+open\b/i.exec(message);
+        const parsed = match?.[1] !== undefined ? Number.parseInt(match[1], 10) : 0;
+        setOpenCommentsDialog({ count: openCount > 0 ? openCount : parsed, message });
+        return;
+      }
+      setRefusal(st.lastGateError ?? st.errorMessage ?? 'The decision could not be saved.');
     }).finally(() => { setBusy(false); });
   };
 
@@ -132,7 +162,9 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             </Button>
             {gateCanSendBack(openGate) && !sendBackOpen ? (
               <Button variant="secondary" size="sm" testId="card-review-send-back" disabled={busy} onClick={() => { setSendBackOpen(true); }}>
-                Send back
+                {draftCount > 0 ? (
+                  <>Send back (<span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft' : 'drafts'})</>
+                ) : 'Send back'}
               </Button>
             ) : null}
             {identityLoaded && identityName === null ? (
@@ -140,10 +172,15 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
             ) : null}
           </div>
           {sendBackOpen ? (
-            <form onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const t = note.trim(); if (t.length > 0) decide({ decision: 'send_back', note: t }); }} className="space-y-2">
-              <Textarea ariaLabel="What should change" testId="card-review-send-back-note" rows={2} required disabled={busy} value={note} onChange={(e) => { setNote(e.target.value); }} placeholder="What should change?" />
+            <form onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const t = note.trim(); if (t.length > 0 || draftCount > 0) decide({ decision: 'send_back', note: t }); }} className="space-y-2">
+              <Textarea ariaLabel="What should change" testId="card-review-send-back-note" rows={2} required={draftCount === 0} disabled={busy} value={note} onChange={(e) => { setNote(e.target.value); }} placeholder={draftCount > 0 ? 'Optional note' : 'What should change?'} />
+              {draftCount > 0 ? (
+                <p data-testid="card-review-draft-count" className="text-muted-foreground">
+                  <span className="tabular-nums">{String(draftCount)}</span> {draftCount === 1 ? 'draft comment' : 'draft comments'} will go with this send back.
+                </p>
+              ) : null}
               <div className="flex items-center gap-2">
-                <Button type="submit" variant="secondary" size="sm" testId="card-review-send-back-submit" disabled={busy || note.trim().length === 0}>Send back</Button>
+                <Button type="submit" variant="secondary" size="sm" testId="card-review-send-back-submit" disabled={busy || (note.trim().length === 0 && draftCount === 0)}>Send back</Button>
                 <Button type="button" variant="ghost" size="sm" testId="card-review-send-back-cancel" disabled={busy} onClick={() => { setSendBackOpen(false); setNote(''); }}>Cancel</Button>
               </div>
             </form>
@@ -198,5 +235,29 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     </section>
   ) : null;
 
-  return <CardDiffPage {...props} topBar={topBar} />;
+  return (
+    <>
+      <CardDiffPage {...props} topBar={topBar} onCommentsChange={setComments} commentsVersion={commentsVersion} />
+      <AlertDialog open={openCommentsDialog !== null && openGate !== null} onOpenChange={(open) => { if (!open) setOpenCommentsDialog(null); }}>
+        <AlertDialogContent testId="card-review-open-comments-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {openCommentsDialog !== null
+                ? `Merge with ${String(openCommentsDialog.count)} open ${openCommentsDialog.count === 1 ? 'comment' : 'comments'}?`
+                : ''}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{openCommentsDialog?.message}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="ghost" size="sm" autoFocus testId="card-review-open-comments-cancel" disabled={busy} onClick={() => { setOpenCommentsDialog(null); }}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" testId="card-review-open-comments-confirm" disabled={busy} onClick={() => { decide({ decision: 'approve' }, { confirmOpenComments: true }); }}>
+              Merge anyway
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
 }

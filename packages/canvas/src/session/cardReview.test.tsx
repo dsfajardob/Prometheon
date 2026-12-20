@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
+import type { CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, ReviewComment, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
@@ -53,6 +53,7 @@ function makeFixture(cards: readonly SessionCard[]): Session {
 interface StubState {
   gates: OpenGate[];
   reviews: CardReviewEntry[];
+  comments: ReviewComment[];
   identity: IdentityOverview;
   decideReply: { status: number; body: unknown };
   session: Session;
@@ -61,13 +62,14 @@ interface StubState {
 
 function installStub(init: Partial<StubState>): StubState {
   const state: StubState = {
-    gates: [], reviews: [], identity: identityOverview('Ada Lovelace'),
+    gates: [], reviews: [], comments: [], identity: identityOverview('Ada Lovelace'),
     decideReply: { status: 202, body: {} }, session: makeFixture([]), decides: [], ...init,
   };
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, req?: RequestInit): Promise<Response> => {
     const url = urlOf(input);
     if (url.includes('/api/git/identity')) return Promise.resolve(json(state.identity));
     if (url.includes('/reviews')) return Promise.resolve(json(state.reviews));
+    if (url.includes('/comments') && (req?.method === undefined || req.method === 'GET')) return Promise.resolve(json(state.comments));
     if (url.includes('/diff')) return Promise.resolve(json(DIFF));
     if (url.endsWith('/api/attention')) {
       return Promise.resolve(json(state.gates.map((g) => ({
@@ -266,5 +268,66 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     expect(await screen.findByTestId('card-review-merge')).toBeTruthy();
     expect(await screen.findByTestId('board-review-C-1')).toBeTruthy();
     expect(screen.queryByTestId('board-approve-C-1')).toBeNull();
+  });
+
+  const makeComment = (over: Partial<ReviewComment> = {}): ReviewComment => ({
+    id: 'cmt_1', session_id: 'ses_r', card_id: 'crd_1', folder_id: 'fld_api', commit_sha: 'head1',
+    path: 'src/a.ts', side: 'New', start_line: 1, end_line: 1, line_text: 'ok',
+    body: 'Fix edge case', state: 'Draft', anchor_status: 'Anchored', created_at_ms: 1, updated_at_ms: 1, ...over,
+  });
+
+  it('enables Send back with no note when drafts exist, names the draft count, and strictly parses comments', async () => {
+    const card = makeCard({ id: 'crd_1', session_id: 'ses_r', code: 'C-1', column: 'HumanReview', folder_id: 'fld_api', branch_name: 'b/C-1' });
+    const session = makeFixture([card]);
+    const stub = installStub({
+      session, gates: [makeGate({ version: 2 })],
+      comments: [makeComment({ id: 'c1', state: 'Draft' }), makeComment({ id: 'c2', state: 'Draft' })],
+    });
+    render(<CardReviewPanel session={session} card={card} folders={[FOLDER]} client={useSessionStore.getState().client} expanded={false} />);
+
+    const sendBackBtn = await screen.findByTestId('card-review-send-back');
+    await waitFor(() => { expect(sendBackBtn.textContent).toContain('2 drafts'); });
+    fireEvent.click(sendBackBtn);
+    expect(screen.getByTestId('card-review-draft-count').textContent).toContain('2 draft comments');
+    const submit = screen.getByTestId<HTMLButtonElement>('card-review-send-back-submit');
+    expect(submit.disabled).toBe(false);
+
+    stub.gates = [];
+    fireEvent.click(submit);
+    await waitFor(() => { expect(stub.decides).toHaveLength(1); });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'send_back', note: '' } });
+
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json([{ ...makeComment(), side: 'Sideways' }]))));
+    await expect(createSpec003ApiClient('http://daemon').listCardComments?.('ses_r', 'crd_1')).rejects.toThrow('ReviewComment[0].side');
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json({ ...makeComment(), state: 'Unknown' }))));
+    await expect(createSpec003ApiClient('http://daemon').updateCardComment?.('ses_r', 'crd_1', 'c1', { state: 'Resolved' })).rejects.toThrow('ReviewComment.state');
+  });
+
+  it('opens one AlertDialog when approval is refused for open comments and retries with confirm_open_comments', async () => {
+    const card = makeCard({ id: 'crd_1', session_id: 'ses_r', code: 'C-1', column: 'HumanReview', folder_id: 'fld_api', branch_name: 'b/C-1' });
+    const session = makeFixture([card]);
+    const stub = installStub({
+      session, gates: [makeGate({ version: 2 })],
+      comments: [makeComment({ id: 'c1', state: 'Open' }), makeComment({ id: 'c2', state: 'Open' })],
+      decideReply: { status: 409, body: { error: 'This card still has 2 open review comments; confirm approval to continue anyway.', reason: 'open_comments', current_version: 2 } },
+    });
+    render(<CardReviewPanel session={session} card={card} folders={[FOLDER]} client={useSessionStore.getState().client} expanded={false} />);
+
+    const mergeBtn = await screen.findByTestId('card-review-merge');
+    fireEvent.click(mergeBtn);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1);
+    expect(dialog.textContent).toContain('Merge with 2 open comments?');
+    expect(screen.queryByTestId('card-review-refusal')).toBeNull();
+    const classes = Array.from(dialog.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+
+    stub.decideReply = { status: 202, body: {} };
+    stub.gates = [];
+    fireEvent.click(screen.getByTestId('card-review-open-comments-confirm'));
+    await waitFor(() => { expect(stub.decides).toHaveLength(2); });
+    expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
+    expect(stub.decides[1]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
+    await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
   });
 });
