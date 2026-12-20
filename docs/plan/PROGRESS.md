@@ -65,7 +65,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | BOARD (01, 02, 02B, 03) | 4 | 0 | 0% | rows rewritten after the data model check; BOARD-01 in progress | feature/EPC-008-BOARD | 2026-12-20 |
 | A2 | 008 | WORK (01-06, 07) | 7 | 1 | 14% | WORK-07 merged (153615e1); 01-06 wait for BOARD and are rewritten when the feature opens (the plan's reshape note says how) | feature/EPC-008-WORK | 2026-12-20 |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
-| A2 | 008 | DIFF | 5 | 0 | 0% | queued | — | |
+| A2 | 008 | DIFF | 5 | 0 | 0% | started beside BOARD (its contract and its Git code need nothing from the move path): DIFF-01 in progress, rewritten to the ruling (workspace schema step 32) | feature/EPC-008-DIFF | 2026-12-20 |
 | A2 | 008 | REVIEW | 4 | 0 | 0% | queued | — | |
 | A2 | 008 | COMMENT (H2) | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | ADVICE | 3 | 0 | 0% | queued | — | |
@@ -126,6 +126,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | WORK-07 | A | merged (153615e1): the UI keeps every key of an agent file on import (it kept 21 of 41); parity tests for the agent file, both documents, the session template and three bindings | green (fast: tsc, lint, vitest 766) | SHIP, no required finding; what is left is a carried row (the parser of a bound harness node) | feature/EPC-008-WORK | 2026-12-20 |
 | BOARD-01 | A | implementing (Opus) | — | — | task/BOARD-01 in .worktrees/BOARD-01 | 2026-12-20 |
+| DIFF-01 | A | implementing (Opus) | — | — | task/DIFF-01 in .worktrees/DIFF-01 | 2026-12-20 |
 
 ## 7. Waiting on the user
 

@@ -41,7 +41,9 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 - **EPC-007 is on `dev` (2026-12-20, a5c678f4).** What it changes for Line B at its next merge
   of `dev`:
   - `WORKSPACE_SCHEMA_VERSION` is **31** (30 is the Prompt Lab column, 31 the card run
-    intervals). A step added on `lane-b` takes 32 or later.
+    intervals). Line A's EPC-008 takes 32 (`card_file_views`, DIFF-01, on the epic branch from
+    2026-12-20); a step added on `lane-b` is numbered above whatever is on `dev` when it merges,
+    as the rule above says.
   - The fix of the UI parsers named above (TEAM-11) is now on `dev`: no cherry-pick is needed.
   - `persist_flow_file_with_settings` (`crates/flow-daemon/src/flow_configs.rs`) takes
     `source: Option<FlowFileSource>` (settings, appetite policy, definition version) and then
