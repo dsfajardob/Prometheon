@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 639 | 345 | **54%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 189 | 30 | 16% | A1 EPC-007, TEAM: in work: TEAM-12B (fix run: a retried revision must not move the specification version back; a 500 the test tolerated is fixed at its source), TEAM-11 (UI cleanup, implemented, its report is awaited), TEAM-08 (goes on with b, c, d now that the shipped team runs). Then TEAM-10, the TEAM feature gate and review, the epic merge | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 640 | 345 | **54%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 190 | 30 | 16% | A1 EPC-007, TEAM: in work: TEAM-12B (fix run: a retried revision must not move the specification version back; a 500 the test tolerated is fixed at its source), TEAM-11 (UI cleanup, implemented, its report is awaited), TEAM-08 (goes on with b, c, d now that the shipped team runs). TEAM-10 (locked documents, templates) is dispatched; TEAM-12C (three more load-sensitive tests) follows. Then the TEAM feature gate and review, the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 48 | 44 | 92% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
+| 007 Spec and planning | 49 | 44 | 90% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 19 | 15 | 79% | in progress | feature/EPC-007-TEAM (1a14045e, holds the whole epic) | 2026-12-20 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 20 | 15 | 75% | in progress | feature/EPC-007-TEAM (1a14045e, holds the whole epic) | 2026-12-20 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -145,7 +145,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-11 | A | fix (run 2 of 2) | green (fast with Rust, first run: +151 non-test lines, +123 test lines; vitest 965) | FIX, three findings: (1) nested keys still dropped, on import and on every read from the daemon: 10 of the 20 keys of a node's overrides and a step's `allow_off_round_consults`, erased at the next save of the graph, and three valid values refused (old, also on `dev`); (2) a regression: a flow held for review was saved but not shown until a reload; (3) the Plan view warned on a one-card plan that the daemon accepts. DESIGN.md: no finding | task/TEAM-11, .worktrees/TEAM-11 | 2026-12-20 |
 | TEAM-07C | A | merged (de1e70f1): a per-card run keeps the order of the connections, so the checker's rejection reaches the developer | green (fast, the orchestrator's run; after the feature tip was merged in: engine, loop_feedback, owner_routing, spec002, spec005, golden files unchanged) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-12 | A | merged (5801e63a): the take-back test waits for a signal instead of a fixed sleep; the routes test's own store write reads again; two estimate tests | green (fast: +0 non-test lines, +181 test lines; checked again with the feature tip) | SHIP; it confirmed the daemon race in eleven handlers (row TEAM-12B) | feature/EPC-007-TEAM | 2026-12-20 |
-| TEAM-12B | A | fix (run 2 of 2) | green (fast, first run: +432 non-test lines, most of them moved, +237 test lines) | FIX, two findings: a retried specification revision could move the session's specification version backwards (new with this change); the test tolerated a 500 "database is locked" that is a real defect (a read-then-write transaction in `update_project_spec`; the fix run may change that function and its twin). Eleven of twelve handlers right | task/TEAM-12B, .worktrees/TEAM-12B | 2026-12-20 |
+| TEAM-12B | A | fixed (82f683a6), checked by the orchestrator; its gate is being run again on the branch with the feature tip | the implementer's run was red only on the trigger test that POOL-01 fixed on `dev` (+460 non-test lines, most of them moved, +249 test lines) | FIX, two findings, both fixed: a revision whose session part is retried answers 409 `spec_revised_meanwhile` when another revision landed; the two read-then-write transactions open write-first, and the test no longer accepts a 500 | task/TEAM-12B, .worktrees/TEAM-12B | 2026-12-20 |
+| TEAM-10 | A | implementing (a locked document holds in every later step; a template is judged by its content; nine items) | — | — | task/TEAM-10, .worktrees/TEAM-10 | 2026-12-20 |
 | TEAM-07D | A | merged (f43de595): the prompt names the output the node asks for; one Spec writer is asked for the Size line | green (fast, the orchestrator's run on the branch with the feature tip: +160 non-test lines, +392 test lines) | FIX, both findings fixed in one run and checked | feature/EPC-007-TEAM | 2026-12-20 |
 | TEAM-07A | A | merged | green (fast; +60 non-test lines; engine tests green; no golden file changed) | SHIP | feature/EPC-007-TEAM (03094065) | 2026-12-19 |
 | TEAM-07B | A | merged | green (fast; +193 non-test lines, +267 test lines), and verified by the orchestrator together with the feature tip | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (e6a0b189) | 2026-12-19 |
