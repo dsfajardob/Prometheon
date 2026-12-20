@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use axum::Json;
 use flow_contracts::{
     AppSettings, AttentionItem, AttentionKind, ContractError, ContractResult, CreateSessionRequest,
-    EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, SessionId,
+    EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, ProjectId, SessionId,
     SessionPreflightReport, SessionStatus, TriggerAttribution, TriggerConfig, TriggerId,
     TriggerKind, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, now_utc_ms,
     session_runtime::PauseReason, traits::EmergencyStopHook,
@@ -53,6 +53,10 @@ const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
 const HELD_RETRY_MS: i64 = 60_000;
 /// Ticks between two looks at whether the computer should be kept awake.
 const AWAKE_EVERY_TICKS: u32 = 15;
+/// A workspace whose read found no enabled trigger is not read again for this long. A trigger
+/// changed in this daemon clears the marks at once; one another instance writes is seen
+/// within this bound.
+const QUIET_MS: i64 = 60_000;
 
 /// Where the triggers read the time and the local offset from UTC: the computer's clock in the
 /// daemon, one a test sets in tests.
@@ -273,6 +277,9 @@ pub struct TriggerService {
     awake: Mutex<Option<Box<dyn KeepAwakeGuard>>>,
     /// The workspaces whose store a tick opened for writing and has not let go of yet.
     opened: Mutex<HashSet<PathBuf>>,
+    /// Per project with no enabled trigger: until when the tick skips its read ([`QUIET_MS`]),
+    /// and how many times the marks were cleared (a read from before a clear marks nothing).
+    quiet: Mutex<(HashMap<ProjectId, i64>, u64)>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -289,6 +296,7 @@ impl TriggerService {
             firing: tokio::sync::Mutex::default(),
             awake: Mutex::default(),
             opened: Mutex::default(),
+            quiet: Mutex::default(),
         }
     }
 
@@ -305,6 +313,20 @@ impl TriggerService {
     pub fn forget(&self, id: &TriggerId) {
         locked(&self.last_tick).remove(id);
         locked(&self.files).retain(|(t, _), _| t != id);
+        self.wake();
+    }
+
+    /// Every workspace is read again at the next tick (a trigger or a firing changed).
+    pub(crate) fn wake(&self) {
+        let mut quiet = locked(&self.quiet);
+        quiet.0.clear();
+        quiet.1 = quiet.1.wrapping_add(1);
+    }
+
+    /// Until when the tick skips the read of `project`'s workspace, if it does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quiet_until(&self, project: &ProjectId) -> Option<i64> {
+        locked(&self.quiet).0.get(project).copied()
     }
 }
 
@@ -596,6 +618,9 @@ async fn fire_as(
     let queued = outcome == TriggerRunOutcome::Queued;
     if !write_run(store.db(), &record, queued.then_some(&launch), false).await? {
         return Ok(None);
+    }
+    if queued {
+        state.triggers.wake();
     }
     if outcome == TriggerRunOutcome::Started {
         let started = start(state, store, config, record.idempotency_key, launch, now);
@@ -924,11 +949,28 @@ pub async fn tick(state: &AppState, now: i64) {
     };
     // One reading of the offsets for every trigger of this tick.
     let mut offsets = Offsets::new(state.triggers.clock());
-    for entry in entries {
+    let listed: HashSet<&ProjectId> = entries.iter().map(|e| &e.id).collect();
+    locked(&state.triggers.quiet)
+        .0
+        .retain(|id, _| listed.contains(id));
+    for entry in &entries {
+        let cleared = {
+            let quiet = locked(&state.triggers.quiet);
+            if quiet.0.get(&entry.id).is_some_and(|&until| now < until) {
+                continue;
+            }
+            quiet.1
+        };
         let Some(read) = state.workspaces.read_uncached(&entry.root_path).await else {
             continue;
         };
         let configs = list_triggers(read.db()).await.unwrap_or_default();
+        if !configs.iter().any(|c| c.enabled) {
+            let mut quiet = locked(&state.triggers.quiet);
+            if quiet.1 == cleared {
+                quiet.0.insert(entry.id.clone(), now + QUIET_MS);
+            }
+        }
         let mut ts = TickStore {
             state,
             read,

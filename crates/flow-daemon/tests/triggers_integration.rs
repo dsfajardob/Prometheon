@@ -889,3 +889,37 @@ async fn a_due_trigger_writes_under_the_lock_and_lets_go_once_nothing_holds_the_
     d.shutdown().await;
     Ok(())
 }
+
+/// WORK-08: a workspace with no enabled trigger is read once and then skipped for a minute,
+/// read again after it, and at once after a trigger there is turned on through its route,
+/// whose due slot then fires. Each read marks it quiet until a minute after that tick.
+#[tokio::test]
+async fn a_workspace_with_no_enabled_trigger_is_skipped_for_a_minute_or_until_one_changes()
+-> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let d = boot(data.path()).await?;
+    let project = new_project(&d, ws.path()).await?;
+    let id = flow_contracts::ProjectId::new(project["id"].as_str().unwrap_or_default());
+    let hourly = json!({"kind": "schedule", "schedule": {"every": "interval", "minutes": 60}});
+    let t = trigger(&d, &project, hourly, 9, None).await?;
+    let mut body = serde_json::to_value(&t)?;
+    body["enabled"] = json!(false);
+    let put = format!("/api/triggers/{}", t.id);
+    call(&d, Method::PUT, &put, body.clone()).await?;
+    // Far past the daemon's own ticks, which then skip the workspace too.
+    let at = clock_now(&d) + HOUR;
+    // (tick at, quiet until after it): read, skipped, read again after the minute.
+    for (now, until) in [(at, at), (at + 30_000, at), (at + 61_000, at + 61_000)] {
+        tick(d.state(), now).await;
+        assert_eq!(d.state().triggers.quiet_until(&id), Some(until + 60_000));
+    }
+    body["enabled"] = json!(true);
+    let on: TriggerConfig = serde_json::from_value(call(&d, Method::PUT, &put, body).await?)?;
+    assert_eq!(d.state().triggers.quiet_until(&id), None);
+    // Its first slot is due long before the old mark would have run out.
+    tick(d.state(), on.updated_at_utc_ms + HOUR + 1000).await;
+    let fired: Vec<String> = runs(&d, &on).await?.into_iter().map(|r| r.0).collect();
+    assert_eq!(fired, ["started"]);
+    d.shutdown().await;
+    Ok(())
+}

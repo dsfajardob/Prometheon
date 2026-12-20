@@ -287,6 +287,10 @@ async fn refresh_all(
                 tracing::warn!(session = %sid, error = %err, "card branches not stored");
             }
         }
+        // Let go of the folder lock, unless a session driver holds the store already.
+        let opened = store.paths().workspace_root.clone();
+        drop(store);
+        workspaces.release_unused(&opened).await;
     }
 }
 
@@ -384,28 +388,42 @@ mod tests {
     }
 
     /// WORK-08: the start-up pass reads each known workspace's sessions without caching its
-    /// store, so a pass that stores nothing leaves no store open in the daemon.
+    /// store, and lets go of a store it opened to write a change (here a card branch that is
+    /// gone): afterwards no store is open in the daemon and no folder lock is held.
     #[tokio::test]
     async fn the_start_up_pass_keeps_no_store_it_only_read()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = tempfile::TempDir::new()?;
         let daemon_db = DaemonDb::connect(&tmp.path().join("data")).await?;
-        let ws = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
-        let db = WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(&ws).store_db).await?;
-        let session: Session = serde_json::from_value(json!({"id": "ses", "project_name": "P",
-            "title": "S", "brief": "", "status": "Completed", "yolo_enabled": false,
-            "delivered_round": 0, "current_round": 1, "delivery_policy": "Manual",
-            "commit_author_mode": "KeepAgentName", "turns": [], "cards": [], "timeline": [],
-            "assets": [], "created_at_utc_ms": 1, "updated_at_utc_ms": 1}))?;
-        db.create_session(&session).await?;
-        db.pool().close().await;
-        daemon_db.ensure_workspace_registered(&ws).await?;
+        let base = tokio::fs::canonicalize(tmp.path()).await?;
+        // (workspace, its session's cards): only read, and changed.
+        let cases = [("read", json!([])), ("changed", json!([card("a", "x", 0)]))];
+        for (name, cards) in &cases {
+            let ws = base.join(name);
+            let db =
+                WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(&ws).store_db).await?;
+            let session: Session =
+                serde_json::from_value(json!({"id": "ses", "project_name": "P",
+                "title": "S", "brief": "", "status": "Completed", "yolo_enabled": false,
+                "delivered_round": 0, "current_round": 1, "delivery_policy": "Manual",
+                "commit_author_mode": "KeepAgentName", "turns": [], "cards": cards, "timeline": [],
+                "assets": [], "created_at_utc_ms": 1, "updated_at_utc_ms": 1}))?;
+            db.create_session(&session).await?;
+            db.pool().close().await;
+            daemon_db.ensure_workspace_registered(&ws).await?;
+        }
         let workspaces = WorkspaceStores::new();
         let delivery = GitDeliveryDriver::new(flow_git_cas::SharedRepoLocks::default());
         let deadline = Instant::now() + BOOT_PASS_LIMIT;
         let stop = CancellationToken::new();
         refresh_all(&daemon_db, &workspaces, &delivery, &stop, deadline).await;
         assert!(workspaces.open_stores_snapshot().await.is_empty());
+        let changed = flow_contracts::WorkspacePaths::of(&base.join("changed"));
+        drop(crate::lock::acquire_dir_lock(&changed.root)?);
+        let db = WorkspaceDb::connect(&changed.store_db).await?;
+        let stored = db.get_session(&SessionId::new("ses"), None).await?;
+        let gone = stored.and_then(|s| s.cards.first().and_then(|c| c.branch_gone));
+        assert_eq!(gone, Some(true), "the change was stored");
         Ok(())
     }
 
