@@ -3751,6 +3751,18 @@ export type ModelPrice = {
  */
 export type MotionPreference = "system" | "reduced";
 
+/**  Request body to add a new draft inline review comment on a card's diff. */
+export type NewReviewComment = {
+	folder_id?: string | null,
+	commit_sha: string,
+	path: string,
+	side: ReviewCommentSide,
+	start_line: number,
+	end_line: number,
+	line_text: string,
+	body: string,
+};
+
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
 export type NodeContinuationMode = 
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
@@ -4899,6 +4911,53 @@ export type ResolvedAgentSettings = {
 export type ReturnCardRequest = {
 	comment?: string | null,
 };
+
+/**
+ *  A line-anchored comment left on a card's diff during review, stored per workspace in
+ *  `review_comments`.
+ */
+export type ReviewComment = {
+	id: ReviewCommentId,
+	session_id: SessionId,
+	card_id: CardId,
+	folder_id: string,
+	commit_sha: string,
+	path: string,
+	side: ReviewCommentSide,
+	start_line: number,
+	end_line: number,
+	/**  The quoted lines from the diff, joined with `\n`. */
+	line_text: string,
+	body: string,
+	state: ReviewCommentState,
+	developer_answer?: string | null,
+	anchor_status: ReviewCommentAnchorStatus,
+	created_at_ms: number,
+	updated_at_ms: number,
+};
+
+/**
+ *  Whether an inline review comment's quoted lines still match at a unique place in the
+ *  current diff (`Anchored`) or moved ambiguously / disappeared (`LineChanged`).
+ */
+export type ReviewCommentAnchorStatus = "Anchored" | "LineChanged";
+
+export type ReviewCommentId = string;
+
+/**  Request body to edit an existing inline review comment's text or state. */
+export type ReviewCommentPatch = {
+	body?: string | null,
+	state?: ReviewCommentState | null,
+};
+
+/**  Which side of a card's diff an inline review comment is anchored to. */
+export type ReviewCommentSide = "Old" | "New";
+
+/**
+ *  Lifecycle of an inline review comment: held as `Draft` until the card is sent back,
+ *  then promoted to `Open`, and `Resolved` once addressed or dismissed.
+ */
+export type ReviewCommentState = "Draft" | "Open" | "Resolved";
 
 export type ReviseSessionSpecRequest = {
 	spec_id?: SpecId | null,

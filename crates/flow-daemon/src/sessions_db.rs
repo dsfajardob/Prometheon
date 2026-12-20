@@ -13,10 +13,12 @@ use std::{
 use flow_contracts::{
     AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
     Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
-    GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus, RunId,
-    Session, SessionCard, SessionCheckpoint, SessionEvent, SessionFolderBinding, SessionId,
-    SessionStatus, SessionTurn, SpecId, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId,
-    TurnStatus, generate_prefixed_ulid, now_utc_ms, session_runtime::CutRunRecord,
+    GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
+    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
+    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
+    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
+    session_runtime::CutRunRecord,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -61,6 +63,91 @@ pub fn session_status_from_str(raw: &str) -> Result<SessionStatus, DaemonError> 
             "unrecognized SessionStatus in database: '{other}'"
         ))),
     }
+}
+
+const fn review_comment_side_to_str(side: ReviewCommentSide) -> &'static str {
+    match side {
+        ReviewCommentSide::Old => "Old",
+        ReviewCommentSide::New => "New",
+    }
+}
+
+fn review_comment_side_from_str(raw: &str) -> Result<ReviewCommentSide, DaemonError> {
+    match raw {
+        "Old" => Ok(ReviewCommentSide::Old),
+        "New" => Ok(ReviewCommentSide::New),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized ReviewCommentSide in database: '{other}'"
+        ))),
+    }
+}
+
+const fn review_comment_state_to_str(state: ReviewCommentState) -> &'static str {
+    match state {
+        ReviewCommentState::Draft => "Draft",
+        ReviewCommentState::Open => "Open",
+        ReviewCommentState::Resolved => "Resolved",
+    }
+}
+
+fn review_comment_state_from_str(raw: &str) -> Result<ReviewCommentState, DaemonError> {
+    match raw {
+        "Draft" => Ok(ReviewCommentState::Draft),
+        "Open" => Ok(ReviewCommentState::Open),
+        "Resolved" => Ok(ReviewCommentState::Resolved),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized ReviewCommentState in database: '{other}'"
+        ))),
+    }
+}
+
+const fn review_comment_anchor_status_to_str(status: ReviewCommentAnchorStatus) -> &'static str {
+    match status {
+        ReviewCommentAnchorStatus::Anchored => "Anchored",
+        ReviewCommentAnchorStatus::LineChanged => "LineChanged",
+    }
+}
+
+fn review_comment_anchor_status_from_str(
+    raw: &str,
+) -> Result<ReviewCommentAnchorStatus, DaemonError> {
+    match raw {
+        "Anchored" => Ok(ReviewCommentAnchorStatus::Anchored),
+        "LineChanged" => Ok(ReviewCommentAnchorStatus::LineChanged),
+        other => Err(DaemonError::Database(format!(
+            "unrecognized ReviewCommentAnchorStatus in database: '{other}'"
+        ))),
+    }
+}
+
+fn row_to_review_comment(row: &SqliteRow) -> Result<ReviewComment, DaemonError> {
+    let start_line_raw: i64 = row.try_get("start_line")?;
+    let end_line_raw: i64 = row.try_get("end_line")?;
+    let start_line = u32::try_from(start_line_raw)
+        .map_err(|_| DaemonError::Database(format!("invalid start_line: {start_line_raw}")))?;
+    let end_line = u32::try_from(end_line_raw)
+        .map_err(|_| DaemonError::Database(format!("invalid end_line: {end_line_raw}")))?;
+    let side_raw: String = row.try_get("side")?;
+    let state_raw: String = row.try_get("state")?;
+    let anchor_raw: String = row.try_get("anchor_status")?;
+    Ok(ReviewComment {
+        id: ReviewCommentId::new(row.try_get::<String, _>("id")?),
+        session_id: SessionId::new(row.try_get::<String, _>("session_id")?),
+        card_id: CardId::new(row.try_get::<String, _>("card_id")?),
+        folder_id: row.try_get("folder_id")?,
+        commit_sha: row.try_get("commit_sha")?,
+        path: row.try_get("path")?,
+        side: review_comment_side_from_str(&side_raw)?,
+        start_line,
+        end_line,
+        line_text: row.try_get("line_text")?,
+        body: row.try_get("body")?,
+        state: review_comment_state_from_str(&state_raw)?,
+        developer_answer: row.try_get("developer_answer")?,
+        anchor_status: review_comment_anchor_status_from_str(&anchor_raw)?,
+        created_at_ms: row.try_get("created_at_ms")?,
+        updated_at_ms: row.try_get("updated_at_ms")?,
+    })
 }
 
 /// Whether the user finished the session: it is completed and carries when they did.
@@ -1067,6 +1154,7 @@ impl WorkspaceDb {
         for statement in [
             "DELETE FROM session_folders WHERE session_id = ?1",
             "DELETE FROM card_file_views WHERE session_id = ?1",
+            "DELETE FROM review_comments WHERE session_id = ?1",
         ] {
             sqlx::query(statement)
                 .bind(id.as_str())
@@ -1134,6 +1222,171 @@ impl WorkspaceDb {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Lists all inline diff review comments for a card, ordered by path, line, and creation time.
+    /// Read-only: takes no write lock.
+    pub async fn list_review_comments(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+    ) -> Result<Vec<ReviewComment>, DaemonError> {
+        let rows = sqlx::query(
+            "SELECT id, session_id, card_id, folder_id, commit_sha, path, side,
+                    start_line, end_line, line_text, body, state, developer_answer,
+                    anchor_status, created_at_ms, updated_at_ms
+             FROM review_comments
+             WHERE session_id = ?1 AND card_id = ?2
+             ORDER BY path ASC, start_line ASC, created_at_ms ASC, id ASC",
+        )
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        rows.iter().map(row_to_review_comment).collect()
+    }
+
+    /// Inserts a new inline diff review comment into `review_comments`.
+    pub async fn insert_review_comment(&self, comment: &ReviewComment) -> Result<(), DaemonError> {
+        sqlx::query(
+            "INSERT INTO review_comments (
+                id, session_id, card_id, folder_id, commit_sha, path, side,
+                start_line, end_line, line_text, body, state, developer_answer,
+                anchor_status, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        )
+        .bind(comment.id.as_str())
+        .bind(comment.session_id.as_str())
+        .bind(comment.card_id.as_str())
+        .bind(&comment.folder_id)
+        .bind(&comment.commit_sha)
+        .bind(&comment.path)
+        .bind(review_comment_side_to_str(comment.side))
+        .bind(i64::from(comment.start_line))
+        .bind(i64::from(comment.end_line))
+        .bind(&comment.line_text)
+        .bind(&comment.body)
+        .bind(review_comment_state_to_str(comment.state))
+        .bind(comment.developer_answer.as_deref())
+        .bind(review_comment_anchor_status_to_str(comment.anchor_status))
+        .bind(comment.created_at_ms)
+        .bind(comment.updated_at_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Updates a review comment's `body` and/or `state`, returning the updated row or `None` if
+    /// no matching comment exists for `(session_id, card_id, comment_id)`.
+    pub async fn update_review_comment(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        comment_id: &ReviewCommentId,
+        body: Option<&str>,
+        state: Option<ReviewCommentState>,
+        updated_at_ms: i64,
+    ) -> Result<Option<ReviewComment>, DaemonError> {
+        let row = sqlx::query(
+            "UPDATE review_comments
+             SET body = COALESCE(?4, body),
+                 state = COALESCE(?5, state),
+                 updated_at_ms = ?6
+             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3
+             RETURNING id, session_id, card_id, folder_id, commit_sha, path, side,
+                       start_line, end_line, line_text, body, state, developer_answer,
+                       anchor_status, created_at_ms, updated_at_ms",
+        )
+        .bind(comment_id.as_str())
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .bind(body)
+        .bind(state.map(review_comment_state_to_str))
+        .bind(updated_at_ms)
+        .fetch_optional(self.pool())
+        .await?;
+        row.as_ref().map(row_to_review_comment).transpose()
+    }
+
+    /// Records the developer's answer on a review comment. Returns `true` if a row was updated.
+    pub async fn set_review_comment_answer(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        comment_id: &ReviewCommentId,
+        developer_answer: &str,
+        updated_at_ms: i64,
+    ) -> Result<bool, DaemonError> {
+        let result = sqlx::query(
+            "UPDATE review_comments
+             SET developer_answer = ?4, updated_at_ms = ?5
+             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+        )
+        .bind(comment_id.as_str())
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .bind(developer_answer)
+        .bind(updated_at_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Deletes one inline review comment. Returns `true` if a row was removed.
+    pub async fn delete_review_comment(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        comment_id: &ReviewCommentId,
+    ) -> Result<bool, DaemonError> {
+        let result = sqlx::query(
+            "DELETE FROM review_comments
+             WHERE id = ?1 AND session_id = ?2 AND card_id = ?3",
+        )
+        .bind(comment_id.as_str())
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Counts a card's [`ReviewCommentState::Open`] comments. Read-only: takes no write lock.
+    pub async fn count_open_review_comments(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+    ) -> Result<u64, DaemonError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM review_comments
+             WHERE session_id = ?1 AND card_id = ?2 AND state = 'Open'",
+        )
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .fetch_one(self.pool())
+        .await?;
+        u64::try_from(count).map_err(|_| DaemonError::Database(format!("negative count: {count}")))
+    }
+
+    /// Promotes every [`ReviewCommentState::Draft`] comment on a card to
+    /// [`ReviewCommentState::Open`] in one SQL statement. Returns how many rows were promoted.
+    pub async fn promote_draft_review_comments(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        updated_at_ms: i64,
+    ) -> Result<u64, DaemonError> {
+        let result = sqlx::query(
+            "UPDATE review_comments
+             SET state = 'Open', updated_at_ms = ?3
+             WHERE session_id = ?1 AND card_id = ?2 AND state = 'Draft'",
+        )
+        .bind(session_id.as_str())
+        .bind(card_id.as_str())
+        .bind(updated_at_ms)
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
@@ -1787,6 +2040,128 @@ mod tests {
             live.try_recv().is_err(),
             "nothing broadcast for the refused write"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_comments_store_round_trip_and_readonly_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let store_path = flow_contracts::WorkspacePaths::of(tmp.path()).store_db;
+        let db = WorkspaceDb::connect(&store_path).await?;
+
+        let sid = SessionId::generate();
+        let card_a = CardId::generate();
+        let card_b = CardId::generate();
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": sid.as_str(),
+            "project_name": "P", "title": "S", "brief": "", "status": "Running",
+            "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName",
+            "turns": [], "cards": [], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1
+        }))?;
+        db.create_session(&session).await?;
+
+        let c1 = ReviewComment {
+            id: ReviewCommentId::generate(),
+            session_id: sid.clone(),
+            card_id: card_a.clone(),
+            folder_id: "fld_1".to_owned(),
+            commit_sha: "aaa111".to_owned(),
+            path: "src/b.rs".to_owned(),
+            side: ReviewCommentSide::New,
+            start_line: 10,
+            end_line: 12,
+            line_text: "let x = 1;\nlet y = 2;\nlet z = 3;".to_owned(),
+            body: "Draft one".to_owned(),
+            state: ReviewCommentState::Draft,
+            developer_answer: None,
+            anchor_status: ReviewCommentAnchorStatus::Anchored,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        let c2 = ReviewComment {
+            id: ReviewCommentId::generate(),
+            path: "src/a.rs".to_owned(),
+            side: ReviewCommentSide::Old,
+            start_line: 3,
+            end_line: 3,
+            line_text: "old()".to_owned(),
+            body: "Draft two".to_owned(),
+            created_at_ms: 101,
+            updated_at_ms: 101,
+            ..c1.clone()
+        };
+        let other_card = ReviewComment {
+            id: ReviewCommentId::generate(),
+            card_id: card_b.clone(),
+            body: "Other card draft".to_owned(),
+            ..c1.clone()
+        };
+
+        db.insert_review_comment(&c1).await?;
+        db.insert_review_comment(&c2).await?;
+        db.insert_review_comment(&other_card).await?;
+
+        // Read-only connection takes no write lock and lists in path/line order.
+        let ro = WorkspaceDb::connect_readonly(&store_path)
+            .await?
+            .ok_or("readonly open failed")?;
+        assert_eq!(
+            ro.list_review_comments(&sid, &card_a).await?,
+            vec![c2.clone(), c1.clone()]
+        );
+        assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 0);
+
+        // Update body only, then promote all drafts on card_a to Open in one statement.
+        let edited = db
+            .update_review_comment(&sid, &card_a, &c1.id, Some("Edited body"), None, 200)
+            .await?
+            .ok_or("missing comment")?;
+        assert_eq!(
+            (edited.body.as_str(), edited.state, edited.updated_at_ms),
+            ("Edited body", ReviewCommentState::Draft, 200)
+        );
+        assert_eq!(
+            db.promote_draft_review_comments(&sid, &card_a, 300).await?,
+            2
+        );
+        assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 2);
+        assert_eq!(ro.count_open_review_comments(&sid, &card_b).await?, 0);
+
+        // Set developer answer and resolve c1; delete c2.
+        assert!(
+            db.set_review_comment_answer(&sid, &card_a, &c1.id, "Done.", 400)
+                .await?
+        );
+        let resolved = db
+            .update_review_comment(
+                &sid,
+                &card_a,
+                &c1.id,
+                None,
+                Some(ReviewCommentState::Resolved),
+                500,
+            )
+            .await?
+            .ok_or("missing comment")?;
+        assert_eq!(resolved.state, ReviewCommentState::Resolved);
+        assert_eq!(resolved.developer_answer.as_deref(), Some("Done."));
+        assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 1);
+
+        assert!(db.delete_review_comment(&sid, &card_a, &c2.id).await?);
+        assert!(!db.delete_review_comment(&sid, &card_a, &c2.id).await?);
+        assert_eq!(
+            ro.list_review_comments(&sid, &card_a).await?,
+            vec![resolved]
+        );
+        assert_eq!(ro.count_open_review_comments(&sid, &card_a).await?, 0);
+
+        // Deleting the session deletes all of its comments across cards.
+        assert!(db.delete_session(&sid).await?);
+        assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
+        assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
         Ok(())
     }
 }
