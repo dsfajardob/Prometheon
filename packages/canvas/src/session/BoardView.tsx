@@ -62,17 +62,33 @@ export function moveReasonWords(reason: CardMoveReason): string {
     case 'finished': return 'Done';
     case 'requeued': return 'Back on the Backlog after a take-back';
     case 'sent_back_to_fix': return 'Sent back to fix';
-    case 'merge_blocked': return 'Merge needs attention';
+    case 'merge_blocked': return 'Could not be merged';
     case 'returned': return 'Returned to the Backlog';
     case 'started': return 'Started';
     case 'checking': return 'Being checked';
     case 'findings_returned': return 'QA sent it back';
     case 'passed_checks': return 'Passed its checks';
-    case 'checks_not_passed': return 'Did not pass its checks';
+    case 'checks_not_passed': return 'QA not passed';
     case 'next_round': return 'Runs again next round';
     case 'failed': return 'Its run failed';
     case 'sent_back': return 'Sent back';
-    case 'prerequisite_blocked': return 'Waits for a card that cannot finish';
+    case 'prerequisite_blocked': return 'Waits for a card that will not finish this round';
+    default: return reason satisfies never;
+  }
+}
+
+/**
+ * Whether a card's last move earns its own line: always with a comment; without one only when the
+ * reason says why the card is where it is, never when it repeats the column or the QA badge.
+ */
+export function lastMoveAddsSomething(reason: CardMoveReason, comment: string | null): boolean {
+  if (comment !== null) return true;
+  switch (reason) {
+    case 'returned': case 'requeued': case 'sent_back': case 'sent_back_to_fix': case 'findings_returned':
+    case 'next_round': case 'merge_blocked': case 'prerequisite_blocked': case 'failed':
+      return true;
+    case 'started': case 'checking': case 'finished': case 'passed_checks': case 'checks_not_passed':
+      return false;
     default: return reason satisfies never;
   }
 }
@@ -548,7 +564,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           >
             Start the chosen cards
           </Button>
-          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.map((line) => <span key={line} className="block">{line}</span>)}</p> : null}
+          {unchosenPrereqs.length > 0 ? <p data-testid="board-select-gate-warning" className="basis-full text-status-warning">{unchosenPrereqs.map((line, i) => <span key={`${String(i)}-${line}`} className="block">{line}</span>)}</p> : null}
         </div>
       ) : null}
 
@@ -623,7 +639,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const entered = card.column_entered_at_utc_ms ?? null;
                   // The column is the heading already: the line shows the loop and the time alone; the
                   // sentence is its name, and the title adds the tokens, shown nowhere else.
-                  const loop = ran ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
+                  const loop = ran && card.max_iterations > 1 ? `Loop ${String(card.iteration)}/${String(card.max_iterations)}` : null;
                   const age = entered === null ? null : columnAge(entered, nowMs);
                   const ageSentence = age === null ? null : `${formatBoardColumnLabel(card.column)} for ${age}`;
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
@@ -679,7 +695,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
                           {reason === 'merge_blocked' ? <p className="text-muted-foreground">The merge is tried again when the session goes on.</p> : null}
                         </div>
-                      ) : reason !== null ? (
+                      ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
                         <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
                           {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
                         </p>

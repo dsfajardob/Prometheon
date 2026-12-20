@@ -30,7 +30,7 @@ import {
   makeSession,
   makeTurn,
 } from '@prometheon/domain/testing';
-import { BoardView, moveReasonWords } from './BoardView';
+import { BoardView, lastMoveAddsSomething, moveReasonWords } from './BoardView';
 import {
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
@@ -979,7 +979,7 @@ describe('where each card is (WORK-04)', () => {
     launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 },
     active_nodes: [{ node_id: 'n_dev', card_ids: codes.map((c) => `crd_${c}`), active_count: 5 }],
     turns: [makeTurn({ id: 'trn_build', session_id: 'ses_w', step_id: 'step_build', status: 'Running', agents: [makeExec({ agent_id: 'agt_dev', agent_name: 'Dev', status: 'Running' })] })],
-    cards: codes.map((code, i) => makeCard({ code, session_id: 'ses_w', column: 'InProgress', iteration: 2, max_iterations: 3, sent_back_count: i === 0 ? 2 : 0 })),
+    cards: codes.map((code, i) => makeCard({ code, session_id: 'ses_w', column: 'InProgress', iteration: i === 1 ? 0 : 2, max_iterations: i === 1 ? 1 : 3, sent_back_count: i === 0 ? 1 : 0 })),
     ...extra,
   });
 
@@ -1002,11 +1002,17 @@ describe('where each card is (WORK-04)', () => {
     expect(() => parseSessionEventFrame({ seq: 1, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'c', from: 'Backlog', to: 'InProgress', by: 'User', reason: 5 } } })).toThrow('StoredEvent.payload.event.reason');
     const words: ReadonlyArray<[CardMoveReason, string]> = [
       ['finished', 'Done'], ['requeued', 'Back on the Backlog after a take-back'], ['sent_back_to_fix', 'Sent back to fix'],
-      ['merge_blocked', 'Merge needs attention'], ['returned', 'Returned to the Backlog'], ['started', 'Started'], ['checking', 'Being checked'],
-      ['findings_returned', 'QA sent it back'], ['passed_checks', 'Passed its checks'], ['checks_not_passed', 'Did not pass its checks'],
-      ['next_round', 'Runs again next round'], ['failed', 'Its run failed'], ['sent_back', 'Sent back'], ['prerequisite_blocked', 'Waits for a card that cannot finish'],
+      ['merge_blocked', 'Could not be merged'], ['returned', 'Returned to the Backlog'], ['started', 'Started'], ['checking', 'Being checked'],
+      ['findings_returned', 'QA sent it back'], ['passed_checks', 'Passed its checks'], ['checks_not_passed', 'QA not passed'],
+      ['next_round', 'Runs again next round'], ['failed', 'Its run failed'], ['sent_back', 'Sent back'], ['prerequisite_blocked', 'Waits for a card that will not finish this round'],
     ];
     for (const [reason, said] of words) expect(moveReasonWords(reason)).toBe(said);
+    // A last move without a comment earns a line only when it says why the card is where it is.
+    const quiet = new Set<CardMoveReason>(['started', 'checking', 'finished', 'passed_checks', 'checks_not_passed']);
+    for (const [reason] of words) {
+      expect(lastMoveAddsSomething(reason, null)).toBe(!quiet.has(reason));
+      expect(lastMoveAddsSomething(reason, 'Why')).toBe(true);
+    }
   });
 
   it('shows a working node its pulsing light, its count and one chip per card on the graph', () => {
@@ -1017,8 +1023,11 @@ describe('where each card is (WORK-04)', () => {
     expect(light.className).toContain('animate-pulse');
     expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').textContent).toBe('5 cards');
     expect(screen.getByTestId('graph-agent-card-count-trn_build-agt_dev').querySelector('.tabular-nums')?.textContent).toBe('5');
-    expect(screen.getByTestId('graph-card-chip-C-1').textContent).toBe('C-1 2/32');
+    expect(screen.getByTestId('graph-card-chip-C-1').textContent).toBe('C-1 2/31');
+    expect(screen.getByTestId('graph-card-chip-C-1').title).toBe('C-1: loop 2 of 3, sent back once');
     expect(screen.getByTestId('graph-card-sent-back-C-1')).toBeDefined();
+    // A card that cannot go round shows no loop counter.
+    expect(screen.getByTestId('graph-card-chip-C-2').textContent).toBe('C-2');
     expect(screen.queryByTestId('graph-card-chip-C-5')).toBeNull();
     const row = screen.getByTestId('graph-agent-cards-trn_build-agt_dev');
     expect(row.textContent).toContain('+1');
@@ -1048,12 +1057,14 @@ describe('where each card is (WORK-04)', () => {
       makeCard({ code: 'A-2', session_id: 'ses_w', column: 'InProgress', qa_not_passed_flag: true }),
       makeCard({ code: 'A-3', session_id: 'ses_w', column: 'HumanReview' }),
       makeCard({ code: 'A-4', session_id: 'ses_w', column: 'Backlog', depends_on_codes: ['A-1'] }),
+      makeCard({ code: 'A-5', session_id: 'ses_w', column: 'InProgress' }),
     ];
     const board = (active: NonNullable<Session['active_nodes']> | null) => <BoardView session={working({ cards, active_nodes: active })} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} />;
     const pulsing = (): readonly string[] => cards.map((c) => c.code).filter((code) => screen.getByTestId(`board-card-light-${code}`).className.includes('animate-pulse'));
     useSessionStore.setState({ cardMoves: { ses_w: { 'crd_A-3': { cardId: 'crd_A-3', from: 'ToTest', to: 'HumanReview', reason: 'passed_checks', comment: 'Looks right', atUtcMs: 1 } } } });
     render(board([{ node_id: 'n_dev', card_ids: ['crd_A-1', 'crd_A-3'], active_count: 2 }]));
     expect(pulsing()).toEqual(['A-1', 'A-3']);
+    expect(screen.getByTestId('board-card-light-A-5').dataset['tone']).toBe('idle');
     expect(screen.getByTestId('board-card-light-A-2').dataset['tone']).toBe('warning');
     expect(screen.getByTestId('board-card-qa-A-2').textContent).toBe('QA not passed');
     expect(screen.getByTestId('board-card-last-move-A-3').textContent).toBe('Passed its checks · Looks right');
@@ -1061,9 +1072,13 @@ describe('where each card is (WORK-04)', () => {
     fireEvent.click(screen.getByTestId('board-choose-A-4'));
     expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('Card A-4 waits for the card A-1, which is not done: choose A-1 too');
     cleanup();
-    // An answer without the active nodes: the column decides, as before.
+    // A read where no node works: a running session's In progress cards stay still.
+    render(board([]));
+    expect(pulsing()).toEqual([]);
+    cleanup();
+    // A session never read (no active nodes at all): the column decides, as before.
     render(board(null));
-    expect(pulsing()).toEqual(['A-1']);
+    expect(pulsing()).toEqual(['A-1', 'A-5']);
   });
 
   it('keeps the last read values when another answer replaces the session, and reads once per burst of events', async () => {
@@ -1090,16 +1105,16 @@ describe('where each card is (WORK-04)', () => {
       [3, { type: 'step_run_finished', turn_id: 'trn_build', run_id: 'run_1', status: 'Succeeded' }],
     ] as const) act(() => { handlers?.onEvent(parseSessionEventFrame({ seq, ts_utc_ms: 1, payload: { stream: 'session', event } })); });
     await waitFor(() => { expect(getSession).toHaveBeenCalledTimes(1); });
-    // A read that fails changes nothing.
+    // A read that fails keeps the session and says why.
     getSession.mockImplementation(async () => { throw new Error('offline'); });
     act(() => { handlers?.onEvent(parseSessionEventFrame({ seq: 4, payload: { stream: 'session', event: { type: 'step_run_started', turn_id: 'trn_build', run_id: 'run_2' } } })); });
     await waitFor(() => { expect(getSession).toHaveBeenCalledTimes(2); });
     expect(kept()).toEqual([1, 1]);
-    expect(useSessionStore.getState().errorMessage).toBeNull();
-    // The read is the source: a turn it sends without progress (cards being chosen) shows none.
+    expect(useSessionStore.getState().errorMessage).toBe('offline');
+    // The read is the source: no active nodes means none work; a turn without progress (cards being chosen) shows none.
     getSession.mockImplementation(async () => bare);
     act(() => { handlers?.onEvent(parseSessionEventFrame({ seq: 5, ts_utc_ms: 1, payload: { stream: 'session', event: { type: 'card_moved', card_id: 'crd_C-1', from: 'InProgress', to: 'ToTest', by: 'User' } } })); });
-    await waitFor(() => { expect(kept()).toEqual([undefined, undefined]); });
+    await waitFor(() => { expect(kept()).toEqual([0, undefined]); });
     stop();
   });
 

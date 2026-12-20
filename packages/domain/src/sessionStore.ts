@@ -587,8 +587,12 @@ function upsertSessionInList(
   return sessions.map((session) => (session.id === updated.id ? kept : session));
 }
 
-/** Puts a session read into the list as it is: the read is the one source of its derived values. */
-function putSessionRead(sessions: readonly Session[], fresh: Session): readonly Session[] {
+/**
+ * Puts a session read into the list as it is: the read is the one source of its derived values.
+ * The read leaves the active nodes out when no node works, so a read without them means none.
+ */
+function putSessionRead(sessions: readonly Session[], answer: Session): readonly Session[] {
+  const fresh: Session = { ...answer, active_nodes: answer.active_nodes ?? [] };
   return sessions.some((s) => s.id === fresh.id) ? sessions.map((s) => (s.id === fresh.id ? fresh : s)) : [fresh, ...sessions];
 }
 
@@ -1725,12 +1729,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           do {
             again = false;
             const fresh = await client.getSession(sessionId);
-            set((state) => ({
-              sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
-            }));
+            set((state) => (state.sessions.some((s) => s.id === fresh.id) ? { sessions: putSessionRead(state.sessions, fresh) } : {}));
           } while (again);
-        } catch {
-          // A read that fails changes nothing: the session stays as last read until the next event.
+        } catch (err: unknown) {
+          // The session stays as last read; the reason shows, as a lasting failure would otherwise go unseen.
+          set({ errorMessage: extractErrorMessage(err) });
         } finally {
           refreshing = false;
         }
