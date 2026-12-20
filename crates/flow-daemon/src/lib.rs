@@ -15,6 +15,8 @@ pub mod appetite_planning;
 pub mod artifacts_db;
 pub mod artifacts_routes;
 pub mod avatar;
+pub mod backup;
+pub mod backup_routes;
 pub mod breakpoints_routes;
 pub mod builder_db;
 pub mod builder_mcp;
@@ -181,6 +183,9 @@ pub struct RunningDaemon {
     /// Periodic 60-second workspace orphan reaper task and its cancellation token.
     orphan_reaper_task: JoinHandle<()>,
     orphan_reaper_stop: CancellationToken,
+    /// Opt-in daily workspace backup scheduler task and its cancellation token.
+    daily_backup_task: JoinHandle<()>,
+    daily_backup_stop: CancellationToken,
     db_lock: StateDbLock,
 }
 
@@ -226,6 +231,10 @@ impl RunningDaemon {
         self.orphan_reaper_stop.cancel();
         if let Err(err) = self.orphan_reaper_task.await {
             tracing::warn!(error = %err, "orphan reaper task panicked or was aborted");
+        }
+        self.daily_backup_stop.cancel();
+        if let Err(err) = self.daily_backup_task.await {
+            tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
@@ -537,6 +546,10 @@ async fn start_daemon_inner(
     let orphan_reaper_stop = CancellationToken::new();
     let orphan_reaper_task = orphan_reaper.spawn_periodic(orphan_reaper_stop.clone());
 
+    let daily_backup_stop = CancellationToken::new();
+    let daily_backup_task =
+        backup_routes::spawn_daily_backup_scheduler(state.clone(), daily_backup_stop.clone());
+
     tracing::info!(
         origin = %format!("http://{addr}"),
         data_dir = %config.data_dir.display(),
@@ -555,6 +568,8 @@ async fn start_daemon_inner(
         card_git_stop,
         orphan_reaper_task,
         orphan_reaper_stop,
+        daily_backup_task,
+        daily_backup_stop,
         db_lock,
     })
 }
