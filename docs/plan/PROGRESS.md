@@ -132,7 +132,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (d8ba8a03) | 2026-12-19 |
-| FTR-ESTIMATE (feature) | A | feature review done; fixes in ESTIMATE-07 and 08, then a second full gate | running (first full gate, on d8ba8a03) | FIX: the estimate is stale after most board writes; a project's agent swap is ignored | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
+| FTR-ESTIMATE (feature) | A | feature review done; fixes in ESTIMATE-07 and 08, then a second full gate | green (full --rust on d8ba8a03: tsc, oxlint, vitest 924, tokens, bundle, rustfmt, specta, clippy, cargo test) | FIX: the estimate is stale after most board writes; a project's agent swap is ignored | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
 | ESTIMATE-07 | A | implementing | — | — | task/ESTIMATE-07, .worktrees/ESTIMATE-07 | 2026-12-19 |
 | ESTIMATE-08 | A | queued (next free slot) | — | — | — | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
