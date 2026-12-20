@@ -29,6 +29,16 @@
       "description": "Maximum distinct notes an agent run may open before stopping traversal."
     },
     {
+      "key": "token_budget",
+      "label": "Max estimated tokens per question",
+      "field_type": "integer",
+      "default_value": 12000,
+      "min": 500,
+      "max": 200000,
+      "scopes": ["app", "project", "agent"],
+      "description": "Estimated token budget (chars / 4) across opened notes for one question before stopping traversal."
+    },
+    {
       "key": "notes_subdir",
       "label": "Knowledge folder (relative to workspace)",
       "field_type": "string",
