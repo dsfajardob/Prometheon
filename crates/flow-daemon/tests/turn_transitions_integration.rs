@@ -85,19 +85,24 @@ async fn send(
     ))
 }
 
-/// A flow of `steps` (`[id, agent, extra step fields]`), each step's agent fed by the one before.
+/// A flow of `steps` (`[id, agent, extra step fields]`), each step's agent fed by the one before;
+/// the fields under `node` go on the step's agent node.
 fn flow(id: &str, steps: &[(&str, &str, Value)]) -> TestResult<Value> {
     let mut turns = Vec::new();
     let (mut agents, mut links) = (Vec::new(), Vec::new());
     let mut from = ("start".to_owned(), "out");
     for (i, (step, agent, extra)) in steps.iter().enumerate() {
         let mut turn = json!({"id": step, "order_index": i + 1, "title": step, "description": "", "output_kind": "Any"});
+        let node = format!("n_{step}");
+        let mut agent = json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": step, "position": {"x": i, "y": 0}});
         for (k, v) in extra.as_object().into_iter().flatten() {
-            turn[k] = v.clone();
+            match (k.as_str(), v.as_object()) {
+                ("node", Some(fields)) => fields.iter().for_each(|(f, v)| agent[f] = v.clone()),
+                _ => turn[k] = v.clone(),
+            }
         }
         turns.push(turn);
-        let node = format!("n_{step}");
-        agents.push(json!({"node_id": node, "label": node, "agent_id": agent, "turn_id": step, "position": {"x": i, "y": 0}}));
+        agents.push(agent);
         links.push(json!({"id": format!("e_{step}"), "from_node": from.0, "from_port": from.1, "to_node": node, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}));
         from = (node, "text");
     }
@@ -1333,6 +1338,107 @@ async fn a_custom_session_turns_yolo_on_with_the_launch_time_user_switches() -> 
         body["yolo"]["auto_resolve_gates"],
         user_yolo["auto_resolve_gates"]
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A review node sends the build back and the rework fails for good: the build step is shown
+/// failed, waiting for the person with the Failed hold's sentence, never left running with
+/// nothing running; a retry starts it again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_rework_after_a_send_back_holds_its_step_for_a_retry() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // The first build hands in data; every later run of it answers what is no data.
+    let first = bin.path().join("first");
+    let once = format!(
+        "if mkdir '{}' 2>/dev/null; then echo '{{\"ok\":1}}'; exit 0; fi;",
+        first.display()
+    );
+    let cli = cards_cli(bin.path(), &once)?;
+    let review = json!({"node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("build", "agt_ok", json!({"output_kind": "Data"})),
+        ("review", "agt_ok", review),
+    ];
+    let flows = vec![flow("flw_back", &steps)?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch(&d, &project, "flw_back").await?;
+    let mut gate = Value::Null;
+    for _ in 0..300 {
+        let (_, items) = send(&d, Method::GET, "/api/attention", Value::Null).await?;
+        let item = (items.as_array().into_iter().flatten())
+            .find(|i| i["session_id"] == json!(s.id) && i["gate"].is_object());
+        if let Some(item) = item {
+            gate = item["gate"].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let gate_id = gate["gate_id"].as_str().ok_or("the review never asked")?;
+    let back =
+        json!({"expected_version": 1, "decision": {"decision": "send_back", "note": "Again"}});
+    let uri = format!("/api/sessions/{}/gates/{gate_id}/decide", s.id);
+    assert_eq!(
+        send(&d, Method::POST, &uri, back).await?.0,
+        StatusCode::ACCEPTED
+    );
+    let build = s.turns[0].id.clone();
+    let mut held = None;
+    for _ in 0..300 {
+        let (_, body) = send(
+            &d,
+            Method::GET,
+            &format!("/api/sessions/{}", s.id),
+            Value::Null,
+        )
+        .await?;
+        let now: Session = serde_json::from_value(body)?;
+        if now.turns[0].status == TurnStatus::Failed {
+            held = Some(now);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let held = held.ok_or("the failed rework was never shown")?;
+    let activity = held.turns[0].activity.iter().map(|a| a.text.as_str());
+    assert!(
+        activity
+            .clone()
+            .any(|t| t == "On hold: a step failed; retry it to go on"),
+        "{:?}",
+        activity.collect::<Vec<_>>()
+    );
+    let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let states: Vec<_> = (cps.iter().filter(|c| c.turn_id == build))
+        .map(|c| (c.attempt.get(), c.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (1, CardExecutionState::Succeeded),
+            (2, CardExecutionState::Failed)
+        ]
+    );
+    assert!(
+        cps.iter().all(|c| c.state != CardExecutionState::Running),
+        "{cps:?}"
+    );
+    let retry = format!("/api/sessions/{}/turns/{build}/retry", s.id);
+    let (st, body) = send(&d, Method::POST, &retry, Value::Null).await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let mut started = false;
+    for _ in 0..300 {
+        let (_, cps) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        started = cps.iter().any(|c| {
+            c.turn_id == build && c.attempt.get() == 3 && c.state != CardExecutionState::Pending
+        });
+        if started {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(started, "the retry never started the build step");
     d.shutdown().await;
     Ok(())
 }
