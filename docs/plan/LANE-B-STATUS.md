@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 done (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED`, `STATE`, `NOTES` done; `KNOWUI`: `KNOW-09..10` merged, dispatching `KNOW-11`.
-- Sub-agent: `KNOW-11` (default `dispatch.sh` routing).
+- B0 done (9/9). B1 EPC-010: `KNOWUI` (`KNOW-09..11`) in full gate + feature review (closes B1 16/16!).
+- Sub-agent: `KNOWUI` feature reviewer (fresh context).
 
 ## Done on lane-b
 - `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
@@ -53,7 +53,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| KNOW-11 | B | implementing | — | — | task/KNOW-11 | 2026-12-20 |
+| KNOWUI | B | review | running | running | feature/EPC-010-KNOWUI | 2026-12-20 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
@@ -63,4 +63,4 @@ on `dev` is what Line A last merged. Under 6 KB.
 - 2026-12-19 21:38 -05 (`agy usage`): Gemini Weekly 98% rem, 5h 94% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-19 22:15 -05 (`agy usage`): Gemini Weekly 97% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-20 00:16 -05 (`agy usage`): Gemini Weekly 95% rem, 5h 96% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- Runs per task: `KNOW-01..10` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs (all gate/smoke 0).
+- Runs per task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2 runs (all gate/smoke 0).
