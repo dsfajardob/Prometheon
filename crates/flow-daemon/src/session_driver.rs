@@ -1405,12 +1405,41 @@ impl Driver {
         // Each gate comes back in the round it opened in, with its decisions, before the
         // checkpoints: a send back's next attempt is already one of them (a pending one).
         let mut opened_in = BTreeMap::new();
+        let mut card_gates_seen: BTreeMap<(u32, CardId), Vec<GateId>> = BTreeMap::new();
+        let mut spent_gates: BTreeMap<GateId, String> = BTreeMap::new();
         let mut round = 0;
         for event in &log {
             if let SessionEvent::RoundStarted { round: r } = event {
                 round = *r;
-            } else if let SessionEvent::GateOpened { gate_id, .. } = event {
+            } else if let SessionEvent::GateOpened {
+                gate_id,
+                kind,
+                card_id,
+                ..
+            } = event
+            {
                 opened_in.insert(gate_id.clone(), round);
+                if *kind == GateKind::ApproveCard
+                    && let Some(card_id) = card_id
+                {
+                    card_gates_seen
+                        .entry((round, card_id.clone()))
+                        .or_default()
+                        .push(gate_id.clone());
+                }
+            } else if let SessionEvent::CardMoved {
+                card_id,
+                reason: Some(CardMoveReason::SentBackToFix),
+                comment,
+                ..
+            } = event
+            {
+                let note = comment.clone().unwrap_or_default();
+                if let Some(gates) = card_gates_seen.remove(&(round, card_id.clone())) {
+                    for gate_id in gates {
+                        spent_gates.insert(gate_id, note.clone());
+                    }
+                }
             }
         }
         let decisions = db.list_gate_decisions(sid).await?;
@@ -1434,6 +1463,16 @@ impl Driver {
                     Ok(next) => state = next,
                     Err(err) => tracing::warn!(session = %sid, ?err, "a stored gate was left out"),
                 }
+            }
+        }
+        // An approval spent by a merge refusal (`SentBackToFix`) no longer approves the card
+        // and carries its conflict brief to the rework through `feedback`; the stored `Approve`
+        // row in `session_gate_decisions` stays untouched.
+        for g in &mut state.gates {
+            if g.decision == Some(GateDecision::Approve)
+                && let Some(note) = spent_gates.get(&g.gate.gate_id)
+            {
+                g.decision = Some(GateDecision::SendBack { note: note.clone() });
             }
         }
         // A conflict-fix card goes on selected, whatever a selection before it chose.
@@ -1923,24 +1962,34 @@ impl Driver {
     /// the session branch: its `CardMerged` is committed with the move, then the AfterCard
     /// delivery runs. A merge only the user can unblock leaves it in Blocked ("Needs you"), not
     /// Done, not rejected and with no run started; the merge is tried again on the next pass.
-    /// One its agent must fix (a conflict, a forbidden file) sends the card back to work.
+    /// One its agent must fix (a conflict once, or a forbidden file) sends the card back to
+    /// work; a second conflict moves it to Blocked without repeating Conflict events on later
+    /// passes.
     async fn finish_card(&mut self, card_id: &CardId) -> Result<bool, DaemonError> {
         let found = self.state.cards.iter().find(|c| &c.id == card_id);
         let Some(from) = found.map(|c| c.column) else {
             return Ok(false);
         };
         let (refused, merges) = self.merge_before_done(card_id).await?;
-        if let Some((why, agents)) = refused {
-            for event in merges {
-                self.event(event, None).await?;
-            }
-            if agents && self.send_card_back(card_id, from, &why).await? {
+        if let Some(refusal) = refused {
+            let retry_used = (self.session().await?.cards.iter())
+                .find(|c| &c.id == card_id)
+                .and_then(|c| c.conflict_retry_used)
+                == Some(true);
+            let is_conflict = !refusal.conflicts.is_empty();
+            let may_retry = refusal.agents && (!is_conflict || !retry_used);
+            if may_retry && Box::pin(self.send_card_back(card_id, &refusal, &merges)).await? {
                 self.replan = true;
                 return Ok(true);
             }
             self.merge_held = true;
             if from != BoardColumn::Blocked {
-                self.block_card(card_id, why).await?;
+                let comment = is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts));
+                Box::pin(self.block_card(card_id, refusal.why, comment, merges)).await?;
+            } else {
+                for event in self.new_blocked_merge_events(card_id, merges).await? {
+                    self.event(event, None).await?;
+                }
             }
             return Ok(false);
         }
@@ -3678,13 +3727,15 @@ impl Driver {
             let refused = match start.reason {
                 Some(reason) => {
                     let comment = start.comment.clone();
-                    // A person's send back counts, in the write that moves the card back.
+                    // A person's send back counts and clears any spent conflict retry, in the
+                    // write that moves the card back.
                     let sent_back = reason == CardMoveReason::SentBack;
                     let counted = |s: &mut Session| {
                         count(s);
                         let card = s.cards.iter_mut().find(|c| &c.id == card_id);
                         for c in card.into_iter().filter(|_| sent_back) {
                             c.sent_back_count = c.sent_back_count.saturating_add(1);
+                            c.conflict_retry_used = None;
                         }
                     };
                     let moved = self.move_card(card_id, reason, Mover::Run, comment, None, counted);
@@ -4344,8 +4395,8 @@ impl Driver {
         let unit: Vec<&str> = done.iter().map(CardId::as_str).collect();
         let mut found = (self.documents_back(Some(turn_id), &unit.join(", "), &commits)).await;
         for (m, refusal) in refused {
-            if let Refusal::Agent(findings) = refusal {
-                let why = Refusal::Agent(findings.clone()).why();
+            let why = refusal.why(&m.session_branch);
+            if let Some(findings) = refusal.into_findings(&m.session_branch) {
                 notes.push(format!(
                     "{} was not merged into {}: {why}",
                     m.code, m.session_branch
@@ -4363,13 +4414,13 @@ impl Driver {
     }
 
     /// Merges an approved card into its session branches right before it goes Done (nothing to
-    /// merge when it is in already), with the `CardMerged` of each merge tried. `Some((why,
-    /// agents))` when it cannot be: `agents` when every refusal is its agent's to fix
-    /// (forbidden files, conflicts), else the user's.
+    /// merge when it is in already), with the `CardMerged` of each merge tried. `Some(refusal)`
+    /// when it cannot be: `agents` when every refusal is its agent's to fix (forbidden files,
+    /// conflicts), with any conflicting `(session_branch, files)` carried as data.
     async fn merge_before_done(
         &self,
         card_id: &CardId,
-    ) -> Result<(Option<(String, bool)>, Vec<SessionEvent>), DaemonError> {
+    ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>), DaemonError> {
         let ids = std::slice::from_ref(card_id);
         let Some((merges, patterns, session)) = self.card_merges(ids).await? else {
             return Ok((None, Vec::new()));
@@ -4386,13 +4437,20 @@ impl Driver {
                     "{} was not merged into {}: {}",
                     m.code,
                     m.session_branch,
-                    refusal.why()
+                    refusal.why(&m.session_branch)
                 )
             })
             .collect::<Vec<_>>();
         // A change to a locked document is its agent's to undo.
         why.extend(locked.into_iter().map(|f| f.message));
-        let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
+        let agents =
+            (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_) | Refusal::Conflict(_)));
+        let conflicts = (refused.iter())
+            .filter_map(|(m, r)| match r {
+                Refusal::Conflict(files) => Some((m.session_branch.clone(), files.clone())),
+                Refusal::Agent(_) | Refusal::User(_) => None,
+            })
+            .collect();
         if let Some(turn_id) = turn {
             for text in notes {
                 self.edit_turn(&turn_id, |t, now| {
@@ -4401,7 +4459,12 @@ impl Driver {
                 .await?;
             }
         }
-        Ok(((!why.is_empty()).then(|| (why.join("; "), agents)), events))
+        let refusal = (!why.is_empty()).then(|| MergeRefusal {
+            why: why.join("; "),
+            agents,
+            conflicts,
+        });
+        Ok((refusal, events))
     }
 
     /// The `CardMerged` of each card merge tried, for a card the engine knows by its code.
@@ -4415,15 +4478,17 @@ impl Driver {
             .collect()
     }
 
-    /// Sends an approved card whose work its agent must fix back to work, as a rejected
-    /// verdict does: each of its per-card units of this round runs again as its next attempt
-    /// (their turns open again), the first told `why`. A card in Blocked goes back to In
-    /// progress. `false` when it has no such unit.
+    /// Sends an approved card whose work its agent must fix back to work: in one store write
+    /// moves it to In progress (`sent_back_to_fix`), marks `conflict_retry_used` when it was a
+    /// conflict, reopens its per-card turns, and commits the merge events. Spends the round's
+    /// card-gate approval in engine state (so a new card gate opens once its steps pass again,
+    /// while the stored gate decision stays closed) and gives the conflict brief to its builder
+    /// through `feedback`. `false` when it has no per-card unit to rerun.
     async fn send_card_back(
         &mut self,
         card_id: &CardId,
-        from: BoardColumn,
-        why: &str,
+        refusal: &MergeRefusal,
+        merges: &[SessionEvent],
     ) -> Result<bool, DaemonError> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
@@ -4439,52 +4504,174 @@ impl Driver {
         let Some((_, first)) = slots.first().cloned() else {
             return Ok(false);
         };
-        let text = format!("{why}. Its agent is asked to fix that: the card runs again");
-        self.merge_repairs.insert(first.clone(), text.clone());
+        let is_conflict = !refusal.conflicts.is_empty();
+        let brief = is_conflict.then(|| conflict_brief(&refusal.conflicts));
+        let text = format!(
+            "{}. Its agent is asked to fix that: the card runs again",
+            refusal.why
+        );
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
+        let sid = &self.sid;
+        let along = Along {
+            events: (merges.iter())
+                .map(|e| NewEvent::session(sid.clone(), None, e.clone()))
+                .collect(),
+            ..Along::default()
+        };
+        let update = |s: &mut Session| {
+            let now = now_utc_ms();
+            if is_conflict && let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                card.conflict_retry_used = Some(true);
+            }
+            for turn_id in &reopened {
+                if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+                    if t.status == TurnStatus::Done {
+                        apply_turn_status_transition(t, TurnStatus::Pending, now);
+                    }
+                    if turn_id == &first.0 {
+                        t.activity.push(make_turn_activity_item(text.clone(), now));
+                    }
+                }
+            }
+        };
+        let back = CardMoveReason::SentBackToFix;
+        let moved = self
+            .move_card_with(card_id, back, Mover::Run, brief.clone(), update, along)
+            .await?;
+        if moved.is_err() && merges.is_empty() {
+            self.edit(update).await?;
+        }
         for turn_id in &reopened {
             self.state.completed.remove(turn_id);
-            let first_turn = turn_id == &first.0;
-            self.edit_turn(turn_id, |t, now| {
-                if t.status == TurnStatus::Done {
-                    apply_turn_status_transition(t, TurnStatus::Pending, now);
-                }
-                if first_turn {
-                    t.activity.push(make_turn_activity_item(text.clone(), now));
-                }
-            })
-            .await?;
+        }
+        let mut spent_gate = false;
+        for g in &mut self.state.gates {
+            if g.round == round
+                && g.gate.kind == GateKind::ApproveCard
+                && g.gate.card_id.as_ref() == Some(card_id)
+                && g.decision == Some(GateDecision::Approve)
+            {
+                g.decision = Some(GateDecision::SendBack {
+                    note: brief.clone().unwrap_or_default(),
+                });
+                spent_gate = true;
+            }
+        }
+        if let Some(brief) = brief {
+            if !spent_gate {
+                self.merge_repairs.insert(first.clone(), brief);
+            }
+        } else {
+            self.merge_repairs.insert(first.clone(), text);
         }
         for (_, slot) in slots {
             self.next_attempt(slot).await?;
         }
-        if from == BoardColumn::Blocked {
-            let back = CardMoveReason::SentBackToFix;
-            let moved = self.move_card(card_id, back, Mover::Run, None, None, |_| {});
-            let _ = moved.await?;
-        }
         Ok(true)
     }
 
-    /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with a
-    /// note on its turn saying why and what happens next.
-    async fn block_card(&mut self, card_id: &CardId, why: String) -> Result<(), DaemonError> {
+    /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with its
+    /// merge events and a note on its turn in one store write.
+    async fn block_card(
+        &mut self,
+        card_id: &CardId,
+        why: String,
+        comment: Option<String>,
+        events: Vec<SessionEvent>,
+    ) -> Result<(), DaemonError> {
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
-        let text = format!(
-            "{why}. The card waits in Blocked until that is fixed; its merge is tried again \
-             when the session goes on"
-        );
+        let text = match &comment {
+            Some(sentence) => format!("{why}. {sentence}"),
+            None => format!(
+                "{why}. The card waits in Blocked until that is fixed; its merge is tried again \
+                 when the session goes on"
+            ),
+        };
+        let sid = &self.sid;
+        let along = Along {
+            events: (events.into_iter())
+                .map(|e| NewEvent::session(sid.clone(), None, e))
+                .collect(),
+            ..Along::default()
+        };
         let blocked = CardMoveReason::MergeBlocked;
-        let moved = self.move_card(card_id, blocked, Mover::Run, None, None, |s| {
-            let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
-            if let Some(t) = turn {
-                t.activity
-                    .push(make_turn_activity_item(text.clone(), now_utc_ms()));
-            }
-        });
+        let moved = self.move_card_with(
+            card_id,
+            blocked,
+            Mover::Run,
+            comment,
+            |s| {
+                let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
+                if let Some(t) = turn {
+                    t.activity
+                        .push(make_turn_activity_item(text.clone(), now_utc_ms()));
+                }
+            },
+            along,
+        );
         let _ = moved.await?;
         Ok(())
+    }
+
+    /// The merge events of a card already in Blocked that were not already logged since it last
+    /// entered Blocked: a pass finding the same conflict again writes nothing.
+    async fn new_blocked_merge_events(
+        &self,
+        card_id: &CardId,
+        merges: Vec<SessionEvent>,
+    ) -> Result<Vec<SessionEvent>, DaemonError> {
+        if merges.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?;
+        let mut seen = Vec::new();
+        for stored in log.into_iter().rev() {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::CardMoved {
+                card_id: moved,
+                to: BoardColumn::Blocked,
+                ..
+            } = &event
+                && moved == card_id
+            {
+                break;
+            }
+            if let SessionEvent::CardMerged {
+                card_id: merged,
+                outcome,
+            } = event
+                && &merged == card_id
+            {
+                seen.push(outcome);
+            }
+        }
+        Ok(merges
+            .into_iter()
+            .filter(|e| {
+                if let SessionEvent::CardMerged {
+                    card_id: merged,
+                    outcome: outcome @ MergeOutcome::Conflict { .. },
+                } = e
+                    && merged == card_id
+                {
+                    !seen.contains(outcome)
+                } else {
+                    true
+                }
+            })
+            .collect())
     }
 
     /// The turn of the card's latest work (its notes go there), else the session's first.
@@ -7406,9 +7593,65 @@ fn finding(message: String, path: Option<String>) -> OutputFinding {
     }
 }
 
+/// Why a card could not be merged before going Done.
+struct MergeRefusal {
+    why: String,
+    agents: bool,
+    conflicts: Vec<(String, Vec<String>)>,
+}
+
+/// Plain-sentence brief for the builder after a first merge conflict, naming each session
+/// branch to bring in and the conflicting files.
+fn conflict_brief(conflicts: &[(String, Vec<String>)]) -> String {
+    (conflicts.iter())
+        .map(|(branch, files)| {
+            if files.is_empty() {
+                format!(
+                    "Your branch could not be merged into {branch} because of a merge conflict. \
+                     Bring {branch} into your branch, resolve the conflict, and commit the result."
+                )
+            } else {
+                format!(
+                    "Your branch could not be merged into {branch} because of conflicts in {}. \
+                     Bring {branch} into your branch, resolve the conflicts in those files, and \
+                     commit the result.",
+                    files.join(", ")
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One sentence explaining a second merge conflict that moved the card to Blocked, naming the
+/// conflicting files and what the user can do next.
+fn conflict_blocked_sentence(conflicts: &[(String, Vec<String>)]) -> String {
+    let mut files = Vec::new();
+    for (_, list) in conflicts {
+        for file in list {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+    }
+    if files.is_empty() {
+        "The merge still conflicts: return the card to the Backlog, or try the merge again once \
+         the branch is fixed."
+            .to_owned()
+    } else {
+        format!(
+            "The merge still conflicts in {}: return the card to the Backlog, or try the merge \
+             again once the branch is fixed.",
+            files.join(", ")
+        )
+    }
+}
+
 /// Why a card was not merged.
 enum Refusal {
-    /// Files the clean-code patterns forbid, or lines that conflict: its agent's to fix.
+    /// Lines that conflict with the session branch: its agent's to fix once, then the user's.
+    Conflict(Vec<String>),
+    /// Files the clean-code patterns forbid: its agent's to fix.
     Agent(Vec<OutputFinding>),
     /// Anything its agent cannot fix (no Git identity, a session branch that is symbolic, open
     /// in a checkout or moved, a lost compare-and-swap, a Git error): the user's, in their words.
@@ -7416,8 +7659,12 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn why(&self) -> String {
+    fn why(&self, session_branch: &str) -> String {
         match self {
+            Self::Conflict(files) => (files.iter())
+                .map(|path| format!("{path} (conflicts with {session_branch})"))
+                .collect::<Vec<_>>()
+                .join("; "),
             Self::Agent(findings) => (findings.iter())
                 .map(|f| match &f.path {
                     Some(path) => format!("{path} ({})", f.message),
@@ -7426,6 +7673,22 @@ impl Refusal {
                 .collect::<Vec<_>>()
                 .join("; "),
             Self::User(why) => why.clone(),
+        }
+    }
+
+    fn into_findings(self, session_branch: &str) -> Option<Vec<OutputFinding>> {
+        match self {
+            Self::Conflict(files) => {
+                let conflict = format!("conflicts with {session_branch}");
+                Some(
+                    files
+                        .into_iter()
+                        .map(|f| finding(conflict.clone(), Some(f)))
+                        .collect(),
+                )
+            }
+            Self::Agent(findings) => Some(findings),
+            Self::User(_) => None,
         }
     }
 }
@@ -7461,8 +7724,13 @@ async fn merge_all_or_none<'a>(
             Ok(true) => todo.push(m),
             Ok(false) => {}
             Err(refusal) => {
-                if let Some(files) = conflict_files(m, &refusal) {
-                    outcomes.push((m, MergeOutcome::Conflict { files }));
+                if let Refusal::Conflict(files) = &refusal {
+                    outcomes.push((
+                        m,
+                        MergeOutcome::Conflict {
+                            files: files.clone(),
+                        },
+                    ));
                 }
                 refused.push((m, refusal));
             }
@@ -7500,14 +7768,7 @@ async fn merge_all_or_none<'a>(
                 continue;
             }
             Ok(MergeOutcome::NothingToMerge) => continue,
-            Ok(MergeOutcome::Conflict { files }) => {
-                let conflict = conflicts_with(m);
-                Refusal::Agent(
-                    (files.into_iter())
-                        .map(|f| finding(conflict.clone(), Some(f)))
-                        .collect(),
-                )
-            }
+            Ok(MergeOutcome::Conflict { files }) => Refusal::Conflict(files),
             Err(err) => Refusal::User(err.to_string()),
         };
         // The cards merged before this one stay merged (a branch only moves forward): say so.
@@ -7532,23 +7793,6 @@ async fn merge_all_or_none<'a>(
         }
     }
     (Vec::new(), notes, commits, outcomes)
-}
-
-/// What a conflict of `m` with its session branch says of each file.
-fn conflicts_with(m: &CardMerge) -> String {
-    format!("conflicts with {}", m.session_branch)
-}
-
-/// The files of a refusal that is a conflict of `m` with its session branch (`None` for any
-/// other refusal).
-fn conflict_files(m: &CardMerge, refusal: &Refusal) -> Option<Vec<String>> {
-    let Refusal::Agent(findings) = refusal else {
-        return None;
-    };
-    let conflict = conflicts_with(m);
-    let conflicts = || findings.iter().all(|f| f.message == conflict);
-    (!findings.is_empty() && conflicts())
-        .then(|| findings.iter().filter_map(|f| f.path.clone()).collect())
 }
 
 /// Checks, under the repository's lock, that a card can be merged without merging it: the
@@ -7654,14 +7898,7 @@ async fn precheck_card(
             probed.insert(repo.to_path_buf(), tree);
             Ok(true)
         }
-        Err(paths) => {
-            let conflict = conflicts_with(m);
-            Err(Refusal::Agent(
-                (paths.into_iter())
-                    .map(|p| finding(conflict.clone(), Some(p)))
-                    .collect(),
-            ))
-        }
+        Err(paths) => Err(Refusal::Conflict(paths)),
     }
 }
 
@@ -8192,6 +8429,7 @@ mod merge_tests {
             let refused: Vec<_> = (refused.iter())
                 .map(|(m, refusal)| {
                     let paths = match refusal {
+                        Refusal::Conflict(files) => files.iter().map(String::as_str).collect(),
                         Refusal::Agent(f) => f.iter().filter_map(|f| f.path.as_deref()).collect(),
                         Refusal::User(why) => vec![why.as_str()],
                     };
