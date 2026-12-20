@@ -595,6 +595,9 @@ async fn every_board_write_refreshes_the_estimate_and_answers_with_it() -> TestR
         .map(|c| c["code"].clone());
     let waits = ok(&d, Method::POST, &deps, json!({"prerequisite_code": code})).await?;
     assert!(total(&waits, "duration_secs") > side_by_side, "{waits}");
+    // A card another waits for is not deleted: K-1 stops waiting first.
+    let code = code.as_ref().and_then(Value::as_str).unwrap_or_default();
+    ok(&d, Method::DELETE, &format!("{deps}/{code}"), Value::Null).await?;
     let gone = ok(&d, Method::DELETE, &uri, Value::Null).await?;
     assert!(card(&gone, &hand).is_null(), "{gone}");
     assert!(total(&gone, "tokens") < total(&waits, "tokens"), "{gone}");

@@ -677,6 +677,11 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
         (Some(k2.as_str()), Some(1))
     );
 
+    // Only a Backlog card is edited or deleted: each is put back there first (a completed
+    // session finishes its approved cards again on its next pass).
+    let c1_id = flow_contracts::CardId::new(c1["id"].as_str().ok_or("no id")?);
+    let c2_id = flow_contracts::CardId::new(c2["id"].as_str().ok_or("no id")?);
+    to_backlog(&d, &store, &sid, &c1_id).await?;
     let patch = json!({"title": null, "brief": null, "column": null, "group_name": null, "tags": null,
         "depends_on_codes": null, "assigned_agent_name": null, "size": null, "keep_unfinished_branch": true});
     let (status, kept) = send(
@@ -693,7 +698,6 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
     let folder = project["linked_folders"][0]["id"]
         .as_str()
         .ok_or("no folder")?;
-    let c1_id = flow_contracts::CardId::new(c1["id"].as_str().ok_or("no id")?);
     let dest = (WorkspacePaths::of(&ws).card_worktree(&sid, folder, &c1_id)).ok_or("no path")?;
     git(
         &ws,
@@ -724,6 +728,8 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
         ),
         (&c1_uri, confirm, ok, "", false),
     ] {
+        let id = if target == &c2_uri { &c2_id } else { &c1_id };
+        to_backlog(&d, &store, &sid, id).await?;
         let (status, body) =
             send(&d, Method::DELETE, &format!("{target}{query}"), Value::Null).await?;
         assert_eq!(status, expected, "{query}: {body}");
@@ -758,6 +764,23 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
     assert_eq!(kept(&now), kept(&before));
     d.shutdown().await;
     Ok(())
+}
+
+/// Puts the card back on the Backlog in the store once the session's driver is idle (no route
+/// moves it there).
+async fn to_backlog(
+    d: &RunningDaemon,
+    store: &flow_daemon::WorkspaceStore,
+    sid: &SessionId,
+    card: &flow_contracts::CardId,
+) -> TestResult {
+    for _ in 0..300 {
+        if !d.state().session_drivers.driving(sid) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    support::set_card_column(store, sid, card, flow_contracts::BoardColumn::Backlog).await
 }
 
 /// FIRST-02: a card its step is running cannot be deleted, even confirmed: 409 `card_running`,

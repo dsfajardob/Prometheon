@@ -1453,6 +1453,17 @@ pub enum SessionCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
     },
+    /// A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
+    /// added or taken off): refused, with nothing changed, while the run holds the card.
+    EditCard {
+        card_id: CardId,
+        // Boxed: every command stays as small as before.
+        edit: Box<crate::UpdateSessionCardRequest>,
+        /// One dependency added or taken off, applied to the card as the driver reads it, so
+        /// two such edits close together both hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dependency: Option<CardDependencyEdit>,
+    },
     /// Take the delivery back with one revert commit on its target and session branch, then
     /// mark its Done cards taken back. Refused, with nothing changed, as
     /// `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
@@ -1494,6 +1505,16 @@ pub enum SessionCommand {
     FinishSession {
         status: SessionStatus,
     },
+}
+
+/// One dependency of a card changed by a person ([`SessionCommand::EditCard`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "op", content = "code", rename_all = "snake_case")]
+pub enum CardDependencyEdit {
+    /// The card waits for the card with this code (nothing changes when it already does).
+    Add(String),
+    /// The card no longer waits for the card with this code.
+    Remove(String),
 }
 
 /// The two streams of the durable log.

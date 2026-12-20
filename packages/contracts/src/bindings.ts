@@ -820,6 +820,13 @@ export type CardDependencyEdge = {
 	card_code: string,
 };
 
+/**  One dependency of a card changed by a person ([`SessionCommand::EditCard`]). */
+export type CardDependencyEdit = 
+/**  The card waits for the card with this code (nothing changes when it already does). */
+{ op: "add"; code: string } | 
+/**  The card no longer waits for the card with this code. */
+{ op: "remove"; code: string };
+
 /**  What one card of a size is expected to take, as labelled ranges. */
 export type CardEstimate = {
 	size: CardSize,
@@ -5246,6 +5253,16 @@ export type SessionCommand =
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
 /**  A person returns the card to the Backlog, with an optional comment kept on its move. */
 { type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
+ *  added or taken off): refused, with nothing changed, while the run holds the card.
+ */
+{ type: "edit_card"; card_id: CardId; edit: UpdateSessionCardRequest; 
+/**
+ *  One dependency added or taken off, applied to the card as the driver reads it, so
+ *  two such edits close together both hold.
+ */
+dependency?: CardDependencyEdit | null } | 
 /**
  *  Take the delivery back with one revert commit on its target and session branch, then
  *  mark its Done cards taken back. Refused, with nothing changed, as
