@@ -11,6 +11,7 @@ const defineTool = (name, description, properties, required = []) => ({
 });
 
 export const MCP_TOOLS = [
+  defineTool('knowledge_reindex', 'Rebuild the knowledge index from scratch (Markdown notes, .prometheon/documents/, file pointers) and return counts, duration_ms and any limits_hit.', {}),
   defineTool('brain_overview', 'Summarize the workspace Markdown knowledge graph: total notes/links, index hubs, most-linked notes, top folders, and top tags.', {}),
   defineTool('brain_search', 'Find up to 8 ranked entry-point notes by title, alias, tag, and body keyword match plus link-degree boost. Never returns full note bodies.', { query: { type: 'string', description: 'Search keywords or phrase.' } }, ['query']),
   defineTool('brain_open', 'Open a note by id, relative path, title, or alias (case-insensitive), returning content, outgoing links, backlinks, notes_left budget, and Knowledge Path.', { note: { type: 'string', description: 'Note id, path, title, or alias.' } }, ['note']),
@@ -46,6 +47,7 @@ export function createMcpDispatcher(env = process.env) {
       try {
         const active = getSession();
         const handlers = {
+          knowledge_reindex: () => active.reindex(),
           brain_overview: () => active.overview(),
           brain_search: () => active.search(args),
           brain_open: () => active.open(args),
@@ -55,6 +57,7 @@ export function createMcpDispatcher(env = process.env) {
         const payload = handlers[toolName]();
         return reply({ content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload, isError: payload?.error === 'note_not_found' });
       } catch (err) {
+        if (err?.unavailable) return reply({ content: [{ type: 'text', text: err.message }], structuredContent: { status: 'unavailable', message: err.message }, isError: false });
         return reply({ content: [{ type: 'text', text: JSON.stringify({ error: 'tool_execution_failed', message: err instanceof Error ? err.message : String(err) }) }], isError: true });
       }
     }
