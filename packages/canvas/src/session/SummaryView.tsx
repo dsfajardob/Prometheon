@@ -341,7 +341,9 @@ export function SummaryView(props: SessionViewProps): ReactElement {
         <UnfinishedCards session={session} cards={unfinishedCards} />
       ) : null}
 
-      <RoundDashboardView sessionId={session.id} />
+      {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
+        <RoundDashboardView sessionId={session.id} />
+      ) : null}
 
       <section className="space-y-2">
         <SectionHeading title="What was built or returned" />

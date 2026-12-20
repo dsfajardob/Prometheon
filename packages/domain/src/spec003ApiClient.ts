@@ -189,17 +189,9 @@ export type SpecCheckAnswer =
 
 /** Request body for `PUT /api/sessions/{id}/pins`, matching daemon `UpdateSessionPinsBody`. */
 export type UpdateSessionPinsRequest =
-  | {
-      readonly pin_name: string;
-      readonly pinned: boolean;
-      readonly label?: string | null | undefined;
-      readonly unit?: string | null | undefined;
-    }
+  | { readonly pin_name: string; readonly pinned: boolean; readonly label?: string | null | undefined; readonly unit?: string | null | undefined }
   | { readonly pins: readonly PinDashboardMetricRequest[] }
-  | {
-      readonly pin?: readonly PinDashboardMetricRequest[] | undefined;
-      readonly unpin?: readonly string[] | undefined;
-    };
+  | { readonly pin?: readonly PinDashboardMetricRequest[] | undefined; readonly unpin?: readonly string[] | undefined };
 
 export interface Spec003ApiClient {
   browseDirectory(
@@ -1613,62 +1605,42 @@ export function parseAttentionItem(
   };
 }
 
+const DASHBOARD_VALUE_KINDS: readonly DashboardValueKind[] = ['number', 'list', 'text', 'boolean', 'json'];
+
 function parseDashboardValueKind(value: unknown, field: string): DashboardValueKind {
-  switch (value) {
-    case 'number':
-    case 'list':
-    case 'text':
-    case 'boolean':
-    case 'json':
-      return value;
-    default:
-      throw new Error(`Invalid DashboardValueKind for ${field}`);
-  }
+  const matched = DASHBOARD_VALUE_KINDS.find((k) => k === value);
+  if (matched === undefined) throw new Error(`Invalid DashboardValueKind for ${field}`);
+  return matched;
 }
 
-function parseSessionDashboardPin(value: unknown, field: string): SessionDashboardPin {
-  const rec = expectRecord(value, field);
-  return {
-    pin_name: expectString(rec['pin_name'], `${field}.pin_name`),
-    ...(rec['label'] !== undefined ? { label: expectNullableString(rec['label'], `${field}.label`) } : {}),
-    ...(rec['unit'] !== undefined ? { unit: expectNullableString(rec['unit'], `${field}.unit`) } : {}),
-    is_default: expectBoolean(rec['is_default'], `${field}.is_default`),
-    pinned_at_utc_ms: expectNumber(rec['pinned_at_utc_ms'], `${field}.pinned_at_utc_ms`),
-  };
-}
-
-function parseDashboardPointRecord(value: unknown, field: string): DashboardPointRecord {
+export function parseSessionDashboardResponse(value: unknown, field: string = 'SessionDashboardResponse'): SessionDashboardResponse {
   const rec = expectRecord(value, field);
   return {
     session_id: expectString(rec['session_id'], `${field}.session_id`),
-    round: expectNumber(rec['round'], `${field}.round`),
-    pin_name: expectString(rec['pin_name'], `${field}.pin_name`),
-    value_json: expectString(rec['value_json'], `${field}.value_json`),
-    value_kind: parseDashboardValueKind(rec['value_kind'], `${field}.value_kind`),
-    ...(rec['unit'] !== undefined ? { unit: expectNullableString(rec['unit'], `${field}.unit`) } : {}),
-    ...(rec['flow_version_id'] !== undefined
-      ? { flow_version_id: expectNullableString(rec['flow_version_id'], `${field}.flow_version_id`) }
-      : {}),
-    recorded_at_utc_ms: expectNumber(rec['recorded_at_utc_ms'], `${field}.recorded_at_utc_ms`),
-  };
-}
-
-export function parseSessionDashboardResponse(
-  value: unknown,
-  field: string = 'SessionDashboardResponse',
-): SessionDashboardResponse {
-  const rec = expectRecord(value, field);
-  return {
-    session_id: expectString(rec['session_id'], `${field}.session_id`),
-    pins: expectArray(rec['pins'], `${field}.pins`).map((p, i) =>
-      parseSessionDashboardPin(p, `${field}.pins[${String(i)}]`),
-    ),
-    points: expectArray(rec['points'], `${field}.points`).map((p, i) =>
-      parseDashboardPointRecord(p, `${field}.points[${String(i)}]`),
-    ),
-    ...(rec['available_unpinned_kpis'] !== undefined
-      ? { available_unpinned_kpis: expectStringArray(rec['available_unpinned_kpis'], `${field}.available_unpinned_kpis`) }
-      : {}),
+    pins: expectArray(rec['pins'], `${field}.pins`).map((item, i): SessionDashboardPin => {
+      const p = expectRecord(item, `${field}.pins[${String(i)}]`);
+      return {
+        pin_name: expectString(p['pin_name'], `${field}.pins[${String(i)}].pin_name`),
+        ...(p['label'] !== undefined ? { label: expectNullableString(p['label'], `${field}.pins[${String(i)}].label`) } : {}),
+        ...(p['unit'] !== undefined ? { unit: expectNullableString(p['unit'], `${field}.pins[${String(i)}].unit`) } : {}),
+        is_default: expectBoolean(p['is_default'], `${field}.pins[${String(i)}].is_default`),
+        pinned_at_utc_ms: expectNumber(p['pinned_at_utc_ms'], `${field}.pins[${String(i)}].pinned_at_utc_ms`),
+      };
+    }),
+    points: expectArray(rec['points'], `${field}.points`).map((item, i): DashboardPointRecord => {
+      const p = expectRecord(item, `${field}.points[${String(i)}]`);
+      return {
+        session_id: expectString(p['session_id'], `${field}.points[${String(i)}].session_id`),
+        round: expectNumber(p['round'], `${field}.points[${String(i)}].round`),
+        pin_name: expectString(p['pin_name'], `${field}.points[${String(i)}].pin_name`),
+        value_json: expectString(p['value_json'], `${field}.points[${String(i)}].value_json`),
+        value_kind: parseDashboardValueKind(p['value_kind'], `${field}.points[${String(i)}].value_kind`),
+        ...(p['unit'] !== undefined ? { unit: expectNullableString(p['unit'], `${field}.points[${String(i)}].unit`) } : {}),
+        ...(p['flow_version_id'] !== undefined ? { flow_version_id: expectNullableString(p['flow_version_id'], `${field}.points[${String(i)}].flow_version_id`) } : {}),
+        recorded_at_utc_ms: expectNumber(p['recorded_at_utc_ms'], `${field}.points[${String(i)}].recorded_at_utc_ms`),
+      };
+    }),
+    ...(rec['available_unpinned_kpis'] !== undefined ? { available_unpinned_kpis: expectStringArray(rec['available_unpinned_kpis'], `${field}.available_unpinned_kpis`) } : {}),
   };
 }
 
@@ -2156,21 +2128,14 @@ export function createSpec003ApiClient(
     },
 
     getSessionDashboard(sessionId: SessionId): Promise<SessionDashboardResponse> {
-      return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/dashboard`,
-        { method: 'GET' },
-        (raw) => parseSessionDashboardResponse(raw),
-      );
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/dashboard`, { method: 'GET' }, parseSessionDashboardResponse);
     },
 
-    updateSessionPins(
-      sessionId: SessionId,
-      body: UpdateSessionPinsRequest,
-    ): Promise<SessionDashboardResponse> {
+    updateSessionPins(sessionId: SessionId, body: UpdateSessionPinsRequest): Promise<SessionDashboardResponse> {
       return fetchJson(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/pins`,
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
-        (raw) => parseSessionDashboardResponse(raw),
+        parseSessionDashboardResponse,
       );
     },
   };

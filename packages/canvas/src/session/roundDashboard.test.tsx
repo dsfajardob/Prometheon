@@ -74,7 +74,7 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     };
     useSessionStore.getState().setClient(client);
 
-    const session = makeSession({ id: 'ses_dash' });
+    const session = makeSession({ id: 'ses_dash', flow_id: 'flw_dash' });
     const { container } = render(<SummaryView {...summaryProps(session)} />);
 
     expect(await screen.findByTestId('round-dashboard-section')).toBeTruthy();
@@ -117,7 +117,7 @@ describe('RoundDashboardView & FlowDefaultPinsDialog (1440x900)', () => {
     };
     useSessionStore.getState().setClient(client);
 
-    render(<SummaryView {...summaryProps(makeSession({ id: 'ses_dash' }))} />);
+    render(<SummaryView {...summaryProps(makeSession({ id: 'ses_dash', flow_id: 'flw_dash' }))} />);
 
     fireEvent.click(await screen.findByTestId('dashboard-pin-kpi-latency_ms'));
     expect(await screen.findByTestId('pin-chart-latency_ms')).toBeTruthy();

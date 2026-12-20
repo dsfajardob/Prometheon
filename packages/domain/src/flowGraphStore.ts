@@ -738,44 +738,26 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
     setDefaultPins(pins: readonly FlowDefaultPinDef[] | null): void {
       const state = get();
       const snapshot = buildFlowGraph(state);
-      const baseMeta: FlowGraphUiMeta = cloneFlowUiMeta(state.flowUiMeta) ?? {
-        turns: [],
-        is_template: false,
-        template_badge: null,
-        rounds: null,
-        active_round_id: null,
-        engine_class: null,
-        config_file_path: null,
+      const nextMeta: FlowGraphUiMeta = {
+        ...(cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null }),
       };
-      const normalized: FlowDefaultPinDef[] | null =
-        pins !== null && pins.length > 0
-          ? pins.map((pin) => ({
-              name: pin.name.trim(),
-              ...(pin.label !== undefined && pin.label !== null && pin.label.trim().length > 0
-                ? { label: pin.label.trim() }
-                : {}),
-              source:
-                pin.source.kind === 'kpi'
-                  ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
-                  : pin.source.kind === 'step_output'
-                    ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
-                    : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
-              ...(pin.value_kind !== undefined && pin.value_kind !== null ? { value_kind: pin.value_kind } : {}),
-              ...(pin.unit !== undefined && pin.unit !== null && pin.unit.trim().length > 0 ? { unit: pin.unit.trim() } : {}),
-            }))
-          : null;
-      const nextMeta: FlowGraphUiMeta = { ...baseMeta };
-      if (normalized !== null) {
-        nextMeta.default_pins = normalized;
+      if (pins !== null && pins.length > 0) {
+        nextMeta.default_pins = pins.map((pin) => ({
+          name: pin.name.trim(),
+          ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
+          source:
+            pin.source.kind === 'kpi'
+              ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
+              : pin.source.kind === 'step_output'
+                ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
+                : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
+          ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
+          ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
+        }));
       } else {
         delete nextMeta.default_pins;
       }
-      set({
-        flowUiMeta: nextMeta,
-        isDirty: true,
-        undoStack: [...state.undoStack.slice(-14), snapshot],
-        redoStack: [],
-      });
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
     },
 
     addFlowTurn(title: string, description?: string): FlowTurnDef {
