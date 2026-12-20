@@ -373,6 +373,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         })),
     )
     .await?;
+    let (_, with_card): (_, Session) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", session.id),
+        Some(json!({"title": "C", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": []})),
+    )
+    .await?;
+    let card_id = with_card.cards.first().ok_or("no card")?.id.clone();
     let (bchat_st, bchat_resp): (_, serde_json::Value) = send_json(
         &daemon,
         Method::POST,
@@ -805,6 +813,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}",
             format!("/api/sessions/{}", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/reviews",
+            format!("/api/sessions/{}/cards/{}/reviews", session.id, card_id),
             StatusCode::OK,
         ),
         (
