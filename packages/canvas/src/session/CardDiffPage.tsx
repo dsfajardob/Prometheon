@@ -31,13 +31,14 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const [since, setSince] = useState(false);
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // A `diff_changed` loads the diff again once; a second in a row shows its sentence.
+  // A `diff_changed` loads the diff again once; a second before a read succeeds shows its sentence.
   const changedInRow = useRef(false);
   // Only the latest read lands: an older answer (another folder, a closed view) is dropped.
   const request = useRef(0);
   const expandCardDiff = useSessionStore((s) => s.expandCardDiff);
   const closeCardDiff = useSessionStore((s) => s.closeCardDiff);
-  const noDaemon = client?.getCardDiff === undefined;
+  // Per path, the last mark the daemon confirmed (or loaded): a failed change goes back to it.
+  const confirmed = useRef(new Map<string, boolean>());
 
   const fetchDiff = useCallback((): void => {
     const get = client?.getCardDiff;
@@ -45,7 +46,10 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     request.current += 1;
     const asked = request.current;
     void get(session.id, card.id, { folder, sinceLastReview: since }).then((answer) => {
-      if (asked === request.current) setDiff(answer);
+      if (asked !== request.current) return;
+      changedInRow.current = false;
+      confirmed.current.clear();
+      setDiff(answer);
     }).catch((err: unknown) => {
       if (asked !== request.current) return;
       setDiff(null);
@@ -70,18 +74,14 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     return (): void => { window.removeEventListener('keydown', onKey); };
   }, [expanded, expandCardDiff]);
 
-  /** What a refused lines or viewed-files call does: `diff_changed` loads again once, anything else is said. */
-  const onRefused = (err: unknown): void => {
-    const refusal = diffRefusal(err);
-    if (refusal.code === 'diff_changed' && !changedInRow.current) {
-      changedInRow.current = true;
-      setNotice(null);
-      fetchDiff();
-      return;
-    }
-    setNotice(refusal.sentence);
+  /** A `diff_changed` loads the diff again, once until a read succeeds; true when it did. */
+  const reloadOnce = (err: unknown): boolean => {
+    if (diffRefusal(err).code !== 'diff_changed' || changedInRow.current) return false;
+    changedInRow.current = true;
+    setNotice(null);
+    fetchDiff();
+    return true;
   };
-  const succeeded = (): void => { changedInRow.current = false; };
 
   const shownFolder = folder ?? card.folder_id ?? folders[0]?.id ?? null;
   const commits = (card.folder_commits ?? []).find((c) => shownFolder === null || c.folder_id === shownFolder);
@@ -99,11 +99,14 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     };
     const put = client?.setCardViewedFiles;
     if (put === undefined) return;
+    if (!confirmed.current.has(path)) confirmed.current.set(path, !viewed);
     mark(viewed);
     setNotice(null);
-    void put(session.id, card.id, folder, [{ path, patch_hash: patchHash, viewed }]).then(succeeded).catch((err: unknown) => {
-      mark(!viewed);
-      onRefused(err);
+    void put(session.id, card.id, folder, [{ path, patch_hash: patchHash, viewed }]).then(() => {
+      confirmed.current.set(path, viewed);
+    }).catch((err: unknown) => {
+      mark(confirmed.current.get(path) ?? !viewed);
+      if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence);
     });
   };
 
@@ -111,7 +114,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     const lines = client?.getCardDiffLines;
     if (lines === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
     const asked = lines(session.id, card.id, { folder, path, commit: shown.head_sha }, start, count);
-    void asked.then(succeeded, onRefused);
+    // The viewer says a refusal on its own line; the page only reloads a changed diff.
+    void asked.catch(reloadOnce);
     return asked;
   };
 
@@ -130,8 +134,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const quiet = 'text-xs text-muted-foreground';
   const body = (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2">
-      {notice !== null || noDaemon ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice ?? 'Card diffs need the Prometheon daemon.'}</p> : null}
-      {diff === null ? (notice === null && !noDaemon ? <p className={quiet}>Loading the changes…</p> : null) : (
+      {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
+      {diff === null ? (notice === null ? <p className={quiet}>Loading the changes…</p> : null) : (
         <>
           {diff.since_last_review ? <p className={quiet}>Viewed marks set here belong to the changes since your last review, not to the whole diff.</p> : null}
           <div className="min-h-0 flex-1">
@@ -139,7 +143,6 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
               <CardDiffViewer
                 diff={diff}
                 onLoadLines={(path, start, count) => loadLines(diff, path, start, count)}
-                onLoadFileDiff={() => Promise.reject(new Error('No route serves one file of a card diff.'))}
                 rawUrl={(path: string, side: DiffSide) => client?.cardDiffRawUrl?.(session.id, card.id, { folder, path, commit: side === 'base' ? diff.base_sha : diff.head_sha }) ?? ''}
                 onViewedChange={setViewed}
                 sinceLastReview={since}

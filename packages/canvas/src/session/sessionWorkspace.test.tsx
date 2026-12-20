@@ -1825,12 +1825,13 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     cards: [
       makeCard({ id: 'crd_a', session_id: 'ses_diff', code: 'K-1', column: 'HumanReview', branch_name: 'prometheon/session-1/K-1', qa_not_passed_flag: true }),
       makeCard({ id: 'crd_b', session_id: 'ses_diff', code: 'K-2', column: 'InProgress', branch_name: null }),
+      makeCard({ id: 'crd_c', session_id: 'ses_diff', code: 'K-3', column: 'Done', branch_name: 'prometheon/session-1/K-3' }),
     ],
   });
   const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
 
   /** Answers `METHOD tail` (the path after `/cards/crd_a/`) in turn; anything else is an empty list. */
-  function stubDaemon(answers: Record<string, (() => Response)[]>): Mock<FetchStub> {
+  function stubDaemon(answers: Record<string, (() => Response | Promise<Response>)[]>): Mock<FetchStub> {
     const spy = vi.fn<FetchStub>((input, init) => {
       const url = new URL(urlOf(input));
       const key = `${init?.method ?? 'GET'} ${url.pathname.split('/cards/crd_a/')[1] ?? ''}`;
@@ -1882,6 +1883,7 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     window.innerWidth = 1000;
     render(shell('k'));
     expect(width()).toBe('760px');
+    window.innerWidth = 1440;
     cleanup();
     localStorage.setItem('k', 'wide');
     render(shell('k'));
@@ -1900,6 +1902,8 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
     fireEvent.click(await screen.findByTestId('board-card-menu-K-2'));
     expect(screen.queryByTestId('board-view-changes-K-2')).toBeNull();
+    // A Done card's branch is merged: without a recorded merged diff there is nothing to show.
+    expect(screen.queryByTestId('board-card-menu-K-3')).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await openDiff();
     expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
@@ -1917,6 +1921,14 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(screen.getByTestId('session-view-board')).toBeTruthy();
     fireEvent.click(screen.getByTestId('card-diff-expand'));
     await screen.findByTestId('card-diff-page');
+    // Escape leaves an open dialog and a text field alone.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.append(dialog);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    dialog.remove();
+    fireEvent.keyDown(await screen.findByLabelText('Filter files'), { key: 'Escape' });
+    expect(screen.getByTestId('card-diff-page')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(await screen.findByTestId('card-diff-drawer')).toBeTruthy();
     // The diff was read once: switching between the drawer and the page keeps it.
@@ -1925,19 +1937,31 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
   });
 
-  it('a diff_changed loads the diff again once and a second says so; a refusal of the diff shows its sentence', async () => {
+  it('a diff_changed loads the diff again once per successful read, two in a row show the sentence, and a refusal of the diff shows its sentence', async () => {
     const changed = (): Response => refusal(409, 'diff_changed', "The card's diff changed since it was loaded; load it again.");
-    const spy = stubDaemon({ 'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head2'))], 'GET diff/lines': [changed, changed] });
+    const held = new Promise<Response>(() => undefined);
+    const spy = stubDaemon({
+      'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head2')), () => json(diffOf('head3')), () => held],
+      'GET diff/lines': [changed, changed, changed],
+      'PUT viewed-files': [changed],
+    });
     useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
     await openDiff();
-    fireEvent.click(screen.getByRole('button', { name: /^Show more lines 1 to 2 of src\/a\.ts/ }));
-    await waitFor(() => { expect(sent(spy, '/diff').filter((c) => !c.includes('/diff/lines'))).toHaveLength(2); });
-    expect(sent(spy, '/diff/lines')[0]).toContain('path=src%2Fa.ts&commit=head1&start=1&count=2');
-    await waitFor(() => { expect(screen.getByRole('button', { name: /^Show more lines 1 to 2/ })).toBeTruthy(); });
-    fireEvent.click(screen.getByRole('button', { name: /^Show more lines 1 to 2/ }));
+    const reads = (): string[] => sent(spy, '/diff').filter((c) => !c.includes('/diff/lines'));
+    const more = (): HTMLElement => screen.getByRole('button', { name: /^Show more lines 1 to 2 of src\/a\.ts/ });
+    for (const [n, head] of [[2, 'head1'], [3, 'head2']] as const) {
+      fireEvent.click(more());
+      // The new diff is on screen once the viewer's line for the old one is gone; the page adds no second line.
+      await waitFor(() => { expect(reads()).toHaveLength(n); expect(screen.queryByText('Could not load these lines.')).toBeNull(); });
+      expect(sent(spy, '/diff/lines')[n - 2]).toContain(`path=src%2Fa.ts&commit=${head}&start=1&count=2`);
+      expect(screen.queryByTestId('card-diff-notice')).toBeNull();
+    }
+    fireEvent.click(more());
+    await waitFor(() => { expect(reads()).toHaveLength(4); });
+    fireEvent.click(screen.getByLabelText('Viewed src/a.ts'));
     expect((await screen.findByTestId('card-diff-notice')).textContent).toContain("The card's diff changed");
-    expect(sent(spy, '/diff/lines')[1]).toContain('commit=head2');
+    expect(reads()).toHaveLength(4);
 
     cleanup();
     useSessionStore.getState().closeCardDiff();
@@ -1952,10 +1976,15 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     const spy = stubDaemon({
       'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head1'))],
       'PUT viewed-files': [() => new Response(null, { status: 204 }), () => refusal(404, null, "Card 'crd_a' not found")],
+      'GET diff/lines': [() => refusal(409, 'diff_unavailable', 'Git refused to show it.')],
     });
     useSessionStore.getState().setSessions([sessionWith(['fld_api', 'fld_web'])]);
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
     await openDiff();
+    // A refused window of lines is said once, by the viewer.
+    fireEvent.click(screen.getByRole('button', { name: /^Show more lines 1 to 2/ }));
+    expect(await screen.findByText('Could not load these lines.')).toBeTruthy();
+    expect(screen.queryByTestId('card-diff-notice')).toBeNull();
     const box = (): HTMLInputElement => { const el = screen.getByLabelText('Viewed src/a.ts'); if (!(el instanceof HTMLInputElement)) throw new Error('not a checkbox'); return el; };
     fireEvent.click(box());
     await waitFor(() => { expect(sent(spy, 'PUT')).toHaveLength(1); });
@@ -1966,12 +1995,23 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect((await screen.findByTestId('card-diff-notice')).textContent).toBe("Card 'crd_a' not found");
     expect(box().checked).toBe(true);
     // A mark is updated in place: the diff is not read again for it.
-    expect(sent(spy, '/diff')).toHaveLength(1);
+    expect(sent(spy, '/diff').filter((c) => !c.includes('/diff/lines'))).toHaveLength(1);
 
     const folder = screen.getByTestId('card-diff-folder');
     expect(folder.textContent).toBe('API RepoWeb Repo');
     fireEvent.change(folder, { target: { value: 'fld_web' } });
     await screen.findByLabelText('Viewed src/a.ts');
     expect(sent(spy, 'GET').filter((c) => c.includes('/diff?'))).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?folder=fld_web']);
+  });
+
+  it('closes the open diff when the workspace shows another session', async () => {
+    stubDaemon({ 'GET diff': [() => json(diffOf('head1'))] });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api']), makeSession({ id: 'ses_other', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora' })]);
+    const view = render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    await openDiff();
+    view.rerender(<Harness initialSessionId="ses_other" initialTab="board" />);
+    expect(useSessionStore.getState().cardDiff).toBeNull();
+    view.rerender(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
   });
 });

@@ -30,7 +30,6 @@ import type {
   DeliveryOutcome,
   DeliveryPolicy,
   DeliveryWaitInfo,
-  DiffFileStatus,
   DiffHunk,
   DiffLinesResponse,
   DiffSummary,
@@ -110,6 +109,7 @@ import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryAp
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
+import { parseDiffKind, parseDiffStatus } from './spec002ApiClient';
 import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -395,17 +395,10 @@ function queryOf(pairs: readonly (readonly [string, string | null])[]): string {
   return kept.length === 0 ? '' : `?${kept.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`;
 }
 
-function parseDiffFileStatus(value: unknown, field: string): DiffFileStatus {
-  if (value === 'added' || value === 'modified' || value === 'deleted' || value === 'renamed') return value;
-  throw new Error(`Invalid DiffFileStatus for ${field}`);
-}
-
 function parseDiffLine(value: unknown, field: string): SpecDiffLine {
   const rec = expectRecord(value, field);
-  const kind = rec['kind'];
-  if (kind !== 'context' && kind !== 'added' && kind !== 'removed') throw new Error(`Invalid SpecDiffLineKind for ${field}.kind`);
   return {
-    kind,
+    kind: parseDiffKind(rec['kind'], `${field}.kind`),
     text: expectString(rec['text'], `${field}.text`),
     old_line: expectNullableNumber(rec['old_line'], `${field}.old_line`),
     new_line: expectNullableNumber(rec['new_line'], `${field}.new_line`),
@@ -433,7 +426,7 @@ function parseCardDiffFile(value: unknown, field: string): CardDiffFile {
   return {
     path: expectString(rec['path'], `${field}.path`),
     old_path: expectNullableString(rec['old_path'], `${field}.old_path`),
-    status: parseDiffFileStatus(rec['status'], `${field}.status`),
+    status: parseDiffStatus(rec['status'], `${field}.status`),
     insertions: expectNumber(rec['insertions'], `${field}.insertions`),
     deletions: expectNumber(rec['deletions'], `${field}.deletions`),
     is_binary: expectBoolean(rec['is_binary'], `${field}.is_binary`),
@@ -451,7 +444,7 @@ function parseDiffSummary(value: unknown, field: string): DiffSummary {
     files: expectArray(rec['files'], `${field}.files`).map((v, i) => {
       const f = expectRecord(v, `${field}.files[${String(i)}]`);
       const at = `${field}.files[${String(i)}]`;
-      return { path: expectString(f['path'], `${at}.path`), status: parseDiffFileStatus(f['status'], `${at}.status`), insertions: expectNumber(f['insertions'], `${at}.insertions`), deletions: expectNumber(f['deletions'], `${at}.deletions`) };
+      return { path: expectString(f['path'], `${at}.path`), status: parseDiffStatus(f['status'], `${at}.status`), insertions: expectNumber(f['insertions'], `${at}.insertions`), deletions: expectNumber(f['deletions'], `${at}.deletions`) };
     }),
     insertions: expectNumber(rec['insertions'], `${field}.insertions`),
     deletions: expectNumber(rec['deletions'], `${field}.deletions`),

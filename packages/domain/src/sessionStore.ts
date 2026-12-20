@@ -124,11 +124,13 @@ export interface OpenCardDiff {
 }
 
 /**
- * Whether the daemon has a diff to show for the card: it has a branch, or a merged diff was
- * recorded. A card that never started answers 404 (no branch) or 409 `no_session_branch`.
+ * Whether the daemon has a diff to show for the card: a merged diff was recorded, or (before
+ * Done, where a merged branch shows no change) it has a branch. A card that never started
+ * answers 404 (no branch) or 409 `no_session_branch`.
  */
 export function cardHasDiff(card: SessionCard): boolean {
-  return card.branch_name != null || (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);
+  const merged = (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);
+  return merged || (card.column !== 'Done' && card.branch_name != null);
 }
 
 /** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */

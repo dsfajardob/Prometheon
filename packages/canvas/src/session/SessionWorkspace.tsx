@@ -486,8 +486,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const openDiff = useSessionStore((s) => s.cardDiff);
   const diffCard = openDiff?.sessionId === session.id ? session.cards.find((c) => c.id === openDiff.cardId) : undefined;
   const diffExpanded = diffCard !== undefined && openDiff?.expanded === true;
-  // The open diff belongs to this screen: leaving the session closes it.
-  useEffect(() => (): void => { useSessionStore.getState().closeCardDiff(); }, []);
+  // The open diff belongs to this session: leaving it, or showing another, closes it.
+  useEffect(() => {
+    const shown = session.id;
+    return (): void => { if (useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); };
+  }, [session.id]);
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
