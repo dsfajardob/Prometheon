@@ -1,0 +1,28 @@
+# Feature Review: `FTR-ORPHANS` (`ORPHANS-01..03`, EPC-018)
+
+- **Branch:** `feature/EPC-018-ORPHANS` -> merged into `lane-b` (`759970da`)
+- **Tasks:**
+  - `ORPHANS-01` (`70f51105`, per-task contract review `PASS WITH FOLLOW-UPS`, gate exit **0**): `processes.rs`, `RunStatus::Interrupted`, `SessionEvent::OrphanProcessTerminated`, Specta bindings, exhaustive Rust/TS switches (`StatusBadge.tsx` warning tokens).
+  - `ORPHANS-02` (`60f8ce56`, per-task process review `PASS WITH FOLLOW-UPS`, gate exit **0**): additive `ProcessRegistrySink` trait, pure `classify_tracked_process` & `command_basename`, HC2-clean `inspect_process_identity` & safe `terminate_process_group`, fail-closed `HeadlessHarnessAdapter` `Launching -> Running -> remove` lifecycle.
+  - `ORPHANS-03` (`e032f262`, trim `b9809d7d`, per-task migration/reaper review `PASS WITH FOLLOW-UPS`, gate exit **0** with `GATE_ALLOW_LARGE=1`): idempotent `epc018_processes.sql`, `WORKSPACE_SCHEMA_VERSION` `30 -> 31` (workspace store only, HC8), `OrphanReaper` startup + 60s sweeps, `TimelineView.tsx` activity rendering, `apiClient.ts` `isTerminalRunEvent` handling `'Interrupted'`.
+- **Polish & Test Stability Commits:**
+  - `f736c5bd`: dropped `workspaces.evict()` and redundant `is_writable()` branch in `sweep_all()` (keeps live read-only pools open on 60s tick), logged `record_orphan_terminated_activity` warnings instead of aborting sweep, skipped scratch deletion on `get_run_status` `Err`, reused symlink-safe `session_storage::remove_run_docs`, disarmed `orphan_guard` only on `Ok(_)`.
+  - `460e0b30`: waited for child `exec("sleep")` in `platform::tests::process_identity_test` (fixes fork-before-exec race under load), attached `ProcessTreeGuard`, added `// SAFETY:` comment.
+- **Feature Review:** `PASS WITH FOLLOW-UPS` (fresh-context `research` sub-agent `5b0e88a9-4fe4-4c0d-83fc-972b63de526e`).
+- **Full Gate (`gate.sh --rust` on `460e0b30` with `FLOW_PLUGINS_DIR`):** exit **0** (`tsc ok`, `oxlint ok`, `vitest 996/996`, `design token grep ok`, `definitions bundle ok`, `rustfmt ok`, `specta types ok`, `clippy ok`, `cargo test ok`).
+
+## Ready for Line A Review (Contracts, Schema & Hook Edits)
+- **Additive Contracts:** `RunStatus::Interrupted`, `TrackedProcessRecord`, `TrackedProcessState`, `OsProcessIdentity`, `OrphanSweepDecision` (`crates/flow-contracts/src/{processes,lib,export}.rs`, `packages/contracts/src/bindings.ts`), `SessionEvent::OrphanProcessTerminated` (`session_runtime.rs`), `ProcessRegistrySink` trait (`traits.rs`).
+- **Workspace Schema:** `WORKSPACE_SCHEMA_VERSION` `30 -> 31` (`epc018_processes.sql`, idempotent, `<workspace>/.prometheon/store.db` only).
+- **Hook Edits in Line A-owned Files:** `crates/flow-engine/src/session_engine/recovery.rs`, `crates/flow-daemon/src/{run_manager,db,lib,event_store}.rs`, `crates/flow-harnesses/src/{platform,runner,lib}.rs`, `packages/domain/src/{apiClient,spec002ApiClient}.ts` (`parseAgentOverride`, `parseFlowTurnDef`, `parseAgentToolName` untouched per `TEAM-11` advisory), `packages/ui/src/StatusBadge.tsx`, `packages/canvas/src/session/TimelineView.tsx`.
+
+## Non-Blocking Follow-Ups
+- `crates/flow-daemon/src/workspace_stores.rs:803-806` (out of scope): outdated v30 workspaces skipped by boot `OrphanReaper` still run `fail_orphaned_runs` (`Failed`) in `open_writable` instead of `interrupt_crashed_runs` (`Interrupted`).
+- `packages/canvas/src/plugins/AgentPluginsSection.tsx:94` & `packages/canvas/src/workspace/FlowsTab.tsx:244`: non-exhaustive `===` terminal checks omit `'Interrupted'`.
+- `crates/flow-contracts/src/processes.rs:70`: raw `String` `process_id` rather than a branded `ProcessId` newtype.
+- `crates/flow-daemon/src/orphan_reaper.rs:282-291`: WAL-safe short-lived sweep writes persist to SQLite without pushing to `ro.event_store()`'s in-memory broadcast channel.
+- `crates/flow-daemon/src/orphan_reaper.rs:473-482`: `interrupt_crashed_runs` marks a run `Interrupted` even if `terminate_process_group` returned `Err`.
+- `crates/flow-harnesses/src/platform.rs:590`: Windows `inspect_process_identity` returns `pgid: None`, failing closed to `RetireIdentityMismatch` (Job Objects handle crash teardown on Windows; revisit in EPC-020).
+- `crates/flow-daemon/src/db.rs:692-702`: `COALESCE(excluded.session_id, processes.session_id)` can desync column vs `record_json` if a caller ever cleared `session_id`.
+- `packages/canvas/src/session/TimelineView.tsx:30-38`: exported `formatOrphanProcessTerminatedActivity` unused in production (Rust formats persisted `turn.activity` entries).
+- `crates/flow-daemon/tests/daemon_integration.rs:5537`: stale test name `orphaned_run_marked_failed_...` now asserts `RunStatus::Interrupted`.
