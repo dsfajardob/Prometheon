@@ -120,8 +120,11 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
       settings_schema: [
         { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
         { key: 'notes_subdir', scopes: ['project'] },
+        { key: 'ignore_globs', scopes: ['app', 'project'] },
+        { key: 'max_files', scopes: ['app', 'project'] },
+        { key: 'max_file_kb', scopes: ['app', 'project'] },
       ],
-      contributes: { data_globs: ['paths/*.json'] },
+      contributes: { data_globs: ['paths/*.json', 'index/*.json'], actions: [{ id: 'reindex', tool: 'knowledge_reindex' }] },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
       env_names: [],
       skill_file: 'SKILL.md',

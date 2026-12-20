@@ -35,6 +35,34 @@
       "default_value": ".",
       "scopes": ["project"],
       "description": "Safe relative folder inside the workspace scanned for linked Markdown notes."
+    },
+    {
+      "key": "ignore_globs",
+      "label": "Ignored paths (globs)",
+      "field_type": "string",
+      "default_value": "",
+      "scopes": ["app", "project"],
+      "description": "Comma or line separated globs of files and folders that are never indexed, for example drafts/**, *.tmp.md."
+    },
+    {
+      "key": "max_files",
+      "label": "Max files indexed",
+      "field_type": "integer",
+      "default_value": 5000,
+      "min": 1,
+      "max": 50000,
+      "scopes": ["app", "project"],
+      "description": "Upper limit of indexed files; the answer says so when it is reached."
+    },
+    {
+      "key": "max_file_kb",
+      "label": "Max file size (KB)",
+      "field_type": "integer",
+      "default_value": 200,
+      "min": 1,
+      "max": 10240,
+      "scopes": ["app", "project"],
+      "description": "Larger files are not indexed; the answer says so when any is skipped."
     }
   ],
   "mcp_server": {
@@ -42,7 +70,12 @@
     "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
     "transport": "stdio"
   },
-  "contributes": { "data_globs": ["paths/*.json"] },
+  "contributes": {
+    "data_globs": ["paths/*.json", "index/*.json"],
+    "actions": [
+      { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] }
+    ]
+  },
   "skill_file": "SKILL.md",
   "inspector_trace": {
     "label": "Knowledge path",
