@@ -191,12 +191,12 @@ async fn card_writes_with_no_version_all_land_and_a_stale_version_is_refused() -
     let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
     assert_eq!(body["fields"][0]["code"], "stale_version", "{body}");
 
-    // 4. Each spec revision raced with card writes: one new specification version per revision
-    // that lands, never a second one for its retried session write. The spec's own write may
-    // still answer 500 "database is locked" when a card write commits during it (its store
-    // transaction reads before it writes, outside this fix); it then writes no version.
-    let (mut versions, mut landed) = (BTreeSet::new(), 0);
-    for v in 2..12 {
+    // 4a. Each spec revision raced with card writes lands, with exactly one new version each.
+    let stored = async || -> TestResult<usize> {
+        let spec = one(&daemon, Method::GET, &format!("/api/specs/{spec_id}"), None).await?;
+        Ok(spec["versions"].as_array().map_or(0, Vec::len))
+    };
+    for v in 2..7 {
         let revise = json!({"markdown_body": format!("# v{v}\n")});
         let mut race = vec![(Method::POST, format!("{path}/spec/revise"), Some(revise))];
         let cards = (0..6).map(|i| {
@@ -208,29 +208,41 @@ async fn card_writes_with_no_version_all_land_and_a_stale_version_is_refused() -
         });
         race.extend(cards);
         let answers = send_all(&daemon, race).await?;
-        let ((status, revised), cards) = answers.split_first().ok_or("no answer")?;
+        assert_eq!(refused(&answers), Vec::<String>::new(), "revision to v{v}");
+        assert_eq!(answers[0].1["spec_version"].as_u64(), Some(v));
         assert_eq!(
-            refused(cards),
-            Vec::<String>::new(),
-            "card writes beside v{v}"
+            stored().await?,
+            usize::try_from(v)?,
+            "versions stored after v{v}"
         );
-        if status.is_success() {
-            landed += 1;
-            versions.extend(revised["spec_version"].as_u64());
-        } else {
-            let locked = revised["detail"]
-                .as_str()
-                .is_some_and(|d| d.contains("database is locked"));
-            assert!(locked, "revision to v{v}: {status} {revised}");
+    }
+
+    // 4b. Five revisions at once: none fails on the store; each lands or is told that another
+    // revision came first, and the session never goes back below the highest version answered.
+    let race = (0..5).map(|i| {
+        (
+            Method::POST,
+            format!("{path}/spec/revise"),
+            Some(json!({"markdown_body": format!("# c{i}\n")})),
+        )
+    });
+    let answers = send_all(&daemon, race.collect()).await?;
+    let mut answered = Vec::new();
+    for (status, body) in &answers {
+        match body["spec_version"].as_u64() {
+            Some(v) if status.is_success() => answered.push(v),
+            _ => assert_eq!(
+                (*status, &body["fields"][0]["code"]),
+                (StatusCode::CONFLICT, &json!("spec_revised_meanwhile")),
+                "{body}"
+            ),
         }
     }
-    let spec = one(&daemon, Method::GET, &format!("/api/specs/{spec_id}"), None).await?;
-    let stored = spec["versions"].as_array().map_or(0, Vec::len);
-    assert!(landed > 0, "no revision landed");
+    let read = one(&daemon, Method::GET, &path, None).await?;
     assert_eq!(
-        (versions.len(), stored),
-        (landed, landed + 1),
-        "{versions:?}"
+        read["spec_version"].as_u64(),
+        answered.iter().copied().max(),
+        "answered {answered:?}"
     );
     daemon.shutdown().await;
     Ok(())

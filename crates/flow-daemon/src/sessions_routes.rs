@@ -579,10 +579,9 @@ impl<'a> SessionTries<'a> {
 
     async fn next(&mut self) -> Result<Session, Spec002ApiError> {
         let Some(left) = self.left.checked_sub(1) else {
-            return Err(Spec002ApiError::conflict(
-                "The session kept changing; try again",
-                Vec::new(),
-            ));
+            let why = "The session kept changing; try again";
+            let field = field_err("updated_at_utc_ms", "session_kept_changing", why);
+            return Err(Spec002ApiError::conflict(why, vec![field]));
         };
         self.left = left;
         if let Some(first) = self.first.take() {
@@ -5095,6 +5094,13 @@ async fn apply_spec_revision_version(
     Ok((next_ver, rewritten))
 }
 
+/// Revises the session's specification: the new specification version (and its documents) is
+/// written once, then the session part ([`revise_session_once`]) is tried on the session as read
+/// and, after a write by a card or a turn change, on the session read again. When the session
+/// part does not land (another revision moved the session's specification version meanwhile,
+/// 409 `spec_revised_meanwhile`; the target turn is gone, 422; the tries run out), the stored
+/// specification version is left behind with no session pointing to it, as it always was when
+/// the session write failed.
 async fn revise_session_spec(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -5155,9 +5161,29 @@ async fn revise_session_spec(
     };
     let agents = load_agents_vec_for_scope(&state, Some(&project_id)).await?;
     // Only the session part is tried again: the new specification version is written once.
+    let read_spec_version = session.spec_version;
     let mut tries = SessionTries::new(&store, session);
     let (saved, plan, comment_turn_id) = loop {
         let session = tries.next().await?;
+        // Another revision that landed meanwhile is never set back to this one's version.
+        if session.spec_version != read_spec_version {
+            let now_at = session
+                .spec_version
+                .map_or_else(String::new, |v| format!(" (now v{v})"));
+            let why =
+                format!("The specification was revised meanwhile{now_at}; read the session again");
+            let field = field_err("spec_version", "spec_revised_meanwhile", why.clone());
+            return Err(Spec002ApiError::conflict(why, vec![field]));
+        }
+        if let Some(ref target_tid) = req.target_turn_id
+            && !session.turns.iter().any(|t| &t.id == target_tid)
+        {
+            return Err(unprocessable_field(
+                "target_turn_id",
+                "turn_not_found",
+                format!("Turn '{target_tid}' does not exist in session '{session_id}'"),
+            ));
+        }
         let note = trimmed_note.clone();
         let (graph, revision) = (flow_graph.as_ref(), next_spec_version);
         let tried = revise_session_once(&store, session, revision, graph, &agents, &req, note);
