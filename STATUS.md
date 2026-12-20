@@ -14,29 +14,28 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 
 ## Line A now
-- **EPC-007** (epic/EPC-007-specification-and-planning, 6a94831d): CHECKED, PLAN, OWNER and
-  ESTIMATE are on the epic. Two features are open, TEAM cut from SIZE (merge SIZE first).
-  Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
-- **feature/EPC-007-SIZE** (e1d9e659, holds all of ESTIMATE; both estimate reads carry
-  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B, 03 merged. Rulings: warn at 1.0 times the appetite;
-  Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
-  step. SIZE-05 merged: a step's value follows its output kind (it was the first output
-  port in name order, so a JSON-result CLI's "approved" and `Size:` line could not be read;
-  the same fault is on `dev` until this epic merges). SIZE-04 merged: all six rows done
-  (b0e19756); next the full gate, the feature review, the merge into the epic and into TEAM.
-- **feature/EPC-007-TEAM** (holds SIZE up to 127f786a): TEAM-01, 02, 02B, 03, 04, 05,
-  06, 07A, 07B done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
-  record, no `seed_templates` switch). TEAM-02B holds the two install routes. TEAM-07 (the flow: version 2, "Standard product
-  team") was planned and split: 07A (`approved` in loop and router conditions), 07B (a step
-  may protect a file its node captures; the definitions script knows routers). Rulings: one
-  node per role per step; no architect route in Implementation; plan in
-  `plan-TEAM-07.txt` (scratchpad). TEAM-08 also needs SIZE-03 and SIZE-05.
+- **EPC-007** (epic/EPC-007-specification-and-planning, 8e3459a9): CHECKED, PLAN, OWNER,
+  ESTIMATE and SIZE are on the epic. One feature is open: TEAM. Tasks in flight, gates and
+  verdicts: `docs/plan/PROGRESS.md` §6.
+- **SIZE (done):** both estimate reads carry `appetite_policy`, the one source of the minutes
+  for the screens. Rulings: warn at 1.0 times the appetite; Auto with no `Size:` line is
+  Medium; a stale `Size:` line never decides on a step's branch. SIZE-05: a step's value
+  follows its output kind (it was the first output port in name order; the same fault is on
+  `dev` until this epic merges).
+- **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. The epic (with SIZE) is being
+  merged in (`task/TEAM-SYNC`). TEAM-07 (the flow: version 2, "Standard product team") is in
+  review; rulings: one node per role per step, a QA checker node inside Spec, no architect
+  route in Implementation, loops end on `approved == true`. Then TEAM-08 (fake-CLI suite),
+  the full gate, the feature review with screenshots.
+- **Known load-sensitive tests on EPC-007 branches** (fixed on `dev` by POOL-01 or to look at
+  in the cleanup row): `triggers_integration::queued_launches_survive_a_restart...`, two in
+  `owner_routing_integration`. A gate that fails only there is run again, never merged on.
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
-- **Left over (small; one cleanup row before the epic closes):** ranges have no hours; the two
-  price lookups (Rust by the reported model id, TS by the profile's model) can disagree once a
-  user sets a price; saving a project's agent assignment does not refresh live sessions'
-  estimates; a verdict's follow-ups become no cards.
+- **Left over (one cleanup row before the epic closes; the list is `epic-cleanup-notes.txt`
+  in the scratchpad until the row is written):** the UI's flow-file parser drops `code_nodes`
+  on import; Codex and OpenCode put a protocol object on the result port; Home draws the
+  bundled templates, not the daemon's; a verdict's follow-ups become no cards.
 - **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
   step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
 - **Next after EPC-007:** EPC-008 (A2).

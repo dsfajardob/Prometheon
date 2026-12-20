@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 631 | 339 | **54%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 181 | 24 | 13% | A1 EPC-007: ESTIMATE on the epic; SIZE complete, in its full gate and feature review; TEAM-07 (the reshaped team flow) in work, then TEAM-08 | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 181 | 24 | 13% | A1 EPC-007: ESTIMATE and SIZE on the epic; TEAM-07 (the reshaped team flow) in review, then TEAM-08, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -61,7 +61,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
-| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | all rows merged; full gate green; feature review (Opus, with screenshots) running | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 9 | 82% | in progress | feature/EPC-007-TEAM (holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
@@ -133,11 +133,12 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-SYNC (ESTIMATE into SIZE) | A | merged (54cb82a4: two conflicts resolved by the orchestrator), plus one contract commit (f90dc25f: both estimate reads carry the minutes each appetite allows) | green (fmt, clippy, 6 daemon test files, daemon lib, flow-engine, tsc, vitest session, specta) | orchestrator | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-05 | A | merged | green (fast, run by the orchestrator: +36 non-test lines, +398 test lines) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-04 | A | merged | green (fast, third run by the orchestrator: +183 non-test lines, +332 test lines; two runs before it failed only on the load-sensitive trigger test that `dev` already fixed) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
-| SIZE (feature) | A | feature review | green (full, with Rust: tsc, oxlint, 944 UI tests, tokens, bundle, rustfmt, Specta, clippy, all Rust tests) | running (Opus, with screenshots) | task/SIZE-GATE, .worktrees/SIZE-GATE (b0e19756) | 2026-12-19 |
+| SIZE (feature) | A | merged into the epic | green (full, with Rust, on b0e19756; after the review's TypeScript fix green again without the Rust part: 945 UI tests) | FIX: a flow imported through the UI lost its own minutes per size (the UI's parser dropped the field); fixed by the orchestrator (01d06757, 3 files, one test). Hard constraints held; screenshots of the new-session dialog in both themes | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
+| TEAM-SYNC | A | the epic (with SIZE) merged into a copy of the TEAM feature, one conflict resolved; tests running | format, clippy (workspace), Specta, definitions and tsc green | — | task/TEAM-SYNC, .worktrees/TEAM-SYNC (392d67ad) | 2026-12-19 |
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
 | TEAM-02B | A | merged | green (fast, second run; the first was red on one owner-routing test that passes alone; +449 non-test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (96bb71b5) | 2026-12-19 |
 | TEAM-05 | A | merged | green (fast; +312 non-test lines, +216 test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM | 2026-12-19 |
-| TEAM-07 | A | implementing | — | — | task/TEAM-07, .worktrees/TEAM-07 | 2026-12-19 |
+| TEAM-07 | A | review (Opus) | green (fast, per the implementer; +0 non-test lines, +492 test lines; 932 UI tests, daemon and engine tests) | running | task/TEAM-07, .worktrees/TEAM-07 (11ae7164) | 2026-12-19 |
 | TEAM-07A | A | merged | green (fast; +60 non-test lines; engine tests green; no golden file changed) | SHIP | feature/EPC-007-TEAM (03094065) | 2026-12-19 |
 | TEAM-07B | A | merged | green (fast; +193 non-test lines, +267 test lines), and verified by the orchestrator together with the feature tip | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (e6a0b189) | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
