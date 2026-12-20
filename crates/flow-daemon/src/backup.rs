@@ -10,7 +10,7 @@ use std::{
 use flow_contracts::{
     BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest, BackupContentCounts,
     Blake3Hash, FieldValidationError, ProjectId, RestorePreview, StorageUsageBreakdown,
-    StorageUsageCategory, StorageUsageCategoryEntry, UnknownKeys, WorkspacePaths,
+    StorageUsageCategory as Cat, StorageUsageCategoryEntry, UnknownKeys, WorkspacePaths,
     is_safe_relative_path, now_utc_ms,
 };
 use flow_engine::{BackupValidationError, RestoreTargetContext, validate_backup_manifest};
@@ -25,26 +25,33 @@ use crate::{
     secret_scan, storage_compat,
 };
 
-/// 8-byte magic header identifying a Prometheon single-file BLAKE3 backup archive.
 pub const ARCHIVE_MAGIC: &[u8; 8] = b"PRMBKP01";
-/// Subdirectory under `<workspace>/.prometheon/` storing workspace backup archives.
 pub const BACKUPS_DIR_NAME: &str = "backups";
 const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
-const USAGE_CATEGORIES: [StorageUsageCategory; 7] = [
-    StorageUsageCategory::Database,
-    StorageUsageCategory::Assets,
-    StorageUsageCategory::Runs,
-    StorageUsageCategory::Worktrees,
-    StorageUsageCategory::Documents,
-    StorageUsageCategory::Backups,
-    StorageUsageCategory::Other,
+const ALL_CATS: [Cat; 7] = [
+    Cat::Database,
+    Cat::Assets,
+    Cat::Runs,
+    Cat::Worktrees,
+    Cat::Documents,
+    Cat::Backups,
+    Cat::Other,
+];
+const MANAGED_DIRS: [&str; 7] = [
+    "agents/",
+    "documents/",
+    "sessions/",
+    "assets/",
+    "plugins/",
+    "library/",
+    "checkpoints/",
 ];
 
 #[derive(Clone, Debug)]
 pub struct ArchiveInputEntry {
     pub path: String,
-    pub category: StorageUsageCategory,
+    pub category: Cat,
     pub bytes: Vec<u8>,
 }
 
@@ -77,89 +84,69 @@ fn bad(msg: impl Into<String>) -> DaemonError {
     DaemonError::Unprocessable(msg.into())
 }
 
-fn is_canonical_rel_path(path: &str) -> bool {
+fn is_canonical(path: &str) -> bool {
     is_safe_relative_path(path)
         && path == path.trim()
         && !path.contains('\\')
         && !path.split('/').any(|s| s.is_empty() || s == ".")
 }
 
-fn is_managed_workspace_path(rel: &str) -> bool {
-    let is_env = rel
-        .split('/')
-        .any(|s| s == ".env" || s.starts_with(".env."));
-    if !is_canonical_rel_path(rel)
-        || is_env
-        || rel.contains(".pre-migration.")
-        || rel.ends_with(".tmp")
-        || rel.ends_with(".restore.tmp")
-    {
-        return false;
-    }
-    matches!(rel, "store.db" | "settings.json")
-        || [
-            "agents/",
-            "documents/",
-            "sessions/",
-            "assets/",
-            "plugins/",
-            "library/",
-            "checkpoints/",
-        ]
-        .iter()
-        .any(|p| rel.starts_with(p))
+fn is_managed(rel: &str) -> bool {
+    let env = rel.split('/').any(|s| s == ".env" || s.starts_with(".env."));
+    is_canonical(rel)
+        && !env
+        && !rel.contains(".pre-migration.")
+        && !rel.ends_with(".tmp")
+        && (matches!(rel, "store.db" | "settings.json")
+            || MANAGED_DIRS.iter().any(|p| rel.starts_with(p)))
 }
 
-/// Maps a relative path inside `<workspace>/.prometheon/` to its storage usage category.
 #[must_use]
-pub fn classify_workspace_path(rel: &str) -> StorageUsageCategory {
+pub fn classify_workspace_path(rel: &str) -> Cat {
     if matches!(rel, "store.db" | "store.db-wal" | "store.db-shm") {
-        StorageUsageCategory::Database
+        Cat::Database
     } else if rel.starts_with("assets/") {
-        StorageUsageCategory::Assets
+        Cat::Assets
     } else if rel.starts_with("runs/") || rel.starts_with("trials/") {
-        StorageUsageCategory::Runs
+        Cat::Runs
     } else if rel.starts_with("worktrees/") {
-        StorageUsageCategory::Worktrees
+        Cat::Worktrees
     } else if rel.starts_with("documents/")
         || (rel.starts_with("sessions/") && rel.contains("/docs/"))
     {
-        StorageUsageCategory::Documents
+        Cat::Documents
     } else if rel.starts_with("backups/") || rel.contains(".pre-migration.") {
-        StorageUsageCategory::Backups
+        Cat::Backups
     } else {
-        StorageUsageCategory::Other
+        Cat::Other
     }
 }
 
-fn ensure_not_symlink(path: &Path, label: &str) -> Result<(), DaemonError> {
+fn no_symlink(path: &Path, label: &str) -> Result<(), DaemonError> {
     match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => Err(bad(format!(
-            "{label} '{}' must not be a symlink",
-            path.display()
-        ))),
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(bad(format!("{label} '{}' is a symlink", path.display())))
+        }
         Ok(_) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
 
-fn ensure_safe_subtree_target(root: &Path, rel: &str) -> Result<PathBuf, DaemonError> {
-    if !is_canonical_rel_path(rel) {
-        return Err(bad(format!(
-            "backup path '{rel}' is not a canonical relative path"
-        )));
+fn safe_target(root: &Path, rel: &str) -> Result<PathBuf, DaemonError> {
+    if !is_canonical(rel) {
+        return Err(bad(format!("non-canonical path '{rel}'")));
     }
-    ensure_not_symlink(root, "workspace store")?;
+    no_symlink(root, "workspace store")?;
     let mut cur = root.to_path_buf();
     for seg in rel.split('/') {
         cur.push(seg);
-        ensure_not_symlink(&cur, "workspace backup target")?;
+        no_symlink(&cur, "backup target")?;
     }
     Ok(cur)
 }
 
-fn ensure_entry_secret_free(path: &str, bytes: &[u8]) -> Result<(), DaemonError> {
+fn check_secret_free(path: &str, bytes: &[u8]) -> Result<(), DaemonError> {
     if path.ends_with(".json")
         && let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes)
     {
@@ -168,36 +155,33 @@ fn ensure_entry_secret_free(path: &str, bytes: &[u8]) -> Result<(), DaemonError>
             DaemonError::FieldValidation(vec![err])
         });
     }
-    if let Some(pattern) = secret_scan::detect_secret_pattern(&String::from_utf8_lossy(bytes)) {
+    if let Some(pat) = secret_scan::detect_secret_pattern(&String::from_utf8_lossy(bytes)) {
         return Err(DaemonError::FieldValidation(vec![FieldValidationError {
             field: path.to_owned(),
             code: "forbidden_secret".to_owned(),
-            message: format!("Backup entry '{path}' contains forbidden secret pattern ({pattern})"),
+            message: format!("Backup entry '{path}' contains forbidden secret ({pat})"),
         }]));
     }
     Ok(())
 }
 
 fn write_private_atomic(dest: &Path, bytes: &[u8]) -> Result<(), DaemonError> {
-    ensure_not_symlink(dest, "destination file")?;
-    let parent = dest.parent().ok_or_else(|| {
-        DaemonError::BadRequest(format!("destination '{}' has no parent", dest.display()))
-    })?;
+    no_symlink(dest, "destination")?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| DaemonError::BadRequest("destination has no parent".into()))?;
     storage_compat::create_private_dirs(parent)?;
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("backup");
+    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("bkp");
     let tmp = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
     let res = (|| -> std::io::Result<()> {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut file = opts.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, dest)?;
         storage_compat::make_file_private(dest)
     })();
@@ -218,7 +202,7 @@ fn new_manifest(
     BackupArchiveManifest {
         archive_version: BACKUP_ARCHIVE_VERSION,
         schema_version,
-        app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        app_version: Some(env!("CARGO_PKG_VERSION").into()),
         created_at_utc_ms: now_utc_ms(),
         project_id,
         workspace_name,
@@ -230,47 +214,38 @@ fn new_manifest(
     }
 }
 
-/// Encodes `entries` and `manifest` into one BLAKE3-verified archive file with `0600` permissions.
+/// Encodes `entries` and `manifest` into one BLAKE3-verified archive with `0600` permissions.
 pub fn write_archive(
     dest: &Path,
     mut manifest: BackupArchiveManifest,
     entries: &[ArchiveInputEntry],
 ) -> Result<BackupArchiveManifest, DaemonError> {
     if entries.is_empty() {
-        return Err(bad("cannot write an empty backup archive (0 entries)"));
+        return Err(bad("cannot write empty backup archive"));
     }
-    let (mut seen, mut payload, mut manifest_entries) = (
-        BTreeSet::new(),
-        Vec::new(),
-        Vec::with_capacity(entries.len()),
-    );
-    for entry in entries {
-        if !is_canonical_rel_path(&entry.path) {
-            return Err(bad(format!(
-                "backup entry path '{}' is not canonical",
-                entry.path
-            )));
+    let mut seen = BTreeSet::new();
+    let mut payload = Vec::new();
+    let mut list = Vec::with_capacity(entries.len());
+    for e in entries {
+        if !is_canonical(&e.path) || !seen.insert(e.path.as_str()) {
+            return Err(bad(format!("invalid or duplicate entry '{}'", e.path)));
         }
-        if !seen.insert(entry.path.as_str()) {
-            return Err(bad(format!("duplicate backup entry path '{}'", entry.path)));
-        }
-        manifest_entries.push(BackupArchiveEntry {
-            path: entry.path.clone(),
-            category: entry.category,
-            blake3_hash: Blake3Hash::new(blake3::hash(&entry.bytes).to_hex().to_string()),
-            size_bytes: u64::try_from(entry.bytes.len()).unwrap_or(u64::MAX),
+        list.push(BackupArchiveEntry {
+            path: e.path.clone(),
+            category: e.category,
+            blake3_hash: Blake3Hash::new(blake3::hash(&e.bytes).to_hex().to_string()),
+            size_bytes: u64::try_from(e.bytes.len()).unwrap_or(u64::MAX),
         });
-        payload.extend_from_slice(&entry.bytes);
+        payload.extend_from_slice(&e.bytes);
     }
     manifest.archive_version = BACKUP_ARCHIVE_VERSION;
     manifest.payload_blake3 = Blake3Hash::new(blake3::hash(&payload).to_hex().to_string());
     manifest.total_bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-    manifest.entries = manifest_entries;
+    manifest.entries = list;
     let json = serde_json::to_vec(&manifest)?;
-    let len = u32::try_from(json.len()).map_err(|_| {
-        DaemonError::Internal("backup manifest exceeds 4 GiB header size".to_owned())
-    })?;
-    let mut raw = Vec::with_capacity(ARCHIVE_MAGIC.len() + 4 + json.len() + payload.len());
+    let len = u32::try_from(json.len())
+        .map_err(|_| DaemonError::Internal("manifest header overflow".into()))?;
+    let mut raw = Vec::with_capacity(12 + json.len() + payload.len());
     raw.extend_from_slice(ARCHIVE_MAGIC);
     raw.extend_from_slice(&len.to_be_bytes());
     raw.extend_from_slice(&json);
@@ -279,108 +254,81 @@ pub fn write_archive(
     Ok(manifest)
 }
 
-/// Packs one SQLite snapshot into the shared single-file BLAKE3 archive format (pre-migration).
+/// Packs one SQLite snapshot into the shared single-file BLAKE3 archive format.
 pub fn write_single_db_archive(
     dest: &Path,
-    db_file_name: &str,
+    db_name: &str,
     schema_version: u32,
-    db_bytes: Vec<u8>,
+    bytes: Vec<u8>,
 ) -> Result<BackupArchiveManifest, DaemonError> {
-    let manifest = new_manifest(
+    let m = new_manifest(
         schema_version,
         None,
         None,
         BackupContentCounts::default(),
         UnknownKeys::new(),
     );
-    write_archive(
-        dest,
-        manifest,
-        &[ArchiveInputEntry {
-            path: db_file_name.to_owned(),
-            category: StorageUsageCategory::Database,
-            bytes: db_bytes,
-        }],
-    )
+    let entry = ArchiveInputEntry {
+        path: db_name.to_owned(),
+        category: Cat::Database,
+        bytes,
+    };
+    write_archive(dest, m, &[entry])
 }
 
 /// Reads and verifies an archive's magic header, manifest, canonical paths, and BLAKE3 digests.
 pub fn read_verified_archive(archive_path: &Path) -> Result<VerifiedBackupArchive, DaemonError> {
-    let meta = std::fs::symlink_metadata(archive_path).map_err(|err| {
-        if err.kind() == ErrorKind::NotFound {
-            DaemonError::NotFound(format!(
-                "backup archive '{}' does not exist",
-                archive_path.display()
-            ))
+    let meta = std::fs::symlink_metadata(archive_path).map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            DaemonError::NotFound(format!("archive '{}' not found", archive_path.display()))
         } else {
-            DaemonError::Io(err)
+            DaemonError::Io(e)
         }
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(bad(format!(
-            "backup archive '{}' must be a regular non-symlink file",
-            archive_path.display()
-        )));
+        return Err(bad("backup archive must be a regular non-symlink file"));
     }
     let raw = std::fs::read(archive_path)?;
-    if raw.len() < ARCHIVE_MAGIC.len() + 4 || &raw[..ARCHIVE_MAGIC.len()] != ARCHIVE_MAGIC {
-        return Err(bad(format!(
-            "'{}' is not a valid Prometheon backup archive",
-            archive_path.display()
-        )));
+    if raw.len() < 12 || &raw[..8] != ARCHIVE_MAGIC {
+        return Err(bad("not a valid Prometheon backup archive"));
     }
-    let mut len_bytes = [0_u8; 4];
-    len_bytes.copy_from_slice(&raw[ARCHIVE_MAGIC.len()..ARCHIVE_MAGIC.len() + 4]);
-    let manifest_len = usize::try_from(u32::from_be_bytes(len_bytes)).unwrap_or(usize::MAX);
-    let manifest_end = ARCHIVE_MAGIC.len() + 4 + manifest_len;
-    if manifest_len == 0 || manifest_len > MAX_MANIFEST_BYTES || manifest_end > raw.len() {
-        return Err(bad(
-            "backup archive manifest header length is invalid or truncated",
-        ));
+    let len = usize::try_from(u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]))
+        .unwrap_or(usize::MAX);
+    let end = 12_usize.saturating_add(len);
+    if len == 0 || len > MAX_MANIFEST_BYTES || end > raw.len() {
+        return Err(bad("invalid or truncated backup manifest header"));
     }
-    let manifest: BackupArchiveManifest =
-        serde_json::from_slice(&raw[ARCHIVE_MAGIC.len() + 4..manifest_end])
-            .map_err(|err| bad(format!("invalid backup manifest JSON: {err}")))?;
+    let manifest: BackupArchiveManifest = serde_json::from_slice(&raw[12..end])
+        .map_err(|e| bad(format!("invalid backup manifest JSON: {e}")))?;
     if manifest.entries.is_empty() {
         return Err(bad("backup archive manifest is empty (0 entries)"));
     }
-    let payload = &raw[manifest_end..];
+    let payload = &raw[end..];
     if u64::try_from(payload.len()).ok() != Some(manifest.total_bytes) {
-        return Err(bad(
-            "backup payload length does not match manifest total_bytes",
-        ));
+        return Err(bad("backup payload length mismatch"));
     }
     if blake3::hash(payload).to_hex().as_str() != manifest.payload_blake3.as_str() {
-        return Err(bad("backup archive payload BLAKE3 checksum mismatch"));
+        return Err(bad("backup payload BLAKE3 checksum mismatch"));
     }
-    let (mut files, mut offset) = (BTreeMap::new(), 0_usize);
-    for entry in &manifest.entries {
-        if !is_canonical_rel_path(&entry.path) {
-            return Err(bad(format!(
-                "backup entry path '{}' is not canonical",
-                entry.path
-            )));
+    let (mut files, mut off) = (BTreeMap::new(), 0_usize);
+    for e in &manifest.entries {
+        if !is_canonical(&e.path) {
+            return Err(bad(format!("non-canonical entry '{}'", e.path)));
         }
-        let len =
-            usize::try_from(entry.size_bytes).map_err(|_| bad("backup entry size overflow"))?;
-        let end = offset
-            .checked_add(len)
-            .ok_or_else(|| bad("backup entry offset overflow"))?;
+        let sz = usize::try_from(e.size_bytes).map_err(|_| bad("entry size overflow"))?;
+        let next = off.checked_add(sz).ok_or_else(|| bad("offset overflow"))?;
         let slice = payload
-            .get(offset..end)
-            .ok_or_else(|| bad("backup entry exceeds payload bounds"))?;
-        if blake3::hash(slice).to_hex().as_str() != entry.blake3_hash.as_str() {
-            return Err(bad(format!(
-                "backup entry '{}' BLAKE3 checksum mismatch",
-                entry.path
-            )));
+            .get(off..next)
+            .ok_or_else(|| bad("entry out of bounds"))?;
+        if blake3::hash(slice).to_hex().as_str() != e.blake3_hash.as_str() {
+            return Err(bad(format!("entry '{}' BLAKE3 mismatch", e.path)));
         }
-        if files.insert(entry.path.clone(), slice.to_vec()).is_some() {
-            return Err(bad(format!("duplicate backup entry '{}'", entry.path)));
+        if files.insert(e.path.clone(), slice.to_vec()).is_some() {
+            return Err(bad(format!("duplicate entry '{}'", e.path)));
         }
-        offset = end;
+        off = next;
     }
-    if offset != payload.len() {
+    if off != payload.len() {
         return Err(bad("backup payload has trailing unindexed bytes"));
     }
     Ok(VerifiedBackupArchive { manifest, files })
@@ -389,12 +337,7 @@ pub fn read_verified_archive(archive_path: &Path) -> Result<VerifiedBackupArchiv
 fn walk_regular_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, DaemonError> {
     let mut out = Vec::new();
     match std::fs::symlink_metadata(root) {
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err(bad(format!(
-                "workspace store '{}' must not be a symlink",
-                root.display()
-            )));
-        }
+        Ok(m) if m.file_type().is_symlink() => return Err(bad("workspace store is a symlink")),
         Ok(m) if !m.is_dir() => return Ok(out),
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
@@ -428,31 +371,27 @@ fn walk_regular_files(root: &Path) -> Result<Vec<(String, PathBuf, u64)>, Daemon
     Ok(out)
 }
 
-/// Scans `<workspace>/.prometheon/` read-only (never following symlinks) and reports bytes/files
-/// per [`StorageUsageCategory`].
+/// Scans `<workspace>/.prometheon/` read-only (never following symlinks) per category.
 pub async fn scan_workspace_storage_usage(
     paths: &WorkspacePaths,
     project_id: Option<ProjectId>,
 ) -> Result<StorageUsageBreakdown, DaemonError> {
     let (root, workspace_root) = (paths.root.clone(), paths.workspace_root.clone());
     tokio::task::spawn_blocking(move || {
-        let mut buckets: BTreeMap<_, _> = USAGE_CATEGORIES
-            .into_iter()
-            .map(|c| (c, (0_u64, 0_u64)))
-            .collect();
+        let mut map: BTreeMap<_, _> = ALL_CATS.into_iter().map(|c| (c, (0_u64, 0_u64))).collect();
         let (mut total_bytes, mut total_files) = (0_u64, 0_u64);
-        for (rel, _, size) in walk_regular_files(&root)? {
-            if let Some((b, c)) = buckets.get_mut(&classify_workspace_path(&rel)) {
-                *b = b.saturating_add(size);
+        for (rel, _, sz) in walk_regular_files(&root)? {
+            if let Some((b, c)) = map.get_mut(&classify_workspace_path(&rel)) {
+                *b = b.saturating_add(sz);
                 *c = c.saturating_add(1);
             }
-            total_bytes = total_bytes.saturating_add(size);
+            total_bytes = total_bytes.saturating_add(sz);
             total_files = total_files.saturating_add(1);
         }
-        let categories = USAGE_CATEGORIES
+        let categories = ALL_CATS
             .into_iter()
             .map(|category| {
-                let (bytes, file_count) = buckets.get(&category).copied().unwrap_or((0, 0));
+                let (bytes, file_count) = map.get(&category).copied().unwrap_or((0, 0));
                 StorageUsageCategoryEntry {
                     category,
                     bytes,
@@ -470,69 +409,61 @@ pub async fn scan_workspace_storage_usage(
         })
     })
     .await
-    .map_err(|err| DaemonError::Internal(format!("usage scan task failed: {err}")))?
+    .map_err(|e| DaemonError::Internal(format!("usage scan failed: {e}")))?
 }
 
 fn default_backup_path(paths: &WorkspacePaths, prefix: &str) -> PathBuf {
-    let short_id = &Uuid::new_v4().simple().to_string()[..8];
-    paths.root.join(BACKUPS_DIR_NAME).join(format!(
-        "{prefix}-{}-{short_id}.prometheon-backup",
-        now_unix_ms()
-    ))
+    let id = &Uuid::new_v4().simple().to_string()[..8];
+    let file = format!("{prefix}-{}-{id}.prometheon-backup", now_unix_ms());
+    paths.root.join(BACKUPS_DIR_NAME).join(file)
 }
 
-/// Builds a single-file BLAKE3-verified, `0600`, credential-free (HC2) backup archive of one
-/// workspace (`<workspace>/.prometheon/`).
+/// Builds a single-file BLAKE3-verified, `0600`, credential-free workspace backup archive.
 pub async fn create_workspace_backup(
     paths: &WorkspacePaths,
     options: CreateBackupOptions,
 ) -> Result<CreatedBackup, DaemonError> {
-    ensure_not_symlink(&paths.workspace_root, "workspace root")?;
-    ensure_not_symlink(&paths.root, "workspace store")?;
+    no_symlink(&paths.workspace_root, "workspace root")?;
+    no_symlink(&paths.root, "workspace store")?;
     let dest = options
         .destination
         .unwrap_or_else(|| default_backup_path(paths, "backup"));
-    let dest_parent = dest.parent().ok_or_else(|| {
-        DaemonError::BadRequest(format!("destination '{}' has no parent", dest.display()))
-    })?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| DaemonError::BadRequest("destination has no parent".into()))?;
     let mut entries = Vec::new();
     let mut meta = WorkspaceSnapshotMeta {
         schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),
         ..WorkspaceSnapshotMeta::default()
     };
-    if let Ok(db_meta) = std::fs::symlink_metadata(&paths.store_db) {
-        if db_meta.file_type().is_symlink() || !db_meta.file_type().is_file() {
-            return Err(bad(format!(
-                "workspace database '{}' must be a regular non-symlink file",
-                paths.store_db.display()
-            )));
+    if let Ok(m) = std::fs::symlink_metadata(&paths.store_db) {
+        if m.file_type().is_symlink() || !m.file_type().is_file() {
+            return Err(bad("workspace store.db must be a regular non-symlink file"));
         }
-        storage_compat::create_private_dirs(dest_parent)?;
-        let tmp_db = dest_parent.join(format!(".snapshot-{}.sqlite.tmp", Uuid::new_v4().simple()));
+        storage_compat::create_private_dirs(parent)?;
+        let tmp = parent.join(format!(".snap-{}.sqlite.tmp", Uuid::new_v4().simple()));
         let snap = async {
-            snapshot_sqlite_file(&paths.store_db, &tmp_db).await?;
-            Ok::<_, DaemonError>((
-                read_workspace_snapshot_meta(&tmp_db).await?,
-                tokio::fs::read(&tmp_db).await?,
-            ))
+            snapshot_sqlite_file(&paths.store_db, &tmp).await?;
+            let sm = read_workspace_snapshot_meta(&tmp).await?;
+            Ok::<_, DaemonError>((sm, tokio::fs::read(&tmp).await?))
         }
         .await;
-        let _ = std::fs::remove_file(&tmp_db);
-        let (db_meta, db_bytes) = snap?;
-        ensure_entry_secret_free("store.db", &db_bytes)?;
-        meta = db_meta;
+        let _ = std::fs::remove_file(&tmp);
+        let (sm, bytes) = snap?;
+        check_secret_free("store.db", &bytes)?;
+        meta = sm;
         entries.push(ArchiveInputEntry {
-            path: "store.db".to_owned(),
-            category: StorageUsageCategory::Database,
-            bytes: db_bytes,
+            path: "store.db".into(),
+            category: Cat::Database,
+            bytes,
         });
     }
-    for (rel, full_path, _) in walk_regular_files(&paths.root)? {
-        if rel == "store.db" || !is_managed_workspace_path(&rel) {
+    for (rel, full, _) in walk_regular_files(&paths.root)? {
+        if rel == "store.db" || !is_managed(&rel) {
             continue;
         }
-        let bytes = tokio::fs::read(&full_path).await?;
-        ensure_entry_secret_free(&rel, &bytes)?;
+        let bytes = tokio::fs::read(&full).await?;
+        check_secret_free(&rel, &bytes)?;
         entries.push(ArchiveInputEntry {
             category: classify_workspace_path(&rel),
             path: rel,
@@ -542,27 +473,24 @@ pub async fn create_workspace_backup(
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let mut extra = UnknownKeys::new();
     if !meta.checkpoints.is_empty() {
-        extra.insert(
-            "checkpoints".to_owned(),
-            serde_json::Value::Array(meta.checkpoints),
-        );
+        extra.insert("checkpoints".into(), meta.checkpoints.into());
     }
-    let manifest = new_manifest(
+    let m = new_manifest(
         meta.schema_version,
         options.project_id,
         options.workspace_name,
         meta.counts,
         extra,
     );
-    secret_scan::ensure_no_secret(&manifest).map_err(|e| DaemonError::FieldValidation(vec![e]))?;
-    let written = write_archive(&dest, manifest, &entries)?;
+    secret_scan::ensure_no_secret(&m).map_err(|e| DaemonError::FieldValidation(vec![e]))?;
+    let manifest = write_archive(&dest, m, &entries)?;
     Ok(CreatedBackup {
         path: dest,
-        manifest: written,
+        manifest,
     })
 }
 
-fn map_validation_error(err: BackupValidationError) -> DaemonError {
+fn map_val_err(err: BackupValidationError) -> DaemonError {
     match err {
         BackupValidationError::NewerArchiveVersion { .. }
         | BackupValidationError::NewerSchemaVersion { .. } => {
@@ -582,31 +510,27 @@ async fn validate_for_workspace(
     paths: &WorkspacePaths,
     archive_path: &Path,
 ) -> Result<(VerifiedBackupArchive, RestorePreview, Vec<String>), DaemonError> {
-    ensure_not_symlink(&paths.workspace_root, "workspace root")?;
-    ensure_not_symlink(&paths.root, "workspace store")?;
-    let archive = read_verified_archive(archive_path)?;
-    secret_scan::ensure_no_secret(&archive.manifest)
+    no_symlink(&paths.workspace_root, "workspace root")?;
+    no_symlink(&paths.root, "workspace store")?;
+    let arch = read_verified_archive(archive_path)?;
+    secret_scan::ensure_no_secret(&arch.manifest)
         .map_err(|e| DaemonError::FieldValidation(vec![e]))?;
-    for (rel, bytes) in &archive.files {
-        if !is_managed_workspace_path(rel) {
-            return Err(bad(format!(
-                "backup archive contains disallowed workspace path '{rel}'"
-            )));
+    for (rel, bytes) in &arch.files {
+        if !is_managed(rel) {
+            return Err(bad(format!("disallowed workspace path '{rel}'")));
         }
         if rel == "store.db" && !bytes.starts_with(SQLITE_HEADER) {
-            return Err(bad(
-                "backup archive store.db entry is not a valid SQLite database",
-            ));
+            return Err(bad("store.db entry is not a valid SQLite database"));
         }
-        ensure_entry_secret_free(rel, bytes)?;
-        let _ = ensure_safe_subtree_target(&paths.root, rel)?;
+        check_secret_free(rel, bytes)?;
+        let _ = safe_target(&paths.root, rel)?;
     }
-    let current_files: Vec<String> = walk_regular_files(&paths.root)?
+    let cur: Vec<String> = walk_regular_files(&paths.root)?
         .into_iter()
-        .map(|(rel, _, _)| rel)
-        .filter(|rel| is_managed_workspace_path(rel))
+        .map(|(r, _, _)| r)
+        .filter(|r| is_managed(r))
         .collect();
-    let current_counts = match std::fs::symlink_metadata(&paths.store_db) {
+    let counts = match std::fs::symlink_metadata(&paths.store_db) {
         Ok(m) if m.file_type().is_file() => read_workspace_snapshot_meta(&paths.store_db)
             .await
             .map(|m| m.counts)
@@ -616,13 +540,12 @@ async fn validate_for_workspace(
     let target = RestoreTargetContext {
         max_archive_version: BACKUP_ARCHIVE_VERSION,
         app_schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),
-        app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        current_counts,
-        current_files: current_files.clone(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        current_counts: counts,
+        current_files: cur.clone(),
     };
-    let preview =
-        validate_backup_manifest(&archive.manifest, &target).map_err(map_validation_error)?;
-    Ok((archive, preview, current_files))
+    let preview = validate_backup_manifest(&arch.manifest, &target).map_err(map_val_err)?;
+    Ok((arch, preview, cur))
 }
 
 /// Side-effect-free preview of restoring `archive_path` into `paths`.
@@ -633,43 +556,38 @@ pub async fn preview_workspace_restore(
     Ok(validate_for_workspace(paths, archive_path).await?.1)
 }
 
-fn apply_archive_files(
+fn remove_if_exists(path: &Path) -> Result<(), DaemonError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn apply_files(
     paths: &WorkspacePaths,
     files: &BTreeMap<String, Vec<u8>>,
-    previous_managed: &[String],
+    prev: &[String],
     written: &mut Vec<String>,
 ) -> Result<(), DaemonError> {
     storage_compat::create_private_dirs(&paths.root)?;
     for suffix in ["-wal", "-shm"] {
-        let mut name = paths.store_db.as_os_str().to_owned();
-        name.push(suffix);
-        match std::fs::remove_file(PathBuf::from(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+        let mut s = paths.store_db.as_os_str().to_owned();
+        s.push(suffix);
+        remove_if_exists(Path::new(&s))?;
     }
-    let ordered = files
-        .get("store.db")
-        .map(|b| ("store.db", b))
-        .into_iter()
-        .chain(
-            files
-                .iter()
-                .filter(|(k, _)| k.as_str() != "store.db")
-                .map(|(k, v)| (k.as_str(), v)),
-        );
-    for (rel, bytes) in ordered {
-        write_private_atomic(&ensure_safe_subtree_target(&paths.root, rel)?, bytes)?;
+    let db_first = files.get("store.db").map(|b| ("store.db", b)).into_iter();
+    let rest = files
+        .iter()
+        .filter(|(k, _)| k.as_str() != "store.db")
+        .map(|(k, v)| (k.as_str(), v));
+    for (rel, bytes) in db_first.chain(rest) {
+        write_private_atomic(&safe_target(&paths.root, rel)?, bytes)?;
         written.push(rel.to_owned());
     }
-    for old_rel in previous_managed {
-        if !files.contains_key(old_rel) {
-            match std::fs::remove_file(ensure_safe_subtree_target(&paths.root, old_rel)?) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
+    for old in prev {
+        if !files.contains_key(old) {
+            remove_if_exists(&safe_target(&paths.root, old)?)?;
         }
     }
     Ok(())
@@ -681,46 +599,37 @@ pub async fn restore_workspace_backup(
     paths: &WorkspacePaths,
     archive_path: &Path,
 ) -> Result<RestoreResult, DaemonError> {
-    let (archive, preview, current_files) = validate_for_workspace(paths, archive_path).await?;
-    let fallback_backup_path = if current_files.is_empty() {
+    let (arch, preview, cur) = validate_for_workspace(paths, archive_path).await?;
+    let fallback_backup_path = if cur.is_empty() {
         None
     } else {
-        let created = create_workspace_backup(
-            paths,
-            CreateBackupOptions {
-                project_id: archive.manifest.project_id.clone(),
-                workspace_name: archive.manifest.workspace_name.clone(),
-                destination: Some(default_backup_path(paths, "pre-restore-fallback")),
-            },
-        )
-        .await?;
-        Some(created.path)
+        let opts = CreateBackupOptions {
+            project_id: arch.manifest.project_id.clone(),
+            workspace_name: arch.manifest.workspace_name.clone(),
+            destination: Some(default_backup_path(paths, "pre-restore-fallback")),
+        };
+        Some(create_workspace_backup(paths, opts).await?.path)
     };
     let mut written = Vec::new();
-    match apply_archive_files(paths, &archive.files, &current_files, &mut written) {
+    match apply_files(paths, &arch.files, &cur, &mut written) {
         Ok(()) => Ok(RestoreResult {
             preview,
             fallback_backup_path,
         }),
-        Err(replace_err) => {
+        Err(err) => {
             if let Some(fb) = &fallback_backup_path {
-                let rollback = read_verified_archive(fb)
-                    .and_then(|a| apply_archive_files(paths, &a.files, &written, &mut Vec::new()));
-                return Err(DaemonError::Internal(match rollback {
-                    Ok(()) => format!(
-                        "restore failed ({replace_err}); rolled back from '{}'",
-                        fb.display()
-                    ),
-                    Err(rb) => format!(
-                        "restore failed ({replace_err}) and rollback from '{}' failed ({rb})",
-                        fb.display()
-                    ),
-                }));
+                let rb = read_verified_archive(fb)
+                    .and_then(|a| apply_files(paths, &a.files, &written, &mut Vec::new()));
+                let msg = match rb {
+                    Ok(()) => format!("restore failed ({err}); rolled back from '{}'", fb.display()),
+                    Err(r) => format!("restore failed ({err}) and rollback failed ({r})"),
+                };
+                return Err(DaemonError::Internal(msg));
             }
             for rel in &written {
                 let _ = std::fs::remove_file(paths.root.join(rel));
             }
-            Err(replace_err)
+            Err(err)
         }
     }
 }

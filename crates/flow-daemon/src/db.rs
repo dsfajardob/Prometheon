@@ -489,11 +489,6 @@ impl WorkspaceDb {
         self.newer_store.as_deref()
     }
 
-    /// Writes a WAL-safe standalone SQLite snapshot of this store to `dest` with `0600` mode.
-    pub async fn vacuum_into(&self, dest: &Path) -> Result<(), DaemonError> {
-        vacuum_into_path(&self.pool, dest).await
-    }
-
     /// Marks every `Queued` or `Running` run not in `active_run_ids` as `Failed` with `reason`
     /// and appends one terminal [`RunEvent::RunStateChanged`] event for each.
     ///
@@ -1749,7 +1744,7 @@ impl AssetStore for PersistingAssetStore {
     }
 }
 
-/// Logical metadata read from a workspace SQLite snapshot without mutating the database.
+/// Metadata read from a workspace SQLite snapshot without mutating the database.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkspaceSnapshotMeta {
     pub schema_version: u32,
@@ -1758,15 +1753,12 @@ pub(crate) struct WorkspaceSnapshotMeta {
 }
 
 fn utf8_dest(dest: &Path) -> Result<String, DaemonError> {
-    dest.to_str().map(str::to_owned).ok_or_else(|| {
-        DaemonError::BadRequest(format!(
-            "backup destination path '{}' is not valid UTF-8",
-            dest.display()
-        ))
-    })
+    dest.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| DaemonError::BadRequest(format!("non-UTF-8 path '{}'", dest.display())))
 }
 
-/// Writes a WAL-safe standalone SQLite snapshot from `pool` into `dest` with `0600` permissions.
+/// Writes a WAL-safe standalone SQLite snapshot from `pool` into `dest` (`0600`).
 pub(crate) async fn vacuum_into_path(pool: &SqlitePool, dest: &Path) -> Result<(), DaemonError> {
     sqlx::query("VACUUM INTO ?1")
         .bind(utf8_dest(dest)?)
@@ -1776,16 +1768,15 @@ pub(crate) async fn vacuum_into_path(pool: &SqlitePool, dest: &Path) -> Result<(
     Ok(())
 }
 
-/// Takes a WAL-safe SQLite snapshot of `source` into `dest` using a short-lived connection.
+/// Takes a WAL-safe SQLite snapshot of `source` into `dest` (`0600`).
 pub(crate) async fn snapshot_sqlite_file(source: &Path, dest: &Path) -> Result<(), DaemonError> {
-    let target = utf8_dest(dest)?;
     let opts = SqliteConnectOptions::new()
         .filename(source)
         .create_if_missing(false)
         .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
     let mut conn = SqliteConnection::connect_with(&opts).await?;
     let res = sqlx::query("VACUUM INTO ?1")
-        .bind(target)
+        .bind(utf8_dest(dest)?)
         .execute(&mut conn)
         .await;
     let _ = conn.close().await;
@@ -1794,19 +1785,7 @@ pub(crate) async fn snapshot_sqlite_file(source: &Path, dest: &Path) -> Result<(
     Ok(())
 }
 
-async fn count_if_present(
-    conn: &mut SqliteConnection,
-    tables: &HashSet<String>,
-    table: &str,
-    sql: &'static str,
-) -> Result<u32, DaemonError> {
-    if !tables.contains(table) {
-        return Ok(0);
-    }
-    Ok(i64_to_u32(sqlx::query_scalar(sql).fetch_one(conn).await?))
-}
-
-/// Opens `db_path` strictly read-only to read schema version, counts, and checkpoint summaries.
+/// Opens `db_path` read-only to read schema version, counts, and checkpoint summaries.
 pub(crate) async fn read_workspace_snapshot_meta(
     db_path: &Path,
 ) -> Result<WorkspaceSnapshotMeta, DaemonError> {
@@ -1816,9 +1795,7 @@ pub(crate) async fn read_workspace_snapshot_meta(
         .busy_timeout(Duration::from_secs(BUSY_TIMEOUT_SECS));
     let mut conn = SqliteConnection::connect_with(&opts).await?;
     let out = async {
-        let raw_v: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut conn)
-            .await?;
+        let raw_v: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut conn).await?;
         let schema_version = u32::try_from(raw_v)
             .map_err(|_| DaemonError::Database(format!("invalid schema version {raw_v}")))?;
         let tables: HashSet<String> =
@@ -1827,6 +1804,18 @@ pub(crate) async fn read_workspace_snapshot_meta(
                 .await?
                 .into_iter()
                 .collect();
+        let mut c = [0_u32; 5];
+        for (slot, (tbl, sql)) in c.iter_mut().zip([
+            ("sessions", "SELECT COUNT(*) FROM sessions"),
+            ("runs", "SELECT COUNT(*) FROM runs"),
+            ("agent_profiles", "SELECT COUNT(*) FROM agent_profiles"),
+            ("project_specs", "SELECT COUNT(*) FROM project_specs"),
+            ("assets", "SELECT COUNT(*) FROM assets"),
+        ]) {
+            if tables.contains(tbl) {
+                *slot = i64_to_u32(sqlx::query_scalar(sql).fetch_one(&mut conn).await?);
+            }
+        }
         let mut cards: u32 = 0;
         if tables.contains("sessions") {
             for raw in sqlx::query_scalar::<_, String>("SELECT session_json FROM sessions")
@@ -1840,36 +1829,23 @@ pub(crate) async fn read_workspace_snapshot_meta(
                 }
             }
         }
-        let counts = BackupContentCounts {
-            sessions: count_if_present(&mut conn, &tables, "sessions", "SELECT COUNT(*) FROM sessions").await?,
-            runs: count_if_present(&mut conn, &tables, "runs", "SELECT COUNT(*) FROM runs").await?,
-            cards,
-            agents: count_if_present(&mut conn, &tables, "agent_profiles", "SELECT COUNT(*) FROM agent_profiles").await?,
-            documents: count_if_present(&mut conn, &tables, "project_specs", "SELECT COUNT(*) FROM project_specs").await?,
-            assets: count_if_present(&mut conn, &tables, "assets", "SELECT COUNT(*) FROM assets").await?,
-        };
         let mut checkpoints = Vec::new();
         if tables.contains("session_checkpoints") {
-            let rows = sqlx::query(
-                "SELECT session_id, turn_id, card_id, attempt, state, updated_at_utc_ms \
-                 FROM session_checkpoints ORDER BY updated_at_utc_ms ASC, session_id ASC, turn_id ASC, card_id ASC, attempt ASC",
-            )
-            .fetch_all(&mut conn)
-            .await?;
-            for r in rows {
+            let sql = "SELECT session_id, turn_id, card_id, attempt, state, updated_at_utc_ms \
+                       FROM session_checkpoints ORDER BY updated_at_utc_ms, session_id, turn_id, card_id, attempt";
+            for r in sqlx::query(sql).fetch_all(&mut conn).await? {
                 checkpoints.push(serde_json::json!({
-                    "session_id": r.try_get::<String, _>("session_id")?,
-                    "turn_id": r.try_get::<String, _>("turn_id")?,
-                    "card_id": r.try_get::<String, _>("card_id")?,
-                    "attempt": r.try_get::<i64, _>("attempt")?,
-                    "state": r.try_get::<String, _>("state")?,
-                    "updated_at_utc_ms": r.try_get::<i64, _>("updated_at_utc_ms")?,
+                    "session_id": r.try_get::<String, _>(0)?, "turn_id": r.try_get::<String, _>(1)?,
+                    "card_id": r.try_get::<String, _>(2)?, "attempt": r.try_get::<i64, _>(3)?,
+                    "state": r.try_get::<String, _>(4)?, "updated_at_utc_ms": r.try_get::<i64, _>(5)?,
                 }));
             }
         }
-        Ok::<WorkspaceSnapshotMeta, DaemonError>(WorkspaceSnapshotMeta {
+        Ok::<_, DaemonError>(WorkspaceSnapshotMeta {
             schema_version,
-            counts,
+            counts: BackupContentCounts {
+                sessions: c[0], runs: c[1], cards, agents: c[2], documents: c[3], assets: c[4],
+            },
             checkpoints,
         })
     }
