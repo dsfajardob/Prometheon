@@ -2423,7 +2423,8 @@ mod tests {
         let expected = [
             ("session_id", 0),
             ("card_id", 1),
-            ("path", 2),
+            ("folder_id", 2),
+            ("path", 3),
             ("patch_hash", 0),
             ("viewed_at_utc_ms", 0),
         ]
