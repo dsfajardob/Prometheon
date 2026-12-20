@@ -17,8 +17,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **EPC-007** (epic/EPC-007-specification-and-planning, 6a94831d): CHECKED, PLAN, OWNER and
   ESTIMATE are on the epic. Two features are open, TEAM cut from SIZE (merge SIZE first).
   Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
-- **feature/EPC-007-SIZE** (f90dc25f, holds all of ESTIMATE; both estimate reads carry
-  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B merged. Rulings: warn at 1.0 times the appetite;
+- **feature/EPC-007-SIZE** (e1d9e659, holds all of ESTIMATE; both estimate reads carry
+  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B, 03 merged. Rulings: warn at 1.0 times the appetite;
   Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
   step. Open: SIZE-03 (UI: its own write path for the policy; parse `appetite` and the session
   fields in TS, `parseFlowConfigFile` drops `appetite`; let `AppetiteExceeded` through the
@@ -73,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-332 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+333 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
