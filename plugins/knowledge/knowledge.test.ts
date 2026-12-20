@@ -129,8 +129,15 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'embeddings_model_env', default_value: 'KNOWLEDGE_EMBEDDINGS_MODEL', scopes: ['app', 'project'] },
         { key: 'embeddings_api_key_env', default_value: 'KNOWLEDGE_EMBEDDINGS_API_KEY', scopes: ['app', 'project'] },
         { key: 'vector_url_env', default_value: 'KNOWLEDGE_VECTOR_URL', scopes: ['app', 'project'] },
+        { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
-      contributes: { data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json'], actions: [{ id: 'reindex', tool: 'knowledge_reindex' }] },
+      contributes: {
+        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json'],
+        actions: [
+          { id: 'reindex', tool: 'knowledge_reindex' },
+          { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
+        ],
+      },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
       env_names: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
       skill_file: 'SKILL.md',
