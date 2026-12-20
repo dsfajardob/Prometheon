@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED` done; `STATE` (`STATE-01..05`) in full gate + feature review.
-- Sub-agent: `STATE` feature reviewer (fresh context).
+- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED`, `STATE` (`11/16`) merged on `lane-b`; syncing `dev` then starting `NOTES`.
+- No sub-agents running.
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint` warnings on `dev` (`7ecf11c7`).
@@ -17,12 +17,13 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-03A/B/C` — Prompt Lab backend, integration tests, and UI follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
 - `GRAPHSEARCH` (`KNOW-01..04`) — `knowledge` v2 plugin, incremental hash index & staleness, pure IDF ranking & section/budget reads, `knowledge_ground` context provider; full gate + smoke exit 0, review `PASS WITH FOLLOW-UPS` (`docs/plan/lane-b/reviews/GRAPHSEARCH.md`; merged above).
 - `EMBED` (`KNOW-05..06`) — pure chunking, OpenAI-compatible embeddings client (env names only), Qdrant/Chroma adapters, metadata-only manifest, RRF fusion, inline sync bound & `build_vector_index`; full gate + smoke exit 0, review `PASS WITH FOLLOW-UPS` (`docs/plan/lane-b/reviews/EMBED.md`; merged above).
+- `STATE` (`STATE-01..05`) — locked `brain-state.v1` store, grant-gated Brain tools/actions, host `PROMETHEON_PLUGIN_GRANTS_JSON` + `SKILL.md` filtering, `BrainPanel`/`TurnBrainWrites`, grant-gated UI toggles; full gate `--rust` + smoke exit 0, review `PASS WITH FOLLOW-UPS` (`docs/plan/lane-b/reviews/STATE.md`; merged above).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
 - `B0-04` (`flow-tauri` `on_download` + `DataStorageSection.tsx` deferred blob revoke).
 - `B0-03A` (additive contract + Line A file hooks): `PluginRefusal::PluginUninstalling` (`crates/flow-contracts/src/plugins.rs`, `bindings.ts`), `crates/flow-daemon/src/{agent_configs.rs,projects_routes.rs,flow_configs.rs,plugin_host_routes.rs}`.
-- `STATE-03` (additive contract + plugin host hooks, `PASS WITH FOLLOW-UPS`): `FlowGraphUiMeta.requested_brain_write_node_ids` (`crates/flow-contracts/src/lib.rs`, `bindings.ts`), `plugin_enablement.rs`, `library_inject.rs`, `flow_portability.rs`, `flow_configs.rs`, `run_manager.rs`, `plugin_context.rs`.
+- `STATE-03` (additive contracts + plugin host hooks, `PASS WITH FOLLOW-UPS`): `FlowGraphUiMeta.requested_brain_write_node_ids` (`crates/flow-contracts/src/lib.rs`, `bindings.ts`), `PluginHostApi` / `PluginSurfaceScope` (`packages/contracts/src/{pluginSurfaces,plugins}.ts`), `plugin_enablement.rs`, `library_inject.rs`, `flow_portability.rs`, `flow_configs.rs`, `run_manager.rs`, `plugin_context.rs`, `agent_executor.rs`, `session_driver.rs`.
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
@@ -37,7 +38,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 6 | 38% | in progress | now | 2026-12-19 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 11 | 69% | in progress | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
@@ -57,7 +58,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| STATE | B | review | running | running | feature/EPC-010-STATE | 2026-12-19 |
+| (none) | — | — | — | — | — | — |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
