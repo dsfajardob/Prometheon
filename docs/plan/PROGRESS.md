@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 619 | 316 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 169 | 1 | 1% | A1 EPC-007 ESTIMATE-03 / 04 | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 623 | 319 | **51%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 173 | 4 | 2% | A1 EPC-007: ESTIMATE-03 and SIZE-01 in their fix runs, ESTIMATE-06 implementing | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 28 | 15 | 54% | Line A, in progress |
+| 007 Spec and planning | 32 | 18 | 56% | Line A, in progress (ESTIMATE-03 and 04 split into five rows, plus a cleanup row) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -60,8 +60,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
-| A1 | 007 | ESTIMATE (02-04) | 3 | 1 | 33% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
-| A1 | 007 | SIZE | 3 | 0 | 0% | queued | — | |
+| A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06) | 7 | 4 | 57% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
+| A1 | 007 | SIZE | 3 | 0 | 0% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
 | A1 | 007 | TEAM | 8 | 0 | 0% | queued | — | |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
@@ -125,7 +125,13 @@ When a feature starts, A8 and A9 get split into one line per feature.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| ESTIMATE-03 | A | queued | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
+| ESTIMATE-03 | A | fix (run 2 of 2) | green (fast) | FIX: a span counted the wait for a run slot; a card moved on the Board never became history | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
+| ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
+| SIZE-01 | A | fix (run 2 of 2) | green (fast) | FIX: flow saves, import, duplicate and restore drop the appetite policy | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
+| ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
+| ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
+| ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
+| ESTIMATE-06 | A | implementing | — | — | task/ESTIMATE-06, .worktrees/ESTIMATE-06 | 2026-12-19 |
 
 ## 7. Waiting on the user
 

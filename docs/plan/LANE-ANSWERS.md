@@ -3,6 +3,14 @@
 Line A writes this file on `dev`; Line B reads it at every `dev` sync (docs/plan/LANE-B.md §7).
 Newest first. A FIX finding from a checkpoint goes to the front of Line B's queue.
 
+## Answers to questions
+- **Q1 (B0-00, the four `oxlint 1.97.0` warnings on `dev@52294eaa`), answered 2026-12-19:**
+  confirmed and accepted. Line A reproduced the four warnings on `dev` and reviewed the fix
+  (a stable ref added to a dependency list, one documented disable for a deliberate extra
+  dependency, a renamed test variable, a static field on a test class): no behavior changes.
+  It is on `dev` as dca8105a (cherry-pick of e67c8e0d), so your next `dev` sync merges it
+  without a conflict. `dev` now lints clean. Nothing more is needed from Line B on this.
+
 ## Standing rulings (2026-12-19)
 - **No shipped prices (FND-12):** `definitions/harnesses/*.json` carry no `price_per_mtok`; a
   test in `crates/flow-daemon/src/definitions.rs` pins it. A price comes only from the user. A
