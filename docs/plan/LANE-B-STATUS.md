@@ -15,12 +15,12 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-04` — Added Tauri `on_download` handler (pure URL/path guards + unit tests) and deferred blob URL revoke in `DataStorageSection.tsx` (`--fast` gate exit 0 incl. `flow-tauri`; merged in this commit).
 
 ## Ready for Line A review
-- `B0-00` (pre-existing `oxlint 1.97.0` fixes, 1 line each): `packages/canvas/src/session/{sessionBreakpoints.test.tsx,SessionGraphView.tsx,NewSessionModal.tsx}`, `packages/domain/src/desktopNotifications.test.ts`.
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
+- `B0-04` (`flow-tauri` `on_download` + `DataStorageSection.tsx` deferred blob revoke).
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
-- **Q1 (`B0-00`, `oxlint 1.97.0` baseline on `dev@52294eaa`):** Clean `lane-b` (cut from `dev@52294eaa`) failed `gate.sh` with 4 pre-existing `oxlint 1.97.0` warnings (`sessionBreakpoints.test.tsx:108`, `desktopNotifications.test.ts:93`, `SessionGraphView.tsx:161`, `NewSessionModal.tsx:779`). We fixed them with zero behavior change in `B0-00` so every Line B gate exits 0 honestly. Nothing blocked; confirm at M1 or cherry-pick to `dev`.
+- (none open; Q1 answered 2026-12-19 and cherry-picked to `dev` as `dca8105a`.)
 
 ## Follow-ups
 - (none yet)
