@@ -21,7 +21,9 @@ import type {
   RunHarnessCommandRequest,
   UpdateAgentProfileRequest,
 } from '@prometheon/contracts';
-import { Button, ErrorBanner, FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, FieldErrorText, NativeSelect } from '@prometheon/ui';
+import { RotateCcw } from 'lucide-react';
+import { formatOverrideLayerLabel } from './ModelControl';
 import {
   getAvailableEffortsForProvider,
   getCatalogModelsForProvider,
@@ -181,6 +183,57 @@ function LoopGuardFields(props: {
   );
 }
 
+function AgentPluginGrantsSection(props: {
+  readonly showBrainWrite: boolean;
+  readonly showKnowledge: boolean;
+  readonly brainWrite: boolean;
+  readonly knowledgeEnabled: boolean;
+  readonly submitting: boolean;
+  readonly onChangeBrainWrite: (next: boolean) => void;
+  readonly onChangeKnowledgeEnabled: (next: boolean) => void;
+}): ReactElement | null {
+  const { showBrainWrite, showKnowledge, brainWrite, knowledgeEnabled, submitting, onChangeBrainWrite, onChangeKnowledgeEnabled } = props;
+  if (!showBrainWrite && !showKnowledge) return null;
+  const agentLayer = formatOverrideLayerLabel('agent');
+  const rows = [
+    ...(showBrainWrite ? [{
+      id: 'agent-brain-write-toggle', label: 'May write to the Brain', checked: brainWrite, isOverridden: brainWrite,
+      provTestId: 'agent-brain-write-provenance', resetTestId: 'agent-brain-write-reset',
+      onChange: onChangeBrainWrite, onReset: (): void => { onChangeBrainWrite(false); },
+    }] : []),
+    ...(showKnowledge ? [{
+      id: 'agent-knowledge-enabled-toggle', label: 'Project knowledge', checked: knowledgeEnabled, isOverridden: !knowledgeEnabled,
+      provTestId: 'agent-knowledge-enabled-provenance', resetTestId: 'agent-knowledge-enabled-reset',
+      onChange: onChangeKnowledgeEnabled, onReset: (): void => { onChangeKnowledgeEnabled(true); },
+    }] : []),
+  ];
+  return (
+    <section data-testid="agent-plugin-grants-section" className="space-y-3">
+      <h2 className="text-sm font-semibold tracking-tight text-foreground">Plugin permissions</h2>
+      <div className="flex flex-col gap-2">
+        {rows.map((row) => (
+          <div key={row.id} className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+            <label htmlFor={row.id} className="flex cursor-pointer items-center gap-2.5 text-xs text-foreground">
+              <input id={row.id} data-testid={row.id} type="checkbox" disabled={submitting} checked={row.checked}
+                onChange={(e): void => { row.onChange(e.currentTarget.checked); }} className="h-3.5 w-3.5 accent-primary"
+              />
+              <span className="font-medium text-foreground">{row.label}</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <Badge variant="outline" testId={row.provTestId}>{row.isOverridden ? agentLayer : 'Default'}</Badge>
+              {row.isOverridden ? (
+                <Button type="button" variant="link" size="xs" disabled={submitting} testId={row.resetTestId} onClick={row.onReset} className="h-auto px-0 py-0 text-[11px]">
+                  <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset</span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly initialAgent?: AgentProfile | null | undefined;
   readonly projectId?: ProjectId | null | undefined;
@@ -222,6 +275,14 @@ export interface AgentProfileFormProps extends CustomAgentActionsContextValue {
   readonly catalog?: ModelCatalogOverridesFile | null | undefined;
   readonly librarySkills?: readonly AgentNamedItem[] | undefined;
   readonly mcpServers?: readonly AgentNamedItem[] | undefined;
+  /** True while an enabled plugin declares the `brain_write` host grant. */
+  readonly showBrainWriteGrant?: boolean | undefined;
+  /** True while an enabled plugin declares the `knowledge_enabled` host grant. */
+  readonly showKnowledgeGrant?: boolean | undefined;
+  /** Controlled value for 'Project knowledge' (defaults to true). */
+  readonly knowledgeEnabled?: boolean | undefined;
+  /** Called when the user toggles or resets 'Project knowledge'. */
+  readonly onKnowledgeEnabledChange?: ((enabled: boolean) => void) | undefined;
   readonly className?: string | undefined;
 }
 
@@ -252,6 +313,10 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     catalog,
     librarySkills = [],
     mcpServers = [],
+    showBrainWriteGrant = false,
+    showKnowledgeGrant = false,
+    knowledgeEnabled: knowledgeEnabledProp,
+    onKnowledgeEnabledChange,
     onLoadCustomCode,
     onEnableCustomAgent,
     onPrepareCustomAgent,
@@ -293,6 +358,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
   const [localModelHint, setLocalModelHint] = useState<string>(() => initialLocalModelHint(initialAgent));
   const [loopGuard, setLoopGuard] = useState<LoopGuardDraft>(() => initialLoopGuard(initialAgent));
+  const [localKnowledgeEnabled, setLocalKnowledgeEnabled] = useState<boolean>(knowledgeEnabledProp ?? true);
 
   // Rich editor UI state
   const [uploadingAvatar, setUploadingAvatar] = useState<boolean>(false);
@@ -343,6 +409,7 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
     setLocalErrors({});
     setLocalModelHint(initialLocalModelHint(initialAgent));
     setLoopGuard(initialLoopGuard(initialAgent));
+    setLocalKnowledgeEnabled(knowledgeEnabledProp ?? true);
     setUploadingAvatar(false);
     setFallbacks(initialAgent?.ui_meta?.fallbacks ?? []);
     setHeldTestNotice(null);
@@ -871,6 +938,21 @@ export function AgentProfileForm(props: AgentProfileFormProps): ReactElement {
           setValues={setValues}
         />
       </fieldset>
+
+      <AgentPluginGrantsSection
+        showBrainWrite={showBrainWriteGrant}
+        showKnowledge={showKnowledgeGrant}
+        brainWrite={values.brainWrite}
+        knowledgeEnabled={knowledgeEnabledProp ?? localKnowledgeEnabled}
+        submitting={submitting}
+        onChangeBrainWrite={(next): void => {
+          setValues((prev) => ({ ...prev, brainWrite: next }));
+        }}
+        onChangeKnowledgeEnabled={(next): void => {
+          setLocalKnowledgeEnabled(next);
+          onKnowledgeEnabledChange?.(next);
+        }}
+      />
 
       {/* Output Section */}
       <OutputContractEditor
