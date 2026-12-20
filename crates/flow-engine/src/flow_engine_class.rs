@@ -222,6 +222,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                         override_patch: ui_meta.and_then(|meta| meta.override_patch.clone()),
                         enabled: ui_meta.and_then(|meta| meta.enabled),
                         owned_paths: ui_meta.and_then(|meta| meta.owned_paths.clone()),
+                        stops_yolo: ui_meta.and_then(|meta| meta.stops_yolo),
                         turn_tasks: ui_meta.and_then(|meta| meta.turn_tasks.clone()),
                     });
                 }
@@ -471,6 +472,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                     enabled: agent.enabled,
                     turn_tasks: agent.turn_tasks.clone(),
                     owned_paths: agent.owned_paths.clone(),
+                    stops_yolo: agent.stops_yolo,
                     ..Default::default()
                 }),
             });
@@ -1163,6 +1165,7 @@ mod tests {
                 enabled: None,
                 turn_tasks: None,
                 owned_paths: None,
+                stops_yolo: None,
             }],
             loops: Vec::new(),
             routers: None,
@@ -1468,6 +1471,7 @@ mod tests {
                     },
                 ]),
                 owned_paths: Some(vec!["src/api".to_owned()]),
+                stops_yolo: None,
             }],
             loops: vec![FlowLoopBindingDef {
                 node_id: NodeId::from("loop-1"),

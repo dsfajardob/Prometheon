@@ -355,6 +355,7 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::ActiveNodeState>()
         .register::<crate::session_runtime::TurnCardProgress>()
         .register::<crate::session_runtime::CardReviewEntry>()
+        .register::<crate::session_runtime::CardAdvice>()
         .register::<crate::session_runtime::ReturnCardRequest>()
         .register::<crate::session_runtime::GateConflict>()
         .register::<crate::session_runtime::GateConflictReason>()
