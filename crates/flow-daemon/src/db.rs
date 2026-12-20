@@ -2537,8 +2537,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_31_upgrades_to_32_with_card_file_views()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_store_at_33_upgrades_with_card_file_views() -> Result<(), Box<dyn std::error::Error>>
+    {
         let ws_tmp = TempDir::new()?;
         let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
         let ws_db = WorkspaceDb::connect(&store_path).await?;
@@ -2587,8 +2587,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_at_32_upgrades_to_33_with_review_comments()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_store_at_34_upgrades_with_review_comments() -> Result<(), Box<dyn std::error::Error>>
+    {
         let data_tmp = TempDir::new()?;
         let ws_tmp = TempDir::new()?;
         let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
@@ -2606,7 +2606,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (33, 33));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (35, 35));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
