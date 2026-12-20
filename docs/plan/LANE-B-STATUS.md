@@ -59,8 +59,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba` / `a45cc491`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
-| JOB2-ORPHANS (ORPHANS-03) | B | implementing | — | — | task/ORPHANS-03 | 2026-12-20 |
+| JOB2-ORPHANS (ORPHANS-03) | B | fixing | PASS (`--fast`) | FIX | task/ORPHANS-03 | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 15:21 -05 (`agy usage`): Gemini W 89%, 5h 91%; Claude/GPT W 96%, 5h 100%.
+- 2026-12-20 15:37 -05 (`agy usage`): Gemini W 89%, 5h 91%; Claude/GPT W 96%, 5h 100%.
 - Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 3 (incl. M1 FIX-1); `BACKUP-01..04`, `PINS-01..04` 1 ea.
