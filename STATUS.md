@@ -31,8 +31,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   INTEGRATION still name old ids and files: rewrite them when they open.
 - **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
   the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
-  WORK has 07, 08, 09 and the epic; WORK-01 (card wire facts, with the per-folder commits of a card's diff)
-  opens DIFF-03, QA-01 and WORK-02. DIFF has 01, 02, 04 (schema 32). QA has 03, 04. No full
+  WORK has 01, 07, 08, 09 on the epic; after its full gate this part goes into the epic and
+  opens DIFF-03 and QA-01. WORK-10 (box the driver's large futures: a test overflowed its
+  stack) goes before WORK-02. DIFF has 01, 02, 04 (schema 32). QA has 03, 04. No full
   gate while a task's fast gate tests the daemon (two Git isolation tests fail under that load).
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
@@ -78,6 +79,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-362 of 648 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+363 of 649 plan rows done (56%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (A, starting), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
