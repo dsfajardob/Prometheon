@@ -82,7 +82,7 @@
       "title": "5 Integration",
       "description": "Backend and Frontend integrate the approved work and QA checks the whole, for up to three rounds until QA approves",
       "output_name": "integration",
-      "output_kind": "Verdict"
+      "output_kind": "Any"
     }
   ],
   "inputs": [
@@ -124,6 +124,9 @@
       "label": "PM",
       "agent_id": "agt_starter_pm",
       "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Write the product specification for {{project.name}}: a specification, not cards. Save it as docs/product-spec.md and give the same text as your answer. When an Appetite section asks for a first line, begin the specification with it. Work from this brief:\n\n{{brief}}"
+      },
       "turn_id": "turn_1_spec",
       "round_id": null,
       "parent_loop_id": null,
@@ -158,6 +161,9 @@
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Check the product specification (docs/product-spec.md) and the architecture (docs/architecture.md) of {{project.name}} against this brief and against each other. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}"
+      },
       "turn_id": "turn_1_spec",
       "round_id": null,
       "parent_loop_id": null,
@@ -173,6 +179,9 @@
       "label": "PM",
       "agent_id": "agt_starter_pm",
       "output_kind": "Cards",
+      "overrides": {
+        "main_prompt": "Turn the specification and the architecture you are given into a plan of cards for {{project.name}}, from this brief:\n\n{{brief}}"
+      },
       "turn_id": "turn_2_plan",
       "round_id": null,
       "parent_loop_id": null,
@@ -194,9 +203,7 @@
       "round_id": null,
       "parent_loop_id": "dev-loop",
       "gate_role": null,
-      "output_globs": [
-        "crates/**/*"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1280,
         "y": 260
@@ -211,9 +218,7 @@
       "round_id": null,
       "parent_loop_id": "dev-loop",
       "gate_role": null,
-      "output_globs": [
-        "packages/**/*"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1280,
         "y": 400
@@ -268,9 +273,7 @@
       "round_id": null,
       "parent_loop_id": "int-loop",
       "gate_role": null,
-      "output_globs": [
-        "crates/**/*"
-      ],
+      "output_globs": [],
       "position": {
         "x": 760,
         "y": 840
@@ -288,9 +291,7 @@
       "round_id": null,
       "parent_loop_id": "int-loop",
       "gate_role": null,
-      "output_globs": [
-        "packages/**/*"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1020,
         "y": 840

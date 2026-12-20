@@ -86,8 +86,8 @@
       "requires": "Approved review",
       "output_spec": {
         "requirement": "Required",
-        "expected_kind": "Verdict",
-        "description": "QA verdict on the integrated work"
+        "expected_kind": "Any",
+        "description": "Integrated work, checked by QA"
       },
       "human_gate": false,
       "loop_label": "int-loop",

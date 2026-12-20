@@ -591,7 +591,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toContain('review_verdict · Verdict');
     expect(
       within(upperTimeline).getByTestId('timeline-turn-turn_5_ship').textContent,
-    ).toContain('integration · Verdict');
+    ).toContain('integration · Any');
     expect(
       within(upperTimeline).queryByTestId('timeline-add-round'),
     ).toBeNull();

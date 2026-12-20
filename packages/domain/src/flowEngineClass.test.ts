@@ -422,7 +422,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       'cards · Cards',
       'implementation · Code',
       'review_verdict · Verdict',
-      'integration · Verdict',
+      'integration · Any',
     ]);
     expect(deriveDefaultStepOutputName('2 Planning & Cards', 2)).toBe(
       'planning_cards',

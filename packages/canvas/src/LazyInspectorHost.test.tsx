@@ -24,7 +24,7 @@ const LEGACY_BACKEND_PROMPT =
 
 /**
  * The shipped team flow with what the replacement drawer reads and the flow itself no longer
- * has: a prompt override and consult names on `agent-backend-dev`, and a JSON `until_data`
+ * has: a prompt override, consult names and an output glob on `agent-backend-dev`, and a JSON `until_data`
  * predicate on `dev-loop` that QA's answer feeds.
  */
 function withOverrideConsultsAndUntilData(graph: FlowGraph): FlowGraph {
@@ -32,7 +32,13 @@ function withOverrideConsultsAndUntilData(graph: FlowGraph): FlowGraph {
     if (n.id === 'agent-backend-dev' && 'Agent' in n.kind) {
       return {
         ...n,
-        kind: { Agent: { ...n.kind.Agent, overrides: { main_prompt: LEGACY_BACKEND_PROMPT } } },
+        kind: {
+          Agent: {
+            ...n.kind.Agent,
+            overrides: { main_prompt: LEGACY_BACKEND_PROMPT },
+            output_globs: ['crates/**/*'],
+          },
+        },
         ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] },
       };
     }
