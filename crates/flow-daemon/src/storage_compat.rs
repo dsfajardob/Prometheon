@@ -256,11 +256,22 @@ async fn restore(backup: &Path, path: &Path) -> std::io::Result<()> {
     }
     let tmp = sidecar(path, ".restore.tmp");
     let copied = async {
-        tokio::fs::write(&tmp, db_bytes).await?;
-        make_file_private(&tmp)?;
-        let file = tokio::fs::OpenOptions::new().write(true).open(&tmp).await?;
-        file.sync_all().await?;
-        drop(file);
+        let tmp_write = tmp.clone();
+        let bytes = db_bytes.to_vec();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut opts, PRIVATE_FILE_MODE);
+            let mut file = opts.open(&tmp_write)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            make_file_private(&tmp_write)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         tokio::fs::rename(&tmp, path).await
     }
     .await;

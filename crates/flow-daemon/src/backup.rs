@@ -92,7 +92,9 @@ fn is_canonical(path: &str) -> bool {
 }
 
 fn is_managed(rel: &str) -> bool {
-    let env = rel.split('/').any(|s| s == ".env" || s.starts_with(".env."));
+    let env = rel
+        .split('/')
+        .any(|s| s == ".env" || s.starts_with(".env."));
     is_canonical(rel)
         && !env
         && !rel.contains(".pre-migration.")
@@ -300,6 +302,15 @@ pub fn read_verified_archive(archive_path: &Path) -> Result<VerifiedBackupArchiv
     }
     let manifest: BackupArchiveManifest = serde_json::from_slice(&raw[12..end])
         .map_err(|e| bad(format!("invalid backup manifest JSON: {e}")))?;
+    if manifest.archive_version == 0 {
+        return Err(bad("invalid backup archive version 0"));
+    }
+    if manifest.archive_version > BACKUP_ARCHIVE_VERSION {
+        return Err(DaemonError::NewerStore(format!(
+            "backup archive version {} is newer than supported version {BACKUP_ARCHIVE_VERSION}",
+            manifest.archive_version
+        )));
+    }
     if manifest.entries.is_empty() {
         return Err(bad("backup archive manifest is empty (0 entries)"));
     }
@@ -425,9 +436,13 @@ pub async fn create_workspace_backup(
 ) -> Result<CreatedBackup, DaemonError> {
     no_symlink(&paths.workspace_root, "workspace root")?;
     no_symlink(&paths.root, "workspace store")?;
-    let dest = options
-        .destination
-        .unwrap_or_else(|| default_backup_path(paths, "backup"));
+    let dest = match options.destination {
+        Some(path) => path,
+        None => {
+            no_symlink(&paths.root.join(BACKUPS_DIR_NAME), "backups directory")?;
+            default_backup_path(paths, "backup")
+        }
+    };
     let parent = dest
         .parent()
         .ok_or_else(|| DaemonError::BadRequest("destination has no parent".into()))?;
@@ -441,14 +456,16 @@ pub async fn create_workspace_backup(
             return Err(bad("workspace store.db must be a regular non-symlink file"));
         }
         storage_compat::create_private_dirs(parent)?;
-        let tmp = parent.join(format!(".snap-{}.sqlite.tmp", Uuid::new_v4().simple()));
+        let snap_dir = parent.join(format!(".snap-{}", Uuid::new_v4().simple()));
+        storage_compat::create_private_dirs(&snap_dir)?;
+        let tmp = snap_dir.join("store.sqlite");
         let snap = async {
             snapshot_sqlite_file(&paths.store_db, &tmp).await?;
             let sm = read_workspace_snapshot_meta(&tmp).await?;
             Ok::<_, DaemonError>((sm, tokio::fs::read(&tmp).await?))
         }
         .await;
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&snap_dir);
         let (sm, bytes) = snap?;
         check_secret_free("store.db", &bytes)?;
         meta = sm;
@@ -513,18 +530,6 @@ async fn validate_for_workspace(
     no_symlink(&paths.workspace_root, "workspace root")?;
     no_symlink(&paths.root, "workspace store")?;
     let arch = read_verified_archive(archive_path)?;
-    secret_scan::ensure_no_secret(&arch.manifest)
-        .map_err(|e| DaemonError::FieldValidation(vec![e]))?;
-    for (rel, bytes) in &arch.files {
-        if !is_managed(rel) {
-            return Err(bad(format!("disallowed workspace path '{rel}'")));
-        }
-        if rel == "store.db" && !bytes.starts_with(SQLITE_HEADER) {
-            return Err(bad("store.db entry is not a valid SQLite database"));
-        }
-        check_secret_free(rel, bytes)?;
-        let _ = safe_target(&paths.root, rel)?;
-    }
     let cur: Vec<String> = walk_regular_files(&paths.root)?
         .into_iter()
         .map(|(r, _, _)| r)
@@ -545,6 +550,18 @@ async fn validate_for_workspace(
         current_files: cur.clone(),
     };
     let preview = validate_backup_manifest(&arch.manifest, &target).map_err(map_val_err)?;
+    secret_scan::ensure_no_secret(&arch.manifest)
+        .map_err(|e| DaemonError::FieldValidation(vec![e]))?;
+    for (rel, bytes) in &arch.files {
+        if !is_managed(rel) {
+            return Err(bad(format!("disallowed workspace path '{rel}'")));
+        }
+        if rel == "store.db" && !bytes.starts_with(SQLITE_HEADER) {
+            return Err(bad("store.db entry is not a valid SQLite database"));
+        }
+        check_secret_free(rel, bytes)?;
+        let _ = safe_target(&paths.root, rel)?;
+    }
     Ok((arch, preview, cur))
 }
 
@@ -603,6 +620,7 @@ pub async fn restore_workspace_backup(
     let fallback_backup_path = if cur.is_empty() {
         None
     } else {
+        no_symlink(&paths.root.join(BACKUPS_DIR_NAME), "backups directory")?;
         let opts = CreateBackupOptions {
             project_id: arch.manifest.project_id.clone(),
             workspace_name: arch.manifest.workspace_name.clone(),
@@ -621,7 +639,10 @@ pub async fn restore_workspace_backup(
                 let rb = read_verified_archive(fb)
                     .and_then(|a| apply_files(paths, &a.files, &written, &mut Vec::new()));
                 let msg = match rb {
-                    Ok(()) => format!("restore failed ({err}); rolled back from '{}'", fb.display()),
+                    Ok(()) => format!(
+                        "restore failed ({err}); rolled back from '{}'",
+                        fb.display()
+                    ),
                     Err(r) => format!("restore failed ({err}) and rollback failed ({r})"),
                 };
                 return Err(DaemonError::Internal(msg));
