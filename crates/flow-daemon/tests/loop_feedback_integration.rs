@@ -273,3 +273,114 @@ async fn a_connected_answer_reaches_a_prompt_that_names_the_brief_in_a_session()
     assert_eq!(prompt.matches("BRIEF-2290").count(), 1, "{prompt}");
     Ok(())
 }
+
+/// The fake team's texts (`tests/fixtures/fake-standard-team.mjs`, see its header).
+const REJECT_ONCE: &str = "QA sends this card back once.";
+const QA_FINDING: &str = "The saved note is not shown after a reload.";
+/// The heading a value the loop hands back is shown under.
+const HANDED_BACK: &str = "## What the check of the last round found";
+
+struct FakeTeam(std::path::PathBuf);
+
+#[async_trait]
+impl CliProviderDetector for FakeTeam {
+    async fn detect(&self) -> Vec<HarnessDetection> {
+        let found = |(id, binary): (&str, &str)| HarnessDetection {
+            harness_id: HarnessId::new(id),
+            installed: true,
+            version: Some("1.0.0-fake".to_owned()),
+            resolved_path: Some(self.0.join(binary)),
+            login: LoginState::SignedIn,
+            checked_versions: None,
+            checked_version_notice: None,
+        };
+        [("ClaudeCode", "claude"), ("Codex", "codex")]
+            .into_iter()
+            .map(found)
+            .collect()
+    }
+}
+
+/// The shipped team over its fake, one card QA sends back once: the backend developer (the
+/// team's one Codex agent, whose prompt the fake is given after `--`) sees QA's finding under
+/// the heading in round 2, and round 1 has neither. The daemon stores each invocation's prompt
+/// template, not the prompt its CLI was given, so the CLI's wrapper logs each call's arguments.
+#[tokio::test]
+async fn the_developers_second_round_reads_what_the_check_found() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (bin, ws, calls) = (root.join("bin"), root.join("ws"), root.join("codex.log"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&ws)?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+    for (binary, log) in [
+        ("claude", ""),
+        ("codex", "printf '%s\\n' \"$@\" '=====' >> '{log}'\n"),
+    ] {
+        let log = log.replace("{log}", &calls.display().to_string());
+        let script = format!("#!/bin/sh\n{log}exec node '{}' \"$@\"\n", fake.display());
+        std::fs::write(bin.join(binary), script)?;
+        std::fs::set_permissions(bin.join(binary), std::fs::Permissions::from_mode(0o755))?;
+    }
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeTeam(bin))).await?;
+    let req = json!({"name": "Notes", "description": "", "root_path": ws});
+    let project = send(&d, Method::POST, "/api/projects", req).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "tpl_software_factory", "title": "Notes",
+        "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user"});
+    let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let card = json!({"code": "B", "title": "Card B", "brief": "Written by the person.",
+        "acceptance_criteria": REJECT_ONCE, "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
+    send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        card,
+    )
+    .await?;
+    // Round 2 is checked once the card is back in To test with round 2 as its round.
+    let mut checked_twice = false;
+    for _ in 0..900 {
+        let uri = format!("/api/sessions/{sid}");
+        let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?)?;
+        checked_twice = (s.cards.iter())
+            .any(|c| c.code == "B" && c.column == BoardColumn::ToTest && c.iteration == 2);
+        if checked_twice {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    let log = std::fs::read_to_string(&calls).unwrap_or_default();
+    let rounds: Vec<&str> = (log.split("=====\n"))
+        .filter(|call| call.contains("Implement this card"))
+        .collect();
+    assert!(
+        checked_twice,
+        "B never came back to To test in round 2: {log}"
+    );
+    let [first, second] = rounds[..] else {
+        return Err(format!("two developer rounds expected: {rounds:?}").into());
+    };
+    assert!(
+        !first.contains(HANDED_BACK) && !first.contains(QA_FINDING),
+        "round 1: {first}"
+    );
+    let shown = second.split_once(HANDED_BACK).map(|(_, rest)| rest);
+    assert!(
+        shown.is_some_and(|rest| rest.contains(QA_FINDING)),
+        "round 2: {second}"
+    );
+    Ok(())
+}

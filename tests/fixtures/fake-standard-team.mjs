@@ -18,6 +18,12 @@
 //   the prose of the brief the PM was given (what it plans from).
 // - A developer writes one file named after its prompt and commits it in its working folder
 //   (placeholder identity, no global or system Git configuration); QA approves.
+// - QA sends back once a card whose acceptance criteria hold REJECT_ONCE: it rejects with
+//   QA_FINDING and leaves a marker in the run's folder, next to its checkout (never in the work);
+//   finding the marker on its next round, it approves. It rejects a card whose acceptance
+//   criteria hold REJECT_ALWAYS with QA_FINDING every round.
+// - A developer fails (exit code 1, CANNOT_BUILD on stderr) on a card whose acceptance criteria
+//   hold CANNOT_BUILD.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,6 +34,10 @@ const MARKER = 'When saving fails, the user sees why and can try again.';
 const QUESTION = 'Which screen shows the saved note first?';
 const ANSWER = 'The note list shows the saved note first.';
 const REFUSAL_KEY = 'too big for the appetite';
+const REJECT_ONCE = 'QA sends this card back once.';
+const REJECT_ALWAYS = 'QA rejects this card every round.';
+const QA_FINDING = 'The saved note is not shown after a reload.';
+const CANNOT_BUILD = 'The developer cannot build this card.';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -124,6 +134,21 @@ function commitWork(prompt) {
   }
 }
 
+/**
+ * Whether QA already sent back the card of this run: the marker is in the run's own folder
+ * (`.prometheon/worktrees/runs/<run>/`, the parent of every node checkout of the run, which a
+ * new round's checkout does not replace); it is left there when not. Outside a run's folder QA
+ * never sends back.
+ */
+function sentBackBefore() {
+  const runFolder = path.dirname(process.cwd());
+  if (path.basename(path.dirname(runFolder)) !== 'runs') return true;
+  const marker = path.join(runFolder, 'fake-qa-sent-back');
+  if (fs.existsSync(marker)) return true;
+  fs.writeFileSync(marker, QA_FINDING, 'utf8');
+  return false;
+}
+
 function specification(revised) {
   return [
     'Size: Small',
@@ -192,7 +217,13 @@ async function play(prompt) {
     return lines.join('\n');
   }
   if (prompt.includes('You are the QA reviewer')) {
+    if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
+      return `rejected\n${QA_FINDING}`;
+    }
     return 'approved\nEvery acceptance criterion holds.\n\nFollow-ups\n- None.';
+  }
+  if (prompt.includes(CANNOT_BUILD)) {
+    throw new Error(CANNOT_BUILD);
   }
   commitWork(prompt);
   return 'Done: the card is implemented and the project checks pass.';

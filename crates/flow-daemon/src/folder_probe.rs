@@ -356,6 +356,33 @@ pub fn list_branches_readonly(dir: &Path) -> Vec<String> {
     branches.into_iter().collect()
 }
 
+/// The full commit id the local branch `branch` points at (its loose ref, else its line of
+/// `packed-refs`), via pure `std::fs` (zero subprocesses); `None` when it does not exist.
+#[must_use]
+pub fn branch_head_readonly(dir: &Path, branch: &str) -> Option<String> {
+    let dirs = resolve_git_dirs_readonly(dir)?;
+    let full = format!("refs/heads/{branch}");
+    let loose = (is_safe_relative_path(branch) && !branch.contains(".."))
+        .then(|| std::fs::read_to_string(dirs.common_dir.join(&full)).ok())
+        .flatten();
+    let packed = || {
+        let packed = std::fs::read_to_string(dirs.common_dir.join("packed-refs")).ok()?;
+        let line = packed
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(&full))?;
+        line.split_whitespace().next().map(str::to_owned)
+    };
+    let id = loose.map(|s| s.trim().to_owned()).or_else(packed)?;
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+/// Whether the repository of `dir` stores its refs as a reftable, which
+/// [`branch_head_readonly`] cannot read (zero subprocesses).
+#[must_use]
+pub fn refs_are_reftable(dir: &Path) -> bool {
+    resolve_git_dirs_readonly(dir).is_some_and(|dirs| dirs.common_dir.join("reftable").is_dir())
+}
+
 /// Refreshes `(is_writable_on_disk, git_branch, is_git_repo, link_status)` on `folder`.
 pub async fn probe_existing_folder(folder: &mut LinkedFolder, live: bool) {
     let Some(meta) = tokio::fs::metadata(&folder.path)

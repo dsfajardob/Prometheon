@@ -483,6 +483,17 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
     items
 }
 
+/// The JSON a session is stored as: without what a read derives (active nodes, each turn's
+/// card progress), whoever filled it on the copy written.
+fn stored_session_json(session: &Session) -> serde_json::Result<String> {
+    let mut stored = session.clone();
+    stored.active_nodes = None;
+    for turn in &mut stored.turns {
+        turn.card_progress = None;
+    }
+    serde_json::to_string(&stored)
+}
+
 fn row_to_session(
     row: &SqliteRow,
     project_override: Option<(&ProjectId, &str)>,
@@ -783,7 +794,7 @@ impl WorkspaceDb {
         assets: &[AssetHandle],
         promote_spec: bool,
     ) -> Result<Session, DaemonError> {
-        let session_json = serde_json::to_string(session)?;
+        let session_json = stored_session_json(session)?;
         let snapshot_json = session
             .launch_snapshot
             .as_ref()
@@ -891,7 +902,7 @@ impl WorkspaceDb {
         session.updated_at_utc_ms = session
             .updated_at_utc_ms
             .max(read_version.saturating_add(1));
-        let session_json = serde_json::to_string(&session)?;
+        let session_json = stored_session_json(&session)?;
 
         let mut tx = self.pool().begin().await?;
         let result = sqlx::query(
@@ -1037,16 +1048,76 @@ impl WorkspaceDb {
     /// Returns `true` if a row was removed.
     pub async fn delete_session(&self, id: &SessionId) -> Result<bool, DaemonError> {
         let mut tx = self.pool().begin().await?;
-        sqlx::query("DELETE FROM session_folders WHERE session_id = ?1")
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await?;
+        for statement in [
+            "DELETE FROM session_folders WHERE session_id = ?1",
+            "DELETE FROM card_file_views WHERE session_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
         let result = sqlx::query("DELETE FROM sessions WHERE id = ?1")
             .bind(id.as_str())
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// The viewed marks of a card's files in one linked folder: path to the patch hash seen.
+    pub async fn card_file_views(
+        &self,
+        card_id: &CardId,
+        folder_id: &str,
+    ) -> Result<HashMap<String, String>, DaemonError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT path, patch_hash FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2",
+        )
+        .bind(card_id.as_str())
+        .bind(folder_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Sets (with the patch hash seen) and clears viewed marks of a card's files in one linked
+    /// folder, all in one transaction.
+    pub async fn set_card_file_views(
+        &self,
+        session_id: &SessionId,
+        card_id: &CardId,
+        folder_id: &str,
+        files: &[flow_contracts::ViewedFile],
+    ) -> Result<(), DaemonError> {
+        let mut tx = self.pool().begin().await?;
+        for file in files {
+            sqlx::query(
+                "DELETE FROM card_file_views WHERE card_id = ?1 AND folder_id = ?2 AND path = ?3",
+            )
+            .bind(card_id.as_str())
+            .bind(folder_id)
+            .bind(&file.path)
+            .execute(&mut *tx)
+            .await?;
+            if file.viewed {
+                sqlx::query(
+                    "INSERT INTO card_file_views
+                        (session_id, card_id, folder_id, path, patch_hash, viewed_at_utc_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .bind(session_id.as_str())
+                .bind(card_id.as_str())
+                .bind(folder_id)
+                .bind(&file.path)
+                .bind(file.patch_hash.as_str())
+                .bind(now_utc_ms())
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
@@ -1613,6 +1684,27 @@ mod tests {
         assert_eq!(issued, 2);
         assert_eq!(next_card_code(&shrunk.cards, issued), "C-3");
         assert_eq!(next_card_code(&shrunk.cards, 0), "C-2");
+
+        // What a read derives is never stored, whoever writes the filled copy back.
+        let mut filled = shrunk.clone();
+        filled.active_nodes = Some(vec![flow_contracts::ActiveNodeState {
+            node_id: flow_contracts::NodeId("dev".to_owned()),
+            card_ids: shrunk.cards.iter().map(|c| c.id.clone()).collect(),
+            active_count: 1,
+        }]);
+        for turn in &mut filled.turns {
+            let (moved_on, selected) = (0, 1);
+            let progress = flow_contracts::TurnCardProgress { moved_on, selected };
+            turn.card_progress = Some(progress);
+        }
+        (db.update_session(&filled, shrunk.updated_at_utc_ms).await?).ok_or("no session")?;
+        let raw: String = sqlx::query_scalar("SELECT session_json FROM sessions WHERE id = ?1")
+            .bind(sid.as_str())
+            .fetch_one(db.pool())
+            .await?;
+        for key in ["active_nodes", "card_progress"] {
+            assert!(!raw.contains(key), "{key} in {raw}");
+        }
 
         assert!(db.delete_session(&sid).await?);
         let sf_after: i64 =

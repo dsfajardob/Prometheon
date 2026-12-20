@@ -277,8 +277,9 @@ pub struct SessionTurn {
     /// The output went on without a passing check (a person let it through).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
-    /// How many of a per-card turn's selected cards are left. Filled when the session is read,
-    /// never stored.
+    /// How many of a per-card turn's selected cards this round have moved on (to Human review,
+    /// Done or Blocked), of how many are selected. Filled when the session is read, never
+    /// stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_progress: Option<crate::TurnCardProgress>,
 }

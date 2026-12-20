@@ -1,12 +1,15 @@
 //! Pure rules of a board card (HC7, zero I/O, no clock): which column change is legal for which
-//! reason and who makes it, and whether a card may be edited or deleted. The session driver
-//! asks [`check_move`] with the column the store holds before it writes a move.
+//! reason and who makes it, and whether the run holds a card so that a person may not edit or
+//! delete it. The session driver asks [`check_move`] with the column the store holds before it
+//! writes a move, and [`check_edit`] / [`check_delete`] with its engine state.
 
 use std::fmt;
 
-use flow_contracts::{BoardColumn, CardMoveReason};
+use flow_contracts::{
+    BoardColumn, CardId, CardMoveReason, SessionCard, session_runtime::GateDecision,
+};
 
-use super::state::EngineCard;
+use super::state::SessionState;
 
 /// Who moves a card: the run itself (the session's driver), or a person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +76,11 @@ pub fn check_move(
         ),
         CardMoveReason::MergeBlocked => (not_done_or_blocked, Blocked, Mover::Run),
         CardMoveReason::Returned => (!matches!(from, Done | Backlog), Backlog, Mover::Person),
-        CardMoveReason::Started => (matches!(from, Backlog | Blocked), InProgress, Mover::Run),
+        CardMoveReason::Started => (
+            matches!(from, Backlog | Blocked | ToTest),
+            InProgress,
+            Mover::Run,
+        ),
         CardMoveReason::Checking => (from == InProgress, ToTest, Mover::Run),
         CardMoveReason::FindingsReturned => (from == ToTest, InProgress, Mover::Run),
         CardMoveReason::PassedChecks => (in_loop, HumanReview, Mover::Run),
@@ -95,62 +102,102 @@ pub fn check_move(
     Ok(to)
 }
 
-/// Why a card may not be edited or deleted. `Display` is one plain sentence a route can show.
+/// Why a person may not edit or delete a card. `Display` is one plain sentence a route can
+/// show, naming only what the person can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardLocked {
     /// Only a Backlog card is edited or deleted.
     NotInBacklog(BoardColumn),
-    /// The card is in the round's selection: the run works on it.
-    Selected,
-    /// Other cards depend on it (their codes).
+    /// A unit of this round works on it.
+    Working,
+    /// This round's selection chose it; its work has not started yet.
+    Chosen,
+    /// Other cards wait for it (their codes).
     DependedOn(Vec<String>),
 }
 
 impl fmt::Display for CardLocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotInBacklog(BoardColumn::Done) => {
+                f.write_str("The card is Done; it is no longer changed.")
+            }
             Self::NotInBacklog(column) => write!(
                 f,
                 "The card is in {}; return it to the Backlog to change it.",
                 label(*column)
             ),
-            Self::Selected => {
-                f.write_str("The card is chosen for this round; untick it before you change it.")
+            Self::Working => f.write_str(
+                "The run is working on this card; return it to the Backlog to change it.",
+            ),
+            Self::Chosen => {
+                f.write_str("The card is chosen for this round; change it once the round is over.")
             }
-            Self::DependedOn(codes) => {
-                write!(
-                    f,
-                    "{} depend on this card; it cannot be deleted.",
-                    codes.join(", ")
-                )
-            }
+            Self::DependedOn(codes) => write!(
+                f,
+                "Cards that wait for this card: {}. It is not deleted while they do.",
+                codes.join(", ")
+            ),
         }
     }
 }
 
-/// Whether `card` may be edited: a Backlog card that is not in the round's selection.
-pub fn check_edit(card: &EngineCard) -> Result<(), CardLocked> {
+/// Whether a unit of this round works on the card, one of the round's open cards (selected,
+/// not Done, not returned).
+#[must_use]
+pub fn in_work(state: &SessionState, card_id: &CardId) -> bool {
+    let round = state.round;
+    state.open_cards().any(|c| &c.id == card_id)
+        && (state.units.iter()).any(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round)
+}
+
+/// Whether a person may edit `card` (as stored), or why the run holds it. `run` is the engine's
+/// state of a session whose run goes on, `None` for a draft or an ended session (nothing held).
+/// A card is held when it is not in the Backlog, or it is one of the round's open cards and a
+/// unit of this round works on it or this round's selection gate chose it. `selected` alone
+/// says nothing: it is true for every card of a flow with no selection gate and after a return.
+pub fn check_edit(card: &SessionCard, run: Option<&SessionState>) -> Result<(), CardLocked> {
     if card.column != BoardColumn::Backlog {
         return Err(CardLocked::NotInBacklog(card.column));
     }
-    if card.selected {
-        return Err(CardLocked::Selected);
+    let Some(state) = run else {
+        return Ok(());
+    };
+    if in_work(state, &card.id) {
+        return Err(CardLocked::Working);
     }
-    Ok(())
+    let open = state.open_cards().any(|c| c.id == card.id);
+    let chosen = state.gates.iter().any(|g| {
+        g.round == state.round
+            && matches!(&g.decision, Some(GateDecision::Select { item_ids }) if item_ids.contains(&card.id.0))
+    });
+    if open && chosen {
+        Err(CardLocked::Chosen)
+    } else {
+        Ok(())
+    }
 }
 
-/// Whether `card` may be deleted from the board `cards`: it may be edited and no other card
-/// depends on it.
-pub fn check_delete(card: &EngineCard, cards: &[EngineCard]) -> Result<(), CardLocked> {
-    check_edit(card)?;
-    let dependants: Vec<String> = (cards.iter())
-        .filter(|c| c.id != card.id && c.depends_on_codes.contains(&card.code))
+/// Whether a person may delete `card` from the board `cards`: they may edit it and no other
+/// card waits for its code (unless another card keeps that code).
+pub fn check_delete(
+    card: &SessionCard,
+    cards: &[SessionCard],
+    run: Option<&SessionState>,
+) -> Result<(), CardLocked> {
+    check_edit(card, run)?;
+    let others = || cards.iter().filter(|c| c.id != card.id);
+    if others().any(|c| c.code == card.code) {
+        return Ok(());
+    }
+    let waiting: Vec<String> = others()
+        .filter(|c| c.depends_on_codes.contains(&card.code))
         .map(|c| c.code.clone())
         .collect();
-    if dependants.is_empty() {
+    if waiting.is_empty() {
         Ok(())
     } else {
-        Err(CardLocked::DependedOn(dependants))
+        Err(CardLocked::DependedOn(waiting))
     }
 }
 
@@ -186,8 +233,6 @@ const fn doing(reason: CardMoveReason) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::CardId;
-
     use super::*;
     use BoardColumn::{Backlog, Blocked, Done, HumanReview, InProgress, ToTest};
     use CardMoveReason::{
@@ -254,7 +299,8 @@ mod tests {
         // refused start); a person may make none of them.
         let run_moves = [
             (SentBackToFix, HumanReview, InProgress, Backlog),
-            (Started, Backlog, InProgress, ToTest),
+            (Started, Backlog, InProgress, Done),
+            (Started, ToTest, InProgress, HumanReview),
             (Started, Blocked, InProgress, HumanReview),
             (Checking, InProgress, ToTest, Backlog),
             (FindingsReturned, ToTest, InProgress, HumanReview),
@@ -287,41 +333,116 @@ mod tests {
         );
     }
 
+    /// The run holds a card that is not in the Backlog, one a unit of this round works on and
+    /// one this round's selection chose; a card waiting for its turn in a flow with no selection
+    /// gate, a returned card and one an earlier round chose are free, and so is every Backlog
+    /// card with no run going on.
     #[test]
-    fn only_an_unselected_backlog_card_nothing_depends_on_is_edited_or_deleted() {
-        let card = |code: &str, column, selected, deps: &[&str]| EngineCard {
-            id: CardId::new(code),
-            code: code.to_owned(),
-            depends_on_codes: deps.iter().map(|d| (*d).to_owned()).collect(),
-            column,
-            selected,
+    fn the_run_holds_only_the_cards_it_works_on_or_chose_this_round() -> Result<(), String> {
+        use std::num::NonZeroU32;
+
+        use flow_contracts::{GateKind, SessionId, TurnId, session_runtime::GateId};
+
+        use super::super::{
+            gates::EngineGate,
+            state::{EngineCard, Unit, UnitPhase},
         };
-        let free = card("C-1", Backlog, false, &[]);
-        let board = [free.clone(), card("C-2", Backlog, false, &["C-1"])];
+        use flow_contracts::session_runtime::OpenGate;
+
+        let stored = |code: &str, column: &str, deps: &[&str]| -> Result<SessionCard, String> {
+            serde_json::from_value(serde_json::json!({
+                "id": code, "session_id": "ses_1", "code": code, "title": code, "brief": "",
+                "column": column, "group_name": null, "tags": [], "depends_on_codes": deps,
+                "author_name": "u", "round": 0, "iteration": 0, "max_iterations": 1,
+                "size": "M", "branch_name": null, "commits_count": 0,
+                "passed_qa_first_try": false, "sent_back_count": 0, "total_tokens": 0,
+                "updated_at_utc_ms": 0,
+            }))
+            .map_err(|e| e.to_string())
+        };
+        let gate = |round, chosen: &str| EngineGate {
+            gate: OpenGate {
+                gate_id: GateId::new(format!("gat_{round}")),
+                session_id: SessionId::new("ses_1"),
+                kind: GateKind::SelectItems,
+                version: NonZeroU32::MIN,
+                prompt: String::new(),
+                turn_id: None,
+                card_id: None,
+                node_id: None,
+                opened_at_utc_ms: 1,
+                closed_note: None,
+                run_id: None,
+                sends_back: None,
+            },
+            round,
+            decision: Some(GateDecision::Select {
+                item_ids: vec![chosen.to_owned()],
+            }),
+        };
+        let unit = |card: &str, round| {
+            let at = (TurnId::new("trn_build"), Some(CardId::new(card)));
+            let phase = UnitPhase::Running;
+            let unit = Unit {
+                attempt: NonZeroU32::MIN,
+                round,
+                checks: 0,
+                phase,
+                seq: 0,
+            };
+            (at, unit)
+        };
+        let mut run = SessionState::new(Vec::new(), NonZeroU32::MIN);
+        run.round = 2;
+        for code in [
+            "waits", "runs", "returned", "chosen", "earlier", "needed", "needs",
+        ] {
+            run.cards.push(EngineCard {
+                id: CardId::new(code),
+                code: code.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: Backlog,
+                selected: true,
+            });
+        }
+        run.units.extend([unit("runs", 2), unit("returned", 0)]);
+        run.returned.insert(CardId::new("returned"));
+        run.gates.extend([gate(1, "earlier"), gate(2, "chosen")]);
+        let board = [
+            stored("needed", "Backlog", &[])?,
+            stored("needs", "Backlog", &["needed"])?,
+        ];
         let cases = [
-            (&free, &board[..1], Ok(()), Ok(())),
+            ("waits", "Backlog", Some(&run), Ok(())),
+            ("runs", "Backlog", Some(&run), Err(CardLocked::Working)),
+            ("runs", "Backlog", None, Ok(())),
+            ("returned", "Backlog", Some(&run), Ok(())),
+            ("chosen", "Backlog", Some(&run), Err(CardLocked::Chosen)),
+            ("earlier", "Backlog", Some(&run), Ok(())),
+            ("done", "Done", None, Err(CardLocked::NotInBacklog(Done))),
             (
-                &free,
-                &board[..],
-                Ok(()),
-                Err(CardLocked::DependedOn(vec!["C-2".to_owned()])),
-            ),
-            (
-                &card("C-3", Backlog, true, &[]),
-                &board[..],
-                Err(CardLocked::Selected),
-                Err(CardLocked::Selected),
-            ),
-            (
-                &card("C-4", Done, false, &[]),
-                &board[..],
-                Err(CardLocked::NotInBacklog(Done)),
-                Err(CardLocked::NotInBacklog(Done)),
+                "blocked",
+                "Blocked",
+                Some(&run),
+                Err(CardLocked::NotInBacklog(Blocked)),
             ),
         ];
-        for (c, cards, edit, delete) in cases {
-            assert_eq!(check_edit(c), edit, "{}", c.code);
-            assert_eq!(check_delete(c, cards), delete, "{}", c.code);
+        for (code, column, state, want) in cases {
+            let card = stored(code, column, &[])?;
+            assert_eq!(check_edit(&card, state), want, "edit {code}");
+            assert_eq!(check_delete(&card, &board, state), want, "delete {code}");
         }
+        let waited_for = Err(CardLocked::DependedOn(vec!["needs".to_owned()]));
+        assert_eq!(check_delete(&board[0], &board, Some(&run)), waited_for);
+        // Another card keeps the code: nothing waits for this one alone.
+        let mut twin = board.to_vec();
+        twin.push(stored("twin", "Backlog", &[])?);
+        if let Some(t) = twin.get_mut(2) {
+            t.code = "needed".to_owned();
+        }
+        assert_eq!(check_delete(&board[0], &twin, Some(&run)), Ok(()));
+        let done = CardLocked::NotInBacklog(Done).to_string();
+        assert_eq!(done, "The card is Done; it is no longer changed.");
+        Ok(())
     }
 }

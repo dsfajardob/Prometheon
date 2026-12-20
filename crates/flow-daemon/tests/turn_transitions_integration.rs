@@ -1024,13 +1024,14 @@ async fn a_planning_step_runs_once_and_a_rejecting_review_stops_at_the_round_lim
             status: SessionStatus::StoppedAtLimit
         }
     )));
-    // A card in Human review after the stop, then changed on the board, keeps the status the
-    // driver ended the session with.
+    // A card in Human review after the stop, then written through the board (an edit that
+    // changes nothing: the card is not on the Backlog), keeps the status the driver ended the
+    // session with.
     let store = d.state().workspaces.open(ws.path()).await?;
     let card = &ended.cards[0];
     support::set_card_column(&store, &s.id, &card.id, BoardColumn::HumanReview).await?;
     let uri = format!("/api/sessions/{}/cards/{}", s.id, card.id);
-    let (st, body) = send(&d, Method::PATCH, &uri, json!({"title": "Renamed"})).await?;
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({})).await?;
     assert!(st.is_success(), "{body}");
     let (_, body) = send(
         &d,

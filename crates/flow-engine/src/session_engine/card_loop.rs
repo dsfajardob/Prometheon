@@ -125,6 +125,28 @@ pub fn round_move(
     RoundMove { reason, iteration }
 }
 
+/// The move a card in `column` asks for when a unit of its per-card step starts: `verdict_step`
+/// says the step hands in a verdict, `sent_back` that this attempt follows a send back at a
+/// gate. A card in the Backlog or Blocked is `started`; one In progress is `checking` when the
+/// step hands in a verdict, else it starts again where it stood; one in To test is `started`
+/// again by a writing step (a unit that starts over, or the next writing step of the card); one
+/// in Human review goes back to work only after a send back (`sent_back`). Done moves nothing.
+#[must_use]
+pub const fn start_move(
+    column: BoardColumn,
+    verdict_step: bool,
+    sent_back: bool,
+) -> Option<CardMoveReason> {
+    match column {
+        BoardColumn::Backlog | BoardColumn::Blocked => Some(CardMoveReason::Started),
+        BoardColumn::InProgress if verdict_step => Some(CardMoveReason::Checking),
+        BoardColumn::ToTest if !verdict_step => Some(CardMoveReason::Started),
+        BoardColumn::HumanReview if sent_back => Some(CardMoveReason::SentBack),
+        BoardColumn::InProgress | BoardColumn::ToTest | BoardColumn::HumanReview => None,
+        BoardColumn::Done => None,
+    }
+}
+
 /// How the loop ended in a run whose node snapshots are `nodes`, with the loop node's rounds.
 /// A loop that broke on its data condition (`DataConditionMet`) is approved, whatever its
 /// checker answered: the flow declared that condition as the loop's good end and the engine
@@ -299,6 +321,70 @@ mod tests {
                 "{node} {iteration} {column:?}"
             );
         }
+    }
+
+    #[test]
+    fn start_move_says_what_a_starting_unit_asks_of_its_card() {
+        use BoardColumn::{Backlog, Blocked, Done, HumanReview, InProgress, ToTest};
+        use CardMoveReason::{Checking, SentBack, Started};
+        // (column, the step hands in a verdict, after a send back, the move)
+        for (column, verdict, sent_back, reason) in [
+            (Backlog, false, false, Some(Started)),
+            (Backlog, true, false, Some(Started)),
+            (Blocked, false, false, Some(Started)),
+            (Blocked, true, true, Some(Started)),
+            (InProgress, false, false, None),
+            (InProgress, true, false, Some(Checking)),
+            (ToTest, false, false, Some(Started)),
+            (ToTest, true, false, None),
+            (HumanReview, false, true, Some(SentBack)),
+            (HumanReview, true, true, Some(SentBack)),
+            (HumanReview, false, false, None),
+            (Done, false, true, None),
+            (Done, true, false, None),
+        ] {
+            let got = start_move(column, verdict, sent_back);
+            assert_eq!(got, reason, "{column:?} {verdict} {sent_back}");
+        }
+    }
+
+    /// A daemon restart in the middle of a loop leaves the card in To test and starts the
+    /// unit's run again at round 1: the start puts the card back In progress, so the checker's
+    /// first start moves it to To test again and the writer's second round brings it back.
+    #[test]
+    fn a_unit_started_again_in_the_middle_of_its_loop_moves_its_card_as_a_first_run() {
+        use super::super::cards::{Mover, check_move};
+        let l = CardLoop {
+            loop_node: NodeId::from("loop"),
+            max_iterations: 3,
+            checkers: ids(&["check"]),
+            writers: ids(&["dev"]),
+        };
+        let mut column = BoardColumn::ToTest;
+        let mut moves = Vec::new();
+        let mut apply = |column: &mut BoardColumn, reason: Option<CardMoveReason>| {
+            if let Some(reason) = reason
+                && let Ok(to) = check_move(reason, Mover::Run, *column)
+            {
+                moves.push((reason, to));
+                *column = to;
+            }
+        };
+        let first = start_move(column, false, false);
+        apply(&mut column, first);
+        for (node, iteration) in [("dev", 1), ("check", 1), ("dev", 2), ("check", 2)] {
+            let found = round_move(&l, &NodeId::from(node), iteration, column).reason;
+            apply(&mut column, found);
+        }
+        use BoardColumn::{InProgress, ToTest};
+        use CardMoveReason::{Checking, FindingsReturned, Started};
+        let want = [
+            (Started, InProgress),
+            (Checking, ToTest),
+            (FindingsReturned, InProgress),
+            (Checking, ToTest),
+        ];
+        assert_eq!(moves, want);
     }
 
     fn snapshot(
