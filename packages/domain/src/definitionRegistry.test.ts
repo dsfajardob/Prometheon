@@ -279,3 +279,58 @@ describe('definitionRegistry harness estimate defaults', () => {
     }
   });
 });
+
+describe('definitionRegistry default_pins validation', () => {
+  it('accepts optional default_pins and rejects invalid or unknown pin references', () => {
+    const shipped = checkedFlow();
+    const baseObj: unknown = JSON.parse(shipped.rawJson);
+    if (typeof baseObj !== 'object' || baseObj === null) throw new Error('expected flow object');
+
+    // Existing v1 flow without default_pins parses cleanly.
+    const withoutPins = parseAndValidateFlowConfigJson(shipped.rawJson, { knownAgents: shipped.agents });
+    expect(withoutPins.ok).toBe(true);
+    if (withoutPins.ok) expect(withoutPins.config.default_pins).toBeUndefined();
+
+    const cases: readonly (readonly [unknown, string | null])[] = [
+      [
+        [
+          { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
+          { name: 'risks', source: { kind: 'step_output', step_id: 'spec', field_path: 'risks' }, value_kind: 'list' },
+          { name: 'qa_score', source: { kind: 'node_output', node_id: 'agent-qa', field_path: '/score' } },
+        ],
+        null,
+      ],
+      [[{ name: '  ', source: { kind: 'kpi', kpi_name: 'x' } }], 'default_pins[0].name must not be empty'],
+      [
+        [
+          { name: 'dup', source: { kind: 'kpi', kpi_name: 'a' } },
+          { name: 'dup', source: { kind: 'kpi', kpi_name: 'b' } },
+        ],
+        'Duplicate default_pins name "dup"',
+      ],
+      [[{ name: 'k', label: ' ', source: { kind: 'kpi', kpi_name: 'k' } }], 'label must not be empty'],
+      [[{ name: 'k', unit: '', source: { kind: 'kpi', kpi_name: 'k' } }], 'unit must not be empty'],
+      [[{ name: 'k', source: { kind: 'kpi', kpi_name: '' } }], 'source.kpi_name must not be empty'],
+      [[{ name: 's', source: { kind: 'step_output', step_id: 'ghost', field_path: 'x' } }], 'unknown step_id "ghost"'],
+      [[{ name: 'n', source: { kind: 'node_output', node_id: 'end', field_path: 'x' } }], 'unknown node_id "end"'],
+      [[{ name: 'n', source: { kind: 'node_output', node_id: 'agent-qa', field_path: '  ' } }], 'source.field_path must not be empty'],
+      [[{ name: 'k', source: { kind: 'bogus' } }], 'Invalid FlowConfigFile.default_pins[0].source.kind'],
+    ];
+
+    for (const [pins, expectedError] of cases) {
+      const result = parseAndValidateFlowConfigJson(
+        JSON.stringify({ ...baseObj, default_pins: pins }),
+        { knownAgents: shipped.agents },
+      );
+      if (expectedError === null) {
+        expect(result.ok, JSON.stringify(pins)).toBe(true);
+        if (result.ok) {
+          expect(result.config.default_pins).toHaveLength(3);
+          expect(result.graph.ui_meta?.default_pins).toEqual(result.config.default_pins);
+        }
+      } else {
+        expect(result.ok ? '' : result.errors.join(' '), expectedError).toContain(expectedError);
+      }
+    }
+  });
+});

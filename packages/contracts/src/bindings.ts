@@ -331,13 +331,17 @@ export type AgentToolCall =
  *  Ask again for the answer to a question that was still pending. Allowed whenever
  *  `AskUser` or `AskAgent` is, and only for a question the same run asked.
  */
-{ tool: "get_answer"; question_id: QuestionId };
+{ tool: "get_answer"; question_id: QuestionId } | 
+/**  Report a named KPI value for the current session round. */
+{ tool: "report_kpi"; name: string; value: Value; unit?: string | null };
 
 /**
  *  The tools the app offers to agents. Which of them a step's agents get is declared in the
  *  flow, never decided by an agent's name or role.
  */
 export type AgentToolName = "ask_agent" | "ask_user" | "submit_output" | "save_artifact" | "get_artifact" | "state_get" | "state_set" | "open_context" | 
+/**  Report a named KPI for the current round's dashboard. */
+"report_kpi" | 
 /**
  *  A host module's tool, as its calls are logged. Never granted: a module's tools are offered
  *  where its plugin is on, not through a grant.
@@ -1362,6 +1366,30 @@ export type DailyBackupSchedule = {
 	last_backup_at_utc_ms?: number | null,
 };
 
+/**  Where a declarative flow pin reads its value each round. */
+export type DashboardPinSource = 
+/**  A KPI reported by an agent via the `report_kpi` tool. */
+{ kind: "kpi"; kpi_name: string } | 
+/**  A field extracted from a step's output (dot path or JSON pointer). */
+{ kind: "step_output"; step_id: StepId; field_path: string } | 
+/**  A field extracted from a specific node's output (dot path or JSON pointer). */
+{ kind: "node_output"; node_id: NodeId; field_path: string };
+
+/**  One persisted round dashboard observation for a session (workspace store `dashboard_points`). */
+export type DashboardPointRecord = {
+	session_id: SessionId,
+	round: number,
+	pin_name: string,
+	value_json: string,
+	value_kind: DashboardValueKind,
+	unit?: string | null,
+	flow_version_id?: string | null,
+	recorded_at_utc_ms: number,
+};
+
+/**  Kind of value stored in a round dashboard point. */
+export type DashboardValueKind = "number" | "list" | "text" | "boolean" | "json";
+
 export type DataFieldDef = {
 	name: string,
 	field_type: DataFieldType,
@@ -1907,6 +1935,8 @@ export type FlowConfigFile = {
 	 *  `FlowAppetitePolicy::default()`.
 	 */
 	appetite?: FlowAppetitePolicy | null,
+	/**  Default round dashboard pins declared by this flow. */
+	default_pins?: FlowDefaultPinDef[] | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -1944,6 +1974,15 @@ export type FlowConnectionDef = {
 	fan_out?: boolean | null,
 	/**  How the upstream output reaches the target; `None` means `HandoffMode::Brief`. */
 	handoff_mode?: HandoffMode | null,
+};
+
+/**  One default pin declared on a flow so sessions chart or list it across rounds. */
+export type FlowDefaultPinDef = {
+	name: string,
+	label?: string | null,
+	source: DashboardPinSource,
+	value_kind?: DashboardValueKind | null,
+	unit?: string | null,
 };
 
 export type FlowEdge = {
@@ -1993,6 +2032,8 @@ export type FlowGraphUiMeta = {
 	default_yolo?: YoloConfig | null,
 	/**  Imported flow nodes that requested `brain_write` and have not been approved yet. */
 	requested_brain_write_node_ids?: NodeId[] | null,
+	/**  Default round dashboard pins declared by this flow. */
+	default_pins?: FlowDefaultPinDef[] | null,
 };
 
 export type FlowId = string;
@@ -3897,6 +3938,13 @@ export type PermitBypassReason =
 /**  A trial the user started and is watching; it answers now. */
 "trial";
 
+/**  Request body to pin a KPI or metric on a session's Round Dashboard. */
+export type PinDashboardMetricRequest = {
+	pin_name: string,
+	label?: string | null,
+	unit?: string | null,
+};
+
 export type PlanQuotaWindow = {
 	label: string,
 	used_percent: number,
@@ -4773,6 +4821,13 @@ export type ReportFact = {
 	tone: ReportTone,
 };
 
+/**  Arguments of the `report_kpi` tool. */
+export type ReportKpiToolArgs = {
+	name: string,
+	value: Value,
+	unit?: string | null,
+};
+
 /**  One bounded quantity of a command report, such as a subscription plan window. */
 export type ReportMeter = {
 	label: string,
@@ -5397,6 +5452,29 @@ export type SessionCommand =
 { type: "notify"; kind: AttentionKind; text: string } | { type: "pause_runs"; reason: PauseReason } | { type: "resume_runs" } | 
 /**  End every run of the session now. */
 { type: "stop_all" } | { type: "finish_session"; status: SessionStatus };
+
+/**
+ *  One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
+ *  or pinned interactively by the user).
+ */
+export type SessionDashboardPin = {
+	pin_name: string,
+	label?: string | null,
+	unit?: string | null,
+	is_default: boolean,
+	pinned_at_utc_ms: number,
+};
+
+/**
+ *  Round Dashboard payload for a session: active pins, recorded points across rounds, and
+ *  unpinned KPI names retained in the recent backfill window.
+ */
+export type SessionDashboardResponse = {
+	session_id: SessionId,
+	pins: SessionDashboardPin[],
+	points: DashboardPointRecord[],
+	available_unpinned_kpis?: string[],
+};
 
 /**  One document of a session that can be copied into a linked folder. */
 export type SessionDocumentItem = {

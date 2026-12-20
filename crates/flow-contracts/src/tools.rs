@@ -33,6 +33,8 @@ pub enum AgentToolName {
     StateGet,
     StateSet,
     OpenContext,
+    /// Report a named KPI for the current round's dashboard.
+    ReportKpi,
     /// A host module's tool, as its calls are logged. Never granted: a module's tools are offered
     /// where its plugin is on, not through a grant.
     HostModuleTool,
@@ -84,6 +86,13 @@ pub enum AgentToolCall {
     /// `AskUser` or `AskAgent` is, and only for a question the same run asked.
     GetAnswer {
         question_id: QuestionId,
+    },
+    /// Report a named KPI value for the current session round.
+    ReportKpi {
+        name: String,
+        value: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
     },
 }
 
@@ -242,6 +251,15 @@ pub struct GetArtifactToolArgs {
     pub path: String,
 }
 
+/// Arguments of the `report_kpi` tool.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct ReportKpiToolArgs {
+    pub name: String,
+    pub value: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
 /// One logged tool call of an invocation, kept in the workspace store (`tool_calls`). A result
 /// too long for the preview is kept whole in the CAS under `result_blob_hash`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -305,6 +323,21 @@ mod tests {
         };
         let back: ToolCallRecord = serde_json::from_str(&serde_json::to_string(&record)?)?;
         assert_eq!(back, record);
+
+        let kpi_call = AgentToolCall::ReportKpi {
+            name: "pass_rate".into(),
+            value: serde_json::json!(98.5),
+            unit: Some("%".into()),
+        };
+        let kpi_json = serde_json::to_value(&kpi_call)?;
+        assert_eq!(kpi_json["tool"], "report_kpi");
+        assert_eq!(serde_json::from_value::<AgentToolCall>(kpi_json)?, kpi_call);
+        let kpi_args: ReportKpiToolArgs = serde_json::from_str(r#"{"name":"tests","value":42}"#)?;
+        assert_eq!(kpi_args.unit, None);
+        assert_eq!(
+            serde_json::to_value(AgentToolName::ReportKpi)?,
+            serde_json::json!("report_kpi")
+        );
         Ok(())
     }
 }

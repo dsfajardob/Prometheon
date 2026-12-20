@@ -24,46 +24,48 @@ use crate::{
     CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
     CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
-    DataPredicate, DeliverRequest, DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy,
-    DeliveryRecord, DiffFileStat, DiffFileStatus, DiffSummary, DisabledImpactSeverity,
-    DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
-    EntityVersionSummary, EnvChanges, EventFilter, EventPayload, ExecutionContext,
-    ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
-    FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
-    FlowConnectionDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph, FlowGraphUiMeta,
-    FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
-    FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
-    FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
-    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTemplateListEntry, FlowTurnDef, FlowValue,
-    FolderAccessMode, FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory,
-    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry,
-    FsShortcut, GateDecision, GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview,
-    GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
-    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
-    HarnessReportSection, HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
-    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
-    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
-    MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus,
-    OpenGate, OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OverrideLayer, PauseReason, PlanQuotaWindow, PortDataType, PortDirection, PortId,
-    PortSpec, PredictDisabledEffectsRequest, Project, ProjectAgentOverride,
-    ProjectAgentOverrideRow, ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse,
-    ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings, ProjectSettingsFile,
-    ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin,
-    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
-    RecentlyDeletedItem, ReportFact, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
+    DashboardPinSource, DashboardPointRecord, DashboardValueKind, DataPredicate, DeliverRequest,
+    DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat,
+    DiffFileStatus, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
+    EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges,
+    EventFilter, EventPayload, ExecutionContext, ExportSecretWarning, FieldProvenance,
+    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile,
+    FlowConfigFileDocument, FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef,
+    FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
+    FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse,
+    FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef, FlowRouterBindingDef, FlowSettings,
+    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTalkLineDef, FlowTemplate, FlowTemplateId,
+    FlowTemplateListEntry, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
+    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
+    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
+    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
+    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
+    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
+    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
+    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
+    PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
+    ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
+    ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus,
+    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot,
+    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
+    ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
     ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
     RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
     RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
-    SessionCard, SessionCommand, SessionEvent, SessionFolderBinding, SessionId,
-    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
-    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
-    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    SessionCard, SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
+    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
     TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
@@ -426,6 +428,7 @@ pub fn collect_types() -> Types {
         .register::<crate::AskAgentToolArgs>()
         .register::<crate::SaveArtifactToolArgs>()
         .register::<crate::GetArtifactToolArgs>()
+        .register::<ReportKpiToolArgs>()
         .register::<crate::harness::AdapterErrorClass>()
         .register::<crate::session_runtime::InvocationKind>()
         .register::<crate::session_runtime::InvocationPlan>()
@@ -468,6 +471,13 @@ pub fn collect_types() -> Types {
         .register::<FlowLoopBindingDef>()
         .register::<FlowConnectionDef>()
         .register::<FlowConfigFile>()
+        .register::<DashboardPinSource>()
+        .register::<DashboardValueKind>()
+        .register::<FlowDefaultPinDef>()
+        .register::<DashboardPointRecord>()
+        .register::<SessionDashboardPin>()
+        .register::<SessionDashboardResponse>()
+        .register::<PinDashboardMetricRequest>()
         .register::<ExportSecretWarning>()
         .register::<ImportQuarantineReport>()
         .register::<ImportFlowResponse>()

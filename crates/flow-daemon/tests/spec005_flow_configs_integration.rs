@@ -508,6 +508,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     };
 
@@ -780,6 +781,7 @@ fn build_single_agent_test_flow(
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     }
 }
