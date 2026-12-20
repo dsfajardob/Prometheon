@@ -83,7 +83,7 @@ async function ask(agentId) {
     const text = result.isError ? content.reason : content.text;
     return [result.isError !== true, String(text ?? JSON.stringify(result))];
   } catch (err) {
-    return [false, `the question could not be sent: ${err}`];
+    return [false, `the question could not be sent: ${String(err)}`];
   }
 }
 
