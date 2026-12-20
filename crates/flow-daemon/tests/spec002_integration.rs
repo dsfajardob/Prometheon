@@ -3907,6 +3907,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         turns: Vec::new(),
         cards: vec![SessionCard {
             owner_tag: None,
+            column_entered_at_utc_ms: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
@@ -3940,6 +3941,8 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             total_tokens: 0,
             updated_at_utc_ms: 1000,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),
@@ -3947,6 +3950,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         updated_at_utc_ms: 1000,
         protected_documents: None,
         spec_unchecked: None,
+        active_nodes: None,
     };
     store.db().create_session(&session).await?;
     sqlx::query("UPDATE sessions SET spec_id = ?1, spec_version = 2 WHERE id = ?2")

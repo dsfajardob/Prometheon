@@ -836,6 +836,7 @@ mod tests {
             stopped_by: None,
             spec_checks: None,
             spec_unchecked: None,
+            card_progress: None,
         }
     }
 
@@ -847,6 +848,7 @@ mod tests {
     ) -> SessionCard {
         SessionCard {
             owner_tag: None,
+            column_entered_at_utc_ms: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: None,
@@ -880,6 +882,8 @@ mod tests {
             total_tokens: 0,
             updated_at_utc_ms: 1_000,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         }
     }
 
@@ -939,6 +943,7 @@ mod tests {
             updated_at_utc_ms,
             protected_documents: None,
             spec_unchecked: None,
+            active_nodes: None,
         }
     }
 

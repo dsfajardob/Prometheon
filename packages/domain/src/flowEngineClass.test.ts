@@ -5,15 +5,24 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANONICAL_PORTS, describeNodeAgent } from '@prometheon/contracts';
 import type {
+  AgentConfigFile,
+  AgentConfigFileDocument,
   AgentOverride,
   AgentProfile,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
+  CustomAgentContractInput,
+  CustomAgentContractOutput,
+  FallbackEntry,
   FlowAgentBindingDef,
   FlowCodeBindingDef,
   FlowConfigFile,
+  FlowConfigFileDocument,
   FlowConnectionDef,
+  FlowEndpointNodeDef,
   FlowGraph,
+  FlowInputBindingDef,
+  FlowLoopBindingDef,
   FlowNode,
   FlowOverviewResponse,
   FlowRouterBindingDef,
@@ -21,11 +30,24 @@ import type {
   FlowSummary,
   FlowTalkLineDef,
   FlowTurnDef,
+  InvocationBudgets,
+  LoopGuardConfig,
+  LoopPolicy,
   NodeAgentState,
   OutputKind,
+  PluginOverride,
+  SessionTemplateConfigFile,
+  SessionTemplateTurnDef,
+  TurnOutputSpec,
 } from '@prometheon/contracts';
-import { createFlowApiClient, parseFlowGraph } from './apiClient';
-import { parseAndValidateFlowConfigJson } from './definitionRegistry';
+import { createFlowApiClient, parseAgentOverride, parseFlowGraph, parseNodeKind, parsePluginOverrides } from './apiClient';
+import {
+  agentConfigFileToProfile,
+  exportAgentProfileJson,
+  parseAndValidateAgentConfigJson,
+  parseAndValidateFlowConfigJson,
+  parseSessionTemplateConfigFile,
+} from './definitionRegistry';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   autoLayoutFlowGraph,
@@ -56,6 +78,8 @@ import {
 } from './flowTemplatesLibrary';
 import {
   createHarnessConfigApiClient,
+  parseAgentConfigFile,
+  parseAgentConfigFileDocument,
   parseFlowConfigFile,
   parseFlowConfigFileDocument,
 } from './harnessApiClient';
@@ -977,6 +1001,136 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+  });
+
+  // Every nested value Required too, so a key the agent parser drops fails the deep equality.
+  const fallback: Required<FallbackEntry> = { harness_id: 'Codex', model: 'gpt-5', effort: 'low' };
+  const plugin: Required<PluginOverride> = { enabled: true, settings: { depth: 2 }, context_providers: ['recent'] };
+  const contractInput: Required<CustomAgentContractInput> = { name: 'topic', field_type: 'String', required: true, description: 'What to write' };
+  const contractOutput: Required<CustomAgentContractOutput> = { name: 'draft', field_type: 'String', description: 'The draft' };
+  const loopGuard: Required<LoopGuardConfig> = { enabled: true, repeat_threshold: 3 };
+  const budgets: Required<InvocationBudgets> = { timeout_secs: 300, max_turns: 12, max_consults: 3 };
+  // Typed Required: a field added to the generated type fails to compile until it is given here.
+  const fullAgent: Required<AgentConfigFile> = {
+    schema_version: 1, agent_id: 'agt_writer', name: 'Writer', role: 'Writes docs', category: 'Writer', backing_kind: 'ConfigFile',
+    harness_class: 'ClaudeCodeHarness', provider: 'ClaudeCode', model: 'claude-opus-4-6', effort: 'high', system_prompt: 'Be brief.',
+    main_prompt: 'Write it.', output_contract: { kind: 'text', expected_files: ['docs/a.md'] },
+    tools: { read: true, edit: true, shell: false, web: false, library_item_ids: ['lib_a'] }, fallback_models: ['sonnet'],
+    fallback_when_judging: true, fallbacks: [fallback], capabilities: ['mcp'], budgets, icon_glyph: 'WR', icon_color: 'amber',
+    context_mode: 'resume', env_names: ['HOME'], sort_index: 4, brain_write: true, runtime_kind: 'custom_program',
+    source_path: 'agents/writer', approved_hash: 'abc123', recognized_framework: 'plain', custom_program_enabled: false,
+    library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
+    model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
+    loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+  };
+
+  it('parseAgentConfigFile keeps every key of AgentConfigFile and names the field it refuses', () => {
+    const parsed = parseAgentConfigFile(JSON.parse(JSON.stringify(fullAgent)) as unknown);
+    expect(Object.keys(parsed).sort()).toEqual(Object.keys(fullAgent).sort());
+    expect(parsed).toEqual(fullAgent);
+    for (const [key, bad] of [
+      ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
+      ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+    ] as const) {
+      expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
+    }
+  });
+
+  it("agentConfigFileToProfile carries the file's brain_write, context_mode, env_names and sort_index, and the export writes them back", () => {
+    const profile = agentConfigFileToProfile(fullAgent, 1);
+    expect(profile.ui_meta).toMatchObject({ brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4 });
+    expect(JSON.parse(exportAgentProfileJson(profile) ?? 'null') as unknown).toMatchObject({
+      brain_write: true, context_mode: 'resume', env_names: ['HOME'], sort_index: 4,
+    });
+    // A file's false wins over any category, and a file without one reads false, as in the daemon.
+    expect(agentConfigFileToProfile({ ...fullAgent, category: 'Dev', brain_write: false }, 1).ui_meta?.brain_write).toBe(false);
+    const { brain_write: _omitted, ...noBrainWrite } = fullAgent;
+    expect(agentConfigFileToProfile({ ...noBrainWrite, category: 'Dev' }, 1).ui_meta?.brain_write).toBe(false);
+  });
+
+  it('one parsePluginOverrides reads an agent file and a node override alike', () => {
+    const raw = JSON.parse(JSON.stringify({ plg_notes: plugin })) as unknown;
+    expect(parsePluginOverrides(raw, 'plugins')).toEqual({ plg_notes: plugin });
+    expect(parseAgentOverride({ plugins: raw }, 'AgentOverride').plugins).toEqual(parseAgentConfigFile({ ...fullAgent, plugins: raw }).plugins);
+    expect(parsePluginOverrides(null, 'plugins')).toBeNull();
+    expect(() => parsePluginOverrides({ plg_notes: { enabled: 'x' } }, 'plugins')).toThrow(/plugins\.plg_notes\.enabled/);
+  });
+
+  it('a bound harness node keeps harness_id, scratch_files, stdin and static_vars, and drops env, in parseFlowGraph and parseNodeKind', () => {
+    const graph = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const kept = {
+      harness_id: 'ClaudeCode', scratch_files: [{ relative_path: 'a.md', contents: 'hi' }], stdin: 'go', static_vars: { lang: 'en' },
+    };
+    const kind = {
+      Harness: { cli_bin: 'claude', args_template: ['-p'], prompt_template: '{p}', output_globs: [], ...kept, env: { set: { TOKEN: 'v' } } },
+    };
+    const node = graph.nodes.find((n) => 'Agent' in n.kind);
+    if (node === undefined) throw new Error('no agent node');
+    const sent = JSON.parse(JSON.stringify({ ...graph, nodes: [{ ...node, kind }] })) as unknown;
+    const fromGraph = parseFlowGraph(sent, 'FlowGraph').nodes[0]?.kind;
+    const fromKind = parseNodeKind(JSON.parse(JSON.stringify(kind)) as unknown, 'kind');
+    const expected = { Harness: { cli_bin: 'claude', args_template: ['-p'], prompt_template: '{p}', output_globs: [], ...kept } };
+    expect(fromGraph).toEqual(expected);
+    expect(fromKind).toEqual(expected);
+  });
+
+  it('the agent and flow documents, the session template and the loop, input and endpoint bindings keep every key', () => {
+    const agentDoc: Required<AgentConfigFileDocument> = {
+      agent_id: 'agt_writer', backing_kind: 'ConfigFile', harness_class: 'ClaudeCodeHarness', file_path: 'agents/agt_writer.json',
+      config: fullAgent, raw_json: '{}', update_available_version: 3,
+    };
+    expect(parseAgentConfigFileDocument(JSON.parse(JSON.stringify(agentDoc)) as unknown, 'AgentConfigFileDocument')).toEqual(agentDoc);
+
+    const policy: Required<LoopPolicy> = {
+      max_iterations: 3, max_duration_ms: 1000, max_loop_tokens: 500, max_run_tokens: 900, break_on_quota_warning: true,
+      until_data: [{ Equals: { port: 'out', expected: 'done' } }], exit_when: 'approved',
+    };
+    const loop: Required<FlowLoopBindingDef> = {
+      node_id: 'loop_1', label: 'Fix', turn_id: 'turn_1', round_id: 'round_1', member_node_ids: ['agent_1'], policy, position: { x: 1, y: 2 },
+    };
+    const input: Required<FlowInputBindingDef> = {
+      node_id: 'in_1', label: 'Brief', media_kind: 'Text', value: { Text: 'Write the spec' }, turn_id: 'turn_1', position: { x: 3, y: 4 },
+    };
+    const endpoint: Required<FlowEndpointNodeDef> = { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } };
+    const config = turnRoundFlowEngine.extractConfigFile(findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo'));
+    const flowDoc: Required<FlowConfigFileDocument> = {
+      flow_id: config.flow_id, is_template: true, engine_class: config.engine_class, file_path: 'flows/x.json', raw_json: '{}',
+      config: { ...config, start_node: endpoint, end_node: { ...endpoint, node_id: 'end' }, loops: [loop], inputs: [input] },
+      secret_warnings: [{ location: 'description', pattern_id: 'sk-*', message: 'Possible credential' }],
+      source_plugin_id: 'plg_notes', update_available_version: 2,
+    };
+    const parsedFlowDoc = parseFlowConfigFileDocument(JSON.parse(JSON.stringify(flowDoc)) as unknown);
+    expect(Object.keys(parsedFlowDoc).sort()).toEqual(Object.keys(flowDoc).sort());
+    expect(parsedFlowDoc).toEqual(flowDoc);
+
+    const outputSpec: Required<TurnOutputSpec> = { requirement: 'Required', expected_kind: 'Cards', description: 'The backlog' };
+    const sessionTurn: Required<SessionTemplateTurnDef> = {
+      id: 't1', order_index: 0, round: 1, title: 'Plan', requires: 'A brief', output_spec: outputSpec, human_gate: true,
+      loop_label: 'Fix loop', agent_ids: ['agt_writer'],
+    };
+    const template: Required<SessionTemplateConfigFile> = {
+      schema_version: 1, template_id: 'st_1', name: 'Plan', description: 'Plan it', flow_id: 'flow_1', delivery_policy: 'Manual',
+      commit_author_mode: 'UseGitConfig', yolo_default: false, turns: [sessionTurn], sort_index: 2,
+    };
+    expect(parseSessionTemplateConfigFile(JSON.parse(JSON.stringify(template)) as unknown)).toEqual(template);
+  });
+
+  it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullAgent), 1);
+    if (!imported.ok) throw new Error(imported.errors.join('; '));
+    let posted: unknown = null;
+    vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      posted = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : null;
+      return Promise.resolve(new Response(JSON.stringify(imported.profile), { status: 200 }));
+    });
+    await createHarnessConfigApiClient('http://daemon.test').importAgentConfig?.(imported.config);
+    expect(posted).toMatchObject({
+      env_names: ['HOME'], fallbacks: [fallback], plugins: { plg_notes: plugin }, loop_guard: loopGuard, context_mode: 'resume', brain_write: true,
+    });
+
+    const leaked = { ...fullAgent, plugins: { plg_notes: { ...plugin, settings: { token: 'sk-ant-a1a1a1a1a1a1a1a1a1a1' } } } };
+    const refused = parseAndValidateAgentConfigJson(JSON.stringify(leaked), 1);
+    expect(refused.ok ? 'accepted' : refused.errors.join(' ')).toMatch(/credentials/);
   });
 
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {
