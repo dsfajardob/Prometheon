@@ -1747,7 +1747,11 @@ impl Driver {
                 }
                 return Ok(false);
             }
-            EngineCommand::OpenGate { turn_id, kind } => {
+            EngineCommand::OpenGate {
+                turn_id,
+                kind,
+                card_id,
+            } => {
                 let step = self.step(&turn_id)?;
                 let prompt = step.gate.and_then(|g| g.prompt).unwrap_or_else(|| {
                     format!("Decide on '{}' before the session goes on", step.title)
@@ -1759,7 +1763,7 @@ impl Driver {
                     version: NonZeroU32::MIN,
                     prompt: prompt.clone(),
                     turn_id: Some(turn_id.clone()),
-                    card_id: None,
+                    card_id: card_id.clone(),
                     node_id: None,
                     opened_at_utc_ms: now_utc_ms(),
                     closed_note: None,
@@ -1781,7 +1785,7 @@ impl Driver {
                     gate_id,
                     kind,
                     turn_id: Some(turn_id),
-                    card_id: None,
+                    card_id,
                     prompt,
                 };
                 self.event(event, None).await?;

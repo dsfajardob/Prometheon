@@ -16,7 +16,7 @@ use flow_contracts::{
 };
 
 use super::{
-    gates::{GateStep, declared_gates, gate_step},
+    gates::{GateStep, card_gate_step, declared_gates, gate_step},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
 
@@ -66,10 +66,12 @@ pub enum EngineCommand {
         turn_id: Option<TurnId>,
         reason: HoldReason,
     },
-    /// Open the gate the turn's step declares; the driver answers with `GateOpened`.
+    /// Open the gate the turn's step declares (on one card, for a card's own review gate);
+    /// the driver answers with `GateOpened`.
     OpenGate {
         turn_id: TurnId,
         kind: GateKind,
+        card_id: Option<CardId>,
     },
     /// Every turn is done: the session is `Completed`.
     FinishSession,
@@ -146,11 +148,14 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
         });
     }
     let open = open_turns(state);
-    for (pos, turn) in open.iter().enumerate() {
+    for turn in &open {
         if state.is_completed(turn) {
             continue;
         }
         let (before, after) = declared_gates(turn);
+        // A step that holds each card at a gate of its own opens no gate for the whole turn.
+        let after = after.filter(|_| !turn.gates_cards());
+        let holds = card_gates(state, turn, &mut out);
         if state.turn_done(turn) {
             let gate = after.and_then(|kind| gate_command(state, turn, kind));
             out.push(gate.unwrap_or_else(|| EngineCommand::CompleteTurn {
@@ -188,8 +193,11 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             out.push(wait);
             continue;
         }
-        let previous = pos.checked_sub(1).and_then(|p| open.get(p)).copied();
-        dispatch(state, turn, previous, &mut out);
+        // The step just before this one in plan order, also once it completed: a card it
+        // runs again (sent back at a later card gate) goes on only after it passes there.
+        let earlier = state.turns.iter().take_while(|t| t.turn_id != turn.turn_id);
+        let previous = earlier.last().filter(|p| p.per_card() && turn.per_card());
+        dispatch_then_hold(state, turn, previous, holds, &mut out);
     }
     if open.is_empty() {
         out.push(round_over(state));
@@ -220,6 +228,7 @@ fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
         GateStep::Open(kind) => Some(EngineCommand::OpenGate {
             turn_id: reopened.turn_id.clone(),
             kind,
+            card_id: None,
         }),
         GateStep::Waiting(gate_id) => Some(hold(turn, HoldReason::Gate(gate_id))),
         GateStep::Passed => None,
@@ -250,7 +259,8 @@ fn reenter(state: &SessionState, review: &PlannedTurn, out: &mut Vec<EngineComma
     let before = out.len();
     for (pos, turn) in line.iter().enumerate() {
         let previous = pos.checked_sub(1).and_then(|p| line.get(p)).copied();
-        dispatch(state, turn, previous, out);
+        let holds = card_gates(state, turn, out);
+        dispatch_then_hold(state, turn, previous, holds, out);
     }
     let busy = state.units.iter().any(|((t, _), u)| {
         u.round == state.round
@@ -321,7 +331,7 @@ fn dispatch(
         state
             .open_cards()
             .filter(|c| c.depends_on_codes.iter().all(|code| state.code_done(code)))
-            .filter(|c| previous.is_none_or(|p| state.approved(p, Some(&c.id))))
+            .filter(|c| previous.is_none_or(|p| goes_on(state, p, &c.id)))
             .map(|c| Some(c.id.clone()))
             .collect()
     } else {
@@ -349,6 +359,63 @@ fn dispatch(
     }
 }
 
+/// Whether the card goes on from the per-card step `previous`: it approved the card, or the
+/// card left it (even not passed) and a later step holds it at a card gate.
+fn goes_on(state: &SessionState, previous: &PlannedTurn, card_id: &CardId) -> bool {
+    state.approved(previous, Some(card_id))
+        || (!previous.gates_cards()
+            && state.gate_after(previous)
+            && state.succeeded(&previous.turn_id, Some(card_id)))
+}
+
+/// Opens one review gate per card whose unit of `turn` succeeded this round, whatever its
+/// checks said, on a step that holds each card at a gate of its own; gives the holds of the
+/// gates that wait. With two such steps, a send back at the later gate runs the card's unit of
+/// the earlier step again but does not ask the earlier gate again in that round: its approval
+/// of this round stands.
+fn card_gates(
+    state: &SessionState,
+    turn: &PlannedTurn,
+    out: &mut Vec<EngineCommand>,
+) -> Vec<EngineCommand> {
+    let mut holds = Vec::new();
+    let left = state.open_cards().filter(|_| turn.gates_cards());
+    for card in left.filter(|c| state.succeeded(&turn.turn_id, Some(&c.id))) {
+        match card_gate_step(state, &turn.turn_id, &card.id) {
+            GateStep::Open(kind) => out.push(EngineCommand::OpenGate {
+                turn_id: turn.turn_id.clone(),
+                kind,
+                card_id: Some(card.id.clone()),
+            }),
+            GateStep::Waiting(gate_id) => holds.push(hold(Some(turn), HoldReason::Gate(gate_id))),
+            GateStep::Passed => {}
+        }
+    }
+    holds
+}
+
+/// [`dispatch`], then the `holds` of the turn's waiting card gates, only when it starts nothing
+/// and none of its units runs or waits to start: a turn whose other cards still run is not
+/// shown as waiting.
+fn dispatch_then_hold(
+    state: &SessionState,
+    turn: &PlannedTurn,
+    previous: Option<&PlannedTurn>,
+    holds: Vec<EngineCommand>,
+    out: &mut Vec<EngineCommand>,
+) {
+    let before = out.len();
+    dispatch(state, turn, previous, out);
+    let busy = state.units.iter().any(|((t, _), u)| {
+        t == &turn.turn_id
+            && u.round == state.round
+            && !matches!(u.phase, UnitPhase::Succeeded | UnitPhase::Failed)
+    });
+    if out.len() == before && !busy {
+        out.extend(holds);
+    }
+}
+
 /// Why nothing runs and nothing can start in `turn`.
 fn stalled(state: &SessionState, turn: &PlannedTurn) -> EngineCommand {
     // A failed unit holds its own turn, also one the per-card line runs again for a review.
@@ -373,6 +440,7 @@ fn gate_command(state: &SessionState, turn: &PlannedTurn, kind: GateKind) -> Opt
         GateStep::Open(kind) => Some(EngineCommand::OpenGate {
             turn_id: turn.turn_id.clone(),
             kind,
+            card_id: None,
         }),
         GateStep::Waiting(gate_id) => Some(hold(Some(turn), HoldReason::Gate(gate_id))),
         GateStep::Passed => None,
@@ -755,7 +823,17 @@ pub(super) mod tests {
         Ok(EngineEvent::GateOpened { gate })
     }
 
-    fn decided(id: &str, version: u32, decision: GateDecision) -> Res<EngineEvent> {
+    /// A card's own review gate `id` opened on `card` at `turn`.
+    pub(crate) fn card_opened(id: &str, turn: &str, card: &str) -> Res<EngineEvent> {
+        let gate = serde_json::from_value(json!({ "gate_id": id, "session_id": "ses_1",
+            "kind": GateKind::ApproveCard, "version": 1, "prompt": "?",
+            "turn_id": format!("trn_{turn}"), "card_id": format!("crd_{card}"),
+            "opened_at_utc_ms": 0 }))
+        .map_err(|e| e.to_string())?;
+        Ok(EngineEvent::GateOpened { gate })
+    }
+
+    pub(crate) fn decided(id: &str, version: u32, decision: GateDecision) -> Res<EngineEvent> {
         let version = NonZeroU32::new(version).ok_or("version 0")?;
         let gate_id = GateId::new(id);
         Ok(EngineEvent::GateDecided {
@@ -832,6 +910,7 @@ pub(super) mod tests {
         let open = EngineCommand::OpenGate {
             turn_id: plan_id.clone(),
             kind: GateKind::SelectItems,
+            card_id: None,
         };
         assert_eq!(decide(&s), [open]);
         let s = run(s, &[opened("g1", "plan", GateKind::SelectItems)?])?;
@@ -873,6 +952,7 @@ pub(super) mod tests {
         let open = EngineCommand::OpenGate {
             turn_id: build,
             kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
         };
         assert_eq!(decide(&s), [open]);
         let s = run(s, &[opened("g1", "build", GateKind::PreTurnWaitForMe)?])?;
@@ -925,6 +1005,7 @@ pub(super) mod tests {
         let open = EngineCommand::OpenGate {
             turn_id: TurnId::new("trn_impl"),
             kind: GateKind::PreTurnWaitForMe,
+            card_id: None,
         };
         assert_eq!(decide(&next), [open]);
         Ok(())
@@ -1060,6 +1141,230 @@ pub(super) mod tests {
             &[EngineEvent::RunFinished { key: k.clone() }, unreadable(2)?],
         )?;
         assert_eq!(decide(&s), [hold(s.turn(&k.turn_id), HoldReason::Failed)]);
+        Ok(())
+    }
+
+    fn verdict(s: SessionState, k: &UnitKey, approved: bool) -> Res<SessionState> {
+        let s = pass(s, k)?;
+        run(
+            s,
+            &[EngineEvent::VerdictGiven {
+                key: k.clone(),
+                approved,
+            }],
+        )
+    }
+
+    fn gate_open(turn: &str, code: &str) -> EngineCommand {
+        EngineCommand::OpenGate {
+            turn_id: TurnId::new(format!("trn_{turn}")),
+            kind: GateKind::ApproveCard,
+            card_id: Some(CardId::new(format!("crd_{code}"))),
+        }
+    }
+
+    fn to_done(code: &str) -> EngineCommand {
+        EngineCommand::MoveCard {
+            card_id: CardId::new(format!("crd_{code}")),
+            to: BoardColumn::Done,
+        }
+    }
+
+    /// A step that declares a card gate opens one gate per card as soon as its unit succeeded,
+    /// whatever its loop said, and never one for the whole turn; the card stays off Done until
+    /// its gate approves it (also when its loop did not pass); the step completes once each
+    /// card was approved.
+    #[test]
+    fn a_card_gate_holds_each_card_off_done_until_approved() -> Res<()> {
+        let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
+        let s = sess(
+            vec![turn("impl", 1, gated.clone())?],
+            &[card("C1", &[]), card("C2", &[])],
+        )?;
+        let s = verdict(s, &key("impl", Some("C1"), 1)?, true)?;
+        let cmds = decide(&s);
+        assert!(cmds.contains(&gate_open("impl", "C1")), "{cmds:?}");
+        assert!(!cmds.contains(&to_done("C1")), "QA approved is not Done");
+        let s = run(s, &[card_opened("g1", "impl", "C1")?])?;
+        let s = verdict(s, &key("impl", Some("C2"), 1)?, false)?;
+        let impl_turn = s.turns.first().cloned().ok_or("impl")?;
+        let held = hold(Some(&impl_turn), HoldReason::Gate(GateId::new("g1")));
+        assert_eq!(decide(&s), [gate_open("impl", "C2"), held]);
+        let s = run(s, &[card_opened("g2", "impl", "C2")?])?;
+        let s = run(s, &[decided("g1", 1, GateDecision::Approve)?])?;
+        let held = hold(Some(&impl_turn), HoldReason::Gate(GateId::new("g2")));
+        assert_eq!(decide(&s), [to_done("C1"), held]);
+        let s = run(s, &[decided("g2", 1, GateDecision::Approve)?])?;
+        let complete = EngineCommand::CompleteTurn {
+            turn_id: impl_turn.turn_id.clone(),
+        };
+        assert_eq!(decide(&s), [to_done("C1"), to_done("C2"), complete.clone()]);
+        // A card deferred behind a card left out of the session does not keep the step open.
+        let left_out = EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new("crd_D"),
+                code: "D".into(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::Backlog,
+                selected: false,
+            },
+        };
+        let cards = [card("C1", &[]), left_out, card("C3", &["D"])];
+        let s = sess(vec![turn("impl", 1, gated)?], &cards)?;
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let approve = decided("g1", 1, GateDecision::Approve)?;
+        let s = run(s, &[card_opened("g1", "impl", "C1")?, approve])?;
+        assert_eq!(decide(&s), [to_done("C1"), complete]);
+        Ok(())
+    }
+
+    /// A card its loop did not pass still goes on to the step that declares the card gate; the
+    /// step before completes once every card left it; a send back at one card's gate runs every
+    /// per-card unit of that card again (its turns open again) and touches no other card.
+    #[test]
+    fn a_card_not_passed_waits_at_the_later_card_gate_and_a_send_back_reruns_only_it() -> Res<()> {
+        let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("review", 2, gated)?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &[])])?;
+        let s = verdict(s, &key("impl", Some("C1"), 1)?, false)?;
+        let review_c1 = ("trn_review".into(), Some("crd_C1".into()), 1);
+        assert!(
+            started(&decide(&s)).contains(&review_c1),
+            "not passed goes on"
+        );
+        let s = verdict(s, &key("impl", Some("C2"), 1)?, true)?;
+        let impl_id = TurnId::new("trn_impl");
+        let complete = EngineCommand::CompleteTurn {
+            turn_id: impl_id.clone(),
+        };
+        assert!(decide(&s).contains(&complete));
+        let s = run(s, &[EngineEvent::TurnCompleted { turn_id: impl_id }])?;
+        let s = pass(s, &key("review", Some("C1"), 1)?)?;
+        let s = pass(s, &key("review", Some("C2"), 1)?)?;
+        let opened = [
+            card_opened("g1", "review", "C1")?,
+            card_opened("g2", "review", "C2")?,
+        ];
+        let s = run(s, &opened)?;
+        let back = GateDecision::SendBack {
+            note: "again".into(),
+        };
+        let s = run(s, &[decided("g1", 1, back)?])?;
+        let impl_turn = s.turns.first().cloned().ok_or("impl")?;
+        assert!(!s.is_completed(&impl_turn), "the turn opens again");
+        let phase = |t: &str, c: &str| {
+            let card = CardId::new(format!("crd_{c}"));
+            s.current_unit(&TurnId::new(format!("trn_{t}")), Some(&card))
+                .map(|u| u.phase.clone())
+        };
+        assert_eq!(phase("impl", "C1"), Some(UnitPhase::Retry));
+        assert_eq!(phase("review", "C1"), Some(UnitPhase::Retry));
+        assert_eq!(phase("impl", "C2"), Some(UnitPhase::Succeeded));
+        assert_eq!(phase("review", "C2"), Some(UnitPhase::Succeeded));
+        // The gated step waits for the rework: no start for C1 and no new gate meanwhile.
+        let rework = key("impl", Some("C1"), 2)?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_impl".into(), Some("crd_C1".into()), 2)]
+        );
+        assert_eq!(decide(&s).len(), 1);
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: rework.clone(),
+            }],
+        )?;
+        assert_eq!(decide(&s), []);
+        // The rework ends not passed again; only then the gated step runs C1 again.
+        let s = run(
+            s,
+            &[
+                EngineEvent::RunFinished {
+                    key: rework.clone(),
+                },
+                checked(&rework, true, 1)?,
+                EngineEvent::VerdictGiven {
+                    key: rework,
+                    approved: false,
+                },
+            ],
+        )?;
+        let cmds = decide(&s);
+        assert_eq!(
+            started(&cmds),
+            [("trn_review".into(), Some("crd_C1".into()), 2)]
+        );
+        assert!(!cmds.contains(&gate_open("review", "C1")), "{cmds:?}");
+        let s = pass(s, &key("review", Some("C1"), 2)?)?;
+        assert!(decide(&s).contains(&gate_open("review", "C1")));
+        // Approving the card its loop did not pass approves it: it goes Done.
+        let approve = decided("g3", 1, GateDecision::Approve)?;
+        let s = run(s, &[card_opened("g3", "review", "C1")?, approve])?;
+        assert!(decide(&s).contains(&to_done("C1")));
+        Ok(())
+    }
+
+    /// A per-card step starts only the cards the step before it approved, also once that step
+    /// completed: when a person retries a card of the later step after a whole review let other
+    /// cards in, and while another card still runs in the later step.
+    #[test]
+    fn a_later_per_card_step_starts_only_cards_the_step_before_approved() -> Res<()> {
+        let per_card = json!({ "step_mode": "per_card_loop" });
+        let review = json!({ "output_kind": "Verdict" });
+        let plan = vec![
+            turn("impl", 1, per_card.clone())?,
+            turn("test", 2, per_card.clone())?,
+            turn("review", 3, review)?,
+        ];
+        let s = sess(
+            plan,
+            &[card("A", &[]), card("B", &["A"]), card("C", &["A"])],
+        )?;
+        let s = pass(s, &key("impl", Some("A"), 1)?)?;
+        let s = pass(s, &key("test", Some("A"), 1)?)?;
+        let complete = |t: &str| EngineEvent::TurnCompleted {
+            turn_id: TurnId::new(format!("trn_{t}")),
+        };
+        let s = run(s, &[complete("impl"), complete("test")])?;
+        let s = verdict(s, &key("review", None, 1)?, true)?;
+        let a_done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_A"),
+            to: BoardColumn::Done,
+        };
+        let s = run(s, &[a_done])?;
+        let s = pass(s, &key("impl", Some("B"), 1)?)?;
+        let s = verdict(s, &key("impl", Some("C"), 1)?, false)?;
+        let t = key("test", Some("B"), 1)?;
+        let finished = EngineEvent::RunFinished { key: t.clone() };
+        let failing = [
+            EngineEvent::TurnStarted { key: t.clone() },
+            finished.clone(),
+            checked(&t, false, 1)?,
+            finished,
+            checked(&t, false, 2)?,
+            EngineEvent::TurnRetried {
+                turn_id: t.turn_id.clone(),
+            },
+        ];
+        let s = run(s, &failing)?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_test".into(), Some("crd_B".into()), 2)]
+        );
+        // With no review: C1 not passed in impl never starts test once impl completed.
+        let plan = vec![
+            turn("impl", 1, per_card.clone())?,
+            turn("test", 2, per_card)?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &[])])?;
+        let s = verdict(s, &key("impl", Some("C1"), 1)?, false)?;
+        let s = pass(s, &key("impl", Some("C2"), 1)?)?;
+        let c2 = key("test", Some("C2"), 1)?;
+        let s = run(s, &[EngineEvent::TurnStarted { key: c2 }, complete("impl")])?;
+        assert_eq!(started(&decide(&s)), []);
         Ok(())
     }
 }

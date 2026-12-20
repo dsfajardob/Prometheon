@@ -257,7 +257,8 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 .find(|c| c.code == code)
                 .map(|c| (c.auto_approved, c.qa_not_passed_flag))
         };
-        assert_eq!(flags("K-1"), Some((approved.then_some(true), None)));
+        // K-1 passed QA: its own gate is approved whatever K-2's QA said.
+        assert_eq!(flags("K-1"), Some((Some(true), None)));
         assert_eq!(
             flags("K-2"),
             Some((approved.then_some(true), (!approved).then_some(true)))
@@ -280,11 +281,16 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 ..
             })
         )));
+        // One gate per card: YOLO approved each card that passed QA, K-2's gate stays open
+        // when it did not.
         let decided = db.list_gate_decisions(&s.id).await?;
         assert_eq!(
             decided.iter().map(|r| r.by.clone()).collect::<Vec<_>>(),
-            [Actor::System][..usize::from(approved)]
+            vec![Actor::System; if approved { 2 } else { 1 }]
         );
+        let card_gates = db.list_gates(Some(&s.id)).await?;
+        assert!(card_gates.iter().all(|(g, _)| g.card_id.is_some()));
+        assert_eq!(card_gates.len(), 2);
         if !approved {
             // The sibling went on to Done while K-2 held the session.
             let column = |s: &Session, code: &str| {
