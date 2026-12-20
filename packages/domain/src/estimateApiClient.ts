@@ -99,19 +99,21 @@ function parseCardActual(value: unknown, field: string): CardActual {
   };
 }
 
-/** The minutes each appetite allows, as both estimate answers carry them: kept only when present. */
+/** The minutes each appetite allows, as a flow file and both estimate answers carry them. */
+export function parseFlowAppetitePolicy(value: unknown, field: string): FlowAppetitePolicy {
+  const rec = expectRecord(value, field);
+  return {
+    small_minutes: expectNumber(rec['small_minutes'], `${field}.small_minutes`),
+    medium_minutes: expectNumber(rec['medium_minutes'], `${field}.medium_minutes`),
+    large_minutes: expectNumber(rec['large_minutes'], `${field}.large_minutes`),
+    overflow_ratio: expectNumber(rec['overflow_ratio'], `${field}.overflow_ratio`),
+  };
+}
+
+/** The policy of an estimate answer: kept only when present. */
 function appetitePolicy(value: unknown): { appetite_policy?: FlowAppetitePolicy | null } {
   if (value === undefined) return {};
-  if (value === null) return { appetite_policy: null };
-  const rec = expectRecord(value, 'appetite_policy');
-  return {
-    appetite_policy: {
-      small_minutes: expectNumber(rec['small_minutes'], 'appetite_policy.small_minutes'),
-      medium_minutes: expectNumber(rec['medium_minutes'], 'appetite_policy.medium_minutes'),
-      large_minutes: expectNumber(rec['large_minutes'], 'appetite_policy.large_minutes'),
-      overflow_ratio: expectNumber(rec['overflow_ratio'], 'appetite_policy.overflow_ratio'),
-    },
-  };
+  return { appetite_policy: value === null ? null : parseFlowAppetitePolicy(value, 'appetite_policy') };
 }
 
 export function createEstimateApiClient(baseUrl: string): EstimateApiClient {
