@@ -23,7 +23,7 @@ use flow_contracts::{
     now_utc_ms,
 };
 use flow_daemon::{
-    DaemonConfig, DaemonDb, LOCK_OWNER_FILE_NAME, LockOwner, WorkspaceDb,
+    DaemonConfig, DaemonDb, LOCK_OWNER_FILE_NAME, LockOwner, OrphanReaper, WorkspaceDb,
     db::WORKSPACE_SCHEMA_VERSION,
 };
 use flow_git_cas::{WorktreeLease, upsert_lease};
@@ -538,6 +538,701 @@ async fn startup_orphan_reaper_terminates_verified_refuses_mismatch_interrupts_r
         .find(|item| item.id.starts_with("act_orphan_"))
         .ok_or("missing orphan cleanup activity line on session turn")?;
     assert!(cleanup_line.text.contains(&format!("pid {orphan_pid}")));
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sweep_all_preserves_run_registered_via_open_for_run_without_run_manager_handle()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let paths = WorkspacePaths::of(&ws_dir);
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+
+    let run_id = RunId::from("run_open_for_run_only");
+    let (store, _run_guard) = daemon
+        .state()
+        .workspaces
+        .open_for_run(&ws_dir, run_id.clone())
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &run_id,
+            &sample_flow("flw_startup_window"),
+            RunStatus::Queued,
+            1_000,
+        )
+        .await?;
+
+    let docs_file = paths
+        .run_docs_dir(&run_id)
+        .ok_or("missing run_docs_dir")?
+        .join("spec.md");
+    if let Some(parent) = docs_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&docs_file, "live session spec").await?;
+
+    let scratch_file = paths
+        .run_scratch_dir(&run_id, &NodeId::from("worker"))
+        .ok_or("missing run_scratch_dir")?
+        .join("tmp.txt");
+    if let Some(parent) = scratch_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&scratch_file, "live scratch").await?;
+
+    let reaper = OrphanReaper::new(
+        daemon.state().db.clone(),
+        Arc::clone(&daemon.state().workspaces),
+        Arc::clone(&daemon.state().run_manager),
+    );
+    let report = reaper.sweep_all().await;
+
+    assert_eq!(report.interrupted_runs, 0);
+    assert_eq!(report.cleaned_scratch_dirs, 0);
+    assert_eq!(
+        store.db().get_run_status(&run_id).await?,
+        Some(RunStatus::Queued),
+        "run held by open_for_run guard must not be marked Interrupted"
+    );
+    assert!(
+        docs_file.is_file(),
+        "run_docs_dir file for active open_for_run run must not be removed"
+    );
+    assert!(
+        scratch_file.is_file(),
+        "scratch file for active open_for_run run must not be removed"
+    );
+    let events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: None,
+                run_id: Some(run_id.clone()),
+            },
+            0,
+            20,
+        )
+        .await?;
+    assert!(
+        events.is_empty(),
+        "no Interrupted event may be appended for an active open_for_run run"
+    );
+
+    drop(_run_guard);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sweep_all_preserves_run_started_mid_flight_after_sweep_began() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let paths = WorkspacePaths::of(&ws_dir);
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+    let store = daemon.state().workspaces.open(&ws_dir).await?;
+
+    let ready_file = tmp.path().join("orphan_ready");
+    let barrier_file = tmp.path().join("sigterm_seen");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!(
+            "trap 'printf hit > \"{b}.tmp\" && mv \"{b}.tmp\" \"{b}\"' TERM; \
+             printf ready > \"{r}.tmp\" && mv \"{r}.tmp\" \"{r}\"; \
+             while :; do sleep 0.05; done",
+            r = ready_file.display(),
+            b = barrier_file.display(),
+        ),
+    ]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_process_group(&mut cmd);
+    let mut orphan_child = cmd.spawn()?;
+    let mut orphan_guard = ProcessTreeGuard::attach(&orphan_child)?;
+    let orphan_pid = orphan_child.id().ok_or("missing orphan pid")?;
+
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    while !ready_file.is_file() && Instant::now() < ready_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        ready_file.is_file(),
+        "orphan trap script failed to become ready"
+    );
+    let orphan_id = inspect_process_identity(orphan_pid).ok_or("missing orphan OS identity")?;
+
+    let dead_run_id = RunId::from("run_dead_barrier_orphan");
+    store
+        .db()
+        .insert_run(
+            &dead_run_id,
+            &sample_flow("flw_dead_barrier"),
+            RunStatus::Running,
+            500,
+        )
+        .await?;
+    let now = now_utc_ms();
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_barrier_orphan".to_owned(),
+            daemon_pid: 999_999,
+            executable: orphan_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sh".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(orphan_pid),
+            pgid: orphan_id.pgid,
+            os_identity: Some(orphan_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(dead_run_id.clone()),
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now,
+            spawned_at_utc_ms: Some(now),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+
+    let reaper = OrphanReaper::new(
+        daemon.state().db.clone(),
+        Arc::clone(&daemon.state().workspaces),
+        Arc::clone(&daemon.state().run_manager),
+    );
+    let sweep_task = tokio::spawn(async move { reaper.sweep_all().await });
+
+    let barrier_deadline = Instant::now() + Duration::from_secs(3);
+    while !barrier_file.is_file() && Instant::now() < barrier_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        barrier_file.is_file(),
+        "orphan script never received SIGTERM during sweep"
+    );
+
+    let live_run_id = RunId::from("run_started_mid_sweep");
+    let (live_store, _live_guard) = daemon
+        .state()
+        .workspaces
+        .open_for_run(&ws_dir, live_run_id.clone())
+        .await?;
+    live_store
+        .db()
+        .insert_run(
+            &live_run_id,
+            &sample_flow("flw_mid_sweep"),
+            RunStatus::Queued,
+            2_000,
+        )
+        .await?;
+    let live_docs_file = paths
+        .run_docs_dir(&live_run_id)
+        .ok_or("missing live run_docs_dir")?
+        .join("spec.md");
+    if let Some(parent) = live_docs_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&live_docs_file, "mid-flight spec").await?;
+    let live_scratch_file = paths
+        .run_scratch_dir(&live_run_id, &NodeId::from("worker"))
+        .ok_or("missing live scratch")?
+        .join("tmp.txt");
+    if let Some(parent) = live_scratch_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&live_scratch_file, "mid-flight scratch").await?;
+    assert!(
+        !sweep_task.is_finished(),
+        "sweep finished before mid-flight run was created"
+    );
+
+    let report = sweep_task.await?;
+    if tokio::time::timeout(Duration::from_secs(3), orphan_child.wait())
+        .await
+        .is_ok()
+    {
+        orphan_guard.disarm();
+    }
+
+    assert_eq!(report.terminated_orphans, 1);
+    assert_eq!(
+        store.db().get_run_status(&dead_run_id).await?,
+        Some(RunStatus::Interrupted),
+        "dead orphan's run must still be marked Interrupted"
+    );
+    assert_eq!(
+        store.db().get_run_status(&live_run_id).await?,
+        Some(RunStatus::Queued),
+        "run started after sweep_all began must not be marked Interrupted"
+    );
+    assert!(
+        live_docs_file.is_file(),
+        "mid-flight run_docs_dir must not be deleted"
+    );
+    assert!(
+        live_scratch_file.is_file(),
+        "mid-flight scratch dir must not be deleted"
+    );
+    let live_events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: None,
+                run_id: Some(live_run_id.clone()),
+            },
+            0,
+            20,
+        )
+        .await?;
+    assert!(
+        live_events.is_empty(),
+        "no Interrupted event may be appended for a run started mid-sweep"
+    );
+
+    drop(_live_guard);
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep() -> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let paths = WorkspacePaths::of(&ws_dir);
+
+    let self_id =
+        inspect_process_identity(std::process::id()).ok_or("missing current process identity")?;
+    let caller_pgid = self_id.pgid.ok_or("missing caller pgid")?;
+    let leader_id = inspect_process_identity(caller_pgid)
+        .ok_or("missing live OS identity for caller process group leader")?;
+    assert_eq!(leader_id.pgid, Some(caller_pgid));
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+    let store = daemon.state().workspaces.open(&ws_dir).await?;
+
+    let run_id = RunId::from("run_failed_terminate_guard");
+    store
+        .db()
+        .insert_run(
+            &run_id,
+            &sample_flow("flw_failed_terminate"),
+            RunStatus::Running,
+            1_000,
+        )
+        .await?;
+    let docs_file = paths
+        .run_docs_dir(&run_id)
+        .ok_or("missing run_docs_dir")?
+        .join("spec.md");
+    if let Some(parent) = docs_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&docs_file, "in-use docs").await?;
+    let scratch_file = paths
+        .run_scratch_dir(&run_id, &NodeId::from("worker"))
+        .ok_or("missing run_scratch_dir")?
+        .join("tmp.txt");
+    if let Some(parent) = scratch_file.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(&scratch_file, "in-use scratch").await?;
+
+    let now = now_utc_ms();
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_failed_terminate".to_owned(),
+            daemon_pid: 999_999,
+            executable: leader_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sh".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(caller_pgid),
+            pgid: Some(caller_pgid),
+            os_identity: Some(leader_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(run_id.clone()),
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now,
+            spawned_at_utc_ms: Some(now),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+
+    let reaper = OrphanReaper::new(
+        daemon.state().db.clone(),
+        Arc::clone(&daemon.state().workspaces),
+        Arc::clone(&daemon.state().run_manager),
+    );
+    let report = reaper.sweep_all().await;
+
+    assert_eq!(report.terminated_orphans, 0);
+    assert_eq!(report.retired_exited, 0);
+    assert_eq!(
+        report.retired_mismatches, 0,
+        "caller pgid must match identity and fail inside terminate_process_group"
+    );
+    assert_eq!(
+        report.interrupted_runs, 0,
+        "run must not be marked Interrupted when terminate_process_group fails"
+    );
+    assert_eq!(
+        report.cleaned_scratch_dirs, 0,
+        "scratch must not be removed when terminate_process_group fails"
+    );
+    assert_eq!(
+        store.db().get_run_status(&run_id).await?,
+        Some(RunStatus::Running)
+    );
+    assert!(docs_file.is_file(), "run_docs_dir must remain intact");
+    assert!(scratch_file.is_file(), "scratch dir must remain intact");
+    assert_eq!(
+        store.db().list_open_tracked_processes().await?.len(),
+        1,
+        "failed-terminate process row must remain open for the next sweep"
+    );
+    let events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: None,
+                run_id: Some(run_id.clone()),
+            },
+            0,
+            20,
+        )
+        .await?;
+    assert!(
+        events.is_empty(),
+        "no Interrupted event may be appended when terminate_process_group fails"
+    );
+
+    // Once the leftover process is gone before the next sweep, the run and artifacts clean up.
+    assert!(
+        store
+            .db()
+            .delete_tracked_process("prc_failed_terminate")
+            .await?
+    );
+    let next_report = reaper.sweep_all().await;
+    assert_eq!(next_report.interrupted_runs, 1);
+    assert_eq!(next_report.cleaned_scratch_dirs, 1);
+    assert_eq!(
+        store.db().get_run_status(&run_id).await?,
+        Some(RunStatus::Interrupted)
+    );
+    assert!(!docs_file.exists());
+    assert!(!scratch_file.exists());
+
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tokio::fs::canonicalize(tmp.path()).await?.join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+
+    let cfg = support::accepted(DaemonConfig {
+        data_dir,
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    });
+    let daemon = support::start_daemon_without_clis(cfg).await?;
+    let store = daemon.state().workspaces.open(&ws_dir).await?;
+
+    // First tracked orphan traps SIGTERM to hold the sweep in terminate_process_group's grace window.
+    let ready_file = tmp.path().join("del_barrier_ready");
+    let barrier_file = tmp.path().join("del_barrier_hit");
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!(
+            "trap 'printf hit > \"{b}.tmp\" && mv \"{b}.tmp\" \"{b}\"' TERM; \
+             printf ready > \"{r}.tmp\" && mv \"{r}.tmp\" \"{r}\"; \
+             while :; do sleep 0.05; done",
+            r = ready_file.display(),
+            b = barrier_file.display(),
+        ),
+    ]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_process_group(&mut cmd);
+    let mut barrier_child = cmd.spawn()?;
+    let mut barrier_guard = ProcessTreeGuard::attach(&barrier_child)?;
+    let barrier_pid = barrier_child.id().ok_or("missing barrier pid")?;
+
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    while !ready_file.is_file() && Instant::now() < ready_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        ready_file.is_file(),
+        "barrier script failed to become ready"
+    );
+    let barrier_id = inspect_process_identity(barrier_pid).ok_or("missing barrier OS identity")?;
+
+    // Second tracked orphan is already queued in `open_processes` after `prc_barrier_first`,
+    // then deleted from SQLite (simulating normal exit) while the sweep is mid-flight.
+    let (mut second_child, mut second_guard, second_pid, second_id) = spawn_sleeper()?;
+
+    let barrier_run_id = RunId::from("run_barrier_first");
+    let finished_run_id = RunId::from("run_finished_mid_sweep");
+    let sid = SessionId::new("ses_deleted_mid_sweep");
+    let tid = TurnId::new("trn_deleted_mid_sweep");
+
+    store
+        .db()
+        .create_session(&sample_session(&sid, &tid, &finished_run_id))
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &barrier_run_id,
+            &sample_flow("flw_barrier_first"),
+            RunStatus::Running,
+            500,
+        )
+        .await?;
+    store
+        .db()
+        .insert_run(
+            &finished_run_id,
+            &sample_flow("flw_finished_mid"),
+            RunStatus::Running,
+            600,
+        )
+        .await?;
+
+    let now = now_utc_ms();
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_barrier_first".to_owned(),
+            daemon_pid: 999_999,
+            executable: barrier_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sh".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(barrier_pid),
+            pgid: barrier_id.pgid,
+            os_identity: Some(barrier_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(barrier_run_id.clone()),
+            session_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now.saturating_sub(1_000),
+            spawned_at_utc_ms: Some(now.saturating_sub(1_000)),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+    store
+        .db()
+        .upsert_tracked_process(&TrackedProcessRecord {
+            id: "prc_deleted_mid_sweep".to_owned(),
+            daemon_pid: 999_999,
+            executable: second_id
+                .executable
+                .clone()
+                .unwrap_or_else(|| "sleep".to_owned()),
+            state: TrackedProcessState::Running,
+            pid: Some(second_pid),
+            pgid: second_id.pgid,
+            os_identity: Some(second_id),
+            working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+            run_id: Some(finished_run_id.clone()),
+            session_id: Some(sid.clone()),
+            turn_id: Some(tid.clone()),
+            card_id: None,
+            node_id: Some(NodeId::from("worker")),
+            agent_id: None,
+            harness_id: None,
+            invocation_id: None,
+            registered_at_utc_ms: now,
+            spawned_at_utc_ms: Some(now),
+            finished_at_utc_ms: None,
+            resolution_note: None,
+        })
+        .await?;
+
+    let reaper = OrphanReaper::new(
+        daemon.state().db.clone(),
+        Arc::clone(&daemon.state().workspaces),
+        Arc::clone(&daemon.state().run_manager),
+    );
+    let sweep_task = tokio::spawn(async move { reaper.sweep_all().await });
+
+    let barrier_deadline = Instant::now() + Duration::from_secs(3);
+    while !barrier_file.is_file() && Instant::now() < barrier_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        barrier_file.is_file(),
+        "barrier script never received SIGTERM"
+    );
+
+    // Delete the second process row and mark its run Succeeded while sweep_all is mid-flight.
+    assert!(
+        store
+            .db()
+            .delete_tracked_process("prc_deleted_mid_sweep")
+            .await?
+    );
+    store
+        .db()
+        .update_run_terminal(
+            &finished_run_id,
+            RunStatus::Succeeded,
+            2_000,
+            TokenUsage::default(),
+            None,
+            None,
+        )
+        .await?;
+
+    let report = sweep_task.await?;
+    if tokio::time::timeout(Duration::from_secs(3), barrier_child.wait())
+        .await
+        .is_ok()
+    {
+        barrier_guard.disarm();
+    }
+    if tokio::time::timeout(Duration::from_secs(3), second_child.wait())
+        .await
+        .is_ok()
+    {
+        second_guard.disarm();
+    }
+
+    assert_eq!(
+        report.terminated_orphans, 1,
+        "already-deleted process row must not increment terminated_orphans"
+    );
+    assert_eq!(
+        report.interrupted_runs, 1,
+        "already-terminal run must not increment interrupted_runs"
+    );
+    assert_eq!(
+        store.db().get_run_status(&finished_run_id).await?,
+        Some(RunStatus::Succeeded)
+    );
+
+    let session_events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: Some(sid.clone()),
+                run_id: None,
+            },
+            0,
+            50,
+        )
+        .await?;
+    assert!(
+        !session_events.iter().any(|ev| matches!(
+            &ev.payload,
+            EventPayload::Session(SessionEvent::OrphanProcessTerminated { process_id, .. })
+                if process_id == "prc_deleted_mid_sweep"
+        )),
+        "already-deleted process row must not emit OrphanProcessTerminated"
+    );
+    let run_events = store
+        .db()
+        .event_store()
+        .replay(
+            &EventFilter {
+                session_id: None,
+                run_id: Some(finished_run_id.clone()),
+            },
+            0,
+            50,
+        )
+        .await?;
+    assert!(
+        !run_events.iter().any(|ev| matches!(
+            &ev.payload,
+            EventPayload::Run(RunEvent::RunStateChanged {
+                status: RunStatus::Interrupted,
+                ..
+            })
+        )),
+        "already-terminal run must not emit RunStateChanged::Interrupted"
+    );
+    let session = store
+        .db()
+        .get_session(&sid, None)
+        .await?
+        .ok_or("missing session")?;
+    assert!(
+        session.turns[0].activity.is_empty(),
+        "already-deleted process row must not append turn cleanup activity"
+    );
 
     daemon.shutdown().await;
     Ok(())

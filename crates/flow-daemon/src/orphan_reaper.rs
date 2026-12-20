@@ -16,8 +16,8 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunId,
-    RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
+    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunEvent,
+    RunId, RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
     TurnActivityItem, WorkspacePaths, WorktreeDriver, generate_prefixed_ulid, now_utc_ms,
     traits::ProcessRegistrySink,
 };
@@ -32,7 +32,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
+    db::{DaemonDb, PersistingAssetStore, WorkspaceDb, now_unix_ms, run_status_to_str},
     error::DaemonError,
     lock::{DirLockError, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock},
     run_manager::RunManager,
@@ -213,6 +213,31 @@ impl OrphanSweepReport {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ActiveRunsSource<'a> {
+    Live {
+        workspaces: &'a WorkspaceStores,
+        run_manager: &'a RunManager,
+    },
+    Fixed(&'a BTreeSet<RunId>),
+}
+
+impl ActiveRunsSource<'_> {
+    async fn read(&self) -> BTreeSet<RunId> {
+        match *self {
+            Self::Live {
+                workspaces,
+                run_manager,
+            } => {
+                let mut active = run_manager.active_run_ids().await;
+                active.extend(workspaces.active_run_ids());
+                active
+            }
+            Self::Fixed(fixed) => fixed.clone(),
+        }
+    }
+}
+
 /// Startup and 60-second periodic orphan reaper operating strictly on workspace stores (HC8).
 #[derive(Clone)]
 pub struct OrphanReaper {
@@ -240,7 +265,10 @@ impl OrphanReaper {
     /// Sweeps all open writable stores and known current-schema workspaces.
     pub async fn sweep_all(&self) -> OrphanSweepReport {
         let mut total = OrphanSweepReport::default();
-        let active = self.run_manager.active_run_ids().await;
+        let active_source = ActiveRunsSource::Live {
+            workspaces: &self.workspaces,
+            run_manager: &self.run_manager,
+        };
         let pid = std::process::id();
         let mut visited = BTreeSet::new();
 
@@ -248,12 +276,12 @@ impl OrphanReaper {
             if !store.is_writable() || !visited.insert(store.paths().workspace_root.clone()) {
                 continue;
             }
-            match sweep_workspace_db(
+            match sweep_workspace_db_with_source(
                 store.paths(),
                 store.db(),
                 store.worktree_driver().as_ref(),
                 pid,
-                &active,
+                active_source,
                 self.grace_ms,
             )
             .await
@@ -275,13 +303,19 @@ impl OrphanReaper {
             if ro.db().newer_store().is_some() || !visited.insert(paths.workspace_root.clone()) {
                 continue;
             }
-            let needed = workspace_needs_sweep(&paths, ro.db(), &active).await;
+            let needed = workspace_needs_sweep(&paths, ro.db(), active_source).await;
             drop(ro);
             if !needed {
                 continue;
             }
-            match sweep_closed_workspace(&paths, &self.workspaces, pid, &active, self.grace_ms)
-                .await
+            match sweep_closed_workspace(
+                &paths,
+                &self.workspaces,
+                pid,
+                active_source,
+                self.grace_ms,
+            )
+            .await
             {
                 Ok(r) => total.add(r),
                 Err(e) => {
@@ -314,7 +348,7 @@ impl OrphanReaper {
 async fn workspace_needs_sweep(
     paths: &WorkspacePaths,
     db: &WorkspaceDb,
-    active: &BTreeSet<RunId>,
+    active_source: ActiveRunsSource<'_>,
 ) -> bool {
     if has_dead_lock_owner(&paths.root)
         || db
@@ -332,12 +366,18 @@ async fn workspace_needs_sweep(
             .fetch_all(db.pool())
             .await
             .unwrap_or_default();
-    open_runs
-        .into_iter()
-        .any(|id| !active.contains(&RunId::new(id)))
-        || !collect_sweepable_scratch_dirs(paths, db, active, &HashSet::new())
-            .await
-            .is_empty()
+    if !open_runs.is_empty() {
+        let active = active_source.read().await;
+        if open_runs
+            .into_iter()
+            .any(|id| !active.contains(&RunId::new(id)))
+        {
+            return true;
+        }
+    }
+    !collect_sweepable_scratch_dirs(paths, db, active_source, &HashSet::new())
+        .await
+        .is_empty()
 }
 
 fn has_dead_lock_owner(lock_dir: &Path) -> bool {
@@ -351,7 +391,7 @@ async fn sweep_closed_workspace(
     paths: &WorkspacePaths,
     workspaces: &WorkspaceStores,
     pid: u32,
-    active: &BTreeSet<RunId>,
+    active_source: ActiveRunsSource<'_>,
     grace_ms: u64,
 ) -> Result<OrphanSweepReport, DaemonError> {
     let dead_lock = has_dead_lock_owner(&paths.root);
@@ -374,7 +414,9 @@ async fn sweep_closed_workspace(
                 workspaces.repo_locks(),
             )
             .with_identity_env(workspaces.identity_env().clone());
-            let swept = sweep_workspace_db(paths, &db, &driver, pid, active, grace_ms).await;
+            let swept =
+                sweep_workspace_db_with_source(paths, &db, &driver, pid, active_source, grace_ms)
+                    .await;
             db.pool().close().await;
             swept
         }
@@ -397,73 +439,104 @@ pub async fn sweep_workspace_db(
     active_run_ids: &BTreeSet<RunId>,
     grace_ms: u64,
 ) -> Result<OrphanSweepReport, DaemonError> {
-    let mut report = OrphanSweepReport::default();
+    sweep_workspace_db_with_source(
+        paths,
+        db,
+        worktree_driver,
+        current_daemon_pid,
+        ActiveRunsSource::Fixed(active_run_ids),
+        grace_ms,
+    )
+    .await
+}
 
-    for record in db.list_open_tracked_processes().await? {
+async fn sweep_workspace_db_with_source(
+    paths: &WorkspacePaths,
+    db: &WorkspaceDb,
+    worktree_driver: &dyn WorktreeDriver,
+    current_daemon_pid: u32,
+    active_source: ActiveRunsSource<'_>,
+    grace_ms: u64,
+) -> Result<OrphanSweepReport, DaemonError> {
+    let mut report = OrphanSweepReport::default();
+    let mut failed_terminate_runs: HashSet<RunId> = HashSet::new();
+
+    let open_processes = db.list_open_tracked_processes().await?;
+    for record in open_processes {
+        let active = active_source.read().await;
+        if record.daemon_pid == current_daemon_pid
+            && (record.state == TrackedProcessState::Launching
+                || record.run_id.as_ref().is_some_and(|id| active.contains(id)))
+        {
+            continue;
+        }
         let live_id = record.pid.and_then(inspect_process_identity);
         // Protect live daemon processes with `run_id = None` unless OS liveness says dead.
         let decision = if record.daemon_pid == current_daemon_pid && record.run_id.is_none() {
-            match (record.state, record.pid, live_id.as_ref()) {
-                (TrackedProcessState::Launching, _, _) | (_, Some(_), Some(_)) => {
-                    OrphanSweepDecision::KeepActive
-                }
+            match (record.pid, live_id.as_ref()) {
+                (Some(_), Some(_)) => OrphanSweepDecision::KeepActive,
                 _ => OrphanSweepDecision::RetireAlreadyExited,
             }
         } else {
-            classify_tracked_process(
-                &record,
-                live_id.as_ref(),
-                current_daemon_pid,
-                active_run_ids,
-            )
+            classify_tracked_process(&record, live_id.as_ref(), current_daemon_pid, &active)
         };
         match decision {
             OrphanSweepDecision::KeepActive => {}
             OrphanSweepDecision::RetireAlreadyExited => {
-                let _ = db
+                if db
                     .resolve_tracked_process(
                         &record,
                         TrackedProcessState::Retired,
                         now_utc_ms(),
                         Some("process already exited or never spawned"),
                     )
-                    .await?;
-                report.retired_exited += 1;
+                    .await?
+                {
+                    report.retired_exited += 1;
+                }
             }
             OrphanSweepDecision::RetireIdentityMismatch { reason } => {
                 tracing::warn!(process_id = %record.id, pid = ?record.pid, reason = %reason, "skipping process termination on OS identity mismatch");
-                let _ = db
+                if db
                     .resolve_tracked_process(
                         &record,
                         TrackedProcessState::Retired,
                         now_utc_ms(),
                         Some(&reason),
                     )
-                    .await?;
-                report.retired_mismatches += 1;
+                    .await?
+                {
+                    report.retired_mismatches += 1;
+                }
             }
             OrphanSweepDecision::TerminateOrphan { pid, pgid, reason } => {
                 match terminate_process_group(pgid.unwrap_or(pid), grace_ms).await {
                     Ok(()) => {
                         let now = now_utc_ms();
-                        let _ = db
+                        if db
                             .resolve_tracked_process(
                                 &record,
                                 TrackedProcessState::TerminatedOrphan,
                                 now,
                                 Some(&reason),
                             )
-                            .await?;
-                        if let Err(e) =
-                            record_orphan_terminated_activity(db, &record, pid, pgid, &reason, now)
-                                .await
+                            .await?
                         {
-                            tracing::warn!(process_id = %record.id, error = %e, "failed to record orphan termination activity");
+                            if let Err(e) = record_orphan_terminated_activity(
+                                db, &record, pid, pgid, &reason, now,
+                            )
+                            .await
+                            {
+                                tracing::warn!(process_id = %record.id, error = %e, "failed to record orphan termination activity");
+                            }
+                            tracing::info!(process_id = %record.id, pid, pgid = ?pgid, executable = %record.executable, "terminated verified orphan process group");
+                            report.terminated_orphans += 1;
                         }
-                        tracing::info!(process_id = %record.id, pid, pgid = ?pgid, executable = %record.executable, "terminated verified orphan process group");
-                        report.terminated_orphans += 1;
                     }
                     Err(e) => {
+                        if let Some(rid) = &record.run_id {
+                            failed_terminate_runs.insert(rid.clone());
+                        }
                         tracing::warn!(process_id = %record.id, pid, error = %e, "failed to terminate orphan process group")
                     }
                 }
@@ -471,14 +544,14 @@ pub async fn sweep_workspace_db(
         }
     }
 
-    let active_set: HashSet<RunId> = active_run_ids.iter().cloned().collect();
-    let interrupted = db
-        .interrupt_crashed_runs(&active_set, ORPHANED_RUN_REASON)
-        .await?;
-    for run_id in &interrupted {
-        crate::session_storage::remove_run_docs(paths, run_id).await;
-    }
-    report.interrupted_runs = interrupted.len();
+    report.interrupted_runs = interrupt_crashed_runs_live(
+        paths,
+        db,
+        active_source,
+        &failed_terminate_runs,
+        ORPHANED_RUN_REASON,
+    )
+    .await?;
 
     let expired_before = list_expired_leases(db.pool(), now_utc_ms())
         .await
@@ -489,22 +562,120 @@ pub async fn sweep_workspace_db(
         .map_err(DaemonError::Contract)?;
     report.pruned_leases = expired_before;
 
-    let open_runs: HashSet<RunId> = db
+    let mut protected_runs: HashSet<RunId> = db
         .list_open_tracked_processes()
         .await
         .unwrap_or_default()
         .into_iter()
         .filter_map(|p| p.run_id)
         .collect();
+    protected_runs.extend(failed_terminate_runs.iter().cloned());
     for (scratch, run_id) in
-        collect_sweepable_scratch_dirs(paths, db, active_run_ids, &open_runs).await
+        collect_sweepable_scratch_dirs(paths, db, active_source, &protected_runs).await
     {
+        if active_source.read().await.contains(&run_id)
+            || protected_runs.contains(&run_id)
+            || matches!(
+                db.get_run_status(&run_id).await,
+                Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_)
+            )
+        {
+            continue;
+        }
         if tokio::fs::remove_dir_all(&scratch).await.is_ok() {
             report.cleaned_scratch_dirs += 1;
         }
-        crate::session_storage::remove_run_docs(paths, &run_id).await;
+        if !active_source.read().await.contains(&run_id) && !protected_runs.contains(&run_id) {
+            crate::session_storage::remove_run_docs(paths, &run_id).await;
+        }
     }
     Ok(report)
+}
+
+async fn interrupt_crashed_runs_live(
+    paths: &WorkspacePaths,
+    db: &WorkspaceDb,
+    active_source: ActiveRunsSource<'_>,
+    skip_runs: &HashSet<RunId>,
+    reason: &str,
+) -> Result<usize, DaemonError> {
+    let candidate_runs: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT id, input_tokens, output_tokens FROM runs
+         WHERE status IN ('Queued', 'Running') ORDER BY started_at_ms ASC, id ASC",
+    )
+    .fetch_all(db.pool())
+    .await?;
+
+    let mut interrupted = 0usize;
+    for (raw_id, run_in, run_out) in candidate_runs {
+        let run_id = RunId::new(raw_id);
+        if skip_runs.contains(&run_id) || active_source.read().await.contains(&run_id) {
+            continue;
+        }
+        let (node_in, node_out): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+             FROM node_runs WHERE run_id = ?1",
+        )
+        .bind(run_id.as_str())
+        .fetch_one(db.pool())
+        .await?;
+        let sid = db.find_session_for_run(&run_id).await?;
+        let Some(prev_status @ (RunStatus::Queued | RunStatus::Running)) =
+            db.get_run_status(&run_id).await?
+        else {
+            continue;
+        };
+        if active_source.read().await.contains(&run_id) {
+            continue;
+        }
+        let finished_at_ms = now_unix_ms();
+        let res = sqlx::query(
+            "UPDATE runs
+             SET status = ?1,
+                 finished_at_ms = ?2,
+                 input_tokens = MAX(input_tokens, ?3),
+                 output_tokens = MAX(output_tokens, ?4),
+                 error = ?5
+             WHERE id = ?6 AND status IN ('Queued', 'Running')",
+        )
+        .bind(run_status_to_str(RunStatus::Interrupted))
+        .bind(i64::try_from(finished_at_ms).unwrap_or(i64::MAX))
+        .bind(run_in.max(node_in).max(0))
+        .bind(run_out.max(node_out).max(0))
+        .bind(reason)
+        .bind(run_id.as_str())
+        .execute(db.pool())
+        .await?;
+        if res.rows_affected() > 0 {
+            let event = RunEvent::RunStateChanged {
+                run_id: run_id.clone(),
+                status: RunStatus::Interrupted,
+                timestamp_unix_ms: finished_at_ms,
+                error: Some(reason.to_owned()),
+            };
+            if let Err(err) = db
+                .event_store()
+                .append(NewEvent::run(run_id.clone(), sid, event))
+                .await
+            {
+                let _ = sqlx::query(
+                    "UPDATE runs SET status = ?1, finished_at_ms = NULL, error = NULL
+                     WHERE id = ?2 AND status = ?3",
+                )
+                .bind(run_status_to_str(prev_status))
+                .bind(run_id.as_str())
+                .bind(run_status_to_str(RunStatus::Interrupted))
+                .execute(db.pool())
+                .await;
+                return Err(DaemonError::Contract(err));
+            }
+            interrupted += 1;
+            if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
+                crate::session_storage::remove_run_docs(paths, &run_id).await;
+            }
+        }
+    }
+    Ok(interrupted)
 }
 
 async fn record_orphan_terminated_activity(
@@ -571,8 +742,8 @@ async fn record_orphan_terminated_activity(
 async fn collect_sweepable_scratch_dirs(
     paths: &WorkspacePaths,
     db: &WorkspaceDb,
-    active: &BTreeSet<RunId>,
-    open_proc_runs: &HashSet<RunId>,
+    active_source: ActiveRunsSource<'_>,
+    protected_runs: &HashSet<RunId>,
 ) -> Vec<(PathBuf, RunId)> {
     let is_real_dir = |m: std::fs::Metadata| m.is_dir() && !m.file_type().is_symlink();
     if !tokio::fs::symlink_metadata(&paths.runs)
@@ -584,30 +755,37 @@ async fn collect_sweepable_scratch_dirs(
     let Ok(mut entries) = tokio::fs::read_dir(&paths.runs).await else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    let mut candidates = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let p = entry.path();
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        let run_id = RunId::new(name);
-        if !tokio::fs::symlink_metadata(&p).await.is_ok_and(is_real_dir)
-            || active.contains(&run_id)
-            || open_proc_runs.contains(&run_id)
-        {
+        if !tokio::fs::symlink_metadata(&p).await.is_ok_and(is_real_dir) {
             continue;
-        }
-        match db.get_run_status(&run_id).await {
-            Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_) => continue,
-            Ok(_) => {}
         }
         let scratch = p.join("scratch");
         if tokio::fs::symlink_metadata(&scratch)
             .await
             .is_ok_and(is_real_dir)
         {
-            out.push((scratch, run_id));
+            candidates.push((scratch, RunId::new(name)));
         }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let active = active_source.read().await;
+    let mut out = Vec::new();
+    for (scratch, run_id) in candidates {
+        if active.contains(&run_id) || protected_runs.contains(&run_id) {
+            continue;
+        }
+        match db.get_run_status(&run_id).await {
+            Ok(Some(RunStatus::Queued | RunStatus::Running)) | Err(_) => continue,
+            Ok(_) => {}
+        }
+        out.push((scratch, run_id));
     }
     out
 }
