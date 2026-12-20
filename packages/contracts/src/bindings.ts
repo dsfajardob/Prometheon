@@ -5247,6 +5247,11 @@ export type SessionCommand =
 /**  A person returns the card to the Backlog, with an optional comment kept on its move. */
 { type: "return_card"; card_id: CardId; comment?: string | null } | 
 /**
+ *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
+ *  added or taken off): refused, with nothing changed, while the run holds the card.
+ */
+{ type: "edit_card"; card_id: CardId; edit: UpdateSessionCardRequest } | 
+/**
  *  Take the delivery back with one revert commit on its target and session branch, then
  *  mark its Done cards taken back. Refused, with nothing changed, as
  *  `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.

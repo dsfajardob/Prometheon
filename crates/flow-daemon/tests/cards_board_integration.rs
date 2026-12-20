@@ -97,15 +97,35 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
         .ok_or_else(|| err.into())
 }
 
-/// A daemon whose Hermes adds a line to `work.txt` on each run, with one flow (a per-card
-/// build step; with `held`, a second per-card step that waits for the user before it starts,
-/// so the card cannot pass until the test says so), a session of it with card C-1 on the
-/// Backlog, and the session.
+/// [`session_of`] with card C-1 on the Backlog.
 async fn session_with_a_card(
     data: &Path,
     ws: &Path,
     held: bool,
 ) -> TestResult<(RunningDaemon, Session)> {
+    let (d, s) = session_of(data, ws, held).await?;
+    add_card(&d, &s, "C-1", &[]).await?;
+    Ok((d, s))
+}
+
+/// Puts card `code`, waiting for the cards `deps`, on the session's Backlog.
+async fn add_card(d: &RunningDaemon, s: &Session, code: &str, deps: &[&str]) -> TestResult {
+    let card = json!({"code": code, "title": code, "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": deps, "assigned_agent_name": null});
+    let (st, body) = send(
+        d,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", s.id),
+        card,
+    )
+    .await?;
+    assert!(st.is_success(), "{body}");
+    Ok(())
+}
+
+/// A daemon whose Hermes adds a line to `work.txt` on each run, with one flow (a per-card
+/// build step; with `held`, a second per-card step that waits for the user before it starts,
+/// so a card cannot pass until the test says so), and a session of it with no card.
+async fn session_of(data: &Path, ws: &Path, held: bool) -> TestResult<(RunningDaemon, Session)> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(data)?;
     let cli = data.join("hermes");
@@ -161,17 +181,7 @@ async fn session_with_a_card(
     let req = json!({"project_id": project["id"], "flow_id": "flw_board", "title": "t", "brief": "Goal", "yolo_enabled": false, "turns": [], "max_rounds": 2});
     let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");
-    let s: Session = serde_json::from_value(body)?;
-    let card = json!({"code": "C-1", "title": "C-1", "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": [], "assigned_agent_name": null});
-    let (st, body) = send(
-        &d,
-        Method::POST,
-        &format!("/api/sessions/{}/cards", s.id),
-        card,
-    )
-    .await?;
-    assert!(st.is_success(), "{body}");
-    Ok((d, s))
+    Ok((d, serde_json::from_value(body)?))
 }
 
 /// The card moves the session logged, as the session socket replays them: (who, from, to,
@@ -385,6 +395,143 @@ async fn a_card_set_done_on_the_board_while_it_works_is_refused_and_finishes() -
             "--format=%s",
             &session_branch_name(&s.id),
         ],
+    )?;
+    assert!(merges.lines().any(|l| l.contains("C-1")), "{merges}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// In a flow with no selection gate the card whose work runs is not edited (409), a card that
+/// waits for its turn is (200), and a dependency added to it reaches the run: C-2, moved from
+/// waiting for C-1 to waiting for C-3, starts only once C-3 is Done.
+#[tokio::test]
+async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one_is_not()
+-> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, s) = session_of(data.path(), ws.path(), true).await?;
+    // All three cards reach the run at once: C-1 works, C-2 and C-3 wait for it.
+    let uri = format!("/api/sessions/{}", s.id);
+    assert_eq!(
+        send(&d, Method::POST, &format!("{uri}/pause"), json!({}))
+            .await?
+            .0,
+        StatusCode::ACCEPTED
+    );
+    wait_for(&d, &s, |r| r.status == SessionStatus::Paused).await?;
+    add_card(&d, &s, "C-1", &[]).await?;
+    add_card(&d, &s, "C-2", &["C-1"]).await?;
+    add_card(&d, &s, "C-3", &["C-1"]).await?;
+    assert_eq!(
+        send(&d, Method::POST, &format!("{uri}/resume"), json!({}))
+            .await?
+            .0,
+        StatusCode::ACCEPTED
+    );
+    let (gate, _) = held_card(&d, ws.path(), &s).await?;
+    let read = wait_for(&d, &s, |r| r.cards.len() == 3).await?;
+    let card = |code: &str| -> TestResult<String> {
+        let found = read
+            .cards
+            .iter()
+            .find(|c| c.code == code)
+            .ok_or("no card")?;
+        Ok(format!("{uri}/cards/{}", found.id))
+    };
+    let (st, body) = send(&d, Method::PATCH, &card("C-1")?, json!({"title": "x"})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let working = "The run is working on this card; return it to the Backlog to change it.";
+    assert_eq!(body["detail"], working);
+    let (st, body) = send(&d, Method::PATCH, &card("C-2")?, json!({"title": "Two"})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let deps = format!("{}/dependencies", card("C-2")?);
+    let (st, body) = send(&d, Method::POST, &deps, json!({"prerequisite_code": "C-3"})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body) = send(&d, Method::DELETE, &format!("{deps}/C-1"), Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    approve_and_complete(&d, &s, &gate).await?;
+    let done = wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
+    let entered = |code: &str| {
+        let found = done.cards.iter().find(|c| c.code == code);
+        found
+            .and_then(|c| c.column_entered_at_utc_ms)
+            .ok_or("not Done")
+    };
+    assert!(entered("C-3")? < entered("C-2")?, "C-2 waited for C-3");
+    assert_eq!(
+        done.cards
+            .iter()
+            .find(|c| c.code == "C-2")
+            .map(|c| c.title.as_str()),
+        Some("Two")
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A merge refused for a cause the person removes (the session branch checked out elsewhere)
+/// leaves the card Blocked; one call tries it again, with no pause and no resume: the card is
+/// merged and Done. A card that no merge blocked is refused.
+#[tokio::test]
+async fn a_blocked_merge_is_tried_again_by_one_call() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        git(ws.path(), args)?;
+    }
+    let (d, s) = session_with_a_card(data.path(), ws.path(), true).await?;
+    let (gate, card) = held_card(&d, ws.path(), &s).await?;
+    let retry = format!("/api/sessions/{}/cards/{}/retry-merge", s.id, card.id);
+    let (st, body) = send(&d, Method::POST, &retry, json!({})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let none = "The card is not blocked by a merge; there is no merge to try again.";
+    assert_eq!(body["detail"], none);
+    // Someone checks the session branch out while the card works.
+    let busy = data.path().join("busy").display().to_string();
+    let branch = session_branch_name(&s.id);
+    git(ws.path(), &["worktree", "add", "-q", &busy, &branch])?;
+    let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
+    let approve = json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+    assert!(send(&d, Method::POST, &uri, approve).await?.0.is_success());
+    let blocked = |r: &Session| r.cards.iter().all(|c| c.column == BoardColumn::Blocked);
+    wait_for(&d, &s, blocked).await?;
+    // The driver has settled: nothing else tries the merge once its cause is gone.
+    for _ in 0..300 {
+        if !d.state().session_drivers.driving(&s.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !d.state().session_drivers.driving(&s.id),
+        "the driver never settled"
+    );
+    git(ws.path(), &["worktree", "remove", "--force", &busy])?;
+    let (st, body) = send(&d, Method::POST, &retry, json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let after: Session = serde_json::from_value(body)?;
+    assert_eq!(
+        after.cards.first().map(|c| c.column),
+        Some(BoardColumn::Done)
+    );
+    let history = moves(&d, ws.path(), &s).await?;
+    let moved: Vec<_> = history.iter().map(|m| (m.1, m.2, m.3)).collect();
+    let (blocked, done) = (BoardColumn::Blocked, BoardColumn::Done);
+    let want = [
+        (
+            BoardColumn::Backlog,
+            blocked,
+            Some(CardMoveReason::MergeBlocked),
+        ),
+        (blocked, done, Some(CardMoveReason::Finished)),
+    ];
+    assert_eq!(moved, want);
+    let merges = git(
+        ws.path(),
+        &["log", "--first-parent", "--format=%s", &branch],
     )?;
     assert!(merges.lines().any(|l| l.contains("C-1")), "{merges}");
     d.shutdown().await;
