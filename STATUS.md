@@ -33,9 +33,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   session record; one driver method moves a card and writes the card and `CardMoved` in one
   transaction; the event log is the move history; only `card_file_views` and `review_comments`
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
-  paragraph); INTEGRATION-06 and 07 still name old ids: rewrite them first.
+  paragraph); INTEGRATION-07 still names old ids: rewrite it first.
 - **Feature branches** (epic fd2b7454, part 9 green: BOARD, WORK, QA, DIFF, REVIEW, COMMENT
-  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-03 (01, 02 merged). Part 10
+  complete, ADVICE 2/3). On Antigravity: ADVICE-03, INTEGRATION-03 and 06 (01, 02 merged). Part 10
   (`dev` with M1 into the epic, its schema steps 34 and 35) is in its full gate.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
