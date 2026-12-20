@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). EPC-010 `GRAPHSEARCH`: `KNOW-01`..`04` merged on feature; full gate + feature review running.
-- Sub-agent: `GRAPHSEARCH` feature reviewer (fresh context).
+- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH` (`KNOW-01..04`) merged on `lane-b`; syncing `dev` then starting `EMBED` (`KNOW-05..06`).
+- No sub-agents running.
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint` warnings on `dev` (`7ecf11c7`).
@@ -15,6 +15,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-04` — Tauri `on_download` guards + deferred blob revoke (`66221955`).
 - `B0-05` — Trigger DST/offset/ctime guards + dropped-attachment toast (`e5159dd6`).
 - `B0-03A/B/C` — Prompt Lab backend, integration tests, and UI follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
+- `GRAPHSEARCH` (`KNOW-01..04`) — `knowledge` v2 plugin, incremental hash index & staleness, pure IDF ranking & section/budget reads, `knowledge_ground` context provider; full gate + smoke exit 0, review `PASS WITH FOLLOW-UPS` (`docs/plan/lane-b/reviews/GRAPHSEARCH.md`; merged above).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
@@ -34,7 +35,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | in progress | now | 2026-12-19 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 4 | 25% | in progress | now | 2026-12-19 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
@@ -54,7 +55,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| GRAPHSEARCH | B | review | running | running | feature/EPC-010-GRAPHSEARCH | 2026-12-19 |
+| (none) | — | — | — | — | — | — |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
