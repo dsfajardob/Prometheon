@@ -358,6 +358,16 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
     if (!offeredLinks.has(key)) offeredLinks.set(key, { from_note: fromNote, to_note: toNote, to_path: toPath, label });
   };
   const saveTrace = () => {
+    let disk = null;
+    if (fs.existsSync(pathFile)) {
+      try { disk = JSON.parse(fs.readFileSync(pathFile, 'utf8')); } catch { disk = null; }
+    }
+    const mergedFallbacks = [...fallbacks];
+    const seenFb = new Set(mergedFallbacks.map((fb) => `${fb?.kind}|${fb?.reason}|${fb?.at_utc_ms}`));
+    for (const fb of Array.isArray(disk?.fallbacks) ? disk.fallbacks : []) {
+      const k = `${fb?.kind}|${fb?.reason}|${fb?.at_utc_ms}`;
+      if (!seenFb.has(k)) { seenFb.add(k); mergedFallbacks.push(fb); }
+    }
     const unfollowed = [...offeredLinks.values()]
       .filter((l) => !openedSet.has(l.to_note))
       .sort((a, b) => a.from_note.localeCompare(b.from_note) || a.to_note.localeCompare(b.to_note));
@@ -370,7 +380,9 @@ export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = '
         notes_used: openedSet.size, note_limit: noteLimit, notes_left: notesLeft(),
         tokens_used: tokensUsed, token_budget: tokenBudget, tokens_left: tokensLeft(), tokens_estimated: true,
       },
-      fallbacks,
+      ...(disk?.pinned_context !== undefined ? { pinned_context: disk.pinned_context } : {}),
+      ...(Array.isArray(disk?.pinned_contexts) ? { pinned_contexts: disk.pinned_contexts } : {}),
+      fallbacks: mergedFallbacks,
     });
   };
 

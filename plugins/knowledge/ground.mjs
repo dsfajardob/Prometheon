@@ -134,7 +134,8 @@ export function buildGroundPack(notes, rawQuery, rawBudgetTokens) {
   const entryHits = rankSearch(notes, query, 8);
 
   if (!entryHits.length) {
-    const qShort = query.length > 80 ? `${query.slice(0, 77)}...` : query;
+    const flat = query.replace(/\s+/g, ' ');
+    const qShort = flat.length > 80 ? `${flat.slice(0, 77)}...` : flat;
     let pack = qShort ? `No relevant knowledge notes found for "${qShort}".` : 'No relevant knowledge notes found.';
     if (pack.length > maxChars) pack = pack.slice(0, maxChars);
     return { query, pack, budget_tokens: budgetTokens, tokens_used: estimateTokens(pack), tokens_estimated: true, truncated: false, empty: true, parts: [], omitted_count: 0 };
@@ -311,7 +312,13 @@ export function groundKnowledge({ workspaceRoot, pluginDataDir, runId = 'default
   const fallbacks = Array.isArray(existing.fallbacks) ? [...existing.fallbacks] : [];
   if (result.empty) fallbacks.push({ kind: 'empty_ground', reason: result.pack, detail: { query: result.query }, at_utc_ms: now });
   if (result.truncated) fallbacks.push({ kind: 'ground_budget_cut', reason: `Context pack cut to ${result.budget_tokens} estimated tokens (${result.omitted_count} lower-ranked part(s) omitted).`, detail: { budget_tokens: result.budget_tokens, omitted_count: result.omitted_count }, at_utc_ms: now });
-  for (const lim of scan.limitsHit) fallbacks.push({ kind: 'index_limit', reason: lim.message, detail: { limit: lim.limit, max: lim.max }, at_utc_ms: now });
+  const seenLimits = new Set(fallbacks.filter((fb) => fb?.kind === 'index_limit' && fb?.detail?.limit).map((fb) => fb.detail.limit));
+  for (const lim of scan.limitsHit) {
+    if (!seenLimits.has(lim.limit)) {
+      seenLimits.add(lim.limit);
+      fallbacks.push({ kind: 'index_limit', reason: lim.message, detail: { limit: lim.limit, max: lim.max }, at_utc_ms: now });
+    }
+  }
 
   const pinnedHistory = Array.isArray(existing.pinned_contexts) ? [...existing.pinned_contexts, groundRecord] : [groundRecord];
   writeJsonAtomic(pathFile, {

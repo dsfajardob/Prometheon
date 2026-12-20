@@ -121,5 +121,26 @@ describe('knowledge_ground context provider (pinned knowledge)', () => {
     const trace = JSON.parse(fs.readFileSync(path.join(data, 'paths', 'empty-run.json'), 'utf8'));
     expect(trace.pinned_context).toMatchObject({ empty: true, pack: res.pack });
     expect(trace.fallbacks).toContainEqual(expect.objectContaining({ kind: 'empty_ground' }));
+
+    const multiline = groundKnowledge({ workspaceRoot: root, pluginDataDir: data, runId: 'empty-ml', query: 'alpha\nbeta\ngamma_missing' });
+    expect(multiline.pack.split('\n')).toHaveLength(1);
+  });
+
+  it('preserves pinned_context and fallbacks across subsequent tools-mode trace writes on the same run_id', () => {
+    const { root, data } = seedWorkspace();
+    const env = { PROMETHEON_WORKSPACE_ROOT: root, PROMETHEON_PLUGIN_DATA_DIR: data, PROMETHEON_RUN_ID: 'shared-run' };
+    const dispatch = createMcpDispatcher(env);
+    dispatch({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'brain_search', arguments: { query: 'checkout' } } });
+    dispatch({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'knowledge_ground', arguments: { query: 'quantum_missing', budget_tokens: 400 } } });
+    dispatch({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'brain_open', arguments: { note: 'guides/Checkout FAQ.md' } } });
+
+    const fresh = createMcpDispatcher(env);
+    fresh({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'brain_search', arguments: { query: 'refund' } } });
+
+    const trace = JSON.parse(fs.readFileSync(path.join(data, 'paths', 'shared-run.json'), 'utf8'));
+    expect(trace.pinned_context).toMatchObject({ empty: true });
+    expect(trace.pinned_contexts).toHaveLength(1);
+    expect(trace.steps.map((s: { path: string }) => s.path)).toEqual(['guides/Checkout FAQ.md']);
+    expect(trace.fallbacks).toContainEqual(expect.objectContaining({ kind: 'empty_ground' }));
   });
 });
