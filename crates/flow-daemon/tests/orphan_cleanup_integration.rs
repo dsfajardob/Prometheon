@@ -1237,3 +1237,62 @@ async fn mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupte
     daemon.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn upsert_tracked_process_clears_session_id_column_to_null() -> TestResult {
+    let tmp = TempDir::new()?;
+    let ws_dir = tmp.path().join("ws");
+    tokio::fs::create_dir_all(&ws_dir).await?;
+    let paths = WorkspacePaths::of(&ws_dir);
+    let ws_db = WorkspaceDb::connect(&paths.store_db).await?;
+
+    let now = now_utc_ms();
+    let mut record = TrackedProcessRecord {
+        id: "prc_clear_session".to_owned(),
+        daemon_pid: std::process::id(),
+        executable: "sh".to_owned(),
+        state: TrackedProcessState::Running,
+        pid: Some(42_424),
+        pgid: Some(42_424),
+        os_identity: None,
+        working_dir: Some(ws_dir.to_string_lossy().into_owned()),
+        run_id: None,
+        session_id: Some(SessionId::new("ses_initial")),
+        turn_id: None,
+        card_id: None,
+        node_id: None,
+        agent_id: None,
+        harness_id: None,
+        invocation_id: None,
+        registered_at_utc_ms: now,
+        spawned_at_utc_ms: Some(now),
+        finished_at_utc_ms: None,
+        resolution_note: None,
+    };
+    ws_db.upsert_tracked_process(&record).await?;
+
+    let initial_col: Option<String> =
+        sqlx::query_scalar("SELECT session_id FROM processes WHERE id = ?1")
+            .bind(&record.id)
+            .fetch_one(ws_db.pool())
+            .await?;
+    assert_eq!(initial_col.as_deref(), Some("ses_initial"));
+
+    record.session_id = None;
+    ws_db.upsert_tracked_process(&record).await?;
+
+    let cleared_col: Option<String> =
+        sqlx::query_scalar("SELECT session_id FROM processes WHERE id = ?1")
+            .bind(&record.id)
+            .fetch_one(ws_db.pool())
+            .await?;
+    assert_eq!(
+        cleared_col, None,
+        "clearing session_id on upsert must update processes.session_id to NULL"
+    );
+
+    let open = ws_db.list_open_tracked_processes().await?;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].session_id, None);
+    Ok(())
+}

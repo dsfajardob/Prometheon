@@ -16,8 +16,8 @@ use std::{
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunEvent,
-    RunId, RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
+    AssetStore, ContractError, ContractResult, EventStore, NewEvent, OrphanSweepDecision, RunId,
+    RunStatus, SessionEvent, SessionId, TrackedProcessRecord, TrackedProcessState,
     TurnActivityItem, WorkspacePaths, WorktreeDriver, generate_prefixed_ulid, now_utc_ms,
     traits::ProcessRegistrySink,
 };
@@ -32,7 +32,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    db::{DaemonDb, PersistingAssetStore, WorkspaceDb, now_unix_ms, run_status_to_str},
+    db::{DaemonDb, PersistingAssetStore, WorkspaceDb},
     error::DaemonError,
     lock::{DirLockError, LOCK_OWNER_FILE_NAME, LockOwner, acquire_dir_lock},
     run_manager::RunManager,
@@ -628,47 +628,17 @@ async fn interrupt_crashed_runs_live(
         if active_source.read().await.contains(&run_id) {
             continue;
         }
-        let finished_at_ms = now_unix_ms();
-        let res = sqlx::query(
-            "UPDATE runs
-             SET status = ?1,
-                 finished_at_ms = ?2,
-                 input_tokens = MAX(input_tokens, ?3),
-                 output_tokens = MAX(output_tokens, ?4),
-                 error = ?5
-             WHERE id = ?6 AND status IN ('Queued', 'Running')",
-        )
-        .bind(run_status_to_str(RunStatus::Interrupted))
-        .bind(i64::try_from(finished_at_ms).unwrap_or(i64::MAX))
-        .bind(run_in.max(node_in).max(0))
-        .bind(run_out.max(node_out).max(0))
-        .bind(reason)
-        .bind(run_id.as_str())
-        .execute(db.pool())
-        .await?;
-        if res.rows_affected() > 0 {
-            let event = RunEvent::RunStateChanged {
-                run_id: run_id.clone(),
-                status: RunStatus::Interrupted,
-                timestamp_unix_ms: finished_at_ms,
-                error: Some(reason.to_owned()),
-            };
-            if let Err(err) = db
-                .event_store()
-                .append(NewEvent::run(run_id.clone(), sid, event))
-                .await
-            {
-                let _ = sqlx::query(
-                    "UPDATE runs SET status = ?1, finished_at_ms = NULL, error = NULL
-                     WHERE id = ?2 AND status = ?3",
-                )
-                .bind(run_status_to_str(prev_status))
-                .bind(run_id.as_str())
-                .bind(run_status_to_str(RunStatus::Interrupted))
-                .execute(db.pool())
-                .await;
-                return Err(DaemonError::Contract(err));
-            }
+        if db
+            .interrupt_run_if_open(
+                &run_id,
+                prev_status,
+                sid,
+                run_in.max(node_in),
+                run_out.max(node_out),
+                reason,
+            )
+            .await?
+        {
             interrupted += 1;
             if !active_source.read().await.contains(&run_id) && !skip_runs.contains(&run_id) {
                 crate::session_storage::remove_run_docs(paths, &run_id).await;
