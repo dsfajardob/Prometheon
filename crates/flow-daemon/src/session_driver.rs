@@ -6292,6 +6292,9 @@ async fn add_fix_card(
             taken_back_delivery_id: None,
             later: None,
             preselected: None,
+            conflict_retry_used: None,
+            last_review_sha: None,
+            review_diff_asset: None,
         });
         Ok(true)
     })

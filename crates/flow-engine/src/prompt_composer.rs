@@ -409,6 +409,9 @@ mod tests {
             total_tokens: 0,
             updated_at_utc_ms: 0,
             stopped_by: None,
+            conflict_retry_used: None,
+            last_review_sha: None,
+            review_diff_asset: None,
         }
     }
 

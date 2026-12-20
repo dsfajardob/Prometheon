@@ -836,6 +836,7 @@ mod tests {
             stopped_by: None,
             spec_checks: None,
             spec_unchecked: None,
+            card_progress: None,
         }
     }
 
@@ -881,6 +882,9 @@ mod tests {
             total_tokens: 0,
             updated_at_utc_ms: 1_000,
             stopped_by: None,
+            conflict_retry_used: None,
+            last_review_sha: None,
+            review_diff_asset: None,
         }
     }
 
@@ -940,6 +944,7 @@ mod tests {
             updated_at_utc_ms,
             protected_documents: None,
             spec_unchecked: None,
+            active_nodes: None,
         }
     }
 

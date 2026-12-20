@@ -1835,6 +1835,7 @@ pub(crate) async fn create_session_as(
         updated_at_utc_ms: now,
         protected_documents: None,
         spec_unchecked: None,
+        active_nodes: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -3179,6 +3180,9 @@ async fn create_session_card_once(
         total_tokens: 0,
         updated_at_utc_ms: now,
         stopped_by: None,
+        conflict_retry_used: None,
+        last_review_sha: None,
+        review_diff_asset: None,
     };
 
     let code = card.code.clone();
@@ -4172,6 +4176,9 @@ pub(crate) fn apply_card_drafts(
             total_tokens: 0,
             updated_at_utc_ms: now,
             stopped_by: None,
+            conflict_retry_used: None,
+            last_review_sha: None,
+            review_diff_asset: None,
         });
     }
 

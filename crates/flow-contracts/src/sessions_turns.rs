@@ -277,6 +277,10 @@ pub struct SessionTurn {
     /// The output went on without a passing check (a person let it through).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
+    /// How many of a per-card turn's selected cards are left. Filled when the session is read,
+    /// never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_progress: Option<crate::TurnCardProgress>,
 }
 
 /// One check of a step's output by the agent node its step names in `check_by`.
@@ -405,11 +409,23 @@ pub struct SessionCard {
     /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_tag: Option<String>,
-    /// When the card entered its current column. Written only by the driver's move path
-    /// (BOARD-02); absent on a card that has not moved since this field exists.
+    /// When the card entered its current column. Written by two paths only: the driver's move
+    /// path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
+    /// driver, `sessions_routes.rs`);
+    /// absent on a card that has not moved since this field exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub column_entered_at_utc_ms: Option<i64>,
+    /// The card's one retry after a merge that conflicted is used. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_retry_used: Option<bool>,
+    /// The commit of the card's branch a person last reviewed. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_sha: Option<String>,
+    /// The saved diff of the card as it entered Human review, by the hash that addresses it
+    /// in the workspace's asset store. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_diff_asset: Option<Blake3Hash>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -777,6 +793,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub appetite_warned_at_utc_ms: Option<i64>,
+    /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
