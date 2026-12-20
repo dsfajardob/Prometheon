@@ -122,14 +122,21 @@ async fn add_card(d: &RunningDaemon, s: &Session, code: &str, deps: &[&str]) -> 
     Ok(())
 }
 
-/// A daemon whose Hermes adds a line to `work.txt` on each run, with one flow (a per-card
+/// A daemon whose Hermes adds a line to `work.txt` on each run (once the file `hold` in the
+/// data folder is gone, if the test made one), with one flow (a per-card
 /// build step; with `held`, a second per-card step that waits for the user before it starts,
 /// so a card cannot pass until the test says so), and a session of it with no card.
 async fn session_of(data: &Path, ws: &Path, held: bool) -> TestResult<(RunningDaemon, Session)> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(data)?;
     let cli = data.join("hermes");
-    std::fs::write(&cli, "#!/bin/sh\necho work >> work.txt\n")?;
+    let hold = data.join("hold");
+    let script = format!(
+        "#!/bin/sh\nn=0\nwhile [ -f '{}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n\
+         echo work >> work.txt\n",
+        hold.display()
+    );
+    std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
@@ -402,13 +409,16 @@ async fn a_card_set_done_on_the_board_while_it_works_is_refused_and_finishes() -
 }
 
 /// In a flow with no selection gate the card whose work runs is not edited (409), a card that
-/// waits for its turn is (200), and a dependency added to it reaches the run: C-2, moved from
-/// waiting for C-1 to waiting for C-3, starts only once C-3 is Done.
+/// waits for its turn is (200), and a dependency added to it reaches the run that goes on:
+/// C-2, moved from waiting for C-1 to waiting for C-3, starts only once C-3 is Done.
 #[tokio::test]
 async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one_is_not()
 -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
-    let (d, s) = session_of(data.path(), ws.path(), true).await?;
+    let (d, s) = session_of(data.path(), ws.path(), false).await?;
+    // C-1's work holds until the edits are made, so the same driver decides what runs next.
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
     // All three cards reach the run at once: C-1 works, C-2 and C-3 wait for it.
     let uri = format!("/api/sessions/{}", s.id);
     assert_eq!(
@@ -427,8 +437,17 @@ async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one
             .0,
         StatusCode::ACCEPTED
     );
-    let (gate, _) = held_card(&d, ws.path(), &s).await?;
     let read = wait_for(&d, &s, |r| r.cards.len() == 3).await?;
+    let one = read.cards.iter().find(|c| c.code == "C-1").ok_or("C-1")?;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let mut tries = 0;
+    while !(store.db().list_checkpoints(&s.id).await?.iter())
+        .any(|cp| cp.card_id.as_ref() == Some(&one.id) && cp.run_id.is_some())
+    {
+        tries += 1;
+        assert!(tries < 600, "C-1's work never started");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let card = |code: &str| -> TestResult<String> {
         let found = read
             .cards
@@ -448,15 +467,41 @@ async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one
     assert_eq!(st, StatusCode::OK, "{body}");
     let (st, body) = send(&d, Method::DELETE, &format!("{deps}/C-1"), Value::Null).await?;
     assert_eq!(st, StatusCode::OK, "{body}");
-    approve_and_complete(&d, &s, &gate).await?;
+    std::fs::remove_file(&hold)?;
     let done = wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
-    let entered = |code: &str| {
-        let found = done.cards.iter().find(|c| c.code == code);
-        found
-            .and_then(|c| c.column_entered_at_utc_ms)
-            .ok_or("not Done")
+    let id = |code: &str| {
+        done.cards
+            .iter()
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
     };
-    assert!(entered("C-3")? < entered("C-2")?, "C-2 waited for C-3");
+    let (two, three) = (id("C-2").ok_or("C-2")?, id("C-3").ok_or("C-3")?);
+    // In the log, C-2's first run starts after C-3 moved to Done (not beside C-3's work).
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let log = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    let at = |of: &dyn Fn(&SessionEvent) -> bool| {
+        log.iter()
+            .position(|e| matches!(&e.payload, EventPayload::Session(ev) if of(ev)))
+    };
+    let checkpoints = store.db().list_checkpoints(&s.id).await?;
+    let runs_of_two: Vec<_> = (checkpoints.into_iter())
+        .filter(|cp| cp.card_id.as_ref() == Some(&two))
+        .filter_map(|cp| cp.run_id)
+        .collect();
+    let two_starts = at(
+        &|e| matches!(e, SessionEvent::StepRunStarted { run_id, .. } if runs_of_two.contains(run_id)),
+    );
+    let three_done = at(
+        &|e| matches!(e, SessionEvent::CardMoved { card_id, to: BoardColumn::Done, .. } if *card_id == three),
+    );
+    let (two_starts, three_done) = (
+        two_starts.ok_or("C-2 never ran")?,
+        three_done.ok_or("C-3 not Done")?,
+    );
+    assert!(three_done < two_starts, "C-2 started after C-3 was Done");
     assert_eq!(
         done.cards
             .iter()
@@ -464,6 +509,39 @@ async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one
             .map(|c| c.title.as_str()),
         Some("Two")
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Dependency edits sent together to one card of a session with a flow all hold: each is
+/// applied to the card as its driver reads it, never a list read before another edit landed.
+#[tokio::test]
+async fn dependency_edits_sent_together_to_one_card_all_hold() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, s) = session_of(data.path(), ws.path(), true).await?;
+    let uri = format!("/api/sessions/{}", s.id);
+    let (st, _) = send(&d, Method::POST, &format!("{uri}/pause"), json!({})).await?;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    wait_for(&d, &s, |r| r.status == SessionStatus::Paused).await?;
+    for code in ["C-2", "C-3", "C-4", "C-5"] {
+        add_card(&d, &s, code, &[]).await?;
+    }
+    add_card(&d, &s, "C-1", &["C-2"]).await?;
+    let read = wait_for(&d, &s, |r| r.cards.len() == 5).await?;
+    let one = read.cards.iter().find(|c| c.code == "C-1").ok_or("C-1")?;
+    let deps = format!("{uri}/cards/{}/dependencies", one.id);
+    let add = |code: &str| send(&d, Method::POST, &deps, json!({"prerequisite_code": code}));
+    let (a, b) = tokio::join!(add("C-3"), add("C-4"));
+    assert_eq!((a?.0, b?.0), (StatusCode::OK, StatusCode::OK));
+    let removed = format!("{deps}/C-2");
+    let (a, b) = tokio::join!(send(&d, Method::DELETE, &removed, Value::Null), add("C-5"));
+    assert_eq!((a?.0, b?.0), (StatusCode::OK, StatusCode::OK));
+    let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let read: Session = serde_json::from_value(body)?;
+    let one = read.cards.iter().find(|c| c.code == "C-1").ok_or("C-1")?;
+    let mut waits = one.depends_on_codes.clone();
+    waits.sort();
+    assert_eq!(waits, ["C-3", "C-4", "C-5"]);
     d.shutdown().await;
     Ok(())
 }

@@ -30,7 +30,7 @@ use flow_contracts::{
     TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
     TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
-    session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
+    session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
@@ -38,7 +38,7 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
-        cards::{MoveRefused, Mover, check_delete, check_move, in_work},
+        cards::{CardLocked, MoveRefused, Mover, check_delete, check_move, in_work},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -2091,8 +2091,13 @@ impl Driver {
         command: SessionCommand,
     ) -> Pin<Box<dyn Future<Output = Result<Answer, DaemonError>> + Send + '_>> {
         Box::pin(async move {
-            let changed = if let SessionCommand::EditCard { card_id, edit } = &command {
-                self.edit_card(card_id, edit).await?
+            let changed = if let SessionCommand::EditCard {
+                card_id,
+                edit,
+                dependency,
+            } = &command
+            {
+                self.edit_card(card_id, edit, dependency.as_ref()).await?
             } else if let SessionCommand::MergeCard { card_id } = &command {
                 self.retry_merge(card_id).await?
             } else {
@@ -2110,11 +2115,13 @@ impl Driver {
         &self,
         card_id: &CardId,
         edit: &UpdateSessionCardRequest,
+        dependency: Option<&CardDependencyEdit>,
     ) -> Result<Result<(), Spec002ApiError>, DaemonError> {
         for _ in 0..EDIT_TRIES {
             let session = self.session().await?;
             let run = (!is_ended(session.status)).then_some(&self.state);
-            let edited = update_session_card_once(&self.store, session, card_id, edit.clone(), run);
+            let (edit, store) = (edit.clone(), &self.store);
+            let edited = update_session_card_once(store, session, card_id, edit, dependency, run);
             match edited.await {
                 Ok(None) => {}
                 Ok(Some(_)) => return Ok(Ok(())),
@@ -2219,7 +2226,9 @@ impl Driver {
         };
         let code = card.code.as_str();
         if self.card_busy(card_id) {
-            let why = format!("Card {code} is running in a step; stop it before deleting it");
+            let why = format!(
+                "Card {code} is running in a step; return it to the Backlog before deleting it"
+            );
             return Ok(Err(("card_running", why)));
         }
         let run = (!is_ended(session.status)).then_some(&self.state);
@@ -2295,8 +2304,27 @@ impl Driver {
                 }
             }
         }
-        // No card waits for it ([`check_delete`]).
-        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        // No card waits for it ([`check_delete`]), on the board as this write reads it too: a
+        // card added meanwhile that waits for it keeps it.
+        let mut waited_for = None;
+        self.try_edit(|s| {
+            let card = s.cards.iter().find(|c| &c.id == card_id);
+            waited_for = card.and_then(|c| match check_delete(c, &s.cards, None) {
+                Err(locked @ CardLocked::DependedOn(_)) => Some(locked),
+                Ok(())
+                | Err(CardLocked::NotInBacklog(_) | CardLocked::Working | CardLocked::Chosen) => {
+                    None
+                }
+            });
+            if waited_for.is_none() {
+                s.cards.retain(|c| &c.id != card_id);
+            }
+            Ok(waited_for.is_none())
+        })
+        .await?;
+        if let Some(locked) = waited_for {
+            return Ok(Err((locked_code(&locked), locked.to_string())));
+        }
         self.state.cards.retain(|c| &c.id != card_id);
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))

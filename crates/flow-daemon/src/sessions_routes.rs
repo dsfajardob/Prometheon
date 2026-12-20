@@ -18,8 +18,8 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use flow_contracts::session_runtime::{
-    Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
-    LimitHoldSummary, PauseReason, ReturnCardRequest, SessionCommand,
+    Actor, CardDependencyEdit, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
+    LimitHoldReason, LimitHoldSummary, PauseReason, ReturnCardRequest, SessionCommand,
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
@@ -3213,32 +3213,36 @@ async fn update_session_card(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    change_card(&state, &store, session, &card_id, req).await
+    change_card(&state, &store, session, &card_id, req, None).await
 }
 
 /// A person's edit of one card. For a session with a flow its driver decides it on its own
 /// state and writes it in one step ([`SessionCommand::EditCard`]): the run cannot take the card
 /// between the check and the write. Without a flow the same rule holds with nothing held by a
 /// run. An edit moves no card and emits no `CardMoved`: the estimate follows the edit here.
+/// `dependency` is applied to the card as each try reads it.
 async fn change_card(
     state: &AppState,
     store: &Arc<WorkspaceStore>,
     session: Session,
     card_id: &CardId,
     req: UpdateSessionCardRequest,
+    dependency: Option<CardDependencyEdit>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = session.id.clone();
     if session.launch_snapshot.is_some() {
         let command = SessionCommand::EditCard {
             card_id: card_id.clone(),
             edit: Box::new(req),
+            dependency,
         };
         ask_card_change(state, store, &session_id, command).await?;
     } else {
         let mut tries = SessionTries::new(store, session);
         loop {
             let session = tries.next().await?;
-            let edited = update_session_card_once(store, session, card_id, req.clone(), None);
+            let (req, dependency) = (req.clone(), dependency.as_ref());
+            let edited = update_session_card_once(store, session, card_id, req, dependency, None);
             if edited.await?.is_some() {
                 break;
             }
@@ -3293,12 +3297,14 @@ pub(crate) const fn locked_code(locked: &CardLocked) -> &'static str {
 /// One try of a card edit ([`change_card`]): an edit that changes the card is refused (409)
 /// while the run holds it ([`check_edit`] over `run`, the engine's state of a session whose run
 /// goes on); its dependency and folder checks and the owner route are worked out on `session`
-/// as read; `Ok(None)` when its write met another write.
+/// as read, and so is the card's new list of dependencies when `dependency` changes one of
+/// them; `Ok(None)` when its write met another write.
 pub(crate) async fn update_session_card_once(
     store: &WorkspaceStore,
     mut session: Session,
     card_id: &CardId,
-    req: UpdateSessionCardRequest,
+    mut req: UpdateSessionCardRequest,
+    dependency: Option<&CardDependencyEdit>,
     run: Option<&SessionState>,
 ) -> Result<Option<Session>, Spec002ApiError> {
     let session_id = session.id.clone();
@@ -3329,6 +3335,19 @@ pub(crate) async fn update_session_card_once(
         )));
     };
 
+    if let Some(change) = dependency {
+        let mut deps = card_snapshot.depends_on_codes.clone();
+        match change {
+            CardDependencyEdit::Add(code) if !deps.contains(code) => deps.push(code.clone()),
+            CardDependencyEdit::Add(_) => {}
+            CardDependencyEdit::Remove(code) if deps.contains(code) => deps.retain(|d| d != code),
+            CardDependencyEdit::Remove(code) => {
+                let why = format!("The card does not wait for '{code}'");
+                return Err(Spec002ApiError::not_found(why));
+            }
+        }
+        req.depends_on_codes = Some(deps);
+    }
     let deps_changed =
         (req.depends_on_codes.as_ref()).is_some_and(|d| *d != card_snapshot.depends_on_codes);
     let added: Vec<String> = (req.depends_on_codes.iter().flatten())
@@ -3438,6 +3457,11 @@ pub(crate) async fn update_session_card_once(
                 &card_snapshot.folder_id,
             )
     });
+    // A dependency added on its own is checked before the groups, so that a cycle inside a
+    // linked group is named.
+    if deps_changed && dependency.is_some() {
+        check_card_dependencies(&session.cards, &added)?;
+    }
 
     let linked_folders =
         load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
@@ -3449,7 +3473,7 @@ pub(crate) async fn update_session_card_once(
     if owner_input_changed {
         route_cards(&mut session, &[&card_snapshot.code])?;
     }
-    if deps_changed {
+    if deps_changed && dependency.is_none() {
         check_card_dependencies(&session.cards, &added)?;
     }
     if edited {
@@ -3713,13 +3737,7 @@ async fn add_card_dependency(
     Json(req): Json<AddCardDependencyRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let code = req.prerequisite_code.trim().to_owned();
-    edit_card_dependencies(&state, id, card_id, |deps| {
-        if !deps.contains(&code) {
-            deps.push(code.clone());
-        }
-        Ok(())
-    })
-    .await
+    edit_card_dependencies(&state, id, card_id, CardDependencyEdit::Add(code)).await
 }
 
 /// The card no longer waits for the card `depends_on_code`.
@@ -3727,45 +3745,22 @@ async fn remove_card_dependency(
     State(state): State<AppState>,
     AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
 ) -> Result<Json<Session>, Spec002ApiError> {
-    edit_card_dependencies(&state, id, card_id, |deps| {
-        let before = deps.len();
-        deps.retain(|d| *d != code);
-        if deps.len() == before {
-            let why = format!("The card does not wait for '{code}'");
-            return Err(Spec002ApiError::not_found(why));
-        }
-        Ok(())
-    })
-    .await
+    edit_card_dependencies(&state, id, card_id, CardDependencyEdit::Remove(code)).await
 }
 
-/// Changes one card's dependencies with `edit` on the card as read, then saves them as an edit
-/// of the card ([`change_card`]): the same rule, and an unknown code or a cycle refused (422,
-/// checked first on the board as read so that a cycle inside a linked group is named).
+/// Saves one changed dependency as an edit of the card ([`change_card`]): the same rule, the
+/// new list built from the card as the write reads it, and an unknown code or a cycle refused
+/// (422, the cycle named also inside a linked group).
 async fn edit_card_dependencies(
     state: &AppState,
     id: String,
     card_id: String,
-    edit: impl FnOnce(&mut Vec<String>) -> Result<(), Spec002ApiError>,
+    change: CardDependencyEdit,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
     let (store, session) = find_session_store_for_write(state, &session_id).await?;
-    let mut cards = session.cards.clone();
-    let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Card '{card_id}' not found in session '{session_id}'"
-        )));
-    };
-    let before = card.depends_on_codes.clone();
-    edit(&mut card.depends_on_codes)?;
-    let deps = card.depends_on_codes.clone();
-    let added: Vec<String> = (deps.iter())
-        .filter(|d| !before.contains(d))
-        .cloned()
-        .collect();
-    check_card_dependencies(&cards, &added)?;
     let req = UpdateSessionCardRequest {
-        depends_on_codes: Some(deps),
+        depends_on_codes: None,
         title: None,
         brief: None,
         acceptance_criteria: None,
@@ -3780,7 +3775,7 @@ async fn edit_card_dependencies(
         later: None,
         preselected: None,
     };
-    change_card(state, &store, session, &card_id, req).await
+    change_card(state, &store, session, &card_id, req, Some(change)).await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -4212,22 +4207,6 @@ pub(crate) fn apply_card_drafts(
         {
             if check_edit(existing, run).is_err() {
                 continue;
-            }
-            if let Some(ref next_fid) = cleaned_folder_id
-                && existing.column != BoardColumn::Backlog
-                && existing.folder_id.as_deref() != Some(next_fid.as_str())
-            {
-                return Err(Spec002ApiError::unprocessable(
-                    "Card folder_id cannot be changed outside Backlog",
-                    vec![FieldValidationError {
-                        field: "folder_id".to_owned(),
-                        code: "folder_locked_outside_backlog".to_owned(),
-                        message: format!(
-                            "Cannot change folder_id on card '{}' once it has moved out of Backlog",
-                            existing.code
-                        ),
-                    }],
-                ));
             }
             existing.title = trimmed_title.clone();
             existing.brief = draft.brief;
