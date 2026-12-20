@@ -12,15 +12,16 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::catalog::EstimateRange;
 use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
-    Blake3Hash, BoardColumn, CardId, ComposedPromptBundle, DocumentSyncDirection, FlowId,
+    Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle, DocumentSyncDirection, FlowId,
     FlowSettings, FlowValue, GitIdentitySource, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
-    OutputContract, OutputKind, OutputValidationRecord, ProjectId, QuotaStatus, RunEvent, RunId,
-    RunStatus, SessionId, SessionStatus, StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId,
-    TurnStatus,
+    OutputContract, OutputKind, OutputValidationRecord, ProjectId, ProtectedDocumentSnapshot,
+    QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt,
+    StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -241,6 +242,273 @@ pub struct GateDecisionRequest {
 pub struct SelectCardsRequest {
     pub expected_version: NonZeroU32,
     pub card_ids: Vec<CardId>,
+}
+
+/// One dependency between two cards of a session, by card code: `card_code` waits for
+/// `prerequisite_code` (an entry of the card's `depends_on_codes`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardDependencyEdge {
+    pub prerequisite_code: String,
+    pub card_code: String,
+}
+
+/// Cards that may run together: every prerequisite of a card in wave `number` is Done or in
+/// an earlier wave. Waves count from 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PlanWave {
+    pub number: NonZeroU32,
+    pub card_codes: Vec<String>,
+}
+
+/// A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
+/// never stored. Done cards and cards put off for later are in no wave. Every rule the Plan view
+/// shows is decided here, so the UI repeats none of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionPlanResponse {
+    pub session_id: SessionId,
+    pub waves: Vec<PlanWave>,
+    pub edges: Vec<CardDependencyEdge>,
+    /// The longest chain of dependent cards still to do, first prerequisite first (the engine's
+    /// longest chain; one name on the wire).
+    pub critical_path_codes: Vec<String>,
+    /// How many cards may run at once: the per-card step's `max_parallel_cards`, else the
+    /// session's default. `None` when no step runs one card at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_cards: Option<NonZeroU32>,
+    /// Cards put off for later (`SessionCard::later`) and the cards that wait on them, in no
+    /// wave.
+    pub later_codes: Vec<String>,
+    /// Cards still to do that wait, directly or through other cards, on a Blocked card or on a
+    /// card that no longer exists.
+    pub waiting_on_blocked_codes: Vec<String>,
+    /// The cards ticked in advance at the next selection, and the ones Select wave 1 ticks:
+    /// the Backlog cards of wave 1 that wait on no missing card (never a card put off for
+    /// later, Blocked or at work).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preselected_codes: Vec<String>,
+}
+
+/// An API-equivalent cost range in US dollars, from the model prices in the harness definition
+/// files. The app never bills: on a subscription this is what the same tokens would cost.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct UsdRange {
+    #[specta(type = specta_typescript::Number)]
+    pub min: f64,
+    #[specta(type = specta_typescript::Number)]
+    pub max: f64,
+}
+
+/// Where the numbers of an estimate came from, shown with it as its label.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum EstimateProvenance {
+    /// The `estimate_defaults` of this harness's definition file: the workspace has too few
+    /// finished cards of this size.
+    HarnessDefaults { harness_id: HarnessId },
+    /// The interquartile range of the active work of this workspace's finished cards of this
+    /// size.
+    History {
+        sample_count: u32,
+        /// The model the history was narrowed to, when there was enough of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+}
+
+/// Why an estimate has no USD range.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum UsdMissing {
+    /// Token usage is missing: these runs of the history reported none.
+    UsageMissing { run_ids: Vec<RunId> },
+    /// No price is known for the model: its harness definition file sets no `price_per_mtok`.
+    NoPrice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+}
+
+/// What one card of a size is expected to take, as labelled ranges.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CardEstimate {
+    pub size: CardSize,
+    /// Active work, in seconds.
+    pub duration_secs: EstimateRange,
+    /// Missing when token usage is missing: the history behind a `History` estimate came from
+    /// CLIs that report no tokens. A history estimate never borrows the harness defaults'
+    /// tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<EstimateRange>,
+    /// Missing when `tokens` is missing, or when the model has no price in its harness
+    /// definition file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd: Option<UsdRange>,
+    /// Why `usd` is missing; set exactly when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_missing: Option<UsdMissing>,
+    pub provenance: EstimateProvenance,
+}
+
+/// What the cards of a session still to do are expected to take, cards running side by side
+/// as the plan's waves allow. Recomputed as cards finish.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionEstimate {
+    /// Wall-clock time until the last card is done, in seconds.
+    pub duration_secs: EstimateRange,
+    /// Missing when any card's tokens are missing (usage is missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<EstimateRange>,
+    /// Missing when `tokens` is missing or any card's model has no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd: Option<UsdRange>,
+    pub cards: BTreeMap<CardId, CardEstimate>,
+    /// Cards still to do with no estimate at all (no defaults for their harness and no
+    /// history): the totals leave them out, so they are partial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unestimated_card_ids: Vec<CardId>,
+    #[specta(type = specta_typescript::Number)]
+    pub computed_at_utc_ms: i64,
+}
+
+/// What a card's runs took so far, from this workspace's recorded spans of active work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CardActual {
+    /// Active work, in seconds: the card's runs, runs side by side counted once. Human Review,
+    /// a wait for an answer, a pause and the queue are not in it.
+    #[specta(type = specta_typescript::Number)]
+    pub active_secs: u64,
+    /// Input tokens not read from the provider's cache.
+    #[specta(type = specta_typescript::Number)]
+    pub input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub output_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub cache_read_tokens: u64,
+    /// API-equivalent cost of those tokens. Missing when a run reported no usage or the model
+    /// has no price; `usd_missing` says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub usd: Option<f64>,
+    /// Why `usd` is missing; set exactly when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_missing: Option<UsdMissing>,
+    /// Runs whose CLI reported no token usage: the tokens above are incomplete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs_missing_usage: Vec<RunId>,
+}
+
+/// `GET /api/sessions/{id}/estimate`: computed on a read-only store, nothing is written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionEstimateResponse {
+    /// The cards still to do, computed now.
+    pub estimate: SessionEstimate,
+    /// What each card with recorded runs took so far, Done or not.
+    pub actuals: BTreeMap<CardId, CardActual>,
+    /// The minutes each appetite allows this session: its flow's own, else the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
+}
+
+/// The estimate shown before a session starts, when it has no cards yet: one card of each
+/// size, S first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PreRunEstimateResponse {
+    pub sizes: Vec<CardEstimate>,
+    /// The minutes each appetite allows a session of this flow: the flow's own, else the
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
+}
+
+/// An agent node a card may be given to: where a router edge of the session's flow leads for
+/// a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+/// `card.folder_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RouteTarget {
+    /// The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+    /// leads here (a route with no condition, a default route, or a step with no router).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub node_id: NodeId,
+    /// The name a card shows as its owner (`SessionCard::assigned_agent_name`).
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+}
+
+/// The owners a card in one folder of a session may get, computed from the flow's router edges
+/// on each read and never stored. `folder_id: None` is a card in no linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AvailableRoutesResponse {
+    pub session_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub routes: Vec<RouteTarget>,
+    /// `Some(true)`: the session has a per-card step whose owners are checked, so a card may
+    /// get only one of `routes` (none at all when it is empty). Not set: owners are not
+    /// checked and a card may go to any agent of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owners_checked: Option<bool>,
+}
+
+/// What a member of a round team does with the round's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundTeamRole {
+    /// Owns selected cards of the round and does their work.
+    Owner,
+    /// Checks the work of the round's owners.
+    Verifier,
+}
+
+/// One agent node working in the session's round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamMember {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    pub role: RoundTeamRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    /// The selected cards it works on this round, as the daemon used them: an owner's cards
+    /// route to it, a verifier's are owned by a node it checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_ids: Vec<CardId>,
+}
+
+/// An agent node of a round's per-card step, whether or not it works this round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundRosterNode {
+    pub node_id: NodeId,
+    pub agent_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<StepId>,
+    /// The agent nodes of its step whose work it checks: those that hand work on to it,
+    /// directly or through other agents of the step. It checks the work of a round in which
+    /// one of them owns a card, and only those cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<NodeId>,
+}
+
+/// Who works in one numbered round of a session: the agent nodes the round's selected cards
+/// use, and the round's step nodes that none of them uses (off-round, shown dimmed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct RoundTeamSummary {
+    /// The session's round (`Session::current_round` when it started).
+    pub round: u32,
+    pub members: Vec<RoundTeamMember>,
+    /// Nodes of the round's steps that no selected card uses. Empty until the round's
+    /// selection is decided (written when its per-card step starts).
+    pub off_round_node_ids: Vec<NodeId>,
+    /// Every agent node of the round's per-card steps, so the team can be worked out from the
+    /// cards ticked while the selection is still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roster: Vec<RoundRosterNode>,
+}
+
+/// Makes a card wait for another card of its session; refused when it would close a cycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AddCardDependencyRequest {
+    pub prerequisite_code: String,
 }
 
 /// Where a session holds before work starts: a node of its flow graph, or one card.
@@ -649,6 +917,10 @@ pub struct OutputEvidence {
     /// no limit; every changed file must fall under one of them otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// The owners a card may get, one entry per folder. A Cards output with a card no route
+    /// of its folder takes is refused. `None`: owners are not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_routes: Option<Vec<AvailableRoutesResponse>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -805,6 +1077,15 @@ pub enum SessionEvent {
         node_id: NodeId,
         result: OutputCheckResult,
     },
+    /// The step's `check_by` checker judged the turn's output. A failed check sends the
+    /// output back for revision or, past the step's retry cap, to a person.
+    SpecChecked {
+        turn_id: TurnId,
+        attempt: SpecCheckAttempt,
+        /// The documents this passing check made read-only for later steps, as they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<Vec<ProtectedDocumentSnapshot>>,
+    },
     GateOpened {
         gate_id: GateId,
         kind: GateKind,
@@ -928,6 +1209,19 @@ pub enum SessionEvent {
     /// The first Done card of this top-level session reached a target branch. Recorded once.
     FirstVersionDelivered {
         delivery_id: DeliveryId,
+    },
+    /// The session's estimate was computed again, from its cards still to do. The first one
+    /// logged is the session's `first_estimate`; the latest is its `current_estimate`.
+    PlanEstimated {
+        estimate: SessionEstimate,
+    },
+    /// The session's active work went past its appetite. Logged once; work goes on.
+    AppetiteExceeded {
+        /// The resolved size, never `Auto`.
+        appetite: crate::AppetiteChoice,
+        appetite_minutes: u32,
+        #[specta(type = specta_typescript::Number)]
+        active_secs: u64,
     },
     /// Git commits as someone else in this folder than when the session started (compared in
     /// memory); the merge went ahead with the identity from `source`. Stored in the session's
@@ -1517,6 +1811,42 @@ pub struct AgentMessageRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_estimated_and_pre_run_estimates_round_trip_with_their_provenance()
+    -> Result<(), serde_json::Error> {
+        let event = r#"{"type":"plan_estimated","estimate":{"duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"usd":{"min":0.4,"max":1.2},"cards":{"crd_1":{"size":"M","duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"provenance":{"source":"history","sample_count":7,"model":"m-1"}},"crd_2":{"size":"S","duration_secs":{"min":60,"max":300},"provenance":{"source":"history","sample_count":5}}},"unestimated_card_ids":["crd_3"],"computed_at_utc_ms":1}}"#;
+        let pre_run = r#"{"sizes":[{"size":"S","duration_secs":{"min":60,"max":300},"tokens":{"min":1000,"max":5000},"usd":{"min":0.01,"max":0.05},"provenance":{"source":"harness_defaults","harness_id":"claude"}}]}"#;
+        let parsed: SessionEvent = serde_json::from_str(event)?;
+        assert_eq!(serde_json::to_string(&parsed)?, event);
+        let parsed: PreRunEstimateResponse = serde_json::from_str(pre_run)?;
+        assert_eq!(serde_json::to_string(&parsed)?, pre_run);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_dtos_read_their_wire_form_and_waves_count_from_one() -> Result<(), serde_json::Error> {
+        let plan = r#"{"session_id":"ses_1","waves":[{"number":1,"card_codes":["A-1"]},{"number":2,"card_codes":["A-2"]}],"edges":[{"prerequisite_code":"A-1","card_code":"A-2"}],"critical_path_codes":["A-1","A-2"],"max_parallel_cards":2,"later_codes":["A-3"],"waiting_on_blocked_codes":["A-2"]}"#;
+        let uncapped = r#"{"session_id":"ses_1","waves":[],"edges":[],"critical_path_codes":[],"later_codes":[],"waiting_on_blocked_codes":[]}"#;
+        // (wire form, whether it reads): a wave numbered 0 is refused; no cap writes no key.
+        for (json, reads) in [
+            (plan, true),
+            (uncapped, true),
+            (
+                r#"{"session_id":"ses_1","waves":[{"number":0,"card_codes":[]}],"edges":[],"critical_path_codes":[],"later_codes":[],"waiting_on_blocked_codes":[]}"#,
+                false,
+            ),
+        ] {
+            let parsed = serde_json::from_str::<SessionPlanResponse>(json);
+            assert_eq!(parsed.is_ok(), reads, "{json}");
+            if let Ok(parsed) = parsed {
+                assert_eq!(serde_json::to_string(&parsed)?, json);
+            }
+        }
+        let req: AddCardDependencyRequest = serde_json::from_str(r#"{"prerequisite_code":"A-1"}"#)?;
+        assert_eq!(req.prerequisite_code, "A-1");
+        Ok(())
+    }
 
     #[test]
     fn restart_policy_banner_and_continuation_read_their_wire_form() -> Result<(), serde_json::Error>

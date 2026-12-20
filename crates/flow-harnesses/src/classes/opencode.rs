@@ -301,10 +301,13 @@ fn parse_opencode_json(
                     .or_else(|| first_non_empty_str(map, &["text"]))
                     .unwrap_or_default()
                     .to_owned();
-                events.push(HarnessStreamEvent::Final {
-                    text,
-                    json: Some(Value::Object(map.clone())),
+                // The step's end carries usage and no answer: never the `result` port's value.
+                // Its `Result` says the answer ended well, which clears an error it recovered from.
+                events.push(HarnessStreamEvent::Result {
+                    text: text.clone(),
+                    json: None,
                 });
+                events.push(HarnessStreamEvent::Final { text, json: None });
             }
             events
         }
@@ -464,5 +467,82 @@ mod tests {
                 raw: Some(r#"{"type":"telemetry_heartbeat","sessionID":"ses_oc_1"}"#.to_owned()),
             }]
         );
+    }
+
+    /// Folds a stream as the runner does, and keeps the usage events it read.
+    fn fold(lines: &[&str]) -> (crate::runner::StreamSummary, Vec<HarnessStreamEvent>) {
+        let mut summary = crate::runner::StreamSummary::default();
+        let mut usage = Vec::new();
+        for line in lines {
+            let events = OpenCodeHarness.parse_stream_line(line, StreamSource::Stdout);
+            usage.extend(
+                (events.iter())
+                    .filter(|e| matches!(e, HarnessStreamEvent::Usage { .. }))
+                    .cloned(),
+            );
+            summary.fold_events(StreamSource::Stdout, events);
+        }
+        (summary, usage)
+    }
+
+    #[test]
+    fn opencode_recorded_stream_gives_its_answer_and_no_result_object() {
+        let stream = include_str!("../../../../tests/fixtures/streams/opencode.jsonl");
+        let (summary, usage) = fold(&stream.lines().collect::<Vec<_>>());
+        assert_eq!(
+            (
+                summary.text.as_str(),
+                summary.result_json,
+                summary.stream_error
+            ),
+            ("OpenCode stream parsed.", None, None)
+        );
+        let tokens = TokenUsage {
+            input_tokens: 150,
+            output_tokens: 45,
+        };
+        assert_eq!(summary.token_usage, tokens.clone());
+        assert_eq!(
+            usage,
+            vec![HarnessStreamEvent::Usage {
+                usage: tokens,
+                scope: UsageScope::Delta,
+                model: None,
+                cache_write_tokens: Some(10),
+                cached_input_tokens: Some(60),
+                reasoning_tokens: Some(12),
+                cost_usd: Some(0.0042),
+            }]
+        );
+    }
+
+    const OC_ERROR: &str = r#"{"type":"error","error":{"message":"local server unreachable"}}"#;
+    const OC_ANSWER: &str = r#"{"type":"text","part":{"type":"text","text":"Recovered."}}"#;
+
+    #[test]
+    fn an_opencode_step_that_recovers_from_an_error_succeeds() {
+        let end = r#"{"type":"step_finish","part":{"type":"step-finish","reason":"stop","tokens":{"input":1,"output":1}}}"#;
+        let (summary, _) = fold(&[OC_ERROR, OC_ANSWER, end]);
+        assert_eq!(
+            (
+                summary.text.as_str(),
+                summary.result_json,
+                summary.stream_error
+            ),
+            ("Recovered.", None, None)
+        );
+    }
+
+    #[test]
+    fn an_opencode_error_with_no_successful_end_still_fails() {
+        // A step that goes on to a tool call does not end the answer.
+        let tool_step = r#"{"type":"step_finish","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":1,"output":1}}}"#;
+        for lines in [
+            &[OC_ERROR, OC_ANSWER][..],
+            &[OC_ERROR, OC_ANSWER, tool_step],
+        ] {
+            let (summary, _) = fold(lines);
+            assert!(summary.stream_error.is_some(), "{lines:?}");
+        }
     }
 }

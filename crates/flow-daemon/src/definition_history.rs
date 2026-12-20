@@ -28,7 +28,8 @@ use crate::{
     definitions::{atomic_write_file, ensure_no_secret},
     error::{DaemonError, Spec002ApiError},
     flow_configs::{
-        compile_restored_flow_config, persist_flow_file_with_settings, validate_safe_flow_id,
+        FlowFileSource, compile_restored_flow_config, persist_flow_file_with_settings,
+        validate_safe_flow_id,
     },
     projects_db::WorkspaceListEntry,
     projects_routes::{find_agent_location, save_agent},
@@ -36,7 +37,7 @@ use crate::{
     workspace_stores::WorkspaceSearch,
 };
 
-const HISTORY_DIR: &str = ".history";
+pub(crate) const HISTORY_DIR: &str = ".history";
 static DEFINITION_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) async fn lock_definition_writes() -> tokio::sync::MutexGuard<'static, ()> {
@@ -85,7 +86,7 @@ pub(crate) fn etag_header(rev: u32) -> HeaderMap {
         .unwrap_or_default()
 }
 
-fn summary_at(
+pub(crate) fn summary_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     idx: usize,
@@ -489,7 +490,7 @@ pub(crate) fn map_path_err(err: std::io::Error) -> DaemonError {
     }
 }
 
-fn detail_at(
+pub(crate) fn detail_at(
     kind: VersionedEntityKind,
     asc: &[StoredVersionFile],
     rev: u32,
@@ -501,10 +502,26 @@ fn detail_at(
     })
 }
 
-fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
+pub(crate) fn stored_version(dir: &Path, rev: u32) -> Option<StoredVersionFile> {
     read_versions_ascending(dir)
         .into_iter()
         .find(|v| v.revision == rev)
+}
+
+/// The `definition_version` that revision `rev` of the global agent `agent_id` recorded: the
+/// file a restore of it writes carries it (as a flow restore carries its revision's), not the
+/// current file's. None when the revision recorded none.
+pub(crate) fn restored_agent_version(
+    data_dir: &Path,
+    agent_id: &AgentId,
+    rev: u32,
+) -> Option<std::num::NonZeroU32> {
+    let dir = agent_history_dir_for(data_dir, None, agent_id).ok()?;
+    let mut target = stored_version(&dir, rev)?;
+    let version = target.definition.get_mut("definition_version")?.take();
+    flow_contracts::deserialize_definition_version(version)
+        .ok()
+        .flatten()
 }
 
 /// Restores a version as a new one. With `If-Match`, a definition saved since that revision is
@@ -590,13 +607,14 @@ async fn restore_flow_version(
     let target = stored_version(&dir, revision)
         .ok_or_else(|| DaemonError::NotFound(format!("version {revision} not found")))?;
     let (config, graph) = compile_restored_flow_config(&flow_id, target.definition)?;
-    // Every setting comes back as the version had it, not only the YOLO part its graph carries.
+    // Every setting comes back as the version had it, not only the YOLO part its graph carries,
+    // and so does the version's appetite policy.
     let new_rev = persist_flow_file_with_settings(
         &state.db,
         &state.data_dir,
         &graph,
         Some(revision),
-        Some(config.settings.unwrap_or_default()),
+        Some(FlowFileSource::of(&config)),
         None,
     )
     .await?;

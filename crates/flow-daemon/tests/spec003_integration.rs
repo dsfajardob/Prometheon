@@ -844,6 +844,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
         &format!("/api/sessions/{}/cards/{}", session.id, card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,
@@ -1825,7 +1827,8 @@ async fn session_cards_folder_scope_linked_groups_and_copy_to_project() -> TestR
                 group_name: None,
                 folder_id: Some(fld_a.clone()),
                 group_id: Some("grp_auth".to_owned()),
-                size: CardSize::M,
+                size: Some(CardSize::M),
+                later: None,
             }],
         })?),
     )
@@ -2420,7 +2423,8 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
                     group_name: None,
                     folder_id: None,
                     group_id: None,
-                    size: CardSize::M,
+                    size: Some(CardSize::M),
+                    later: None,
                 },
                 flow_contracts::StructuredCardDraft {
                     code: Some("C-3".to_owned()),
@@ -2433,7 +2437,8 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
                     group_name: None,
                     folder_id: None,
                     group_id: None,
-                    size: CardSize::S,
+                    size: Some(CardSize::S),
+                    later: None,
                 },
             ],
         })?),
@@ -2449,6 +2454,8 @@ async fn spec_linked_session_materialization_skip_turn_and_revision_lifecycle() 
         &format!("/api/sessions/{}/cards/{}", ses1.id, started_card_id),
         Some(serde_json::to_value(UpdateSessionCardRequest {
             keep_unfinished_branch: None,
+            later: None,
+            preselected: None,
             title: None,
             brief: None,
             acceptance_criteria: None,

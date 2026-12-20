@@ -1,7 +1,12 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
-import { computeSessionUsage, useNavigationStore } from '@prometheon/domain';
+import {
+  buildRunPriceLookup,
+  computeSessionUsage,
+  useAgentRosterStore,
+  useNavigationStore,
+} from '@prometheon/domain';
 import { Button, SectionHeading, StatTile } from '@prometheon/ui';
 import {
   formatDurationCompact,
@@ -17,7 +22,16 @@ export interface UsageViewProps {
 export function UsageView(props: UsageViewProps): ReactElement {
   const { session } = props;
 
-  const usage = useMemo(() => computeSessionUsage(session), [session]);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const agents = useAgentRosterStore((state) => state.agents);
+  const priceOf = useMemo(
+    () => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents),
+    [harnesses, agents],
+  );
+  const usage = useMemo(
+    () => computeSessionUsage(session, priceOf),
+    [session, priceOf],
+  );
   const totalTokens = usage.inputTokens + usage.outputTokens;
 
   return (
@@ -68,7 +82,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
           <StatTile label="Billed" value={formatUsd(usage.billedUsd)} />
           <StatTile
             label="API-equivalent"
-            value={formatUsd(usage.apiEquivalentUsd)}
+            value={
+              usage.apiEquivalentUsd === null
+                ? 'No price'
+                : formatUsd(usage.apiEquivalentUsd)
+            }
             hint="What the same tokens would cost on the API"
           />
         </div>
@@ -180,7 +198,9 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {formatUsd(row.billedUsd)}
                     </td>
                     <td className="px-3 py-2.5 text-right text-foreground">
-                      {formatUsd(row.apiEquivalentUsd)}
+                      {row.apiEquivalentUsd === null
+                        ? 'No price'
+                        : formatUsd(row.apiEquivalentUsd)}
                     </td>
                   </tr>
                 ))

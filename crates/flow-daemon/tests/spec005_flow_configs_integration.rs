@@ -245,12 +245,51 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     assert_eq!(doc.config.rounds.len(), 0);
     assert_eq!(doc.config.turns.len(), 5);
     assert_eq!(doc.config.turns[0].output_name.as_deref(), Some("spec"));
-    assert_eq!(doc.config.turns[0].conversation_turns, Some(4));
+    // Spec runs PM then Architect once each, checked by its QA node and locked.
+    assert_eq!(doc.config.turns[0].conversation_turns, None);
+    assert_eq!(
+        doc.config.turns[0].check_by.as_ref().map(|n| n.as_str()),
+        Some("agent-qa-spec")
+    );
     assert_eq!(doc.config.turns[1].output_name.as_deref(), Some("cards"));
-    assert_eq!(doc.config.loops.len(), 1);
+    assert_eq!(doc.config.loops.len(), 2);
     assert_eq!(doc.config.loops[0].node_id.as_str(), "dev-loop");
+    assert_eq!(doc.config.loops[1].node_id.as_str(), "int-loop");
     assert!(!doc.config.agents.is_empty());
     assert!(!doc.config.connections.is_empty());
+
+    // A step's conversation turns reach the config file: a flow saved from the template with
+    // a four-turn Spec conversation.
+    let mut talking = templates
+        .iter()
+        .find(|t| t.id.as_str() == "tpl_software_factory")
+        .ok_or("missing tpl_software_factory template")?
+        .clone();
+    talking.id = FlowId::from("flw_talking_spec");
+    let meta = talking.ui_meta.as_mut().ok_or("template ui_meta")?;
+    meta.is_template = false;
+    meta.config_file_path = None;
+    meta.turns
+        .first_mut()
+        .ok_or("template has no step")?
+        .conversation_turns = Some(4);
+    let (put_status, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_talking_spec",
+        Some(serde_json::to_value(&talking)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+    let (talk_status, talk_doc): (_, FlowConfigFileDocument) = send_json(
+        &daemon,
+        Method::GET,
+        "/api/flows/flw_talking_spec/config-file",
+        None,
+    )
+    .await?;
+    assert_eq!(talk_status, StatusCode::OK);
+    assert_eq!(talk_doc.config.turns[0].conversation_turns, Some(4));
 
     daemon.shutdown().await;
     Ok(())
@@ -270,7 +309,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     .await?;
     assert_eq!(dup_status, StatusCode::CREATED);
     assert_ne!(duplicated.id, FlowId::from("tpl_software_factory"));
-    assert_eq!(duplicated.name, "Software Factory Copy");
+    assert_eq!(duplicated.name, "Standard product team Copy");
     assert!(flow_template_config_path(data_dir.path(), &duplicated.id).exists());
 
     let (list_status, all_templates): (_, Vec<FlowGraph>) =
@@ -429,6 +468,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_exec"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -446,6 +486,10 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             is_template: false,
             template_badge: None,
@@ -702,6 +746,7 @@ fn build_single_agent_test_flow(
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: StepId::from("turn_1"),
                 order_index: 1,
                 title: "1 Execute".to_owned(),
@@ -719,6 +764,10 @@ fn build_single_agent_test_flow(
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             is_template: false,
             template_badge: None,
@@ -1067,6 +1116,95 @@ async fn restoring_a_flow_version_brings_back_every_setting_it_had() -> TestResu
     Ok(())
 }
 
+/// The appetite policy and the definition version travel with the flow file like its settings:
+/// an import takes the imported file's, a canvas save keeps the stored file's, a duplicate copies
+/// the source's and a restored version brings back the one it had. `update_available_version` is
+/// never written to the file.
+#[tokio::test]
+async fn the_appetite_policy_survives_every_flow_write() -> TestResult {
+    let data_dir = TempDir::new()?;
+    let daemon = start_spec005_daemon(data_dir.path()).await?;
+    let policy = serde_json::json!([{"small_minutes": 20, "medium_minutes": 90,
+        "large_minutes": 480, "overflow_ratio": 1.25}, 2]);
+    let later = serde_json::json!([{"small_minutes": 30, "medium_minutes": 120,
+        "large_minutes": 600, "overflow_ratio": 2.0}, 3]);
+    // The appetite policy and the definition version of the stored file.
+    let saved_appetite = |id: &FlowId| -> TestResult<serde_json::Value> {
+        let text = std::fs::read_to_string(flow_config_path(data_dir.path(), id))?;
+        let file: serde_json::Value = serde_json::from_str(&text)?;
+        assert_eq!(file.get("update_available_version"), None, "{text}");
+        let field = |key: &str| file.get(key).cloned().unwrap_or_default();
+        Ok(serde_json::json!([
+            field("appetite"),
+            field("definition_version")
+        ]))
+    };
+    let mut file = settings_flow_file("flw_appetite", &serde_json::json!({"max_rounds": 2}));
+    file["appetite"] = policy[0].clone();
+    file["definition_version"] = policy[1].clone();
+    file["update_available_version"] = serde_json::json!(9);
+
+    let (status, imported): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/import",
+        Some(file.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut checks = vec![("import", saved_appetite(&imported.id)?, policy.clone())];
+
+    let graph = serde_json::to_value(&imported)?;
+    let (status, _) = send_raw(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_appetite",
+        Some(graph.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push(("graph save", saved_appetite(&imported.id)?, policy.clone()));
+
+    let (status, copy): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_appetite/duplicate",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    checks.push(("duplicate", saved_appetite(&copy.id)?, policy.clone()));
+
+    // The file gets another policy, a canvas save keeps it; then version 1 comes back.
+    file["appetite"] = later[0].clone();
+    file["definition_version"] = later[1].clone();
+    let path = flow_config_path(data_dir.path(), &imported.id);
+    std::fs::write(&path, serde_json::to_string_pretty(&file)?)?;
+    let (status, _) =
+        send_raw(&daemon, Method::PUT, "/api/flows/flw_appetite", Some(graph)).await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push((
+        "graph save over an edited file",
+        saved_appetite(&imported.id)?,
+        later,
+    ));
+    let (status, _) = send_raw(
+        &daemon,
+        Method::POST,
+        "/api/flows/flw_appetite/versions/1/restore",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    checks.push(("version restore", saved_appetite(&imported.id)?, policy));
+
+    for (write, saved, want) in checks {
+        assert_eq!(saved, want, "{write}");
+    }
+    daemon.shutdown().await;
+    Ok(())
+}
+
 /// A flow made from a template keeps every setting of the template, not only its YOLO part.
 #[tokio::test]
 async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestResult {
@@ -1079,6 +1217,7 @@ async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestR
     let mut template: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(shipped)?)?;
     template["flow_id"] = serde_json::json!("tpl_settings");
     template["settings"] = settings.clone();
+    template["definition_version"] = serde_json::json!(4);
     std::fs::write(
         flow_template_config_path(data_dir.path(), &FlowId::from("tpl_settings")),
         serde_json::to_string_pretty(&template)?,
@@ -1097,6 +1236,9 @@ async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestR
         saved_settings(data_dir.path(), &FlowId::from(flow_id))?,
         settings
     );
+    let path = flow_config_path(data_dir.path(), &FlowId::from(flow_id));
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    assert_eq!(file["definition_version"], serde_json::json!(4));
     daemon.shutdown().await;
     Ok(())
 }

@@ -3,6 +3,8 @@ use std::{cmp::Ordering, collections::BTreeMap};
 use flow_contracts::{FlowValue, NodeId, PortId, ports};
 use serde_json::{Value, json};
 
+use crate::output_checks::answer_approval;
+
 /// Whitelisted top-level root identifiers permitted in safe flow expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExprRoot {
@@ -12,6 +14,7 @@ pub enum ExprRoot {
     Iteration,
     Context,
     Verdict,
+    Approved,
 }
 
 impl ExprRoot {
@@ -24,6 +27,7 @@ impl ExprRoot {
             "iteration" => Some(Self::Iteration),
             "context" => Some(Self::Context),
             "verdict" => Some(Self::Verdict),
+            "approved" => Some(Self::Approved),
             _ => None,
         }
     }
@@ -37,6 +41,7 @@ impl ExprRoot {
             Self::Iteration => "iteration",
             Self::Context => "context",
             Self::Verdict => "verdict",
+            Self::Approved => "approved",
         }
     }
 }
@@ -418,7 +423,7 @@ impl<'a> Parser<'a> {
             Token::Ident(name) => {
                 let Some(root) = ExprRoot::from_ident(&name) else {
                     return Err(format!(
-                        "unknown identifier '{name}'; allowed roots are output, card, tag, iteration, context, verdict"
+                        "unknown identifier '{name}'; allowed roots are output, card, tag, iteration, context, verdict, approved"
                     ));
                 };
                 let mut fields = Vec::new();
@@ -747,7 +752,9 @@ fn find_aux_json(outputs: &BTreeMap<PortId, FlowValue>) -> Option<Value> {
 }
 
 /// Builds the standard evaluation JSON context (`output`, `tag`, `verdict`, `card`, `iteration`,
-/// `context`) from a primary [`FlowValue`] and optional sibling port outputs.
+/// `context`, `approved`) from a primary [`FlowValue`] and optional sibling port outputs.
+/// `approved` is [`answer_approval`] of the node's `text` and `result` ports, else of the
+/// primary value; `null` when neither can be read.
 #[must_use]
 pub(crate) fn build_eval_context(
     primary: &FlowValue,
@@ -824,6 +831,13 @@ pub(crate) fn build_eval_context(
             })
         });
 
+    let port = |id: &str| all_outputs.and_then(|outputs| outputs.get(&PortId::from(id)));
+    let approved = answer_approval(
+        port(ports::HARNESS_OUT_TEXT),
+        port(ports::HARNESS_OUT_RESULT),
+    )
+    .or_else(|| answer_approval(Some(primary), None));
+
     json!({
         "output": effective_json,
         "tag": extracted_tag,
@@ -831,6 +845,7 @@ pub(crate) fn build_eval_context(
         "card": card,
         "iteration": iteration,
         "context": context,
+        "approved": approved,
     })
 }
 

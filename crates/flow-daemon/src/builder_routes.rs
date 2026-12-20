@@ -779,8 +779,20 @@ async fn save_draft(
             Some(path) => tokio::fs::read_to_string(path).await.ok(),
             None => None,
         };
+        let mut config = a.config;
+        // A global agent keeps its stored file's version (none included); only a first copy of a
+        // shipped agent takes the shipped one. A project agent has no file.
+        if path.is_some() {
+            config.definition_version = crate::definition_updates::version_to_write(
+                crate::definition_updates::ShippedKind::Agents,
+                p.id.as_str(),
+                config.definition_version,
+                stored.as_deref(),
+                None,
+            );
+        }
         let body = definition_file_body(
-            &a.config,
+            &config,
             stored.as_deref(),
             &format!("agent '{}'", p.id),
             flow_contracts::AGENT_FILE_SCHEMA_VERSION,
@@ -788,7 +800,7 @@ async fn save_draft(
         let hash = content_hash(&body);
         agents.push(SavedAgentWrite {
             profile: p,
-            config: a.config,
+            config,
             path,
             body,
             hash,
@@ -800,7 +812,13 @@ async fn save_draft(
         validate_flow_for_write(&g)?;
         let path = flow_config_path(&st.data_dir, &g.id);
         let stored = tokio::fs::read_to_string(&path).await.ok();
-        let (cfg, body) = builder_flow_file_for_save(&mut g, f.config.settings, stored.as_deref())?;
+        let (cfg, body) = builder_flow_file_for_save(
+            &mut g,
+            f.config.settings,
+            f.config.appetite,
+            f.config.definition_version,
+            stored.as_deref(),
+        )?;
         let hash = flow_index_hash(&body);
         flows.push(SavedFlowWrite {
             graph: g,

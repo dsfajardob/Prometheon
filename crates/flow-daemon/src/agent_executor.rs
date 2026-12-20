@@ -28,6 +28,7 @@ use flow_engine::{
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
+    prompt_composer::node_output_contract,
     resolve_agent,
 };
 use tokio::sync::mpsc;
@@ -366,6 +367,33 @@ pub struct SessionRunContext {
     pub resume: Option<RunId>,
     /// Where the run holds before nodes start; `None` holds nowhere.
     pub breakpoints: Option<crate::breakpoints_routes::SessionBreakpoints>,
+    /// The owners a card may get in each folder, told to Cards and Verdict agents.
+    pub owner_routes: Vec<flow_contracts::AvailableRoutesResponse>,
+    /// The session's appetite, told to its spec and planning steps.
+    pub appetite: Option<ComposedPromptPart>,
+    /// The nodes not told `appetite`: in a spec step, the writers another writer of it feeds.
+    pub no_appetite: BTreeSet<NodeId>,
+    /// The output kind each agent node asks for itself (`required_output`): its prompt names
+    /// that kind as the expected output ([`node_output_contract`]).
+    pub node_kinds: BTreeMap<NodeId, OutputKind>,
+}
+
+/// The output kind each agent node of an authored `flow` asks for itself, for
+/// [`SessionRunContext::node_kinds`].
+#[must_use]
+pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
+    (flow.nodes.iter())
+        .filter_map(|n| {
+            let NodeKind::Agent {
+                required_output: Some(kind),
+                ..
+            } = &n.kind
+            else {
+                return None;
+            };
+            Some((n.id.clone(), *kind))
+        })
+        .collect()
 }
 
 /// The session side of a step run's invocations: their ids.
@@ -408,6 +436,7 @@ pub fn apply_session_context(
             NodeKind::Harness {
                 prompt_template,
                 static_vars,
+                output_globs,
                 ..
             },
             Some(plan),
@@ -415,6 +444,8 @@ pub fn apply_session_context(
         else {
             continue;
         };
+        let kind = ctx.node_kinds.get(&node.id).copied();
+        let contract = node_output_contract(&plan.snapshot.output_contract, kind, output_globs);
         let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
         let peers = consultable_peers(node_lines, &names);
         let pin = pinned.get(&node.id);
@@ -437,12 +468,18 @@ pub fn apply_session_context(
                 first_holder: false,
             }),
             consultable_peers: &peers,
-            output_contract: &plan.snapshot.output_contract,
+            output_contract: &contract,
+            owner_routes: &ctx.owner_routes,
         });
         // Plugin context opens the prompt through its own value, never through session.context.
         let (plugin_parts, mut extra): (Vec<_>, Vec<_>) = (bundle.main_parts.into_iter())
             .filter(|p| p.origin != PromptPartOrigin::MainTemplate)
             .partition(|p| p.origin == PromptPartOrigin::PluginContext);
+        extra.extend(
+            ctx.appetite
+                .clone()
+                .filter(|_| !ctx.no_appetite.contains(&node.id)),
+        );
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
@@ -494,6 +531,9 @@ pub struct InvocationBridge {
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     /// The project's read-only folders, set on every invocation.
     read_only: Vec<PathBuf>,
+    /// Whether a shell-less code agent's work is committed when it hands it in (the run's
+    /// workspace is a Git workspace, so its nodes work in run worktrees).
+    submit_commits: bool,
     /// The plugin MCP server each node's command line carries, checked again at every launch.
     plugin_servers: BTreeMap<NodeId, WiredPluginServer>,
 }
@@ -512,8 +552,17 @@ impl InvocationBridge {
             session: None,
             talk: BTreeMap::new(),
             read_only: Vec::new(),
+            submit_commits: false,
             plugin_servers: BTreeMap::new(),
         }
+    }
+
+    /// With `on` (a run in a Git workspace), commits the run worktree changes of each code
+    /// agent that cannot run a shell (so cannot commit) once its CLI succeeded.
+    #[must_use]
+    pub fn with_submit_commits(mut self, on: bool) -> Self {
+        self.submit_commits = on;
+        self
     }
 
     /// Sets `dirs` as the read-only folders of every invocation.
@@ -709,6 +758,9 @@ impl HarnessAdapter for InvocationBridge {
             expected_output: None,
             start_ref: None,
         };
+        let (workdir, node_id, iteration) =
+            (req.workdir.clone(), req.node_id.clone(), req.iteration);
+        let run_id = req.run_id.clone();
         // Wired for tools: granted ones, or a host module's offered to this node's work.
         let modules = &self.runner.tools.host_modules;
         let offered = modules.has_offers(&req.run_id, &req.node_id, PluginRunKind::Work);
@@ -752,6 +804,21 @@ impl HarnessAdapter for InvocationBridge {
                     .error_message
                     .unwrap_or_else(|| "The CLI did not run.".to_owned()),
             )),
+            // A code agent that cannot run a shell has its work committed on submit, through the
+            // worktree driver's checkpoint, in its run worktree only.
+            (None, Some(outcome))
+                if self.submit_commits
+                    && outcome.exit_code == 0
+                    && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
+                    && !snapshot.tools.shell
+                    && snapshot.output_contract.kind() == flow_contracts::OutputKind::Code =>
+            {
+                let runs = self.store.paths().worktrees.join("runs");
+                let hidden = format!("refs/flows/{run_id}/{node_id}/submit_{iteration}");
+                let driver = self.store.worktree_driver().as_ref();
+                flow_git_cas::commit_on_submit(driver, &runs, &workdir, &hidden).await?;
+                Ok(outcome)
+            }
             // A non-zero exit or a quota signal is the engine's to judge, as before.
             (_, Some(outcome)) => Ok(outcome),
         }

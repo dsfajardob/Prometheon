@@ -1076,6 +1076,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
             turns: vec![FlowTurnDef {
+                allow_off_round_consults: None,
                 id: step_id.clone(),
                 order_index: 1,
                 title: "Step 1".to_owned(),
@@ -1093,6 +1094,10 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
                 step_mode: None,
                 prerequisite_outputs: None,
                 max_parallel_cards: None,
+                check_by: None,
+                max_check_retries: None,
+                protected_documents: None,
+                forbid_protected_doc_edits: None,
             }],
             is_template: false,
             template_badge: None,
@@ -1288,6 +1293,8 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
 
     let step_id = StepId::from("turn_1");
     let import_config = FlowConfigFile {
+        appetite: None,
+        definition_version: None,
         extra: Default::default(),
         schema_version: 1,
         flow_id: FlowId::from("imported-code-flow"),
@@ -1315,6 +1322,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             auto_advance: true,
         }],
         turns: vec![FlowTurnDef {
+            allow_off_round_consults: None,
             id: step_id.clone(),
             order_index: 1,
             title: "Step 1".to_owned(),
@@ -1332,6 +1340,10 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             step_mode: None,
             prerequisite_outputs: None,
             max_parallel_cards: None,
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
         }],
         inputs: vec![FlowInputBindingDef {
             node_id: NodeId::from("input_ws"),

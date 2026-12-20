@@ -242,6 +242,7 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
     let sid = StepId::from(turn_id);
     FlowGraphUiMeta {
         turns: vec![FlowTurnDef {
+            allow_off_round_consults: None,
             id: sid.clone(),
             order_index: 1,
             title: "Step 1".to_owned(),
@@ -259,6 +260,10 @@ fn turn_meta(turn_id: &str) -> FlowGraphUiMeta {
             step_mode: None,
             prerequisite_outputs: None,
             max_parallel_cards: None,
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
         }],
         rounds: Some(vec![FlowRoundDef {
             id: "round_1".to_owned(),

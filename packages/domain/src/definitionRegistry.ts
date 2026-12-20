@@ -9,8 +9,11 @@ import type {
   HarnessCommandDef,
   HarnessCommandSpec,
   HarnessDefinitionFile,
+  HarnessEstimateDefaults,
   HarnessId,
   HarnessModelDef,
+  EstimateRange,
+  SizeEstimateDefault,
   OutputContract,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -19,6 +22,7 @@ import type {
   TurnOutputSpec,
   Value,
 } from '@prometheon/contracts';
+import { isSafeRelativePath } from '@prometheon/contracts';
 import { turnRoundFlowEngine } from './flowEngineClass';
 import {
   BUNDLED_AGENT_DEFINITION_FILES,
@@ -116,6 +120,20 @@ function isSafeDefinitionId(id: string): boolean {
     return false;
   }
   return SAFE_DEFINITION_ID_REGEX.test(trimmed);
+}
+
+/**
+ * The `definition_version` rule for flow and agent files (the same in the daemon and in
+ * `scripts/sync-definitions.mjs`): missing or null means version 1, anything else must be an
+ * integer of 1 or more.
+ */
+export function definitionVersionError(version: number | null | undefined): string | null {
+  if (version === undefined || version === null) {
+    return null;
+  }
+  return Number.isInteger(version) && version >= 1 && version <= 4294967295
+    ? null
+    : `definition_version must be an integer of 1 or more, got ${String(version)}.`;
 }
 
 function parseJsonUnknown(rawJson: string): unknown {
@@ -290,6 +308,10 @@ export function parseAndValidateAgentConfigJson(
       `Unsupported agent schema_version ${String(config.schema_version)} (expected 1).`,
     );
   }
+  const agentVersionError = definitionVersionError(config.definition_version);
+  if (agentVersionError !== null) {
+    errors.push(agentVersionError);
+  }
   if (!isSafeDefinitionId(config.agent_id)) {
     errors.push(
       `Invalid agent_id "${config.agent_id}": must be a non-empty safe identifier without path separators.`,
@@ -380,6 +402,10 @@ export function parseAndValidateFlowConfigJson(
     errors.push(
       `Unsupported flow schema_version ${String(config.schema_version)} (expected 1).`,
     );
+  }
+  const flowVersionError = definitionVersionError(config.definition_version);
+  if (flowVersionError !== null) {
+    errors.push(flowVersionError);
   }
   if (!isSafeDefinitionId(config.flow_id)) {
     errors.push(
@@ -540,6 +566,8 @@ export function parseAndValidateFlowConfigJson(
   }
 
   errors.push(...validateStepTransitionFields(parsed));
+  // Like the agent ids above: with no agent list, which documents a step declares is not checked here.
+  errors.push(...validateStepCheckFields(parsed, options?.knownAgents ?? null));
 
   for (const conn of config.connections) {
     if (
@@ -574,7 +602,7 @@ const STEP_SKIP_CONDITIONS: ReadonlySet<unknown> = new Set(['input_is_spec', 'us
 const STEP_MODES: ReadonlySet<unknown> = new Set(['standard', 'per_card_loop']);
 const MAX_CONDITION_LEN = 512;
 const CONDITION_WORDS: ReadonlySet<string> = new Set([
-  'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'true', 'false', 'null',
+  'output', 'card', 'tag', 'iteration', 'context', 'verdict', 'approved', 'true', 'false', 'null',
 ]);
 const CONDITION_KEYWORDS: ReadonlySet<string> = new Set(['and', 'or', 'not', 'in', 'contains']);
 const CONDITION_OPERATORS: ReadonlySet<string> = new Set(['==', '!=', '<', '<=', '>', '>=', '&&', '||', '!']);
@@ -636,7 +664,8 @@ export function findConditionProblem(raw: string): string | null {
 
 /**
  * Checks the optional step fields `skippable_when`, `step_mode`, `prerequisite_outputs` and
- * `max_parallel_cards`, and the edge field `when`, on a raw flow definition.
+ * `max_parallel_cards`, the edge field `when` and router route conditions, on a raw flow
+ * definition.
  */
 export function validateStepTransitionFields(raw: unknown): string[] {
   const errors: string[] = [];
@@ -683,6 +712,110 @@ export function validateStepTransitionFields(raw: unknown): string[] {
     const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
     if (problem !== null) {
       errors.push(`Connection "${String(conn['id'])}" condition ${problem}.`);
+    }
+  }
+  for (const router of (Array.isArray(flow['routers']) ? flow['routers'] : []).filter(isRecord)) {
+    for (const route of (Array.isArray(router['routes']) ? router['routes'] : []).filter(isRecord)) {
+      const when = route['when'];
+      if (when === undefined || when === null) continue;
+      // The prefix and whitelist text of Rust `check_router_routes`. An owner route reads a card
+      // as the router reads an output: `tag` is the card's tag and `card.folder_id` its folder.
+      const problem = typeof when === 'string' ? findConditionProblem(when) : 'must be a string';
+      if (problem !== null) {
+        errors.push(`Router '${String(router['node_id'])}' route '${String(route['id'])}' condition ${problem}`);
+      }
+    }
+  }
+  return errors;
+}
+
+/** The most revisions a step check may ask for; the same cap as Rust `MAX_CHECK_RETRIES`. */
+const MAX_CHECK_RETRIES = 5;
+
+/**
+ * Whether `path` is one document of record: a concrete file (no `* ? [ {` pattern) inside the
+ * documents folder; the rule of Rust `documents_of_record_paths`.
+ */
+function isDocumentOfRecordPath(path: string): boolean {
+  return !/[*?[{]/.test(path) && isSafeRelativePath(path);
+}
+
+/**
+ * A protected document is a safe relative file path that an agent bound to the step declares
+ * in its Text contract's expected files, or that an agent node of the step lists in its
+ * `output_globs` as an exact path (no `*`, `?`, `[` or `{`).
+ *
+ * The documents a step may protect; the rule of Rust `protectable_documents`.
+ */
+function stepProtectableDocuments(
+  stepId: unknown,
+  bindings: readonly Record<string, unknown>[],
+  agents: readonly AgentProfile[],
+): Set<string> {
+  const may = new Set<string>();
+  for (const binding of bindings.filter((b) => b['turn_id'] === stepId)) {
+    const contract = agents.find((a) => a.id === binding['agent_id'])?.output_contract;
+    const declared = contract?.kind === 'text' ? contract.expected_files : [];
+    const globs = binding['output_globs'];
+    const captured = Array.isArray(globs) ? globs.filter((g): g is string => typeof g === 'string') : [];
+    for (const file of [...declared, ...captured].map((f) => f.trim())) {
+      if (isDocumentOfRecordPath(file)) may.add(file);
+    }
+  }
+  return may;
+}
+
+/**
+ * Checks the optional step fields `check_by`, `max_check_retries`, `protected_documents` and
+ * `forbid_protected_doc_edits` on a raw flow definition: the checker must be an agent node of the
+ * flow that outputs a Verdict, the other fields need it, and a protected document must be one
+ * file (relative to the session's documents folder) that the step's own agents declare or
+ * capture by an exact path (`stepProtectableDocuments`).
+ * `agents` gives the known agents, read only when a step protects documents.
+ */
+export function validateStepCheckFields(raw: unknown, agents: readonly AgentProfile[] | null): string[] {
+  const errors: string[] = [];
+  const flow = isRecord(raw) ? raw : {};
+  const turns = (Array.isArray(flow['turns']) ? flow['turns'] : []).filter(isRecord);
+  const bindings = (Array.isArray(flow['agents']) ? flow['agents'] : []).filter(isRecord);
+  const isSet = (value: unknown): boolean => value !== undefined && value !== null;
+  for (const turn of turns) {
+    const id = String(turn['id']);
+    const checkBy = turn['check_by'];
+    if (isSet(checkBy)) {
+      const agent = bindings.find((a) => a['node_id'] === checkBy);
+      const step = turns.find((t) => agent !== undefined && t['id'] === agent['turn_id']);
+      const kind = agent?.['output_kind'] ?? step?.['output_kind'];
+      if (agent === undefined) {
+        errors.push(`Turn "${id}" check_by names unknown agent node ${JSON.stringify(checkBy)}.`);
+      } else if (kind !== 'Verdict') {
+        errors.push(`Turn "${id}" check_by names ${JSON.stringify(checkBy)}, which outputs no Verdict.`);
+      }
+    }
+    for (const field of ['max_check_retries', 'protected_documents', 'forbid_protected_doc_edits']) {
+      if (isSet(turn[field]) && !isSet(checkBy)) errors.push(`Turn "${id}" ${field} needs check_by.`);
+    }
+    const cap = turn['max_check_retries'];
+    if (isSet(cap) && (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_CHECK_RETRIES)) {
+      errors.push(`Turn "${id}" max_check_retries must be an integer from 1 to ${String(MAX_CHECK_RETRIES)}.`);
+    }
+    const docs = turn['protected_documents'];
+    if (isSet(docs) && !Array.isArray(docs)) {
+      errors.push(`Turn "${id}" protected_documents must be a list of paths.`);
+    } else if (Array.isArray(docs)) {
+      const declared = agents === null ? null : stepProtectableDocuments(turn['id'], bindings, agents);
+      for (const doc of docs) {
+        const path = typeof doc === 'string' ? doc.trim() : null;
+        if (path === null || !isDocumentOfRecordPath(path)) {
+          errors.push(`Turn "${id}" protected_documents path ${JSON.stringify(doc)} must name one file inside the documents folder, not a pattern.`);
+        } else if (declared !== null && !declared.has(path)) {
+          errors.push(`Turn "${id}" protected_documents path "${path}" is not a document of record this step declares or captures by an exact path.`);
+        }
+      }
+    }
+    const forbid = turn['forbid_protected_doc_edits'];
+    if (isSet(forbid) && typeof forbid !== 'boolean') {
+      errors.push(`Turn "${id}" forbid_protected_doc_edits must be true or false.`);
     }
   }
   return errors;
@@ -1072,6 +1205,51 @@ export function listBuiltInSessionTemplates(
   return docs;
 }
 
+function parseEstimateRange(value: unknown, field: string): EstimateRange {
+  const rec = expectRecord(value, field);
+  const count = (key: 'min' | 'max'): number => {
+    const n = expectNumber(rec[key], `${field}.${key}`);
+    if (!Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`Expected a whole number of 0 or more for ${field}.${key}`);
+    }
+    return n;
+  };
+  const range = { min: count('min'), max: count('max') };
+  if (range.min > range.max) {
+    throw new Error(`${field}: min ${String(range.min)} is above max ${String(range.max)}`);
+  }
+  return range;
+}
+
+function parseSizeEstimateDefault(value: unknown, field: string): SizeEstimateDefault {
+  const rec = expectRecord(value, field);
+  return {
+    duration_secs: parseEstimateRange(rec['duration_secs'], `${field}.duration_secs`),
+    tokens: parseEstimateRange(rec['tokens'], `${field}.tokens`),
+  };
+}
+
+/**
+ * Reads a harness file's `estimate_defaults` as the daemon does (`HarnessEstimateDefaults`):
+ * every `min` at most its `max`, `cache_read_ratio` between 0 and 1, unknown keys ignored.
+ * Throws with the field named.
+ */
+export function parseHarnessEstimateDefaults(value: unknown): HarnessEstimateDefaults {
+  const field = 'estimate_defaults';
+  const rec = expectRecord(value, field);
+  const ratio = expectNumber(rec['cache_read_ratio'], `${field}.cache_read_ratio`);
+  if (ratio < 0 || ratio > 1) {
+    throw new Error(`${field}.cache_read_ratio: ${String(ratio)} is not between 0 and 1`);
+  }
+  return {
+    s: parseSizeEstimateDefault(rec['s'], `${field}.s`),
+    m: parseSizeEstimateDefault(rec['m'], `${field}.m`),
+    l: parseSizeEstimateDefault(rec['l'], `${field}.l`),
+    integration: parseSizeEstimateDefault(rec['integration'], `${field}.integration`),
+    cache_read_ratio: ratio,
+  };
+}
+
 function parseHarnessDefinitionObject(
   rec: Readonly<Record<string, unknown>>,
 ): HarnessDefinitionFile {
@@ -1117,6 +1295,9 @@ function parseHarnessDefinitionObject(
       : {}),
     ...(rec['polling_tools'] !== undefined
       ? { polling_tools: expectStringArray(rec['polling_tools'], 'polling_tools') }
+      : {}),
+    ...(rec['estimate_defaults'] !== undefined && rec['estimate_defaults'] !== null
+      ? { estimate_defaults: parseHarnessEstimateDefaults(rec['estimate_defaults']) }
       : {}),
   };
 }

@@ -8,7 +8,7 @@
 mod support;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -24,10 +24,11 @@ use axum::{
 };
 use flow_contracts::{
     AgentProfile, ApiErrorEnvelope, AssetKind, AssetStore, CheckDirectoryRequest,
-    CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowValue,
-    GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState, NodeId,
-    NodeKind, NodePosition, Project, ProjectSpecDetail, RunDetailsResponse, RunStatus, Session,
-    StartRunResponse, WorkspacePaths, default_ports_for_kind,
+    CheckDirectoryResponse, CliProviderDetector, FlowGraph, FlowId, FlowNode, FlowTemplateId,
+    FlowValue, GitSnapshot, HarnessDefinitionFile, HarnessDetection, HarnessOverview, LoginState,
+    NodeId, NodeKind, NodePosition, Project, ProjectFlowBinding, ProjectSpecDetail,
+    RunDetailsResponse, RunStatus, Session, StartRunResponse, WorkspacePaths,
+    default_ports_for_kind,
 };
 use flow_daemon::{
     DaemonConfig, LOCK_OWNER_FILE_NAME, PersistingAssetStore, RunningDaemon, WorkspaceDb,
@@ -525,6 +526,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/pre-run-estimate",
+            format!(
+                "/api/flows/flw_get_audit/pre-run-estimate?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/config-file",
             "/api/flows/flw_get_audit/config-file".to_owned(),
             StatusCode::OK,
@@ -557,6 +566,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/flow-graph-templates/{id}/config-file",
             "/api/flow-graph-templates/tpl_software_factory/config-file".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/flow-graph-templates/{id}/versions",
+            "/api/flow-graph-templates/tpl_software_factory/versions".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -814,6 +828,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/plan",
+            format!("/api/sessions/{}/plan", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/estimate",
+            format!("/api/sessions/{}/estimate", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/routes",
+            format!("/api/sessions/{}/routes?folder=fld_x", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/turns/{turn_id}",
             format!("/api/sessions/{}/turns/trn_missing", session.id),
             StatusCode::NOT_FOUND,
@@ -894,6 +923,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/disclaimer",
             "/api/disclaimer".to_owned(),
+            StatusCode::OK,
+        ),
+        (
+            "/api/definition-updates",
+            "/api/definition-updates".to_owned(),
             StatusCode::OK,
         ),
         (
@@ -1039,6 +1073,64 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         "GET routes must not create a workspace lock owner file"
     );
     drop(acquire_dir_lock(&project_paths.root)?);
+
+    // Both estimate GETs again, cold and warm, for a project that has a binding row of the flow
+    // they read: they change nothing in the store or the data folder and start no process.
+    drop(project_store);
+    daemon.state().workspaces.close_all().await;
+    let seed_db = WorkspaceDb::connect(&project_paths.store_db).await?;
+    let binding = ProjectFlowBinding {
+        project_id: project.id.clone(),
+        flow_template_id: FlowTemplateId::new("flw_get_audit"),
+        slot_assignments: HashMap::from([("in_1".to_owned(), agent.id.clone())]),
+        updated_at_utc_ms: 1,
+    };
+    seed_db.upsert_project_flow_binding(&binding).await?;
+    seed_db.pool().close().await;
+    drop(seed_db);
+    let unsidecared = |tree: BTreeMap<PathBuf, _>| -> BTreeMap<_, _> {
+        (tree.into_iter())
+            .filter(|(rel, _)| !is_workspace_open_handle_sidecar(rel))
+            .collect()
+    };
+    let (before_data, before_project) = (
+        snapshot_tree(&data_dir)?,
+        unsidecared(snapshot_tree(&project_dir)?),
+    );
+    let estimates: Vec<_> = (cases.iter())
+        .filter(|(pattern, _, _)| pattern.ends_with("estimate"))
+        .collect();
+    assert_eq!(estimates.len(), 2);
+    for (pattern, uri, expected) in estimates.iter().chain(&estimates) {
+        let (status, _) = send_raw(&daemon, Method::GET, uri, None).await?;
+        assert_eq!(status, *expected, "bound GET {pattern} ({uri})");
+    }
+    assert_eq!(
+        (
+            snapshot_tree(&data_dir)?,
+            unsidecared(snapshot_tree(&project_dir)?)
+        ),
+        (before_data, before_project),
+        "an estimate GET of a bound project wrote"
+    );
+    assert_eq!(detect_calls.load(Ordering::SeqCst), 0);
+    if let Some(ref spy_log) = spy_log_opt {
+        assert!(!spy_log.exists(), "{:?}", std::fs::read_to_string(spy_log));
+    }
+    let WorkspaceLookup::Open(project_store) =
+        daemon.state().workspaces.lookup(&project.root_path).await?
+    else {
+        return Err("expected the bound project's store to be open".into());
+    };
+    assert!(!project_store.is_writable());
+    assert_eq!(
+        project_store
+            .db()
+            .get_project_flow_bindings(&project.id)
+            .await?,
+        [binding]
+    );
+    drop(project_store);
 
     // POST counterparts check writability and refresh providers explicitly.
     let (st, checked): (_, CheckDirectoryResponse) = send_json(

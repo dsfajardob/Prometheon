@@ -5,8 +5,9 @@ use specta::Type;
 
 use crate::{
     AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
-    FolderPreflightStatus, GateKind, NodeId, OutputKind, OutputValidationRecord, PauseReason,
-    PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage, generate_prefixed_ulid,
+    FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind, OutputValidationRecord,
+    PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
+    generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -270,6 +271,37 @@ pub struct SessionTurn {
     /// session read fills it from the turn's checkpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<AttemptEnd>,
+    /// Every check of this turn's output by its step's `check_by` checker, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_checks: Option<Vec<SpecCheckAttempt>>,
+    /// The output went on without a passing check (a person let it through).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_unchecked: Option<bool>,
+}
+
+/// One check of a step's output by the agent node its step names in `check_by`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SpecCheckAttempt {
+    /// 1 for the first check, one more for each revision checked again.
+    pub attempt: NonZeroU32,
+    pub checker_node_id: NodeId,
+    pub passed: bool,
+    pub findings: Vec<OutputFinding>,
+    #[specta(type = specta_typescript::Number)]
+    pub checked_at_utc_ms: i64,
+}
+
+/// A document a passed check made read-only for later steps, as it was when it was locked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ProtectedDocumentSnapshot {
+    /// Relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files` and `SessionDocumentItem::relative_path`.
+    pub path: String,
+    pub content_hash: Blake3Hash,
+    /// The step that declared it in `protected_documents`.
+    pub step_id: StepId,
+    #[specta(type = specta_typescript::Number)]
+    pub locked_at_utc_ms: i64,
 }
 
 // ─── 3. BOARD & PLAN CARDS ──────────────────────────────────────────────────
@@ -290,6 +322,18 @@ pub enum CardSize {
     #[default]
     M,
     L,
+}
+
+/// How much active work the user means a session to take. The minutes of each size are the
+/// flow's `FlowAppetitePolicy`; `Auto` takes the size the specification's first line names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AppetiteChoice {
+    #[default]
+    Auto,
+    Small,
+    Medium,
+    Large,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -349,6 +393,18 @@ pub struct SessionCard {
     /// the user may put it back on the Backlog. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_back_delivery_id: Option<crate::DeliveryId>,
+    /// The user put the card off: it stays on the Backlog, outside the plan's waves, and YOLO
+    /// never chooses it. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
+    /// Ticked in advance for the next card selection; the user may still untick it. Kept in
+    /// the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preselected: Option<bool>,
+    /// The tag that routes the card to its owner along the flow's router edges
+    /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_tag: Option<String>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -689,6 +745,33 @@ pub struct Session {
     /// so a later change in Settings never changes a session that already started (D-066).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_yolo: Option<YoloConfig>,
+    /// The documents passed step checks have locked, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_documents: Option<Vec<ProtectedDocumentSnapshot>>,
+    /// Some turn's output went on without a passing check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_unchecked: Option<bool>,
+    /// Who works in the round going on. Kept in the workspace store; the session driver writes
+    /// it when a round starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_team: Option<crate::RoundTeamSummary>,
+    /// The estimate made when the plan was first ready, kept to compare against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_estimate: Option<crate::session_runtime::SessionEstimate>,
+    /// The latest estimate, recomputed as cards finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_estimate: Option<crate::session_runtime::SessionEstimate>,
+    /// The appetite the user chose; missing means `Auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<AppetiteChoice>,
+    /// The size the session is held to: the chosen one, or for `Auto` the one the
+    /// specification's `Size:` line names. Never `Auto`; missing until it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_appetite: Option<AppetiteChoice>,
+    /// When active work went past the appetite and the user was told. Set once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub appetite_warned_at_utc_ms: Option<i64>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -715,6 +798,8 @@ pub enum AttentionKind {
     BreakpointReached,
     /// A trigger fired but did not start its session (failed checks or its daily ceiling).
     BlockedTrigger,
+    /// A session's active work went past its appetite. Work goes on; the user is told once.
+    AppetiteExceeded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -808,6 +893,9 @@ pub struct CreateSessionRequest {
     /// of its local branches (never an app branch). It wins over `folder_bindings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_target_branches: Option<BTreeMap<String, String>>,
+    /// How much work the session is held to; missing means `Auto` (the team sizes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<AppetiteChoice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -886,6 +974,12 @@ pub struct UpdateSessionCardRequest {
     pub size: Option<CardSize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_unfinished_branch: Option<bool>,
+    /// Puts the card off for later (`true`) or back in the plan (`false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
+    /// Ticks (`true`) or unticks (`false`) the card in advance at the next selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preselected: Option<bool>,
 }
 
 // ─── 6. DECLARATIVE SESSION TEMPLATES & STRUCTURED PM CARD SYNC ──────────────
@@ -958,8 +1052,13 @@ pub struct StructuredCardDraft {
     pub folder_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
-    #[serde(default)]
-    pub size: CardSize,
+    /// The size the author gave. Missing: a new card gets the default size and an existing
+    /// card keeps its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<CardSize>,
+    /// The author puts the card off: it is on the board, in no wave and not preselected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1109,13 +1208,22 @@ mod tests {
                     auto_approved: Some(false),
                     qa_passed: Some(false),
                     qa_not_passed_flag: Some(true),
-                    ..card
+                    ..card.clone()
                 },
                 Some("\"qa_not_passed_flag\":true"),
             ),
+            (
+                SessionCard {
+                    later: Some(true),
+                    preselected: Some(false),
+                    ..card
+                },
+                Some("\"later\":true,\"preselected\":false"),
+            ),
         ] {
             let json = serde_json::to_string(&card)?;
-            assert_eq!(wire.is_some(), json.contains("auto_approved"));
+            let optional = ["auto_approved", "qa_passed", "later", "preselected"];
+            assert_eq!(wire.is_none(), optional.iter().all(|k| !json.contains(k)));
             assert!(wire.is_none_or(|w| json.contains(w)));
             assert_eq!(serde_json::from_str::<SessionCard>(&json)?, card);
         }
@@ -1392,6 +1500,118 @@ mod tests {
             serde_json::from_str::<CopySessionDocsResponse>(&resp_json)?,
             resp
         );
+        Ok(())
+    }
+
+    #[test]
+    fn owner_route_fields_leave_old_sessions_unchanged_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let card = r#"{"id":"crd_1","session_id":"ses_1","code":"C-1","title":"T","brief":"",
+            "column":"Backlog","group_name":null,"folder_id":"fld_1","tags":[],
+            "depends_on_codes":[],"assigned_agent_name":null,"author_name":"PM","round":1,
+            "iteration":0,"max_iterations":3,"size":"M","branch_name":null,"commits_count":0,
+            "passed_qa_first_try":false,"sent_back_count":0,"total_tokens":0,
+            "updated_at_utc_ms":1}"#;
+        let old = format!(
+            r#"{{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[{card}],
+            "timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let mut session: Session = serde_json::from_str(&old)?;
+        assert_eq!(
+            serde_json::to_value(&session)?,
+            serde_json::from_str::<serde_json::Value>(&old)?
+        );
+        let team = r#"{"round":2,"members":[{"node_id":"dev","agent_name":"Dev","role":"owner","step_id":"code"},{"node_id":"qa","agent_name":"QA","role":"verifier"}],"off_round_node_ids":["docs"]}"#;
+        session.round_team = Some(serde_json::from_str(team)?);
+        if let Some(first) = session.cards.first_mut() {
+            first.owner_tag = Some("a".to_owned());
+        }
+        let wire = serde_json::to_value(&session)?;
+        assert_eq!(wire["cards"][0]["owner_tag"], "a");
+        assert_eq!(
+            wire["round_team"],
+            serde_json::from_str::<serde_json::Value>(team)?
+        );
+        assert_eq!(serde_json::from_value::<Session>(wire)?, session);
+        // (wire form): no folder, no round and no step write no key.
+        for json in [
+            r#"{"session_id":"ses_1","folder_id":"fld_1","routes":[{"tag":"a","node_id":"dev","agent_name":"Dev","step_id":"code"}]}"#,
+            r#"{"session_id":"ses_1","routes":[{"tag":"a","node_id":"dev","agent_name":"Dev"}]}"#,
+        ] {
+            let routes: crate::AvailableRoutesResponse = serde_json::from_str(json)?;
+            assert_eq!(serde_json::to_string(&routes)?, json);
+        }
+        let parsed: crate::RoundTeamSummary = serde_json::from_str(team)?;
+        assert_eq!(serde_json::to_string(&parsed)?, team);
+        let step = r#"{"id":"code","order_index":1,"title":"Code","description":""}"#;
+        let mut turn: crate::FlowTurnDef = serde_json::from_str(step)?;
+        assert_eq!(serde_json::to_string(&turn)?, step);
+        turn.allow_off_round_consults = Some(true);
+        let back = serde_json::to_string(&turn)?;
+        assert!(
+            back.ends_with(r#""allow_off_round_consults":true}"#),
+            "{back}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn spec_check_fields_leave_old_sessions_unchanged_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let turn = r#"{"id":"trn_1","session_id":"ses_1","order_index":1,"round":1,
+            "title":"Spec","requires":"","output_spec":{"requirement":"Required",
+            "expected_kind":"Text","description":""},"human_gate":false,"loop_label":null,
+            "status":"Done","started_at_utc_ms":null,"ended_at_utc_ms":null,"duration_ms":0,
+            "tokens":{"input_tokens":0,"output_tokens":0},"agents":[],"outputs":[],
+            "conversation":[],"activity":[]}"#;
+        let old = format!(
+            r#"{{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[{turn}],"cards":[],
+            "timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let mut session: Session = serde_json::from_str(&old)?;
+        assert_eq!(
+            serde_json::to_value(&session)?,
+            serde_json::from_str::<serde_json::Value>(&old)?
+        );
+        let attempt = SpecCheckAttempt {
+            attempt: NonZeroU32::MIN,
+            checker_node_id: NodeId::from("checker"),
+            passed: false,
+            findings: vec![OutputFinding {
+                severity: crate::FindingSeverity::Error,
+                message: "No acceptance criteria".to_owned(),
+                path: Some("docs/spec.md".to_owned()),
+            }],
+            checked_at_utc_ms: 3,
+        };
+        session.spec_unchecked = Some(true);
+        session.protected_documents = Some(vec![ProtectedDocumentSnapshot {
+            path: "docs/spec.md".to_owned(),
+            content_hash: Blake3Hash::new("ab".repeat(32)),
+            step_id: StepId::from("spec"),
+            locked_at_utc_ms: 4,
+        }]);
+        if let Some(first) = session.turns.first_mut() {
+            first.spec_checks = Some(vec![attempt.clone()]);
+            first.spec_unchecked = Some(true);
+        }
+        let json = serde_json::to_string(&session)?;
+        assert_eq!(serde_json::from_str::<Session>(&json)?, session);
+        let event = crate::SessionEvent::SpecChecked {
+            turn_id: TurnId::new("trn_1"),
+            attempt,
+            locked: session.protected_documents.clone(),
+        };
+        let wire = serde_json::to_value(&event)?;
+        assert_eq!(wire["type"], "spec_checked");
+        assert_eq!(wire["locked"][0]["path"], "docs/spec.md");
+        assert_eq!(serde_json::from_value::<crate::SessionEvent>(wire)?, event);
         Ok(())
     }
 }

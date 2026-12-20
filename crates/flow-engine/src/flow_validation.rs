@@ -840,8 +840,18 @@ fn is_exhaustive_verdict(whens: &[&str]) -> bool {
             || matches!(e, Expr::Path { root: ExprRoot::Output, fields } if fields.len() == 1 && fields[0] == "verdict")
     };
     let is_eq = |expr: &Expr, exp: &str| matches!(expr, Expr::Binary { op: BinaryOp::Eq, left, right } if (is_v(left) && matches!(&**right, Expr::Literal(Value::String(s)) if s == exp)) || (is_v(right) && matches!(&**left, Expr::Literal(Value::String(s)) if s == exp)));
+    // `approved == true` / `approved == false`, in either order of the operands.
+    let is_approved = |expr: &Expr, exp: bool| {
+        let pair = |a: &Expr, b: &Expr| {
+            matches!(a, Expr::Path { root: ExprRoot::Approved, fields } if fields.is_empty())
+                && matches!(b, Expr::Literal(Value::Bool(v)) if *v == exp)
+        };
+        matches!(expr, Expr::Binary { op: BinaryOp::Eq, left, right } if pair(left, right) || pair(right, left))
+    };
     let parsed: Vec<Expr> = whens.iter().filter_map(|w| parse_expr(w).ok()).collect();
-    parsed.iter().any(|e| is_eq(e, "approved")) && parsed.iter().any(|e| is_eq(e, "rejected"))
+    let any = |f: &dyn Fn(&Expr) -> bool| parsed.iter().any(f);
+    (any(&|e| is_eq(e, "approved")) && any(&|e| is_eq(e, "rejected")))
+        || (any(&|e| is_approved(e, true)) && any(&|e| is_approved(e, false)))
 }
 
 #[cfg(test)]
@@ -915,6 +925,7 @@ mod tests {
         out_kind: Option<OutputKind>,
     ) -> FlowTurnDef {
         FlowTurnDef {
+            allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: order,
             title: id.to_owned(),
@@ -932,6 +943,10 @@ mod tests {
             step_mode: None,
             prerequisite_outputs: None,
             max_parallel_cards: None,
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
         }
     }
 
@@ -1261,6 +1276,21 @@ mod tests {
             "{:?}",
             res2.errors
         );
+    }
+
+    #[test]
+    fn approved_true_with_approved_false_is_an_exhaustive_pair() {
+        for (whens, want) in [
+            (&["approved == true", "approved == false"][..], true),
+            (&["false == approved", "true == approved"], true),
+            (&["verdict == 'approved'", "verdict == 'rejected'"], true),
+            (&["approved == true"], false),
+            (&["approved == true", "tag == false"], false),
+            (&["approved == true", "approved == true"], false),
+            (&["approved == 'true'", "approved == 'false'"], false),
+        ] {
+            assert_eq!(is_exhaustive_verdict(whens), want, "{whens:?}");
+        }
     }
 
     #[test]

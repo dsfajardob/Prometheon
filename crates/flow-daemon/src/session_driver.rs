@@ -14,25 +14,25 @@ use axum::http::StatusCode;
 
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
-    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, BoardColumn,
-    CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode, ContractError,
-    DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter,
-    EventPayload, EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph,
-    FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateKind,
+    APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
+    BoardColumn, CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode,
+    ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord,
+    EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings,
+    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
     GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
     NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, RunDetailsResponse, RunId, RunResultBranch, RunStatus,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
-    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TimelineSpanKind, TokenUsage, TurnId, TurnOutputRecord, TurnStatus, YoloConfig,
-    card_branch_name, documents_of_record_paths, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name,
+    OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunId,
+    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
+    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
+    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
-    CodeOutputCheck, PathChange, TurnRoundFlowEngine, bypass_disabled_nodes,
+    CodeOutputCheck, PathChange,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
@@ -46,17 +46,27 @@ use flow_engine::{
         gates::cards_under_review,
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
+        routing::{
+            card_run_graph, checks_owners, compute_round_team, merge_round_team,
+            resolve_fix_card_owner, route_of,
+        },
+        run_graph::{session_run_graph, turn_steps},
         slice_compiler::{EntryInputs, compile_turn_slice},
+        spec_check::{
+            CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
+            protectable_documents, refused_protected_edits, resume_phase, step_check,
+        },
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
         take_back::cards_to_mark,
+        waves::remove_card,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
 use flow_git_cas::{
     GitDeliveryDriver,
-    delivery::{CardBranchDeletion, squashed_card_head},
+    delivery::{CardBranchDeletion, branch_changed_paths, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
 use tokio::{sync::oneshot, task::JoinSet};
@@ -72,13 +82,14 @@ use crate::{
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
+    session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
-    sessions_routes::{apply_card_drafts, load_probed_project_folders},
-    trial_runs::extract_value_and_cards,
+    sessions_routes::{apply_card_drafts, card_routing, load_probed_project_folders, owner_routes},
+    trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
 
@@ -489,6 +500,11 @@ struct Driver {
     /// When the session was reopened, if it was after it last finished: a finish the user
     /// asked for before then no longer holds.
     reopened_at: Option<i64>,
+    /// Where each checked turn's step check stands, as this pass knows it.
+    phases: BTreeMap<TurnId, CheckPhase>,
+    /// The step checkers running out of the graph: the turn, the run (none when it could not
+    /// start) and how it ended.
+    checking: JoinSet<(TurnId, Option<RunId>, RunResult)>,
     /// The card commit counts this driver already read ([`crate::card_git`]).
     card_commits: CardCommitsCache,
     /// Runs, merges or deliveries may have moved card branches since they were last read.
@@ -592,8 +608,16 @@ impl Driver {
             self.drained().await?;
             ready.take().map(|tx| tx.send(()));
             // A delivery asked for meanwhile is carried out without waiting for the runs.
+            // A step checker that ends records its check; the pass ends with no run and no
+            // checker left.
+            let waits_check = self.running.is_empty() && !self.checking.is_empty();
             let joined = tokio::select! {
-                joined = self.running.join_next() => joined,
+                joined = self.running.join_next(), if !waits_check => joined,
+                Some(checked) = self.checking.join_next() => {
+                    let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
+                    self.checked(checked).await?;
+                    continue;
+                }
                 () = self.asks.wake.notified() => continue,
             };
             let Some(joined) = joined else {
@@ -1018,9 +1042,10 @@ impl Driver {
                 .filter(|c| c.qa_passed == Some(true))
                 .map(|c| c.id.clone())
                 .collect(),
-            plan_limit_hold: self.plan_limit_held().await?,
+            plan_limit_hold: self.plan_limit_held(session).await?,
             waiting_delivery: false,
             gone: self.gone.clone(),
+            pick: flow_engine::session_engine::waves::yolo_pick(&session.cards),
         };
         self.limit_held = ctx.plan_limit_hold;
         'again: loop {
@@ -1088,12 +1113,30 @@ impl Driver {
                 })
                 .await?;
             }
+            // Only cards put off for later are left: the select gate's turn says so, once.
+            let select = (self.state.gates.iter())
+                .find(|g| g.decision.is_none() && g.gate.kind == GateKind::SelectItems);
+            let turn =
+                select.and_then(|g| Some((g.gate.turn_id.clone()?, g.gate.opened_at_utc_ms)));
+            if let (Some(summary), Some((turn, opened))) = (out.later_summary, turn) {
+                // Said since the gate opened (any line after it, not only the last).
+                let said = |t: &SessionTurn| {
+                    (t.activity.iter()).any(|a| a.timestamp_utc_ms >= opened && a.text == summary)
+                };
+                if !session.turns.iter().any(|t| t.id == turn && said(t)) {
+                    let item = |now| make_turn_activity_item(summary.clone(), now);
+                    self.edit_turn(&turn, |t, now| t.activity.push(item(now)))
+                        .await?;
+                }
+            }
             return Ok(out.commands);
         }
     }
 
-    /// Whether an active plan limit holds a CLI an agent of a step still to complete runs on.
-    async fn plan_limit_held(&mut self) -> Result<bool, DaemonError> {
+    /// Whether an active plan limit holds a CLI an agent of a step still to complete runs on;
+    /// an agent off this round's team runs nothing this round and holds nothing.
+    async fn plan_limit_held(&mut self, session: &Session) -> Result<bool, DaemonError> {
+        let off_round = self.round_team(session).off_round_node_ids;
         let holds = active_holds(self.store.db().pool()).await;
         if holds.is_empty() {
             return Ok(false);
@@ -1107,10 +1150,7 @@ impl Driver {
             .filter(|t| !self.state.completed.contains_key(&t.turn_id))
             .map(|t| &t.step.id)
             .collect();
-        let in_remaining = |n: &&flow_contracts::FlowNode| {
-            let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
-            step.is_some_and(|id| remaining.contains(&id))
-        };
+        let in_remaining = |n: &&flow_contracts::FlowNode| limit_counts(n, &remaining, &off_round);
         let harness = |n: &flow_contracts::FlowNode| match &n.kind {
             NodeKind::Agent {
                 agent_id: Some(id), ..
@@ -1182,47 +1222,14 @@ impl Driver {
         let Some(snap) = session.launch_snapshot else {
             return Ok(None);
         };
-        let overrides = snap.node_overrides.unwrap_or_default();
         // Nodes off for this session never run: their downstream is handed what they would
-        // have been handed. The set START froze at launch is exact (the flow's own off flags
-        // are already in it, less the nodes the session turned back on); older snapshots
-        // fall back to the session's own switches on top of the flow's flags.
-        let mut compiled = TurnRoundFlowEngine.compile_config_to_graph(&snap.flow)?;
-        let off: BTreeSet<NodeId> = match snap.disabled_node_ids {
-            Some(exact) => {
-                compiled.nodes.iter_mut().for_each(clear_off_flags);
-                exact.into_iter().collect()
-            }
-            None => (overrides.iter())
-                .filter(|o| o.changes.enabled == Some(false))
-                .map(|o| o.node_id.clone())
-                .collect(),
-        };
-        let mut graph = bypass_disabled_nodes(&compiled, &off);
-        // Launch values of text inputs, keyed by the Input node's id.
-        let named = snap.named_inputs.unwrap_or_default();
-        for node in &mut graph.nodes {
-            if let (NodeKind::Input { value }, Some(text)) =
-                (&mut node.kind, named.get(node.id.as_str()))
-                && matches!(value, FlowValue::Text(_))
-            {
-                *value = FlowValue::Text(text.clone());
-            }
-        }
-        // Each turn runs the step it was launched for, found by the step's id. A session
-        // launched before turns named their step (no turn names one) pairs them by position.
+        // have been handed. Card planning builds the same graph ([`session_run_graph`]).
+        let graph = session_run_graph(&snap)?;
+        let overrides = snap.node_overrides.unwrap_or_default();
+        // Each turn runs the step it was launched for ([`turn_steps`]).
         let steps = &snap.flow.turns;
-        let by_position = session.turns.iter().all(|t| t.step_id.is_none());
-        let mut ordered: Vec<&FlowTurnDef> = steps.iter().collect();
-        ordered.sort_by_key(|s| s.order_index);
-        let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
-        turns.sort_by_key(|t| t.order_index);
         let mut planned = Vec::new();
-        for (index, turn) in turns.into_iter().enumerate() {
-            let step = match &turn.step_id {
-                Some(id) => steps.iter().find(|s| &s.id == id),
-                None => ordered.get(index).copied().filter(|_| by_position),
-            };
+        for (turn, step) in turn_steps(&session.turns, steps) {
             match step {
                 None => {
                     tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped")
@@ -1421,6 +1428,8 @@ impl Driver {
             merge_repairs: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at,
+            phases: BTreeMap::new(),
+            checking: JoinSet::new(),
             card_commits: CardCommitsCache::new(),
             card_git_dirty: true,
         };
@@ -1522,6 +1531,46 @@ impl Driver {
             .spawn(async move { (key, wait_for_run(&runs, &run_id).await) });
     }
 
+    /// Who works in this round: the team of each per-card step whose owners are checked
+    /// ([`checks_owners`], the steps card planning checks) over the round's selected cards
+    /// ([`compute_round_team`]), with the roster of every per-card step. A step no selected
+    /// card reaches is left out of the members: none of its nodes is off-round yet.
+    fn round_team(&self, session: &Session) -> RoundTeamSummary {
+        let open: BTreeSet<&CardId> = self.state.open_cards().map(|c| &c.id).collect();
+        let selected: Vec<SessionCard> = (session.cards.iter())
+            .filter(|c| open.contains(&c.id))
+            .cloned()
+            .collect();
+        let round = self.state.round;
+        let mut team = RoundTeamSummary {
+            round,
+            members: Vec::new(),
+            off_round_node_ids: Vec::new(),
+            roster: Vec::new(),
+        };
+        for turn in self.state.turns.iter().filter(|t| t.per_card()) {
+            let step = compute_round_team(&self.graph, &turn.step.id, round, &selected);
+            team.roster.extend(step.roster);
+            if !step.members.is_empty() && checks_owners(&self.graph, &turn.step.id) {
+                team.members.extend(step.members);
+                team.off_round_node_ids.extend(step.off_round_node_ids);
+            }
+        }
+        team
+    }
+
+    /// The owner routes of each folder of `session` ([`owner_routes`]), its folders probed
+    /// read-only.
+    async fn routes_by_folder(
+        &self,
+        session: &Session,
+    ) -> Result<Option<Vec<flow_contracts::AvailableRoutesResponse>>, DaemonError> {
+        let project = session.project_id.as_ref();
+        let folders = load_probed_project_folders(&self.store, project, now_utc_ms()).await;
+        let folders = folders.map_err(|e| DaemonError::Internal(e.0.detail))?;
+        Ok(owner_routes(session, &folders))
+    }
+
     /// Carries out one command; `true` when the engine state moved on.
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
@@ -1530,9 +1579,18 @@ impl Driver {
                 .await;
         }
         self.pick_up_requeued().await?;
+        self.phases = BTreeMap::new();
         self.apply(EngineEvent::RoundStarted { round })?;
+        // While the round's cards are still being chosen it has only its roster: its members
+        // and off-round nodes are written when its per-card step starts.
+        let team = RoundTeamSummary {
+            members: Vec::new(),
+            off_round_node_ids: Vec::new(),
+            ..self.round_team(&self.session().await?)
+        };
         self.edit(|s| {
             s.current_round = round;
+            s.round_team = Some(team.clone());
             settle_running(s);
         })
         .await?;
@@ -1566,7 +1624,10 @@ impl Driver {
                 }
                 self.event(event, None).await?;
                 let slot = (key.turn_id.clone(), key.card_id.clone());
-                let repair = self.merge_repairs.remove(&slot);
+                let repair = match self.merge_repairs.remove(&slot) {
+                    Some(repair) => Some(repair),
+                    None => self.revision(&key).await?,
+                };
                 self.start_run(key, repair).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
@@ -1585,17 +1646,26 @@ impl Driver {
                 .await?;
                 self.start_run(key, Some(message)).await?;
             }
+            // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
-                self.apply(EngineEvent::TurnCompleted {
-                    turn_id: turn_id.clone(),
-                })?;
-                let status = TurnStatus::Done;
-                self.edit_turn(&turn_id, |t, now| {
-                    apply_turn_status_transition(t, status, now)
-                })
-                .await?;
-                self.event(SessionEvent::TurnFinished { turn_id, status }, None)
-                    .await?;
+                let step = self.step(&turn_id)?;
+                if step.check_by.is_some() {
+                    match self.check_phase(&turn_id, &step).await? {
+                        CheckPhase::Passed | CheckPhase::Unchecked => {}
+                        // A paused session starts no checker: it runs once the session resumes.
+                        CheckPhase::Writing { .. } => {
+                            if self.sync().await? != Some(Halt::Paused) {
+                                self.fold_check(&turn_id, CheckEvent::WritersFinished)
+                                    .await?;
+                            }
+                            return Ok(false);
+                        }
+                        CheckPhase::Checking { .. } | CheckPhase::NeedsYou { .. } => {
+                            return Ok(false);
+                        }
+                    }
+                }
+                self.complete_turn(&turn_id).await?;
             }
             EngineCommand::MoveCard { card_id, to } => {
                 let Some(from) = self
@@ -2043,8 +2113,16 @@ impl Driver {
                 }
             }
         }
-        self.edit(|s| s.cards.retain(|c| &c.id != card_id)).await?;
+        // No card is left waiting for the card that is gone.
+        let mut gone = None;
+        self.edit(|s| gone = remove_card(&mut s.cards, card_id))
+            .await?;
         self.state.cards.retain(|c| &c.id != card_id);
+        if let Some(gone) = gone {
+            for card in &mut self.state.cards {
+                card.depends_on_codes.retain(|code| code != &gone);
+            }
+        }
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))
     }
@@ -2802,7 +2880,10 @@ impl Driver {
         self.event(brought, None).await?;
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } => {
-                add_fix_card(self.store.db(), &session, &folder, files).await?
+                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // The fix card is new work: the estimate takes it in.
+                Box::pin(self.refresh_estimate()).await;
+                added
             }
             MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
                 (CardId::generate(), String::new())
@@ -2928,6 +3009,28 @@ impl Driver {
             })
             .map(|n| n.id.clone())
             .collect();
+        // A spec or planning step hears the appetite; a planning step of a session held to no
+        // size yet takes Medium first (SIZE-02).
+        let root = &self.store.paths().workspace_root;
+        let plans = crate::appetite_planning::sizes_or_plans;
+        let agents = if session.as_ref().is_some_and(|s| plans(s, &step)) {
+            Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok()
+        } else {
+            None
+        };
+        let (appetite, first_size) = (session.as_ref()).map_or((None, None), |s| {
+            let agents = agents.as_ref().map(|(clis, b)| (clis, b.as_slice()));
+            let registry = self.runs.harnesses();
+            crate::appetite_planning::step_appetite(s, &step, &self.graph, agents, registry)
+        });
+        if let Some(size) = first_size {
+            let stored = self.edit(|s| {
+                s.resolved_appetite.get_or_insert(size);
+            });
+            if let Err(err) = Box::pin(stored).await {
+                tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
+            }
+        }
         let slot = (key.turn_id.clone(), key.card_id.clone());
         let mut context = SessionRunContext {
             session_id: self.sid.clone(),
@@ -2939,6 +3042,13 @@ impl Driver {
             no_send_back,
             resume: self.resume.remove(&slot),
             breakpoints: None,
+            owner_routes: match session.as_ref() {
+                Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
+                None => Vec::new(),
+            },
+            appetite,
+            no_appetite: BTreeSet::new(),
+            node_kinds: BTreeMap::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -2948,23 +3058,81 @@ impl Driver {
             }
             None => Ok(None),
         };
-        let compiled = branch.and_then(|branch| {
-            compile_turn_slice(
-                &self.graph,
-                &step,
-                &self.overrides,
-                &self.entry,
-                self.state.default_max_parallel_cards,
-            )
-            .map(|slice| (slice, branch))
-            .map_err(|err| format!("The step could not be prepared: {err:?}"))
-        });
+        // A card step whose owners are checked ([`checks_owners`]) runs on its card only that
+        // card's owners, chosen by its own owner tag, and the agents that check them; the
+        // others hand nothing on ([`card_run_graph`]); any other card step runs whole. The
+        // round team kept, worked out over the cards still open, merges into the round's
+        // earlier dispatches, so a card that finished keeps its owner and checkers on it
+        // ([`merge_round_team`]). A card no longer in the session is not started.
+        let mut writers = self.graph.clone();
+        let mut gone = None;
+        let per_card = step.step_mode == Some(flow_contracts::StepMode::PerCardLoop);
+        if let Some(session) = session.as_ref().filter(|_| per_card) {
+            let team = self.round_team(session);
+            let kept = merge_round_team(session.round_team.as_ref(), team);
+            if session.round_team.as_ref() != Some(&kept) {
+                self.edit(|s| s.round_team = Some(kept.clone())).await?;
+            }
+            match context.card.as_ref() {
+                Some(_) if !checks_owners(&self.graph, &step.id) => {}
+                Some(card) => {
+                    let (tag, folder) = (card.owner_tag.as_deref(), card.folder_id.as_deref());
+                    if route_of(&self.graph, &step.id, tag, folder).is_empty() {
+                        // The flow changed after the card was routed: no agent takes it now.
+                        gone = Some(format!(
+                            "No agent of step '{}' takes card {} in this folder any more",
+                            step.title, card.code
+                        ));
+                    } else {
+                        writers = card_run_graph(&self.graph, &step.id, card);
+                    }
+                }
+                None => {
+                    gone = Some(
+                        "The card was removed from the session before its work started".to_owned(),
+                    );
+                }
+            }
+        }
+        // A step's own checker is not one of its writers: it runs once they finished.
+        let checker = (writers.nodes.iter_mut()).find(|n| step.check_by.as_ref() == Some(&n.id));
+        if let Some(meta) = checker.and_then(|n| n.ui_meta.as_mut())
+            && meta.turn_id.as_ref() == Some(&step.id)
+        {
+            meta.turn_id = None;
+        }
+        let compiled = branch
+            .and_then(|branch| gone.map_or(Ok(branch), Err))
+            .and_then(|branch| {
+                compile_turn_slice(
+                    &writers,
+                    &step,
+                    &self.overrides,
+                    &self.entry,
+                    self.state.default_max_parallel_cards,
+                )
+                .map(|slice| (slice, branch))
+                .map_err(|err| format!("The step could not be prepared: {err:?}"))
+            });
         let started = match compiled {
             Ok((mut slice, branch)) => {
                 // The slice is checked as a flow of its own: only its step, earlier ones done.
                 if let Some(meta) = slice.graph.ui_meta.as_mut() {
                     meta.turns.retain(|t| t.id == step.id);
                     meta.turns.iter_mut().for_each(|t| t.requires = None);
+                }
+                // Its work must follow its branch: a workspace an earlier run handed on starts
+                // at the branch's head, which holds that work and what this unit committed
+                // since (the first answer of a repair).
+                if let Some(b) = &branch {
+                    for node in &mut slice.graph.nodes {
+                        if let NodeKind::Input {
+                            value: FlowValue::Workspace(snap),
+                        } = &mut node.kind
+                        {
+                            snap.commit_sha.clone_from(&b.base);
+                        }
+                    }
                 }
                 let (checkpoint, fresh) = match self.picks_up.remove(&slot) {
                     Some(from) => {
@@ -3017,6 +3185,13 @@ impl Driver {
                     }
                     None => None,
                 };
+                // Each node's prompt follows its own output kind; in the spec step only the
+                // writers no other writer feeds are asked for the size.
+                context.node_kinds = crate::agent_executor::node_kinds(&slice.graph);
+                if let Some(s) = session.as_ref() {
+                    let skipped = crate::appetite_planning::appetite_skipped;
+                    context.no_appetite = skipped(s, &step, &slice.graph);
+                }
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -3210,10 +3385,22 @@ impl Driver {
             };
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
+            if let Some(card_id) = &key.card_id {
+                Box::pin(self.record_card_run(card_id, &run_id)).await;
+            }
             self.event(event, Some(run_id)).await?;
         }
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
+        let mut git = None;
+        let unit_branch = branch.as_ref().and_then(Option::as_ref);
+        let step_branch = unit_branch.map(|b| (b.repo.clone(), b.name.clone(), b.base.clone()));
+        let card_worktree = unit_branch.and_then(|b| b.worktree.clone());
+        // Only a run that committed something put work of its own on the branch.
+        let committed = (result.as_ref().ok()).is_some_and(|d| {
+            let snaps = d.result_branches.iter().flatten();
+            unit_branch.is_some_and(|b| snaps.clone().any(|s| s.commit != b.base))
+        });
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -3222,7 +3409,14 @@ impl Driver {
                 let delivery = self.runs.delivery_driver();
                 let moved =
                     move_unit_branch(&delivery, &branch, &details, last.as_ref(), &self.graph);
-                match moved.await {
+                let moved = match moved.await {
+                    Ok(note) if kind == OutputKind::Code => {
+                        let ev = unit_git(&delivery, &branch, &details, in_step).await;
+                        ev.map(|ev| git = Some(ev)).map(|()| note)
+                    }
+                    moved => moved,
+                };
+                match moved {
                     Ok(note) => {
                         if let Some(text) = note {
                             self.edit_turn(&key.turn_id, |t, now| {
@@ -3260,7 +3454,7 @@ impl Driver {
                 .rev()
                 .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
         });
-        let value = out.and_then(|n| n.outputs.values().next().cloned());
+        let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
         // A Cards step's cards are read from its output and checked as evidence.
@@ -3268,8 +3462,15 @@ impl Driver {
             .filter(|_| kind == OutputKind::Cards)
             .map(|n| extract_value_and_cards(kind, &n.outputs).1)
             .unwrap_or_default();
+        let owner_routes = if matches!(kind, OutputKind::Cards | OutputKind::Verdict) {
+            self.routes_by_folder(&self.session().await?).await?
+        } else {
+            None
+        };
         let evidence = OutputEvidence {
             card_drafts: drafts.clone(),
+            owner_routes,
+            git,
             ..OutputEvidence::default()
         };
         let context = OutputCheckContext {
@@ -3278,6 +3479,11 @@ impl Driver {
             evidence,
         };
         let mut found = output_check_for(kind).check(&context);
+        if let Some(branch) = step_branch.as_ref().filter(|_| ok.is_some() && committed) {
+            let on = (branch, card_worktree.as_deref());
+            let locked = self.locked_on_branch(&key, &step.id, on);
+            found.findings.extend(Box::pin(locked).await);
+        }
         let mut verdict = None;
         if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
@@ -3288,7 +3494,9 @@ impl Driver {
         if ok.is_some()
             && found.passed()
             && kind == OutputKind::Cards
-            && let Err(message) = self.put_cards_on_board(&key.turn_id, drafts).await
+            && let Err(message) = self
+                .put_cards_on_board(&key.turn_id, drafts, attempt.get())
+                .await
         {
             found.findings.push(OutputFinding {
                 severity: FindingSeverity::Error,
@@ -3323,10 +3531,7 @@ impl Driver {
                 .as_ref()
                 .map_or_else(|e| Some(e.clone()), failed_node);
             // Git's own words can run long: the turn keeps the start, the run keeps it all.
-            let reason = reason.map(|text| match text.char_indices().nth(MAX_REASON_CHARS) {
-                Some((end, _)) => format!("{}…", &text[..end]),
-                None => text,
-            });
+            let reason = reason.map(clip_reason);
             if let Some(text) = &reason {
                 self.edit_turn(&key.turn_id, |t, now| {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
@@ -3394,10 +3599,12 @@ impl Driver {
         let label = step.output_name.clone().unwrap_or(step.title.clone());
         let card_code = &card_code;
         self.edit_turn(&turn_id, |t, now| {
-            let text = if let FlowValue::Text(text) = &value {
-                text.clone()
-            } else {
-                format!("{value:?}")
+            let text = match &value {
+                FlowValue::Text(text) => text.clone(),
+                FlowValue::Asset(file) => file.filename.clone(),
+                FlowValue::Json(_) | FlowValue::Skip | FlowValue::Workspace(_) => {
+                    format!("{value:?}")
+                }
             };
             let summary = text.chars().take(280).collect();
             let id = generate_prefixed_ulid("out");
@@ -3414,7 +3621,26 @@ impl Driver {
             });
         })
         .await?;
-        self.documents_out(&key, &label).await;
+        self.documents_out(&key, &label, step_branch.as_ref()).await;
+        if key.card_id.is_none() {
+            // The Size line is read from the answer first, also when the value is a file.
+            let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
+            let text = out.and_then(|n| n.outputs.get(&port));
+            let spec = text.unwrap_or(&value);
+            // Else the first answer of a writer that was asked for the line, in run order.
+            let writers: BTreeSet<&NodeId> = (self.graph.nodes.iter())
+                .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
+                .filter(|n| step.check_by.as_ref() != Some(&n.id))
+                .map(|n| &n.id)
+                .collect();
+            let answers = (ok.iter().flat_map(|d| &d.nodes))
+                .filter(|n| writers.contains(&n.node_id))
+                .filter_map(|n| Some((&n.node_id, n.outputs.get(&port)?)));
+            let skipped = flow_engine::prompt_composer::writers_fed_in_step(&self.graph, &step.id);
+            let spec = crate::appetite_planning::size_answer(spec, answers, &skipped);
+            let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
+            Box::pin(read).await;
+        }
         self.event(checked, None).await
     }
 
@@ -3488,8 +3714,8 @@ impl Driver {
         };
         let delivery = self.runs.delivery_driver();
         let (refused, mut notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
-        self.documents_back(&commits).await;
-        let mut found = Vec::new();
+        let unit: Vec<&str> = done.iter().map(CardId::as_str).collect();
+        let mut found = (self.documents_back(Some(turn_id), &unit.join(", "), &commits)).await;
         for (m, refusal) in refused {
             if let Refusal::Agent(findings) = refusal {
                 let why = Refusal::Agent(findings.clone()).why();
@@ -3522,8 +3748,9 @@ impl Driver {
         };
         let delivery = self.runs.delivery_driver();
         let (refused, notes, commits) = merge_all_or_none(&delivery, &merges, &patterns).await;
-        self.documents_back(&commits).await;
-        let why = (refused.iter())
+        let turn = self.card_turn(card_id, &session);
+        let locked = (self.documents_back(turn.as_ref(), card_id.as_str(), &commits)).await;
+        let mut why = (refused.iter())
             .map(|(m, refusal)| {
                 format!(
                     "{} was not merged into {}: {}",
@@ -3533,8 +3760,10 @@ impl Driver {
                 )
             })
             .collect::<Vec<_>>();
+        // A change to a locked document is its agent's to undo.
+        why.extend(locked.into_iter().map(|f| f.message));
         let agents = (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_)));
-        if let Some(turn_id) = self.card_turn(card_id, &session) {
+        if let Some(turn_id) = turn {
             for text in notes {
                 self.edit_turn(&turn_id, |t, now| {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
@@ -3740,10 +3969,15 @@ impl Driver {
 
     /// Puts the cards a Cards step delivered on the board the way a card sync does; the
     /// per-card steps after it then run over them.
+    ///
+    /// On a board that already holds cards a new card must name its size. The plan must fit
+    /// the appetite: past it, the first attempt is refused and a later one puts the cards past
+    /// the limit off for later (SIZE-02).
     async fn put_cards_on_board(
         &self,
         turn_id: &TurnId,
         drafts: Vec<flow_contracts::StructuredCardDraft>,
+        attempt: u32,
     ) -> Result<(), String> {
         let db = self.store.db();
         let session = db.get_session(&self.sid, None).await;
@@ -3754,20 +3988,112 @@ impl Driver {
         // Codes of deleted cards are never issued again (read once; it only grows).
         let issued = db.card_code_high(&self.sid).await;
         let issued = issued.map_err(|e| e.to_string())?;
-        let mut refused = None;
+        let history = Box::pin(session_estimates::load_history(db.pool())).await;
+        let history = history.unwrap_or_else(|err| {
+            tracing::warn!(session = %self.sid, error = %err, "estimate history not read");
+            Vec::new()
+        });
+        let root = &self.store.paths().workspace_root;
+        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await;
+        let (clis, bindings) = agents.ok().unwrap_or_default();
+        let registry = self.runs.harnesses();
+        let estimator = crate::appetite_planning::Estimator {
+            history: &history,
+            agents: (&clis, &bindings),
+            registry,
+        };
+        let (mut refused, mut note) = (None, None);
         let edited = self
             .try_edit(|s| {
+                (refused, note) = (None, None);
                 let Some(idx) = s.turns.iter().position(|t| &t.id == turn_id) else {
                     return Ok(false);
                 };
+                refused =
+                    flow_engine::session_engine::appetite_plan::missing_sizes(&s.cards, &drafts);
+                if refused.is_some() {
+                    return Ok(false);
+                }
                 let author = "Agent";
                 let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now, issued);
                 refused = put.err().map(|e| e.0.detail);
+                if refused.is_none() {
+                    match crate::appetite_planning::fit_plan(s, &estimator, attempt) {
+                        Ok(said) => note = said,
+                        Err(why) => refused = Some(why),
+                    }
+                }
                 Ok(refused.is_none())
             })
             .await;
         edited.map_err(|e| e.to_string())?;
+        if refused.is_none() {
+            if let Some(text) = note {
+                Box::pin(self.note(text)).await;
+            }
+            Box::pin(self.refresh_estimate()).await;
+        }
         refused.map_or(Ok(()), Err)
+    }
+
+    /// With the spec step's output in: the size it names becomes the session's when the
+    /// session is held to none yet (Medium when it names none). An answer that names no size
+    /// sends the driver to the specification document. A failure is only logged.
+    async fn resolve_from_spec(
+        &self,
+        step: &FlowTurnDef,
+        turn_id: &TurnId,
+        value: &FlowValue,
+        branch: Option<&crate::appetite_planning::StepBranch>,
+    ) {
+        use crate::appetite_planning::{awaits_size, size_in_documents};
+        let mut size = match value {
+            FlowValue::Text(text) => flow_engine::session_engine::appetite::parse_size_header(text),
+            FlowValue::Asset(_)
+            | FlowValue::Json(_)
+            | FlowValue::Workspace(_)
+            | FlowValue::Skip => None,
+        };
+        let session = match size {
+            None => self.session().await.ok(),
+            Some(_) => None,
+        };
+        if let Some(session) = session.filter(|s| awaits_size(s, &step.id)) {
+            // A plain folder's file counts only if it changed since the step started.
+            let turn = session.turns.iter().find(|t| &t.id == turn_id);
+            let started = turn.and_then(|t| t.started_at_utc_ms);
+            let known = async {
+                let declared =
+                    documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+                let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+                // The documents this turn captured, as `capture_unit_documents` lists them.
+                let filter = ArtifactFilter {
+                    session_id: Some(self.sid.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    artifact_type: Some(flow_contracts::ArtifactType::Document),
+                    ..ArtifactFilter::default()
+                };
+                let listed = self.store.db().list_artifacts(&filter).await;
+                let captured = (listed.map_err(|e| e.to_string())?.into_iter())
+                    .map(|a| a.relative_path)
+                    .collect::<BTreeSet<String>>();
+                Ok::<_, String>(((declared, captured), storage.read_docs().await?))
+            };
+            let ((declared, captured), docs) = Box::pin(known).await.unwrap_or_else(|why| {
+                tracing::warn!(session = %self.sid, error = %why, "the documents were not read");
+                ((Vec::new(), BTreeSet::new()), BTreeMap::new())
+            });
+            let root = &self.store.paths().workspace_root;
+            let known = (declared.as_slice(), &captured);
+            let read = size_in_documents(step, &self.graph, known, &docs, root, branch, started);
+            size = Box::pin(read).await;
+        }
+        let stored = self.try_edit(|s| {
+            Ok(crate::appetite_planning::resolve_from_spec(s, &step.id, size).is_some())
+        });
+        if let Err(err) = Box::pin(stored).await {
+            tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
+        }
     }
 
     /// Adds what the run's nodes of this step spent to the turn and to each of its agents, and
@@ -4113,7 +4439,78 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
+        let moved = matches!(event, SessionEvent::CardMoved { .. });
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
+        if moved {
+            // Boxed: the driver's futures stay as small as before.
+            Box::pin(self.refresh_estimate()).await;
+        }
+        Ok(())
+    }
+
+    /// Stores the invocations of a card's finished run as its spans (FTR-ESTIMATE), then the
+    /// estimate again. A failure is logged and never fails the session.
+    async fn record_card_run(&self, card_id: &CardId, run_id: &RunId) {
+        let root = &self.store.paths().workspace_root;
+        let read = match self.harness_of {
+            Some(_) => None,
+            None => (self.runs.agent_harnesses(root).await).ok(),
+        };
+        let (none, known) = (BTreeMap::new(), self.harness_of.as_ref().or(read.as_ref()));
+        let harness_of = known.unwrap_or(&none);
+        let stored = async {
+            let db = self.store.db();
+            let Some(session) = db.get_session(&self.sid, None).await? else {
+                return Ok(());
+            };
+            let at = (card_id, run_id);
+            session_estimates::insert_run_intervals(db.pool(), &session, at, harness_of).await?;
+            Ok::<(), DaemonError>(())
+        };
+        if let Err(err) = stored.await {
+            tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
+        }
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
+        Box::pin(self.warn_appetite()).await;
+    }
+
+    /// Tells the session once that its active work passed its appetite (FTR-SIZE): the warned
+    /// time is set only while it is unset, so of two runs ending together only one warns. An
+    /// ended session is never told (a run recorded after a stop). Work goes on; a failure is
+    /// only logged.
+    async fn warn_appetite(&self) {
+        let warned = async {
+            let session = self.session().await?;
+            if is_ended(session.status) {
+                return Ok(());
+            }
+            let pool = self.store.db().pool();
+            let due = crate::appetite_overrun::appetite_warning(pool, &session).await?;
+            let Some((event, line)) = due else {
+                return Ok(());
+            };
+            let (now, mut claimed) = (now_utc_ms(), false);
+            self.try_edit(|s| {
+                claimed = s.appetite_warned_at_utc_ms.is_none() && !is_ended(s.status);
+                if claimed {
+                    s.appetite_warned_at_utc_ms = Some(now);
+                }
+                Ok(claimed)
+            })
+            .await?;
+            if claimed {
+                self.event(event, None).await?;
+                self.note(line).await;
+            }
+            Ok::<(), DaemonError>(())
+        };
+        if let Err(err) = warned.await {
+            tracing::warn!(session = %self.sid, error = %err, "appetite warning not kept");
+        }
+    }
+
+    async fn refresh_estimate(&self) {
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(
@@ -4193,6 +4590,710 @@ impl Driver {
     }
 }
 
+/// Step checks (CHECKED): the pure `spec_check` rules decide; the driver runs the checker out
+/// of the graph, records each check (stored before it is broadcast) and does what they say.
+impl Driver {
+    /// Where the turn's check stands: as this pass left it, else rebuilt from the store. A
+    /// turn waiting for a person is always read again: a route may have answered it.
+    async fn check_phase(
+        &mut self,
+        turn_id: &TurnId,
+        step: &FlowTurnDef,
+    ) -> Result<CheckPhase, DaemonError> {
+        let known = self.phases.get(turn_id);
+        if let Some(phase) = known.filter(|p| !matches!(p, CheckPhase::NeedsYou { .. })) {
+            return Ok(phase.clone());
+        }
+        let stored =
+            StoredCheck::read(self.store.db(), &self.sid, turn_id, self.state.round).await?;
+        let phase = stored.phase(step);
+        self.phases.insert(turn_id.clone(), phase.clone());
+        Ok(phase)
+    }
+
+    /// Folds `event` into the turn's check and does what the rules say.
+    async fn fold_check(&mut self, turn_id: &TurnId, event: CheckEvent) -> Result<(), DaemonError> {
+        let step = self.step(turn_id)?;
+        let phase = self.check_phase(turn_id, &step).await?;
+        let session = self.session().await?;
+        let contracts = self.agent_contracts(Some(&step.id)).await;
+        let declared = documents_of_record_paths(&contracts.map_err(DaemonError::Internal)?);
+        let declared = protectable_documents(&declared, &self.captured_documents(&step.id));
+        let storage = SessionStorage::of(self.store.paths(), &self.sid);
+        let docs = storage.map_err(DaemonError::Internal)?.read_docs().await;
+        let docs = docs.map_err(DaemonError::Internal)?;
+        let hashes = doc_hashes(&docs);
+        let grants = self.checker_grants(step.check_by.as_ref());
+        let ctx = CheckContext {
+            step: &step,
+            checker_grants: &grants,
+            declared_documents: &declared,
+            document_hashes: &hashes,
+            yolo_enabled: session.yolo_enabled,
+        };
+        let next = step_check(&phase, event, &ctx)
+            .map_err(|e| DaemonError::Internal(format!("the step check refused {e:?}")))?;
+        self.phases.insert(turn_id.clone(), next.phase);
+        let locked = if let CheckEffect::Lock { locked, .. } = &next.effect {
+            locked.clone()
+        } else {
+            Vec::new()
+        };
+        // The locked documents are sealed in the workspace's CAS, to be put back from there.
+        for snap in &locked {
+            use flow_contracts::AssetStore as _;
+            let bytes = docs.get(&snap.path).map_or(&[][..], Vec::as_slice);
+            let producer = NodeId::from(step.id.as_str());
+            let assets = self.store.asset_store();
+            (assets.put_bytes(bytes, &snap.path, AssetKind::Text, "text/plain", &producer)).await?;
+        }
+        if let Some(attempt) = next.attempt {
+            let locked = (!locked.is_empty()).then(|| locked.clone());
+            let event = SessionEvent::SpecChecked {
+                turn_id: turn_id.clone(),
+                attempt: attempt.clone(),
+                locked: locked.clone(),
+            };
+            self.event(event, None).await?;
+            self.edit(|s| {
+                if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+                    t.spec_checks
+                        .get_or_insert_with(Vec::new)
+                        .push(attempt.clone());
+                }
+                let all = s.protected_documents.get_or_insert_with(Vec::new);
+                all.extend(locked.clone().unwrap_or_default());
+            })
+            .await?;
+        }
+        match next.effect {
+            CheckEffect::NoCheck | CheckEffect::GoOnUnchecked => self.complete_turn(turn_id).await,
+            CheckEffect::Lock { dropped, .. } => {
+                if !dropped.is_empty() {
+                    let text = format!(
+                        "Not locked, as the step's agents no longer declare them or they do not exist: {}",
+                        dropped.join(", ")
+                    );
+                    self.say(turn_id, text, None).await?;
+                }
+                self.complete_turn(turn_id).await
+            }
+            CheckEffect::RunChecker {
+                checker_node_id,
+                grants,
+                ..
+            } => {
+                let started = self.start_checker(turn_id, &step, &checker_node_id, grants);
+                let (run_id, failed) = match started.await {
+                    Ok(run_id) => (Some(run_id), String::new()),
+                    Err(reason) => (None, reason),
+                };
+                let (runs, turn_id) = (Arc::clone(&self.runs), turn_id.clone());
+                self.live.extend(run_id.clone());
+                self.checking.spawn(async move {
+                    let result = match &run_id {
+                        Some(id) => wait_for_run(&runs, id).await,
+                        None => Err(failed),
+                    };
+                    (turn_id, run_id, result)
+                });
+                Ok(())
+            }
+            CheckEffect::Revise { comment } => {
+                let round = self.state.round;
+                let slots: Vec<UnitSlot> = (self.state.units.iter())
+                    .filter(|((t, _), u)| t == turn_id && u.round == round)
+                    .map(|(slot, _)| slot.clone())
+                    .collect();
+                for slot in slots {
+                    self.merge_repairs.insert(slot.clone(), comment.clone());
+                    self.next_attempt(slot).await?;
+                }
+                let text = "The check failed: the step revises its output".to_owned();
+                self.say(turn_id, text, None).await
+            }
+            CheckEffect::NeedsYou {
+                mut sentence,
+                yolo_held,
+            } => {
+                if yolo_held {
+                    sentence.push_str(" YOLO never decides a failed check.");
+                }
+                self.say(turn_id, sentence.clone(), Some(TurnStatus::WaitingForYou))
+                    .await?;
+                let event = SessionEvent::TurnHeld {
+                    turn_id: Some(turn_id.clone()),
+                    reason: Some(sentence),
+                };
+                self.event(event, None).await
+            }
+        }
+    }
+
+    /// The tools the checker node is granted in the flow: its own step's app tools.
+    fn checker_grants(&self, checker: Option<&NodeId>) -> ToolGrantSet {
+        let node = self.graph.nodes.iter().find(|n| Some(&n.id) == checker);
+        let step = node.and_then(|n| n.ui_meta.as_ref()?.turn_id.clone());
+        let meta = self.graph.ui_meta.as_ref();
+        let steps = meta.map_or(&[][..], |m| m.turns.as_slice());
+        let tools =
+            (steps.iter().find(|s| Some(&s.id) == step.as_ref())).and_then(|s| s.app_tools.clone());
+        ToolGrantSet {
+            tools: tools.unwrap_or_default(),
+            ..ToolGrantSet::default()
+        }
+    }
+
+    /// Starts the checker as a run of its own, out of the flow's order: its node alone (with
+    /// the inputs the step's output hands it) in a step of its own with the `grants` the rules
+    /// left it (never `ask_user`).
+    async fn start_checker(
+        &self,
+        turn_id: &TurnId,
+        step: &FlowTurnDef,
+        checker: &NodeId,
+        grants: ToolGrantSet,
+    ) -> Result<RunId, String> {
+        let check_step = FlowTurnDef {
+            id: StepId::from(format!("{}__check", step.id)),
+            requires: None,
+            gate: None,
+            step_mode: None,
+            prerequisite_outputs: None,
+            app_tools: Some(grants.tools),
+            output_kind: Some(OutputKind::Verdict),
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
+            ..step.clone()
+        };
+        let mut graph = self.graph.clone();
+        let node = graph.nodes.iter_mut().find(|n| &n.id == checker);
+        let node = node.ok_or_else(|| format!("The checker '{checker}' is not in the flow"))?;
+        node.ui_meta.get_or_insert_with(Default::default).turn_id = Some(check_step.id.clone());
+        let slice = compile_turn_slice(&graph, &check_step, &self.overrides, &self.entry, None);
+        let mut slice = slice.map_err(|e| format!("The checker could not be prepared: {e:?}"))?;
+        if let Some(meta) = slice.graph.ui_meta.as_mut() {
+            meta.turns = vec![check_step];
+        }
+        let session = self.session().await.map_err(said)?;
+        // It reads what the writers committed: the session branch's head, never the checkout.
+        // Its run moves no branch of the session.
+        let base = self.branch_base(turn_id, &session, None).await?;
+        let context = SessionRunContext {
+            session_id: self.sid.clone(),
+            turn_id: turn_id.clone(),
+            brief: session.brief,
+            card: None,
+            repair: None,
+            feedback: None,
+            no_send_back: BTreeSet::new(),
+            resume: None,
+            breakpoints: None,
+            owner_routes: Vec::new(),
+            appetite: None,
+            no_appetite: BTreeSet::new(),
+            // As a step run's: each node's prompt follows its own kind, and a check is a verdict.
+            node_kinds: crate::agent_executor::node_kinds(&slice.graph)
+                .into_iter()
+                .chain([(checker.clone(), OutputKind::Verdict)])
+                .collect(),
+        };
+        let launch = RunLaunch::Graph {
+            flow: slice.graph,
+            workspace_root: Some(self.store.paths().workspace_root.clone()),
+            session: Some(context),
+        };
+        let started = (self.runs).start_run_from(launch, None, base.map(|b| b.base));
+        Ok(started
+            .await
+            .map_err(|e| DaemonError::from(e).to_string())?
+            .run_id)
+    }
+
+    /// A checker ended. A run that succeeded handed in the check: its verdict (an unreadable
+    /// one fails the check). One that judged nothing records no check: cut by stop now or a
+    /// pause, or ended while the session is paused, the check runs again once it resumes (its
+    /// phase is rebuilt from the store); one that could not start, failed, ran out of quota or
+    /// was cancelled any other way waits for a person.
+    async fn checked(
+        &mut self,
+        (turn_id, run_id, result): (TurnId, Option<RunId>, RunResult),
+    ) -> Result<(), DaemonError> {
+        if let Some(run_id) = &run_id {
+            self.live.remove(run_id);
+        }
+        let halt = self.sync().await?;
+        if self.runs.stopping() || halt == Some(Halt::Ended) {
+            return Ok(());
+        }
+        let Some(CheckPhase::Checking {
+            checker_node_id, ..
+        }) = self.phases.get(&turn_id).cloned()
+        else {
+            return Ok(());
+        };
+        // Stop now or a pause ended it: the check runs again once the session goes on.
+        let end = match &run_id {
+            Some(run_id) => self.runs.attempt_end(run_id).await,
+            None => None,
+        };
+        let paused = halt == Some(Halt::Paused)
+            || matches!(end, Some(AttemptEnd::StopNow | AttemptEnd::Drained));
+        let event = match result {
+            Ok(details) if details.summary.status == RunStatus::Succeeded => {
+                let checker = details
+                    .nodes
+                    .into_iter()
+                    .find(|n| n.node_id == checker_node_id);
+                // A CLI out of quota ends its node without failing it, and judged nothing.
+                let quota = checker.as_ref().and_then(|n| match &n.quota_status {
+                    QuotaStatus::Exhausted { provider, .. } => Some(provider.clone()),
+                    QuotaStatus::Healthy | QuotaStatus::Warning { .. } => None,
+                });
+                match quota {
+                    Some(provider) => CheckEvent::NotRun {
+                        reason: format!("the checker's CLI ({provider}) ran out of quota"),
+                    },
+                    None => CheckEvent::Checked {
+                        verdict: checker.and_then(|n| step_value(OutputKind::Verdict, &n.outputs)),
+                        checked_at_utc_ms: now_utc_ms(),
+                    },
+                }
+            }
+            Ok(_) if paused => {
+                self.phases.remove(&turn_id);
+                let text =
+                    "The check stopped before it ended; it runs again when the session goes on";
+                return self.say(&turn_id, text.to_owned(), None).await;
+            }
+            Err(_) if paused => {
+                self.phases.remove(&turn_id);
+                return Ok(());
+            }
+            // Cancelled another way (through the run API): a person decides.
+            Ok(details) if details.summary.status == RunStatus::Cancelled => CheckEvent::NotRun {
+                reason: "the check was cancelled".to_owned(),
+            },
+            Ok(details) => {
+                let failed = details
+                    .nodes
+                    .iter()
+                    .find(|n| n.status == NodeRunStatus::Failed);
+                let reason = failed.and_then(|n| n.error.clone());
+                CheckEvent::NotRun {
+                    reason: clip_reason(reason.unwrap_or_else(|| "its run failed".to_owned())),
+                }
+            }
+            Err(reason) => CheckEvent::NotRun {
+                reason: clip_reason(reason),
+            },
+        };
+        self.fold_check(&turn_id, event).await
+    }
+
+    /// What a revised step's writers are asked to change, when no comment is waiting for
+    /// them (after a restart, or a person's revise).
+    async fn revision(&self, key: &UnitKey) -> Result<Option<String>, DaemonError> {
+        let checked = self.step(&key.turn_id)?.check_by.is_some();
+        if !checked || key.attempt == NonZeroU32::MIN {
+            return Ok(None);
+        }
+        let stored =
+            StoredCheck::read(self.store.db(), &self.sid, &key.turn_id, self.state.round).await?;
+        Ok(stored.revision())
+    }
+
+    /// Completes the turn: it is done.
+    async fn complete_turn(&mut self, turn_id: &TurnId) -> Result<(), DaemonError> {
+        self.apply(EngineEvent::TurnCompleted {
+            turn_id: turn_id.clone(),
+        })?;
+        let status = TurnStatus::Done;
+        self.edit_turn(turn_id, |t, now| {
+            apply_turn_status_transition(t, status, now)
+        })
+        .await?;
+        let turn_id = turn_id.clone();
+        self.event(SessionEvent::TurnFinished { turn_id, status }, None)
+            .await
+    }
+
+    /// Says `text` on the turn, moving it to `status` when given.
+    async fn say(
+        &self,
+        turn_id: &TurnId,
+        text: String,
+        status: Option<TurnStatus>,
+    ) -> Result<(), DaemonError> {
+        self.edit_turn(turn_id, |t, now| {
+            if let Some(status) = status.filter(|s| *s != t.status) {
+                apply_turn_status_transition(t, status, now);
+            }
+            t.activity.push(make_turn_activity_item(text.clone(), now));
+        })
+        .await
+    }
+
+    /// After a unit's documents came in: each locked document it changed against its locking
+    /// step's `forbid_protected_doc_edits` is put back from the CAS, and the unit's output is
+    /// refused once this round (it runs again, told why); a later change is only put back.
+    async fn guard_protected(&mut self, key: &UnitKey) -> Result<(), String> {
+        let step = self.step(&key.turn_id).map_err(said)?;
+        let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+        let refused = self.put_back_locked(&step.id, &storage).await?;
+        if refused.is_empty() {
+            return Ok(());
+        }
+        let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
+        self.put_back_on_branch(&storage, &refused, unit).await?;
+        if self
+            .refuse_once(&key.turn_id, unit, &refused)
+            .await
+            .map_err(said)?
+        {
+            let why: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
+            let slot = (key.turn_id.clone(), key.card_id.clone());
+            self.merge_repairs.insert(slot.clone(), why.join(" "));
+            self.next_attempt(slot).await.map_err(said)?;
+        }
+        Ok(())
+    }
+
+    /// The locked documents that the unit `key` of a step changed on its `branch` (the paths
+    /// Git lists, [`branch_changed_paths`], whose text there is not the locked one; with the
+    /// document sync on, a document of its folder sits under the documents path,
+    /// [`document_target_path`]) against their locking step's `forbid_protected_doc_edits`,
+    /// whether or not its step declares or captures them. Each such document is put back on the
+    /// branch at once, on every attempt, before the unit's result is taken: committed onto the
+    /// session branch for a whole step, in the card's `worktree` for a card. The findings and
+    /// words are those of [`Self::documents_back`]: returned the first time this round (they
+    /// fail the check, so the unit runs again, told why). A document that cannot be put back
+    /// fails the check every time, and so does a branch whose changes could not be read. The locking step itself (its revise runs; its checker never
+    /// moves a branch) writes its documents freely. A folder that is not a Git repository has no
+    /// unit branch: there, as before, only a document the step declares or captures, or the
+    /// document sync, catches a change ([`Self::guard_protected`], [`Self::documents_back`]).
+    async fn locked_on_branch(
+        &self,
+        key: &UnitKey,
+        step_id: &StepId,
+        ((repo, name, base), worktree): (&crate::appetite_planning::StepBranch, Option<&Path>),
+    ) -> Vec<OutputFinding> {
+        let found = async {
+            let locked = self.session().await.map_err(said)?.protected_documents;
+            let locked = locked.unwrap_or_default();
+            if locked.is_empty() {
+                return Ok((Vec::new(), locked, BTreeMap::new()));
+            }
+            let sync = self.document_sync().await?.map(|(sync, ..)| sync);
+            let synced = sync.as_ref().filter(|s| {
+                let folder = flow_engine::documents_sync::resolve_documents_folder;
+                folder(&s.settings, &s.folders).is_some_and(|f| &f.path == repo)
+            });
+            let place = flow_engine::documents_sync::document_target_path;
+            let changed = branch_changed_paths(repo, base, name).await.map_err(said)?;
+            let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
+            let mut hashes = doc_hashes(&storage.read_docs().await?);
+            // Each locked document the branch changed, by its key, and its path there.
+            let mut at = BTreeMap::new();
+            for key in locked.iter().map(|s| &s.path) {
+                let path = synced.map_or_else(|| key.clone(), |s| place(&s.settings, key));
+                if !changed.contains(&path) || at.contains_key(key) {
+                    continue;
+                }
+                match read_branch_file(repo, name, &path, MAX_CAPTURED_DOCUMENT_BYTES).await {
+                    Some(bytes) => hashes.insert(key.clone(), hash_of(&bytes)),
+                    None => hashes.remove(key),
+                };
+                at.insert(key.clone(), path);
+            }
+            let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+            let refused = refused_protected_edits(&steps, &locked, step_id, &hashes).into_iter();
+            let ours = |f: &OutputFinding| f.path.as_ref().is_some_and(|p| at.contains_key(p));
+            Ok::<_, String>((refused.filter(ours).collect::<Vec<_>>(), locked, at))
+        };
+        let (refused, locked, at) = match found.await {
+            Ok((refused, ..)) if refused.is_empty() => return refused,
+            Ok(found) => found,
+            Err(why) => {
+                // A unit whose branch could not be checked does not pass unchecked.
+                let message = format!("The locked documents could not be checked on {name}: {why}");
+                return vec![OutputFinding {
+                    severity: FindingSeverity::Error,
+                    message,
+                    path: None,
+                }];
+            }
+        };
+        let put_back = async {
+            let mut files = BTreeMap::new();
+            for path in refused.iter().filter_map(|f| f.path.as_ref()) {
+                let bytes = self.locked_bytes(&locked, path).await?;
+                files.extend(at.get(path).map(|place| (place.clone(), bytes)));
+            }
+            let names: Vec<&String> = files.keys().collect();
+            let message = format!("Put back locked {names:?}");
+            let delivery = self.runs.delivery_driver();
+            let made = match worktree {
+                Some(wt) => {
+                    delivery
+                        .commit_files_in_worktree(repo, wt, &files, &message)
+                        .await
+                }
+                None => {
+                    let (head_commit, base_branch) = (String::new(), String::new());
+                    let session_branch = SessionBranch {
+                        name: name.clone(),
+                        head_commit,
+                        base_branch,
+                    };
+                    let made = delivery.commit_documents_to_session_branch(
+                        repo,
+                        &session_branch,
+                        &files,
+                        &message,
+                    );
+                    made.await
+                }
+            };
+            made.map(|_| ()).map_err(said)
+        };
+        if let Err(why) = put_back.await {
+            // Never passes with the change in it.
+            let fail = |f: OutputFinding| OutputFinding {
+                message: format!("{} It could not be put back on {name}: {why}", f.message),
+                ..f
+            };
+            return refused.into_iter().map(fail).collect();
+        }
+        let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
+        match self.refuse_once(&key.turn_id, unit, &refused).await {
+            Ok(true) => refused,
+            Ok(false) => Vec::new(),
+            Err(err) => {
+                tracing::warn!(session = %self.sid, error = %err, "a refusal was not kept");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The locked text of `path`: its latest snapshot (`locked`) as the CAS holds it.
+    async fn locked_bytes(
+        &self,
+        locked: &[flow_contracts::ProtectedDocumentSnapshot],
+        path: &str,
+    ) -> Result<Vec<u8>, String> {
+        use flow_contracts::AssetStore as _;
+        use tokio::io::AsyncReadExt as _;
+        let snaps = locked.iter().filter(|s| s.path == path);
+        let snap = snaps.max_by_key(|s| s.locked_at_utc_ms);
+        let snap = snap.ok_or_else(|| format!("'{path}' is not locked"))?;
+        let mut read = self
+            .store
+            .asset_store()
+            .open_read(&snap.content_hash)
+            .await
+            .map_err(said)?;
+        let mut bytes = Vec::new();
+        read.read_to_end(&mut bytes).await.map_err(said)?;
+        Ok(bytes)
+    }
+
+    /// Writes the locked documents just put back onto the session's branch in the documents
+    /// folder, whatever its checkout holds (see `DocumentSync::put_back_on_session_branch`).
+    async fn put_back_on_branch(
+        &self,
+        storage: &SessionStorage,
+        refused: &[OutputFinding],
+        unit: &str,
+    ) -> Result<(), String> {
+        let Some((sync, _, session)) = self.document_sync().await? else {
+            return Ok(());
+        };
+        let paths: Vec<String> = refused.iter().filter_map(|f| f.path.clone()).collect();
+        let bindings = session.folder_bindings.unwrap_or_default();
+        let (delivery, message) = (
+            self.runs.delivery_driver(),
+            format!("Documents: put back locked ({unit})"),
+        );
+        let at = (&self.sid, bindings.as_slice());
+        let restored =
+            sync.put_back_on_session_branch(storage, &delivery, at, None, &paths, &message);
+        restored.await.map(|_| ())
+    }
+
+    /// Puts back from the CAS each locked document of the session that `step_id` changed
+    /// against its locking step's rule (`refused_protected_edits`); their findings.
+    async fn put_back_locked(
+        &self,
+        step_id: &StepId,
+        storage: &SessionStorage,
+    ) -> Result<Vec<OutputFinding>, String> {
+        let locked = self.session().await.map_err(said)?.protected_documents;
+        let locked = locked.unwrap_or_default();
+        if locked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hashes = doc_hashes(&storage.read_docs().await?);
+        let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+        let refused = refused_protected_edits(&steps, &locked, step_id, &hashes);
+        for path in refused.iter().filter_map(|f| f.path.as_ref()) {
+            let bytes = self.locked_bytes(&locked, path).await?;
+            storage.write_doc(path, &bytes).await?;
+        }
+        Ok(refused)
+    }
+
+    /// Says on the turn why `unit` changed a locked document; `true` the first time this round,
+    /// as the turn's stored activity shows (so also after a restart): its output is refused
+    /// once.
+    async fn refuse_once(
+        &self,
+        turn_id: &TurnId,
+        unit: &str,
+        refused: &[OutputFinding],
+    ) -> Result<bool, DaemonError> {
+        let marker = format!("Refused once in round {} ({unit}):", self.state.round);
+        let turn = self
+            .session()
+            .await?
+            .turns
+            .into_iter()
+            .find(|t| &t.id == turn_id);
+        let seen = turn.is_some_and(|t| t.activity.iter().any(|a| a.text.starts_with(&marker)));
+        let why: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
+        let why = why.join(" ");
+        let text = if seen {
+            format!("{why} It was put back.")
+        } else {
+            format!("{marker} {why} It was put back, and the output runs again.")
+        };
+        self.say(turn_id, text, None).await?;
+        Ok(!seen)
+    }
+}
+
+/// The start of a long reason (Git's own words can run long), which the turn keeps; the run
+/// keeps all of it.
+fn clip_reason(text: String) -> String {
+    match text.char_indices().nth(MAX_REASON_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+/// The content hash of each document, by its path.
+fn doc_hashes(docs: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Blake3Hash> {
+    (docs.iter())
+        .map(|(path, bytes)| (path.clone(), hash_of(bytes)))
+        .collect()
+}
+
+fn hash_of(bytes: &[u8]) -> Blake3Hash {
+    Blake3Hash::new(blake3::hash(bytes).to_hex().to_string())
+}
+
+/// What the store holds of a turn's step check in the current round: its checks (the
+/// `SpecChecked` events since the round started) and the person's answers to its escalations,
+/// each with its time.
+pub(crate) struct StoredCheck {
+    pub attempts: Vec<SpecCheckAttempt>,
+    pub answers: Vec<GateDecisionRecord>,
+    /// When a check of this round last could not run (its `TurnHeld`).
+    pub not_run_at: Option<i64>,
+}
+
+impl StoredCheck {
+    pub(crate) async fn read(
+        db: &WorkspaceDb,
+        sid: &SessionId,
+        turn_id: &TurnId,
+        round: u32,
+    ) -> Result<Self, DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(sid.clone()),
+            run_id: None,
+        };
+        let (mut attempts, mut since, mut now, mut not_run_at) = (Vec::new(), 0, 0, None);
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::RoundStarted { round: started } = event {
+                now = started;
+                if started == round {
+                    (attempts, since, not_run_at) = (Vec::new(), stored.ts_utc_ms, None);
+                }
+            } else if let SessionEvent::SpecChecked {
+                turn_id: of,
+                attempt,
+                ..
+            } = &event
+                && of == turn_id
+                && now == round
+            {
+                attempts.push(attempt.clone());
+            } else if let SessionEvent::TurnHeld {
+                turn_id: Some(of),
+                reason: Some(reason),
+            } = &event
+                && of == turn_id
+                && now == round
+                && reason.starts_with(CHECK_NOT_RUN)
+            {
+                not_run_at = Some(stored.ts_utc_ms);
+            }
+        }
+        let answers = db.check_answers(sid, turn_id).await?.into_iter();
+        let answers = answers.filter(|a| a.decided_at_utc_ms >= since).collect();
+        Ok(Self {
+            attempts,
+            answers,
+            not_run_at,
+        })
+    }
+
+    /// A check that could not run waits since the last stored attempt (or there is none).
+    pub(crate) fn not_run_waits(&self) -> bool {
+        self.not_run_at.is_some_and(|at| {
+            (self.attempts.last()).is_none_or(|last| !last.passed && at >= last.checked_at_utc_ms)
+        })
+    }
+
+    /// Where the check stands (`resume_phase`): a "go on anyway" this round let it through; the
+    /// last "revise" restarts the writers only when it came after the last check, or after a
+    /// check that could not run.
+    pub(crate) fn phase(&self, step: &FlowTurnDef) -> CheckPhase {
+        let unchecked = (self.answers.iter()).any(|a| a.decision == GateDecision::Approve);
+        let revised = (self.answers.iter().rev())
+            .find(|a| matches!(a.decision, GateDecision::SendBack { .. }))
+            .map(|a| a.decided_at_utc_ms);
+        resume_phase(step, &self.attempts, unchecked, revised, self.not_run_at)
+    }
+
+    /// What the writers revise after a failed check: the comment of a "revise" given after
+    /// it, else its findings.
+    pub(crate) fn revision(&self) -> Option<String> {
+        let last = self.attempts.last().filter(|a| !a.passed)?;
+        let answered = self.answers.iter().rev().find_map(|a| match &a.decision {
+            GateDecision::SendBack { note } if a.decided_at_utc_ms > last.checked_at_utc_ms => {
+                Some(note.clone())
+            }
+            GateDecision::SendBack { .. }
+            | GateDecision::Approve
+            | GateDecision::Select { .. }
+            | GateDecision::Stop => None,
+        });
+        Some(answered.unwrap_or_else(|| findings_note(last)))
+    }
+}
+
+/// A failed check's findings as a revision request.
+pub(crate) fn findings_note(check: &SpecCheckAttempt) -> String {
+    findings_comment("The check of your output failed.", check)
+}
+
 /// Documents of record (DOCUMENTS-04): a failure is logged and said on the turn, and never stops
 /// the session or fails a turn.
 impl Driver {
@@ -4218,6 +5319,25 @@ impl Driver {
             }
         }
         Ok(contracts)
+    }
+
+    /// The exact paths the agent nodes of `step` capture: their `output_globs` without a
+    /// pattern, safe relative paths only ([`protectable_documents`]).
+    fn captured_documents(&self, step: &StepId) -> Vec<String> {
+        let globs = (self.graph.nodes.iter())
+            .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step))
+            .flat_map(|n| match &n.kind {
+                NodeKind::Agent { output_globs, .. } | NodeKind::Harness { output_globs, .. } => {
+                    output_globs.as_slice()
+                }
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::Code { .. }
+                | NodeKind::LoopController { .. }
+                | NodeKind::Router { .. } => &[],
+            });
+        protectable_documents(&[], globs)
     }
 
     /// The document sync when the project turns it on (the flow's agents' declared documents
@@ -4299,18 +5419,48 @@ impl Driver {
     }
 
     /// After a unit passed: the documents its step's agents declare go into the session (a
-    /// step that declares none, as a code or QA step, writes none), then onto its branch.
-    async fn documents_out(&self, key: &UnitKey, title: &str) {
+    /// step that declares none, as a code or QA step, writes none), and so do the files its
+    /// nodes capture by an exact path that a step of the flow protects (read from the unit's
+    /// `branch`, else the workspace folder), then onto its branch.
+    async fn documents_out(
+        &mut self,
+        key: &UnitKey,
+        title: &str,
+        branch: Option<&crate::appetite_planning::StepBranch>,
+    ) {
         let captured = async {
             let step = self.step(&key.turn_id).map_err(said)?;
             let declared = documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+            let captured = self.captured_documents(&step.id);
             let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
             let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
-            let kept = capture_unit_documents(&self.store, &storage, unit, &declared);
-            kept.await.map_err(said)
+            let protected: Vec<&String> = (self.state.turns.iter())
+                .flat_map(|t| t.step.protected_documents.iter().flatten())
+                .collect();
+            let files: Vec<&String> = (captured.iter())
+                .filter(|p| !declared.contains(p) && protected.contains(p))
+                .collect();
+            let may = protectable_documents(&declared, files.iter().copied());
+            let kept = capture_unit_documents(&self.store, &storage, unit, &may);
+            let kept = kept.await.map_err(said)?;
+            let root = &self.store.paths().workspace_root;
+            let (read, unheld) = capture_protected_files(&storage, files, root, branch).await?;
+            for path in unheld {
+                let text = format!(
+                    "'{path}' could not be locked: Git does not hold it (the folder ignores it), \
+                     so it was not taken from the step's branch"
+                );
+                self.say(&key.turn_id, text, None).await.map_err(said)?;
+            }
+            Ok::<_, String>(kept || read)
         };
         match captured.await {
-            Ok(true) => self.commit_documents_out(&key.turn_id, title).await,
+            Ok(true) => {
+                if let Err(why) = self.guard_protected(key).await {
+                    self.sync_failed(Some(&key.turn_id), &why).await;
+                }
+                self.commit_documents_out(&key.turn_id, title).await;
+            }
             Ok(false) => {}
             Err(why) => self.sync_failed(Some(&key.turn_id), &why).await,
         }
@@ -4336,23 +5486,56 @@ impl Driver {
         }
     }
 
-    /// After cards merged: the documents they changed come back (into the spec, if any).
-    async fn documents_back(&self, commits: &[(PathBuf, String)]) {
+    /// After cards merged: the documents they changed come back (into the spec, if any). A
+    /// locked document the cards of `turn_id` (`unit` names them) changed is put back from the
+    /// CAS and left out of the spec; its findings are returned the first time this round, to
+    /// refuse the cards once.
+    async fn documents_back(
+        &self,
+        turn_id: Option<&TurnId>,
+        unit: &str,
+        commits: &[(PathBuf, String)],
+    ) -> Vec<OutputFinding> {
         if commits.is_empty() {
-            return;
+            return Vec::new();
         }
+        let mut refused = Vec::new();
         let back = async {
             let Some((sync, storage, session)) = self.document_sync().await? else {
                 return Ok(());
             };
+            let step = turn_id.map(|t| self.step(t)).transpose().map_err(said)?;
             let db = self.store.db();
             let spec = session.spec_id.as_ref().zip(session.project_id.as_ref());
+            let bindings = session.folder_bindings.clone().unwrap_or_default();
+            let delivery = self.runs.delivery_driver();
             for (repo, commit) in commits {
-                let Some((event, changed)) = sync.documents_back(&storage, repo, commit).await
+                let Some((event, mut changed)) = sync.documents_back(&storage, repo, commit).await
                 else {
                     continue;
                 };
                 self.synced(None, event).await?;
+                if let Some(step) = &step {
+                    let put_back = self.put_back_locked(&step.id, &storage).await?;
+                    let back = |p: &String| put_back.iter().any(|f| f.path.as_ref() == Some(p));
+                    changed.retain(|(path, _)| !back(path));
+                    let paths: Vec<String> =
+                        (put_back.iter()).filter_map(|f| f.path.clone()).collect();
+                    if !paths.is_empty() {
+                        let at = (&self.sid, bindings.as_slice());
+                        let message = format!("Documents: put back locked ({unit})");
+                        let restored = sync.put_back_on_session_branch(
+                            &storage,
+                            &delivery,
+                            at,
+                            Some(repo),
+                            &paths,
+                            &message,
+                        );
+                        restored.await?;
+                    }
+                    refused.extend(put_back);
+                }
                 let Some((spec, pid)) = spec else {
                     continue;
                 };
@@ -4365,7 +5548,19 @@ impl Driver {
             Ok::<_, String>(())
         };
         if let Err(why) = back.await {
-            self.sync_failed(None, &why).await;
+            self.sync_failed(turn_id, &why).await;
+        }
+        let first = match turn_id.filter(|_| !refused.is_empty()) {
+            Some(turn_id) => self.refuse_once(turn_id, unit, &refused).await,
+            None => Ok(false),
+        };
+        match first {
+            Ok(true) => refused,
+            Ok(false) => Vec::new(),
+            Err(err) => {
+                self.sync_failed(turn_id, &err.to_string()).await;
+                Vec::new()
+            }
         }
     }
 }
@@ -4414,6 +5609,51 @@ async fn capture_unit_documents(
         kept.map_err(DaemonError::Unprocessable)?;
     }
     Ok(!latest.is_empty())
+}
+
+/// The largest captured file taken into the session's documents, as for a declared one.
+const MAX_CAPTURED_DOCUMENT_BYTES: u64 = 1024 * 1024;
+
+/// Puts the files a unit's nodes captured at `paths` (exact safe paths, as
+/// [`protectable_documents`] gives them) into the session's documents, read from the unit's
+/// `branch` (its bytes untouched), else from the workspace folder `root` (never through a link);
+/// only a plain file of at most 1 MiB; `true` when any, then the paths not on the branch as Git
+/// ignores them there (which cannot be locked). A file that is not there is skipped.
+async fn capture_protected_files(
+    storage: &SessionStorage,
+    paths: Vec<&String>,
+    root: &Path,
+    branch: Option<&crate::appetite_planning::StepBranch>,
+) -> Result<(bool, Vec<String>), String> {
+    let (mut kept, mut unheld) = (false, Vec::new());
+    for path in paths {
+        let bytes = match branch {
+            Some((repo, name, _)) => {
+                let read = read_branch_file(repo, name, path, MAX_CAPTURED_DOCUMENT_BYTES).await;
+                let ignored = ["check-ignore", "-q", "--no-index", "--", path.as_str()];
+                if read.is_none() && git_text(repo, &ignored).await.is_ok() {
+                    unheld.push(path.clone());
+                }
+                read
+            }
+            None => match crate::session_storage::checked(root, path).await {
+                Ok(at)
+                    if tokio::fs::symlink_metadata(&at)
+                        .await
+                        .is_ok_and(|m| m.is_file() && m.len() <= MAX_CAPTURED_DOCUMENT_BYTES) =>
+                {
+                    tokio::fs::read(&at).await.ok()
+                }
+                Ok(_) | Err(_) => None,
+            },
+        };
+        let Some(bytes) = bytes else {
+            continue;
+        };
+        storage.write_doc(path, &bytes).await?;
+        kept = true;
+    }
+    Ok((kept, unheld))
 }
 
 const EDIT_TRIES: usize = 16;
@@ -4565,23 +5805,6 @@ fn settle_running(session: &mut Session) {
         .iter_mut()
         .filter(|t| t.status == TurnStatus::Running);
     running.for_each(|t| apply_turn_status_transition(t, TurnStatus::Pending, now));
-}
-
-/// Clears a node's own off flags: the launch snapshot's set decides which nodes are off.
-fn clear_off_flags(node: &mut flow_contracts::FlowNode) {
-    if let Some(meta) = node.ui_meta.as_mut() {
-        meta.enabled = None;
-        if let Some(patch) = meta.override_patch.as_mut() {
-            patch.enabled = None;
-        }
-    }
-    if let NodeKind::Agent {
-        overrides: Some(ov),
-        ..
-    } = &mut node.kind
-    {
-        ov.enabled = None;
-    }
 }
 
 /// A Git folder of the session ready for a delivery: its session branch was made from the
@@ -4826,13 +6049,35 @@ async fn tidy_folder(
 }
 
 /// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its
-/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code.
+/// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code. In a session whose cards
+/// have owners the card gets one ([`resolve_fix_card_owner`] over the session's cards); when no
+/// agent takes it, it is not added and the user is told.
 async fn add_fix_card(
     db: &WorkspaceDb,
     session: &Session,
     folder: &DeliveryFolder,
     files: &[String],
 ) -> Result<(CardId, String), DaemonError> {
+    let owner_tag = match card_routing(session) {
+        None => None,
+        Some(routing) => {
+            // A card with no folder is in the session's one writable folder, so in this one.
+            let mut cards = session.cards.clone();
+            for card in cards.iter_mut().filter(|c| c.folder_id.is_none()) {
+                card.folder_id = Some(folder.id.clone());
+            }
+            let folder_id = Some(folder.id.as_str());
+            let owner = resolve_fix_card_owner(&routing.graph, &routing.steps, folder_id, &cards);
+            let Some(owner) = owner else {
+                return Err(DaemonError::Unprocessable(format!(
+                    "No agent can take a card that fixes the conflicts with {} in this folder, \
+                     so none was added. Resolve them by hand on {}.",
+                    folder.target, folder.session_branch
+                )));
+            };
+            owner.tag
+        }
+    };
     let issued = db.card_code_high(&session.id).await?;
     let card_id = CardId::generate();
     let title = format!("Fix conflicts with {}", folder.target);
@@ -4846,6 +6091,7 @@ async fn add_fix_card(
     edit_session(db, &session.id, ended, |s| {
         code = next_card_code(&s.cards, issued);
         s.cards.push(SessionCard {
+            owner_tag: owner_tag.clone(),
             id: card_id.clone(),
             session_id: s.id.clone(),
             code: code.clone(),
@@ -4877,6 +6123,8 @@ async fn add_fix_card(
             stopped_by: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
+            later: None,
+            preselected: None,
         });
         Ok(true)
     })
@@ -4898,7 +6146,8 @@ async fn add_fix_card(
             group_name: None,
             folder_id: Some(folder.id.clone()),
             group_id: None,
-            size: CardSize::default(),
+            size: Some(CardSize::default()),
+            later: None,
         };
         let created = SessionEvent::CardCreated {
             card_id: card_id.clone(),
@@ -5120,6 +6369,42 @@ async fn move_unit_branch(
             "{name} holds the run's work, but its worktree {} still shows the earlier files",
             wt.display()
         )),
+    })
+}
+
+/// The Git evidence of a code step's unit once its run's work is on the unit branch: its
+/// commits when the branch changed anything since the run started, and a clean tree when no
+/// node of the step left changes uncommitted (its checkpoint committed none for it). A code
+/// agent that cannot run a shell had its changes committed when it handed them in.
+async fn unit_git(
+    delivery: &GitDeliveryDriver,
+    unit: &UnitBranch,
+    details: &RunDetailsResponse,
+    in_step: impl Fn(&NodeId) -> bool,
+) -> Result<flow_contracts::GitEvidence, String> {
+    let (repo, head) = (&unit.repo, format!("refs/heads/{}", unit.name));
+    let changed = git_text(repo, &["diff", "--quiet", &unit.base, &head])
+        .await
+        .is_err();
+    let range = format!("{}..{head}", unit.base);
+    let count = git_text(repo, &["rev-list", "--count", &range]).await?;
+    let mut tree_clean = true;
+    let workspace = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
+    for node in details.nodes.iter().filter(|n| in_step(&n.node_id)) {
+        if let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace)
+            && !snap.commit_sha.is_empty()
+        {
+            let left = delivery.left_uncommitted(repo, &snap.commit_sha).await;
+            tree_clean &= !left.map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(flow_contracts::GitEvidence {
+        commits_after_start: if changed {
+            count.parse().unwrap_or(0)
+        } else {
+            0
+        },
+        tree_clean,
     })
 }
 
@@ -5671,7 +6956,7 @@ async fn git_out(
 }
 
 /// [`git_out`] with no ceiling: its output, or why it failed.
-async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_out(dir, args, None).await? {
         (true, out, _) => Ok(out),
         (false, _, err) => Err(err),
@@ -5781,6 +7066,48 @@ mod slot_tests {
         assert!(!drivers.driving(&sid));
         let asks = drivers.asks.lock().map(|a| a.contains_key(&sid));
         assert_eq!(asks.ok(), Some(false));
+    }
+}
+
+/// Whether the node `n` can be held by a plan limit: it works in a step of `remaining` and is
+/// not off this round's team (`off_round`), so it runs this round.
+fn limit_counts(n: &flow_contracts::FlowNode, remaining: &[&StepId], off_round: &[NodeId]) -> bool {
+    let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
+    step.is_some_and(|id| remaining.contains(&id)) && !off_round.contains(&n.id)
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn off_round_nodes_are_left_out_of_the_limit_hold() {
+        let node = |id: &str, step: &str| flow_contracts::FlowNode {
+            id: NodeId::from(id),
+            label: id.to_owned(),
+            position: flow_contracts::NodePosition::default(),
+            kind: NodeKind::End {},
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            ui_meta: Some(flow_contracts::FlowNodeUiMeta {
+                turn_id: Some(StepId::from(step)),
+                ..Default::default()
+            }),
+        };
+        let build = StepId::from("build");
+        let off = [NodeId::from("docs")];
+        // (node, step, counts for the hold)
+        for (id, step, counts) in [
+            ("web", "build", true),
+            ("docs", "build", false),
+            ("pm", "plan", false),
+        ] {
+            assert_eq!(
+                limit_counts(&node(id, step), &[&build], &off),
+                counts,
+                "{id}"
+            );
+        }
     }
 }
 

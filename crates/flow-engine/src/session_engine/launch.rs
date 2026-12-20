@@ -207,6 +207,8 @@ pub fn build_turns_from_flow(
                 activity: Vec::new(),
                 step_id: Some(step.id.clone()),
                 stopped_by: None,
+                spec_checks: None,
+                spec_unchecked: None,
             }
         })
         .collect()

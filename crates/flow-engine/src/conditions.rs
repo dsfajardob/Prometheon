@@ -4,16 +4,21 @@
 //! pass that names the first unknown identifier or operator. Nothing is ever evaluated as code:
 //! there is no `eval`, no shell and no regular expression built from user text.
 
-use flow_contracts::FlowEdge;
-use serde_json::{Value, json};
-
-use crate::expr::{Expr, eval_expr, parse_expr};
+use crate::expr::{Expr, parse_expr};
 
 /// The longest condition accepted, in characters. Bounds parser recursion and work.
 pub const MAX_CONDITION_LEN: usize = 512;
 
 /// The names a condition may start a path with.
-pub const CONDITION_ROOTS: [&str; 6] = ["output", "card", "tag", "iteration", "context", "verdict"];
+pub const CONDITION_ROOTS: [&str; 7] = [
+    "output",
+    "card",
+    "tag",
+    "iteration",
+    "context",
+    "verdict",
+    "approved",
+];
 
 const KEYWORDS: [&str; 5] = ["and", "or", "not", "in", "contains"];
 const LITERALS: [&str; 3] = ["true", "false", "null"];
@@ -48,34 +53,6 @@ impl std::fmt::Display for ConditionError {
     }
 }
 
-/// What a condition reads. `verdict` is derived from `output` for older flows.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ConditionContext {
-    pub output: Value,
-    pub card: Value,
-    pub tag: Value,
-    pub iteration: u32,
-    pub context: Value,
-}
-
-impl ConditionContext {
-    fn to_json(&self) -> Value {
-        let verdict = match &self.output {
-            Value::Object(map) => map.get("verdict").cloned().unwrap_or(Value::Null),
-            Value::String(_) => self.output.clone(),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => Value::Null,
-        };
-        json!({
-            "output": self.output,
-            "card": self.card,
-            "tag": self.tag,
-            "iteration": self.iteration,
-            "context": self.context,
-            "verdict": verdict,
-        })
-    }
-}
-
 /// Parses a condition, refusing unknown identifiers and operators with a typed error.
 pub fn parse_condition(raw: &str) -> Result<Expr, ConditionError> {
     let trimmed = raw.trim();
@@ -91,44 +68,6 @@ pub fn parse_condition(raw: &str) -> Result<Expr, ConditionError> {
     }
     scan_words_and_operators(trimmed)?;
     parse_expr(trimmed).map_err(|message| ConditionError::Syntax { message })
-}
-
-/// Evaluates a parsed condition against `ctx`.
-#[must_use]
-pub fn evaluate_condition(expr: &Expr, ctx: &ConditionContext) -> bool {
-    eval_expr(expr, &ctx.to_json())
-}
-
-/// The edges a finished step's output takes: every unconditional edge, every edge whose
-/// condition holds and, when no condition held, the `is_default` edges.
-pub fn route_edges<'a>(
-    edges: &[&'a FlowEdge],
-    ctx: &ConditionContext,
-) -> Result<Vec<&'a FlowEdge>, ConditionError> {
-    let mut taken = Vec::new();
-    let mut defaults = Vec::new();
-    let mut any_matched = false;
-    for edge in edges {
-        match edge
-            .when
-            .as_deref()
-            .map(str::trim)
-            .filter(|w| !w.is_empty())
-        {
-            Some(raw) => {
-                if evaluate_condition(&parse_condition(raw)?, ctx) {
-                    any_matched = true;
-                    taken.push(*edge);
-                }
-            }
-            None if edge.is_default == Some(true) => defaults.push(*edge),
-            None => taken.push(*edge),
-        }
-    }
-    if !any_matched {
-        taken.extend(defaults);
-    }
-    Ok(taken)
 }
 
 /// Walks the condition outside string literals and names the first word or operator that is
@@ -203,20 +142,21 @@ fn scan_words_and_operators(raw: &str) -> Result<(), ConditionError> {
 
 #[cfg(test)]
 mod tests {
-    use flow_contracts::{EdgeKind, NodeId, PortId};
     use serde_json::json;
 
     use super::*;
+    use crate::expr::eval_expr;
 
     #[test]
     fn parses_whitelisted_conditions_and_refuses_the_rest() {
-        let ctx = ConditionContext {
-            output: json!({"verdict": "approved", "score": 0.9, "files": ["a.rs"]}),
-            card: json!({"title": "Login", "tags": ["auth"]}),
-            tag: json!("fast"),
-            iteration: 2,
-            context: json!({"node_id": "qa"}),
-        };
+        let ctx = json!({
+            "output": {"verdict": "approved", "score": 0.9, "files": ["a.rs"]},
+            "card": {"title": "Login", "tags": ["auth"]},
+            "tag": "fast",
+            "iteration": 2,
+            "context": {"node_id": "qa"},
+            "verdict": "approved",
+        });
         for (raw, want) in [
             ("output.score >= 0.8 && verdict == 'approved'", true),
             ("iteration < 2 or tag == \"slow\"", false),
@@ -228,11 +168,7 @@ mod tests {
             ("iteration >= -1", true),
         ] {
             let expr = parse_condition(raw).map_err(|e| e.to_string());
-            assert_eq!(
-                expr.map(|e| evaluate_condition(&e, &ctx)),
-                Ok(want),
-                "{raw}"
-            );
+            assert_eq!(expr.map(|e| eval_expr(&e, &ctx)), Ok(want), "{raw}");
         }
         let name = |n: &str| ConditionError::UnknownIdentifier { name: n.to_owned() };
         let op = |o: &str| ConditionError::UnknownOperator { op: o.to_owned() };
@@ -257,44 +193,5 @@ mod tests {
             parse_condition(&long),
             Err(ConditionError::TooLong { .. })
         ));
-    }
-
-    #[test]
-    fn routes_conditional_edges_with_default_fallback() {
-        let edge = |id: &str, when: Option<&str>, is_default: Option<bool>| FlowEdge {
-            id: id.to_owned(),
-            source_node: NodeId::from("review"),
-            source_port: PortId::from("result"),
-            target_node: NodeId::from(id),
-            target_port: PortId::from("prompt"),
-            kind: EdgeKind::Forward,
-            interaction: None,
-            when: when.map(str::to_owned),
-            is_default,
-            fan_out: None,
-            handoff_mode: None,
-        };
-        let (ship, fix, other, log) = (
-            edge("ship", Some("verdict == 'approved'"), None),
-            edge("fix", Some("verdict == 'rejected'"), None),
-            edge("other", None, Some(true)),
-            edge("log", None, None),
-        );
-        let edges = [&ship, &fix, &other, &log];
-        let ids = |verdict: &str| -> Result<Vec<String>, ConditionError> {
-            let ctx = ConditionContext {
-                output: json!({ "verdict": verdict }),
-                ..ConditionContext::default()
-            };
-            Ok(route_edges(&edges, &ctx)?
-                .iter()
-                .map(|e| e.id.clone())
-                .collect())
-        };
-        assert_eq!(ids("approved"), Ok(vec!["ship".into(), "log".into()]));
-        assert_eq!(ids("rejected"), Ok(vec!["fix".into(), "log".into()]));
-        assert_eq!(ids("unsure"), Ok(vec!["log".into(), "other".into()]));
-        let bad = edge("bad", Some("eval('x')"), None);
-        assert!(route_edges(&[&bad], &ConditionContext::default()).is_err());
     }
 }

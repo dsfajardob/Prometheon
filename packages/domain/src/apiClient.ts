@@ -16,6 +16,7 @@ import type {
   ConcurrencyConflictPayload,
   ContextMode,
   DataPredicate,
+  FallbackEntry,
   EdgeInteraction,
   EdgeKind,
   FlowEdge,
@@ -47,6 +48,7 @@ import type {
   OutputKind,
   PortDataType,
   PortDirection,
+  PluginOverride,
   PortSpec,
   PromptPartOrigin,
   QuotaStatus,
@@ -599,10 +601,52 @@ function parseNullableContextMode(
   }
 }
 
+function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
+  const rec = expectRecord(value, field);
+  return {
+    harness_id: parseHarnessId(rec.harness_id, `${field}.harness_id`),
+    model: expectString(rec.model, `${field}.model`),
+    ...(rec.effort !== undefined ? { effort: parseNullableEffortId(rec.effort, `${field}.effort`) } : {}),
+  };
+}
+
+function parsePluginOverride(value: unknown, field: string): PluginOverride {
+  const rec = expectRecord(value, field);
+  const out: PluginOverride = {};
+  if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);
+  if (rec.settings !== undefined) {
+    out.settings = rec.settings === null ? null : Object.fromEntries(
+      Object.entries(expectRecord(rec.settings, `${field}.settings`)).map(([k, v]) => [k, parseJsonValue(v, `${field}.settings.${k}`)]),
+    );
+  }
+  if (rec.context_providers !== undefined) {
+    out.context_providers = rec.context_providers === null ? null : expectStringArray(rec.context_providers, `${field}.context_providers`);
+  }
+  return out;
+}
+
 export function parseAgentOverride(value: unknown, field: string): AgentOverride {
   const rec = expectRecord(value, field);
   const out: AgentOverride = {};
+  const nullableStrings = (raw: unknown, at: string): string[] | null => (raw === null ? null : expectStringArray(raw, at));
+  if (rec.provider !== undefined) out.provider = rec.provider === null ? null : parseHarnessId(rec.provider, `${field}.provider`);
   if (rec.model !== undefined) out.model = expectNullableString(rec.model, `${field}.model`);
+  if (rec.temperature !== undefined) out.temperature = expectNullableNumber(rec.temperature, `${field}.temperature`);
+  if (rec.sub_agents !== undefined) out.sub_agents = expectNullableBoolean(rec.sub_agents, `${field}.sub_agents`);
+  if (rec.items_added !== undefined) out.items_added = nullableStrings(rec.items_added, `${field}.items_added`);
+  if (rec.items_removed !== undefined) out.items_removed = nullableStrings(rec.items_removed, `${field}.items_removed`);
+  if (rec.knowledge_enabled !== undefined) out.knowledge_enabled = expectNullableBoolean(rec.knowledge_enabled, `${field}.knowledge_enabled`);
+  if (rec.brain_write !== undefined) out.brain_write = expectNullableBoolean(rec.brain_write, `${field}.brain_write`);
+  if (rec.fallbacks !== undefined) {
+    out.fallbacks = rec.fallbacks === null ? null
+      : expectArray(rec.fallbacks, `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`));
+  }
+  if (rec.fallback_when_judging !== undefined) out.fallback_when_judging = expectNullableBoolean(rec.fallback_when_judging, `${field}.fallback_when_judging`);
+  if (rec.plugins !== undefined) {
+    out.plugins = rec.plugins === null ? null : Object.fromEntries(
+      Object.entries(expectRecord(rec.plugins, `${field}.plugins`)).map(([id, v]) => [id, parsePluginOverride(v, `${field}.plugins.${id}`)]),
+    );
+  }
   if (rec.effort !== undefined) out.effort = parseNullableEffortId(rec.effort, `${field}.effort`);
   if (rec.system_prompt !== undefined) out.system_prompt = expectNullableString(rec.system_prompt, `${field}.system_prompt`);
   if (rec.main_prompt !== undefined) out.main_prompt = expectNullableString(rec.main_prompt, `${field}.main_prompt`);
@@ -1057,6 +1101,11 @@ export function parseFlowRoundDef(value: unknown, field: string): FlowRoundDef {
   };
 }
 
+function parseProtectedDocuments(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) throw new Error(`${field} must be a list of paths`);
+  return expectStringArray(value, field).map((path) => path.trim());
+}
+
 export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
   const rec = expectRecord(value, field);
   const rawConversationTurns = expectNullableNumber(rec.conversation_turns, `${field}.conversation_turns`);
@@ -1087,17 +1136,33 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
       ? { prerequisite_outputs: rec.prerequisite_outputs === null ? null : expectStringArray(rec.prerequisite_outputs, `${field}.prerequisite_outputs`) }
       : {}),
     ...(rec.max_parallel_cards !== undefined ? { max_parallel_cards: expectNullableNumber(rec.max_parallel_cards, `${field}.max_parallel_cards`) } : {}),
+    ...(rec.check_by !== undefined ? { check_by: expectNullableString(rec.check_by, `${field}.check_by`) } : {}),
+    ...(rec.max_check_retries !== undefined ? { max_check_retries: expectNullableNumber(rec.max_check_retries, `${field}.max_check_retries`) } : {}),
+    ...(rec.protected_documents !== undefined
+      ? { protected_documents: rec.protected_documents === null ? null : parseProtectedDocuments(rec.protected_documents, `${field}.protected_documents`) }
+      : {}),
+    ...(rec.forbid_protected_doc_edits !== undefined
+      ? { forbid_protected_doc_edits: expectNullableBoolean(rec.forbid_protected_doc_edits, `${field}.forbid_protected_doc_edits`) }
+      : {}),
+    ...(rec.allow_off_round_consults !== undefined
+      ? { allow_off_round_consults: expectNullableBoolean(rec.allow_off_round_consults, `${field}.allow_off_round_consults`) }
+      : {}),
   };
 }
 
+/** Every tool name, keyed so the compiler refuses this list when the union gains or loses one. */
+const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
+  ask_agent: true, ask_user: true, submit_output: true, save_artifact: true, get_artifact: true,
+  state_get: true, state_set: true, open_context: true, host_module_tool: true, plugin_tool: true,
+};
+
+function isAgentToolName(value: string): value is AgentToolName {
+  return Object.hasOwn(AGENT_TOOL_NAMES, value);
+}
+
 function parseAgentToolName(value: string, field: string): AgentToolName {
-  switch (value) {
-    case 'ask_agent': case 'ask_user': case 'submit_output': case 'save_artifact':
-    case 'get_artifact': case 'state_get': case 'state_set': case 'open_context':
-      return value;
-    default:
-      throw new Error(`Invalid ${field}: ${value}`);
-  }
+  if (isAgentToolName(value)) return value;
+  throw new Error(`Invalid ${field}: ${value}`);
 }
 
 function parseStepSkipCondition(value: unknown, field: string): StepSkipCondition | null {

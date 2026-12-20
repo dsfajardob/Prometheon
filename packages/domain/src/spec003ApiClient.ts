@@ -2,6 +2,7 @@ import type {
   SessionEvent,
   GitIdentitySource,
   AfterRestartPolicy,
+  AppetiteChoice,
   AssetKind,
   AttemptEnd,
   AttentionItem,
@@ -40,6 +41,10 @@ import type {
   ProjectId,
   RecoveryBannerSummary,
   ReviseSessionSpecRequest,
+  RoundTeamSummary,
+  RoundTeamRole,
+  RouteTarget,
+  AvailableRoutesResponse,
   ReviseSessionSpecResponse,
   RunId,
   Session,
@@ -53,12 +58,14 @@ import type {
   SessionPreflightCheck,
   SessionPreflightResponse,
   SessionStatus,
+  SessionPlanResponse,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTimelineSpan,
   SessionTurn,
   SelectCardsRequest,
   SetBreakpointsRequest,
+  SpecCheckAttempt,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
@@ -86,6 +93,7 @@ import type {
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
+import { parseSessionEstimate } from './estimateApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
@@ -168,6 +176,12 @@ export interface Spec003ApiClientOptions {
 /** A session-wide control: `POST /api/sessions/{id}/<action>`. */
 export type SessionControlAction = 'pause' | 'stop-now' | 'resume' | 'cancel' | 'finish';
 
+/** An answer to a failed spec check: `POST …/turns/{turn_id}/<action>`. */
+export type SpecCheckAnswer =
+  | { readonly action: 'revise' }
+  | { readonly action: 'retry-with-comment'; readonly comment: string }
+  | { readonly action: 'go-on-anyway' };
+
 export interface Spec003ApiClient {
   browseDirectory(
     path?: string,
@@ -229,8 +243,18 @@ export interface Spec003ApiClient {
   reviseSessionSpec?: (sessionId: SessionId, req: ReviseSessionSpecRequest) => Promise<ReviseSessionSpecResponse>;
   /** Starts a new attempt of every failed part of the turn (`POST …/turns/{turn_id}/retry`). */
   retrySessionTurn?: (sessionId: SessionId, turnId: TurnId) => Promise<void>;
+  /** Answers a turn that waits on a failed spec check; the daemon answers with the session. */
+  answerSpecCheck?: (sessionId: SessionId, turnId: TurnId, answer: SpecCheckAnswer) => Promise<Session>;
   /** Decides an open gate against the version the user saw; a 409 throws `GateConflictError`. */
   decideGate?: (sessionId: SessionId, gateId: string, req: GateDecisionRequest) => Promise<void>;
+  /** The session's plan (`GET /api/sessions/{id}/plan`), computed by the daemon on each read. */
+  getSessionPlan?: (sessionId: SessionId) => Promise<SessionPlanResponse>;
+  /** The owners a card in the folder may get (`GET /api/sessions/{id}/routes?folder=`); no folder lets the daemon pick it. */
+  getSessionRoutes?: (sessionId: SessionId, folderId: string | null) => Promise<AvailableRoutesResponse>;
+  /** Makes the card wait for `prerequisiteCode`; a cycle or an unknown code answers 422 with its message. */
+  addCardDependency?: (sessionId: SessionId, cardId: CardId, prerequisiteCode: string) => Promise<Session>;
+  /** The card no longer waits for the card `code`. */
+  removeCardDependency?: (sessionId: SessionId, cardId: CardId, code: string) => Promise<Session>;
   /** Chooses the cards that go on at a select-cards gate; a 409 throws `GateConflictError`. */
   selectGateCards?: (sessionId: SessionId, gateId: string, req: SelectCardsRequest) => Promise<void>;
   /** Pauses, stops now, resumes, cancels or finishes the session; the daemon answers with it. */
@@ -516,10 +540,21 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'ModelRemoved':
     case 'BreakpointReached':
     case 'BlockedTrigger':
+    case 'AppetiteExceeded':
       return value;
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);
   }
+}
+
+const APPETITES: readonly AppetiteChoice[] = ['auto', 'small', 'medium', 'large'];
+
+/** A missing or null appetite stays as sent; any other value must be one of the four. */
+function parseAppetite(value: unknown, field: string): AppetiteChoice | null {
+  if (value === null) return null;
+  const found = APPETITES.find((a) => a === value);
+  if (found === undefined) throw new Error(`Invalid AppetiteChoice for ${field}`);
+  return found;
 }
 
 function parseFsShortcut(value: unknown, field: string): FsShortcut {
@@ -742,6 +777,27 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
         parseTurnActivityItem(item, `${field}.activity[${String(idx)}]`),
     ),
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
+    ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
+    ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+  };
+}
+
+function parseSpecCheckAttempt(value: unknown, field: string): SpecCheckAttempt {
+  const rec = expectRecord(value, field);
+  return {
+    attempt: expectNumber(rec['attempt'], `${field}.attempt`),
+    checker_node_id: expectString(rec['checker_node_id'], `${field}.checker_node_id`),
+    passed: expectBoolean(rec['passed'], `${field}.passed`),
+    findings: expectArray(rec['findings'], `${field}.findings`).map((item, i) => {
+      const f = expectRecord(item, `${field}.findings[${String(i)}]`);
+      const path = expectNullableString(f['path'], `${field}.findings[${String(i)}].path`);
+      return {
+        severity: f['severity'] === 'warning' ? 'warning' : 'error',
+        message: expectString(f['message'], `${field}.findings[${String(i)}].message`),
+        ...(path !== null ? { path } : {}),
+      };
+    }),
+    checked_at_utc_ms: expectNumber(rec['checked_at_utc_ms'], `${field}.checked_at_utc_ms`),
   };
 }
 
@@ -802,6 +858,79 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
     ...(rec['keep_unfinished_branch'] !== undefined ? { keep_unfinished_branch: parseNullableBoolean(rec['keep_unfinished_branch'], `${field}.keep_unfinished_branch`) } : {}),
     ...(rec['taken_back_delivery_id'] !== undefined ? { taken_back_delivery_id: expectNullableString(rec['taken_back_delivery_id'], `${field}.taken_back_delivery_id`) } : {}),
+    ...(rec['later'] !== undefined ? { later: parseNullableBoolean(rec['later'], `${field}.later`) } : {}),
+    ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
+    ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
+  };
+}
+
+function parseRouteTarget(value: unknown, field: string): RouteTarget {
+  const rec = expectRecord(value, field);
+  return {
+    ...(rec['tag'] !== undefined ? { tag: expectNullableString(rec['tag'], `${field}.tag`) } : {}),
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    agent_name: expectString(rec['agent_name'], `${field}.agent_name`),
+    ...(rec['step_id'] !== undefined ? { step_id: expectNullableString(rec['step_id'], `${field}.step_id`) } : {}),
+  };
+}
+
+function parseRoundTeamRole(value: unknown, field: string): RoundTeamRole {
+  switch (value) {
+    case 'owner':
+    case 'verifier':
+      return value;
+    default:
+      throw new Error(`Invalid RoundTeamRole for ${field}`);
+  }
+}
+
+function parseRoundTeam(value: unknown, field: string): RoundTeamSummary {
+  const rec = expectRecord(value, field);
+  return {
+    round: expectNumber(rec['round'], `${field}.round`),
+    members: expectArray(rec['members'], `${field}.members`).map((raw, i) => {
+      const m = expectRecord(raw, `${field}.members[${String(i)}]`);
+      return {
+        node_id: expectString(m['node_id'], `${field}.members[${String(i)}].node_id`),
+        agent_name: expectString(m['agent_name'], `${field}.members[${String(i)}].agent_name`),
+        role: parseRoundTeamRole(m['role'], `${field}.members[${String(i)}].role`),
+        ...(m['step_id'] !== undefined ? { step_id: expectNullableString(m['step_id'], `${field}.members[${String(i)}].step_id`) } : {}),
+        ...(m['card_ids'] !== undefined ? { card_ids: expectStringArray(m['card_ids'], `${field}.members[${String(i)}].card_ids`) } : {}),
+      };
+    }),
+    off_round_node_ids: expectStringArray(rec['off_round_node_ids'], `${field}.off_round_node_ids`),
+    ...(rec['roster'] !== undefined ? {
+      roster: expectArray(rec['roster'], `${field}.roster`).map((raw, i) => {
+        const n = expectRecord(raw, `${field}.roster[${String(i)}]`);
+        return {
+          node_id: expectString(n['node_id'], `${field}.roster[${String(i)}].node_id`),
+          agent_name: expectString(n['agent_name'], `${field}.roster[${String(i)}].agent_name`),
+          ...(n['step_id'] !== undefined ? { step_id: expectNullableString(n['step_id'], `${field}.roster[${String(i)}].step_id`) } : {}),
+          ...(n['checks'] !== undefined ? { checks: expectStringArray(n['checks'], `${field}.roster[${String(i)}].checks`) } : {}),
+        };
+      }),
+    } : {}),
+  };
+}
+
+function parseSessionPlan(value: unknown, field: string = 'SessionPlanResponse'): SessionPlanResponse {
+  const rec = expectRecord(value, field);
+  const codes = (key: string): string[] => expectStringArray(rec[key], `${field}.${key}`);
+  return {
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    waves: expectArray(rec['waves'], `${field}.waves`).map((raw, i) => {
+      const w = expectRecord(raw, `${field}.waves[${String(i)}]`);
+      return { number: expectNumber(w['number'], `${field}.waves.number`), card_codes: expectStringArray(w['card_codes'], `${field}.waves.card_codes`) };
+    }),
+    edges: expectArray(rec['edges'], `${field}.edges`).map((raw, i) => {
+      const e = expectRecord(raw, `${field}.edges[${String(i)}]`);
+      return { prerequisite_code: expectString(e['prerequisite_code'], `${field}.edges.prerequisite_code`), card_code: expectString(e['card_code'], `${field}.edges.card_code`) };
+    }),
+    critical_path_codes: codes('critical_path_codes'),
+    max_parallel_cards: expectNullableNumber(rec['max_parallel_cards'], `${field}.max_parallel_cards`),
+    later_codes: codes('later_codes'),
+    waiting_on_blocked_codes: codes('waiting_on_blocked_codes'),
+    ...(rec['preselected_codes'] !== undefined ? { preselected_codes: codes('preselected_codes') } : {}),
   };
 }
 
@@ -1039,6 +1168,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
       ? { node_overrides: overrides === null ? null : expectArray(overrides, `${field}.node_overrides`).map((o, i) => parseNodeOverride(o, `${field}.node_overrides[${String(i)}]`)) }
       : {}),
     ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
+    ...(has('appetite') ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
   };
 }
 
@@ -1144,9 +1274,16 @@ export function parseSession(
     ...(rec['finished_by_user_at_utc_ms'] !== undefined ? { finished_by_user_at_utc_ms: expectNullableNumber(rec['finished_by_user_at_utc_ms'], `${field}.finished_by_user_at_utc_ms`) } : {}),
     ...(rec['yolo'] !== undefined ? { yolo: rec['yolo'] === null ? null : parseYoloConfig(rec['yolo'], `${field}.yolo`) } : {}),
     ...(rec['first_version_at_utc_ms'] !== undefined ? { first_version_at_utc_ms: expectNullableNumber(rec['first_version_at_utc_ms'], `${field}.first_version_at_utc_ms`) } : {}),
+    ...(rec['first_estimate'] !== undefined ? { first_estimate: rec['first_estimate'] === null ? null : parseSessionEstimate(rec['first_estimate'], `${field}.first_estimate`) } : {}),
+    ...(rec['current_estimate'] !== undefined ? { current_estimate: rec['current_estimate'] === null ? null : parseSessionEstimate(rec['current_estimate'], `${field}.current_estimate`) } : {}),
+    ...(rec['appetite'] !== undefined ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
+    ...(rec['resolved_appetite'] !== undefined ? { resolved_appetite: parseAppetite(rec['resolved_appetite'], `${field}.resolved_appetite`) } : {}),
+    ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
+    ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
+    ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
@@ -1744,10 +1881,54 @@ export function createSpec003ApiClient(
       );
     },
 
+    getSessionPlan(sessionId: SessionId): Promise<SessionPlanResponse> {
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/plan`, { method: 'GET' }, (raw) => parseSessionPlan(raw));
+    },
+
+    getSessionRoutes(sessionId: SessionId, folderId: string | null): Promise<AvailableRoutesResponse> {
+      const query = folderId !== null ? `?folder=${encodeURIComponent(folderId)}` : '';
+      return fetchJson(`${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/routes${query}`, { method: 'GET' }, (raw): AvailableRoutesResponse => {
+        const rec = expectRecord(raw, 'AvailableRoutesResponse');
+        return {
+          session_id: expectString(rec['session_id'], 'AvailableRoutesResponse.session_id'),
+          ...(rec['folder_id'] !== undefined ? { folder_id: expectNullableString(rec['folder_id'], 'AvailableRoutesResponse.folder_id') } : {}),
+          routes: expectArray(rec['routes'], 'AvailableRoutesResponse.routes').map((r, i) => parseRouteTarget(r, `AvailableRoutesResponse.routes[${String(i)}]`)),
+          ...(rec['owners_checked'] !== undefined ? { owners_checked: parseNullableBoolean(rec['owners_checked'], 'AvailableRoutesResponse.owners_checked') } : {}),
+        };
+      });
+    },
+
+    addCardDependency(sessionId: SessionId, cardId: CardId, prerequisiteCode: string): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/dependencies`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prerequisite_code: prerequisiteCode }) },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    removeCardDependency(sessionId: SessionId, cardId: CardId, code: string): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}/dependencies/${encodeURIComponent(code)}`,
+        { method: 'DELETE' },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
     retrySessionTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
       return fetchVoid(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/retry`,
         { method: 'POST' },
+      );
+    },
+
+    answerSpecCheck(sessionId: SessionId, turnId: TurnId, answer: SpecCheckAnswer): Promise<Session> {
+      const body = answer.action === 'retry-with-comment'
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ comment: answer.comment }) }
+        : {};
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/${answer.action}`,
+        { method: 'POST', ...body },
+        (raw) => parseSession(raw, 'Session'),
       );
     },
 

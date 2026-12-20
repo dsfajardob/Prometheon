@@ -121,28 +121,30 @@ pub use projects_agents::{
 };
 pub use prompt_lab::*;
 pub use session_runtime::{
-    Actor, AgentMessageKind, AgentMessageRecord, CheckCommandEvidence, ConversationRecord,
-    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
-    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateConflict,
-    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
-    GitEvidence, LimitKind, NewEvent, OpenGate, OutputCheckContext, OutputCheckResult,
-    OutputEvidence, OutputFinding, PauseReason, QuestionId, QuestionTarget, SelectCardsRequest,
-    SessionCommand, SessionEvent, StepId, StepMode, StepSkipCondition, StoredEvent,
+    Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, AvailableRoutesResponse,
+    CardDependencyEdge, CheckCommandEvidence, ConversationRecord, ConversationsResponse,
+    CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport,
+    EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
+    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
+    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
+    PlanWave, QuestionId, QuestionTarget, RoundRosterNode, RoundTeamMember, RoundTeamRole,
+    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
+    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
-    AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
+    AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
     CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
     CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
     CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FsDirectoryEntry, FsShortcut, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
-    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionFolderBinding,
-    SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
-    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
-    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
-    StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+    FsDirectoryEntry, FsShortcut, ProtectedDocumentSnapshot, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionNodeOverride,
+    SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest,
+    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
+    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
 pub use storage::{
@@ -655,6 +657,19 @@ where
     }))
 }
 
+fn deserialize_opt_trimmed_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let list = Option::<Vec<String>>::deserialize(deserializer)?;
+    Ok(list.map(|items| {
+        items
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .collect()
+    }))
+}
+
 fn deserialize_opt_talk_lines<'de, D>(
     deserializer: D,
 ) -> Result<Option<Vec<FlowTalkLineDef>>, D::Error>
@@ -751,7 +766,40 @@ pub struct FlowTurnDef {
     /// The most cards a `PerCardLoop` step runs at once. `None` means two at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
+    /// The agent node of this flow that checks this step's output, outside the graph, and
+    /// answers with a verdict. `None` means the output is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_by: Option<NodeId>,
+    /// How many times a failed check sends the output back for revision before a person is
+    /// asked; at most [`MAX_CHECK_RETRIES`]. `None` means [`DEFAULT_CHECK_RETRIES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_check_retries: Option<NonZeroU32>,
+    /// Documents of record of this step that later steps must not change once its check has
+    /// passed. Each is a path relative to the session's documents folder, as in
+    /// `OutputContract::Text::expected_files`, kept trimmed: one file (no pattern) that this
+    /// step's own agents declare. Needs `check_by`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_trimmed_list"
+    )]
+    #[specta(type = Option<Vec<String>>)]
+    pub protected_documents: Option<Vec<String>>,
+    /// Whether later steps' agents are refused any change to this step's `protected_documents`
+    /// once its check has passed. `None` means no. Needs `check_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forbid_protected_doc_edits: Option<bool>,
+    /// Whether this step's agents may consult agents outside the round going on. `None` means
+    /// yes; `Some(false)` stops this step's agents from consulting agents outside the round
+    /// (D-028).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_off_round_consults: Option<bool>,
 }
+
+/// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
+pub const MAX_CHECK_RETRIES: u32 = 5;
+/// The revisions a step check asks for when its step sets no cap.
+pub const DEFAULT_CHECK_RETRIES: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct FlowRoundDef {
@@ -990,10 +1038,168 @@ pub struct FlowConfigFile {
     /// Position in lists. Files without it follow, ordered by id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_index: Option<u32>,
+    /// The minutes of each appetite and how far a plan may go past it; missing means
+    /// `FlowAppetitePolicy::default()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite: Option<FlowAppetitePolicy>,
+    /// The version of this definition, raised by whoever ships a new one; missing means 1.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_definition_version"
+    )]
+    #[specta(type = Option<NonZeroU32>)]
+    pub definition_version: Option<NonZeroU32>,
     /// Keys this version does not know, kept as they were (Rust-only).
-    #[serde(flatten, skip_serializing_if = "crate::storage::UnknownKeys::is_empty")]
+    #[serde(
+        flatten,
+        skip_serializing_if = "crate::storage::UnknownKeys::is_empty",
+        deserialize_with = "deserialize_definition_extra"
+    )]
     #[specta(skip)]
     pub extra: crate::storage::UnknownKeys,
+}
+
+/// `definition_version` of a flow or agent file: when present, an integer of 1 or more (the
+/// error names the field). A file without it (or with `null`) is version 1.
+///
+/// # Errors
+/// Any other value that is not an integer from 1 to `u32::MAX`.
+pub fn deserialize_definition_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NonZeroU32>, D::Error> {
+    let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .and_then(NonZeroU32::new)
+        .map(Some)
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "definition_version: must be an integer of 1 or more, got {value}"
+            ))
+        })
+}
+
+/// The unknown keys of a flow or agent file, without `update_available_version`: the daemon works
+/// that out when it reads, so a file that carries it is not refused and the key is not kept.
+///
+/// # Errors
+/// Only what reading the keys as a map fails on.
+pub fn deserialize_definition_extra<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<crate::storage::UnknownKeys, D::Error> {
+    let mut keys = crate::storage::UnknownKeys::deserialize(deserializer)?;
+    let _ = keys.remove("update_available_version");
+    Ok(keys)
+}
+
+/// The `definition_version` a write of a flow or agent file carries. `stored` is `None` when no
+/// file exists yet and `Some(its version)` when one does. A version the write brings wins; else a
+/// stored file keeps its own, none included (none means 1); only a first copy, with no file at
+/// all, takes the shipped definition's.
+#[must_use]
+pub fn definition_version_to_write(
+    incoming: Option<NonZeroU32>,
+    stored: Option<Option<NonZeroU32>>,
+    shipped: Option<NonZeroU32>,
+) -> Option<NonZeroU32> {
+    incoming.or(stored.unwrap_or(shipped))
+}
+
+/// The version a user copy of a shipped definition is offered: the shipped one, when its
+/// `definition_version` is higher than the copy's (a missing version counts as 1 on both sides).
+/// A changed shipped file whose version was not raised offers nothing.
+#[must_use]
+pub fn definition_update_available(
+    installed: Option<NonZeroU32>,
+    shipped: Option<NonZeroU32>,
+) -> Option<NonZeroU32> {
+    let shipped = shipped.unwrap_or(NonZeroU32::MIN);
+    (shipped > installed.unwrap_or(NonZeroU32::MIN)).then_some(shipped)
+}
+
+/// `appetite` of a flow file: the minutes of active work each appetite allows, and the ratio a
+/// plan's preselected cards may reach before the plan is refused. Checked when the file is
+/// read: minutes above 0 and ascending (small, medium, large), `overflow_ratio` at least 1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Type)]
+pub struct FlowAppetitePolicy {
+    pub small_minutes: u32,
+    pub medium_minutes: u32,
+    pub large_minutes: u32,
+    #[specta(type = specta_typescript::Number)]
+    pub overflow_ratio: f64,
+}
+
+impl Default for FlowAppetitePolicy {
+    fn default() -> Self {
+        Self {
+            small_minutes: 15,
+            medium_minutes: 60,
+            large_minutes: 240,
+            overflow_ratio: 1.5,
+        }
+    }
+}
+
+impl FlowAppetitePolicy {
+    /// # Errors
+    /// Minutes of 0 or not ascending, or an `overflow_ratio` below 1 (or not a number).
+    pub fn validate(&self) -> Result<(), String> {
+        let (s, m, l) = (self.small_minutes, self.medium_minutes, self.large_minutes);
+        if s == 0 || s >= m || m >= l {
+            return Err(format!(
+                "appetite: minutes must be above 0 and ascending, got {s}, {m}, {l}"
+            ));
+        }
+        if !(self.overflow_ratio >= 1.0 && self.overflow_ratio.is_finite()) {
+            return Err(format!(
+                "appetite.overflow_ratio: {} is below 1",
+                self.overflow_ratio
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for FlowAppetitePolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A key left out takes its default; the whole policy is checked after.
+        fn small() -> u32 {
+            FlowAppetitePolicy::default().small_minutes
+        }
+        fn medium() -> u32 {
+            FlowAppetitePolicy::default().medium_minutes
+        }
+        fn large() -> u32 {
+            FlowAppetitePolicy::default().large_minutes
+        }
+        fn ratio() -> f64 {
+            FlowAppetitePolicy::default().overflow_ratio
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default = "small")]
+            small_minutes: u32,
+            #[serde(default = "medium")]
+            medium_minutes: u32,
+            #[serde(default = "large")]
+            large_minutes: u32,
+            #[serde(default = "ratio")]
+            overflow_ratio: f64,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        let policy = Self {
+            small_minutes: raw.small_minutes,
+            medium_minutes: raw.medium_minutes,
+            large_minutes: raw.large_minutes,
+            overflow_ratio: raw.overflow_ratio,
+        };
+        policy.validate().map_err(serde::de::Error::custom)?;
+        Ok(policy)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1034,6 +1240,27 @@ pub struct FlowConfigFileDocument {
     /// missing for shipped and user templates (a user file with the same id wins).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_plugin_id: Option<PluginId>,
+    /// A newer shipped version of this definition, when there is one. Worked out when the file is
+    /// read, never stored in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available_version: Option<NonZeroU32>,
+}
+
+/// A user copy of a shipped flow template or agent whose shipped definition has a higher
+/// `definition_version` (`GET /api/definition-updates`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DefinitionUpdate {
+    pub id: String,
+    pub installed_version: NonZeroU32,
+    pub available_version: NonZeroU32,
+}
+
+/// `GET /api/definition-updates`: the flow templates and the global agents a newer shipped
+/// version is offered for, each list sorted by id. Worked out when read, never stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DefinitionUpdates {
+    pub flow_templates: Vec<DefinitionUpdate>,
+    pub agents: Vec<DefinitionUpdate>,
 }
 
 /// One entry of `GET /api/flow-graph-templates`: the compiled template and, for a template a
@@ -1700,6 +1927,8 @@ mod tests {
     fn multi_turn_flow_config_with_routers_turn_tasks_and_talk_lines_round_trips()
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
+            appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::from("flw_multi_turn_router"),
@@ -1722,6 +1951,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
                     title: "Plan".to_owned(),
@@ -1739,8 +1969,13 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
                 FlowTurnDef {
+                    allow_off_round_consults: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
                     title: "Build".to_owned(),
@@ -1758,6 +1993,10 @@ mod tests {
                     step_mode: None,
                     prerequisite_outputs: None,
                     max_parallel_cards: None,
+                    check_by: None,
+                    max_check_retries: None,
+                    protected_documents: None,
+                    forbid_protected_doc_edits: None,
                 },
             ],
             inputs: Vec::new(),
@@ -1854,6 +2093,102 @@ mod tests {
         let json = serde_json::to_string_pretty(&config)?;
         let decoded: FlowConfigFile = serde_json::from_str(&json)?;
         assert_eq!(config, decoded);
+        Ok(())
+    }
+
+    /// Only a first copy (no file) takes the shipped version; a stored file keeps its own.
+    #[test]
+    fn a_written_version_falls_back_to_the_shipped_one_only_without_a_file() {
+        let v = NonZeroU32::new;
+        for (incoming, stored, shipped, written) in [
+            (None, None, v(2), v(2)),
+            (None, Some(None), v(2), None),
+            (None, Some(v(1)), v(2), v(1)),
+            (v(3), None, v(2), v(3)),
+            (v(3), Some(v(1)), None, v(3)),
+            (None, None, None, None),
+        ] {
+            assert_eq!(
+                definition_version_to_write(incoming, stored, shipped),
+                written,
+                "{incoming:?} {stored:?} {shipped:?}"
+            );
+        }
+    }
+
+    /// A copy is offered the shipped version only when it is higher; missing counts as 1.
+    #[test]
+    fn definition_update_is_offered_only_for_a_higher_shipped_version() {
+        let v = NonZeroU32::new;
+        for (installed, shipped, offered) in [
+            (v(1), v(2), v(2)),
+            (None, None, None),
+            (None, v(3), v(3)),
+            (v(3), v(2), None),
+            (v(2), v(2), None),
+            (v(1), None, None),
+        ] {
+            assert_eq!(
+                definition_update_available(installed, shipped),
+                offered,
+                "{installed:?} {shipped:?}"
+            );
+        }
+    }
+
+    /// `definition_version` of a flow or an agent file: missing (or null) is version 1, present
+    /// must be an integer of 1 or more (the error names the field). `update_available_version` in a file is
+    /// ignored and not written back.
+    #[test]
+    fn definition_version_is_checked_and_the_computed_update_key_is_dropped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        fn check<T>(shipped: &str, version: fn(&T) -> Option<NonZeroU32>) -> Result<(), String>
+        where
+            T: serde::de::DeserializeOwned + Serialize,
+        {
+            let base: serde_json::Value =
+                serde_json::from_str(shipped).map_err(|e| e.to_string())?;
+            let cases = [
+                (None, Ok(None)),
+                (Some(serde_json::json!(1)), Ok(NonZeroU32::new(1))),
+                (Some(serde_json::json!(7)), Ok(NonZeroU32::new(7))),
+                (Some(serde_json::json!(0)), Err(())),
+                (Some(serde_json::json!(-1)), Err(())),
+                (Some(serde_json::json!(1.5)), Err(())),
+                (Some(serde_json::json!("2")), Err(())),
+                (Some(serde_json::Value::Null), Ok(None)),
+                (Some(serde_json::json!(u64::from(u32::MAX) + 1)), Err(())),
+            ];
+            for (value, expected) in cases {
+                let mut raw = base.clone();
+                if let Some(value) = value.clone() {
+                    raw["definition_version"] = value;
+                }
+                raw["update_available_version"] = serde_json::json!(9);
+                match (serde_json::from_value::<T>(raw), expected) {
+                    (Ok(parsed), Ok(want)) => {
+                        assert_eq!(version(&parsed), want, "{value:?}");
+                        let back = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
+                        assert_eq!(back.get("update_available_version"), None);
+                        let want = want.map(|v| serde_json::json!(v.get()));
+                        assert_eq!(back.get("definition_version"), want.as_ref());
+                    }
+                    (Err(err), Err(())) => {
+                        assert!(err.to_string().contains("definition_version"), "{err}");
+                    }
+                    (got, want) => return Err(format!("{value:?}: {:?} vs {want:?}", got.is_ok())),
+                }
+            }
+            Ok(())
+        }
+        check::<FlowConfigFile>(
+            include_str!("../../../definitions/flows/tpl_parallel_fanout.json"),
+            |c| c.definition_version,
+        )?;
+        check::<crate::AgentConfigFile>(
+            include_str!("../../../definitions/agents/agt_cli_claude.json"),
+            |c| c.definition_version,
+        )?;
         Ok(())
     }
 

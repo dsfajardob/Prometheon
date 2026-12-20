@@ -78,7 +78,7 @@ fn affected_downstream(graph: &FlowGraph, start_id: &NodeId) -> Vec<NodeId> {
     out.into_iter().collect()
 }
 
-fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
+pub(crate) fn reduce_graph(graph: &FlowGraph, disabled: &BTreeSet<NodeId>) -> FlowGraph {
     let mut reduced = graph.clone();
     reduced.nodes.retain(|n| !disabled.contains(&n.id));
     for n in &mut reduced.nodes {
@@ -295,6 +295,7 @@ pub fn predict_disabled_node_effects(
 /// The graph without its disabled nodes (those `graph` disables and those in `extra`). Each
 /// forward handoff into a disabled node is carried on to every target of its forward handoffs,
 /// so the downstream gets what the disabled node would have been handed; its other edges go.
+/// A replacement takes the place of the edge it replaces, so the edges keep the flow's order.
 #[must_use]
 pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> FlowGraph {
     let anchor = |n: &FlowNode| matches!(n.kind, NodeKind::Start {} | NodeKind::End {});
@@ -311,20 +312,23 @@ pub fn bypass_disabled_nodes(graph: &FlowGraph, extra: &BTreeSet<NodeId>) -> Flo
             .filter(|e| &e.target_node == id && handoff(e))
             .cloned()
             .collect();
-        let outs: Vec<FlowEdge> = (out.edges.iter())
-            .filter(|e| &e.source_node == id && handoff(e))
-            .cloned()
+        // Each outgoing hand-off gives way, in its own place, to one edge per incoming hand-off:
+        // the last value on a port wins, so the bypass keeps the order of the flow's edges.
+        out.edges = (out.edges.iter())
+            .flat_map(|e| {
+                let replaced = (&e.source_node == id && handoff(e)).then_some(e);
+                let replacements = replaced.into_iter().flat_map(|o| {
+                    ins.iter().map(move |i| FlowEdge {
+                        id: format!("{}~{}", i.id, o.id),
+                        source_node: i.source_node.clone(),
+                        source_port: i.source_port.clone(),
+                        ..o.clone()
+                    })
+                });
+                let kept = (&e.source_node != id && &e.target_node != id).then(|| e.clone());
+                kept.into_iter().chain(replacements)
+            })
             .collect();
-        out.edges
-            .retain(|e| &e.source_node != id && &e.target_node != id);
-        for (i, o) in ins.iter().flat_map(|i| outs.iter().map(move |o| (i, o))) {
-            out.edges.push(FlowEdge {
-                id: format!("{}~{}", i.id, o.id),
-                source_node: i.source_node.clone(),
-                source_port: i.source_port.clone(),
-                ..o.clone()
-            });
-        }
     }
     let gone: BTreeSet<NodeId> = disabled.into_iter().collect();
     reduce_graph(&out, &gone)
@@ -363,6 +367,7 @@ mod tests {
 
     fn turn_def(id: &str, output_name: Option<&str>) -> FlowTurnDef {
         FlowTurnDef {
+            allow_off_round_consults: None,
             id: StepId::from(id),
             order_index: 0,
             title: id.to_owned(),
@@ -380,6 +385,10 @@ mod tests {
             step_mode: None,
             prerequisite_outputs: None,
             max_parallel_cards: None,
+            check_by: None,
+            max_check_retries: None,
+            protected_documents: None,
+            forbid_protected_doc_edits: None,
         }
     }
 
@@ -396,6 +405,66 @@ mod tests {
             is_default: None,
             fan_out: None,
             handoff_mode: None,
+        }
+    }
+
+    /// The last value on a port wins, so a bypass keeps the order of the flow's edges: each
+    /// replacement stands where the edge it replaces stood, one per incoming edge, in order.
+    #[test]
+    fn a_bypass_keeps_the_order_of_the_flows_edges() {
+        let fb = ports::HARNESS_IN_FEEDBACK;
+        let e = |id: &str, src: &str, dst: &str| {
+            forward_edge(id, src, ports::HARNESS_OUT_TEXT, dst, fb)
+        };
+        let cases: &[(&[&str], Vec<FlowEdge>, &[&str])] = &[
+            (
+                &["b"],
+                vec![
+                    e("ab", "a", "b"),
+                    e("xd", "x", "d"),
+                    e("bd", "b", "d"),
+                    e("yd", "y", "d"),
+                ],
+                &["xd", "ab~bd", "yd"],
+            ),
+            (
+                &["b"],
+                vec![
+                    e("bd", "b", "d"),
+                    e("ab", "a", "b"),
+                    e("cb", "c", "b"),
+                    e("yd", "y", "d"),
+                ],
+                &["ab~bd", "cb~bd", "yd"],
+            ),
+            (
+                &["b", "c"],
+                vec![
+                    e("ab", "a", "b"),
+                    e("xd", "x", "d"),
+                    e("bc", "b", "c"),
+                    e("cd", "c", "d"),
+                    e("yd", "y", "d"),
+                ],
+                &["xd", "ab~bc~cd", "yd"],
+            ),
+        ];
+        for (off, edges, want) in cases {
+            let graph = FlowGraph {
+                id: FlowId::from("flow_order"),
+                name: "Order".to_owned(),
+                description: String::new(),
+                nodes: ["a", "b", "c", "d", "x", "y"]
+                    .iter()
+                    .map(|id| agent_node(id, None))
+                    .collect(),
+                edges: edges.clone(),
+                ui_meta: None,
+            };
+            let extra: BTreeSet<NodeId> = off.iter().map(|id| NodeId::from(*id)).collect();
+            let run = bypass_disabled_nodes(&graph, &extra);
+            let got: Vec<&str> = run.edges.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(&got, want, "disabled {off:?}");
         }
     }
 

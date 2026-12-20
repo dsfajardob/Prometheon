@@ -37,6 +37,11 @@ export type AdapterErrorClass =
 /**  Anything else: a bug or an unexpected failure of Prometheon itself. */
 "internal_error";
 
+/**  Makes a card wait for another card of its session; refused when it would close a cycle. */
+export type AddCardDependencyRequest = {
+	prerequisite_code: string,
+};
+
 /**  What the app does with sessions a restart interrupted (`AppSettings::after_restart`). */
 export type AfterRestartPolicy = 
 /**  They wait, paused, until the user continues them. */
@@ -110,6 +115,8 @@ export type AgentConfigFile = {
 	declared_outputs?: CustomAgentContractOutput[] | null,
 	/**  The agent's loop guard. [`LoopGuardConfig::default`] when missing. */
 	loop_guard?: LoopGuardConfig | null,
+	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
+	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
@@ -121,6 +128,11 @@ export type AgentConfigFileDocument = {
 	file_path?: string | null,
 	config?: AgentConfigFile | null,
 	raw_json: string,
+	/**
+	 *  A newer shipped version of this definition, when there is one. Worked out when the file is
+	 *  read, never stored in it.
+	 */
+	update_available_version?: number | null,
 };
 
 export type AgentId = string;
@@ -478,6 +490,12 @@ export type AppearancePreferences = {
 	motion?: MotionPreference | null,
 };
 
+/**
+ *  How much active work the user means a session to take. The minutes of each size are the
+ *  flow's `FlowAppetitePolicy`; `Auto` takes the size the specification's first line names.
+ */
+export type AppetiteChoice = "auto" | "small" | "medium" | "large";
+
 /**  Query for listing artifacts; at least one field must be set. */
 export type ArtifactFilter = {
 	session_id?: SessionId | null,
@@ -570,7 +588,25 @@ export type AttentionKind = "HumanReviewGate" | "TurnWaitingForYou" | "BlockedCa
 /**  A session holds at a breakpoint before a node runs. */
 "BreakpointReached" | 
 /**  A trigger fired but did not start its session (failed checks or its daily ceiling). */
-"BlockedTrigger";
+"BlockedTrigger" | 
+/**  A session's active work went past its appetite. Work goes on; the user is told once. */
+"AppetiteExceeded";
+
+/**
+ *  The owners a card in one folder of a session may get, computed from the flow's router edges
+ *  on each read and never stored. `folder_id: None` is a card in no linked folder.
+ */
+export type AvailableRoutesResponse = {
+	session_id: SessionId,
+	folder_id?: string | null,
+	routes: RouteTarget[],
+	/**
+	 *  `Some(true)`: the session has a per-card step whose owners are checked, so a card may
+	 *  get only one of `routes` (none at all when it is empty). Not set: owners are not
+	 *  checked and a card may go to any agent of the session.
+	 */
+	owners_checked?: boolean | null,
+};
 
 export type Blake3Hash = string;
 
@@ -751,6 +787,58 @@ export type BuilderToolCallSummary = {
 export type CancelRunResponse = {
 	run_id: RunId,
 	cancelled: boolean,
+};
+
+/**  What a card's runs took so far, from this workspace's recorded spans of active work. */
+export type CardActual = {
+	/**
+	 *  Active work, in seconds: the card's runs, runs side by side counted once. Human Review,
+	 *  a wait for an answer, a pause and the queue are not in it.
+	 */
+	active_secs: number,
+	/**  Input tokens not read from the provider's cache. */
+	input_tokens: number,
+	output_tokens: number,
+	cache_read_tokens: number,
+	/**
+	 *  API-equivalent cost of those tokens. Missing when a run reported no usage or the model
+	 *  has no price; `usd_missing` says which.
+	 */
+	usd?: number | null,
+	/**  Why `usd` is missing; set exactly when it is. */
+	usd_missing?: UsdMissing | null,
+	/**  Runs whose CLI reported no token usage: the tokens above are incomplete. */
+	runs_missing_usage?: RunId[],
+};
+
+/**
+ *  One dependency between two cards of a session, by card code: `card_code` waits for
+ *  `prerequisite_code` (an entry of the card's `depends_on_codes`).
+ */
+export type CardDependencyEdge = {
+	prerequisite_code: string,
+	card_code: string,
+};
+
+/**  What one card of a size is expected to take, as labelled ranges. */
+export type CardEstimate = {
+	size: CardSize,
+	/**  Active work, in seconds. */
+	duration_secs: EstimateRange,
+	/**
+	 *  Missing when token usage is missing: the history behind a `History` estimate came from
+	 *  CLIs that report no tokens. A history estimate never borrows the harness defaults'
+	 *  tokens.
+	 */
+	tokens?: EstimateRange | null,
+	/**
+	 *  Missing when `tokens` is missing, or when the model has no price in its harness
+	 *  definition file.
+	 */
+	usd?: UsdRange | null,
+	/**  Why `usd` is missing; set exactly when it is. */
+	usd_missing?: UsdMissing | null,
+	provenance: EstimateProvenance,
 };
 
 /**
@@ -1118,6 +1206,8 @@ export type CreateSessionRequest = {
 	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
 	 */
 	folder_target_branches?: { [key in string]: string } | null,
+	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
+	appetite?: AppetiteChoice | null,
 };
 
 export type CreateSessionTurnInput = {
@@ -1264,6 +1354,25 @@ export type DefaultCliStatus =
 "model_unavailable" | 
 /**  No CLI is installed at all. */
 "none_installed";
+
+/**
+ *  A user copy of a shipped flow template or agent whose shipped definition has a higher
+ *  `definition_version` (`GET /api/definition-updates`).
+ */
+export type DefinitionUpdate = {
+	id: string,
+	installed_version: number,
+	available_version: number,
+};
+
+/**
+ *  `GET /api/definition-updates`: the flow templates and the global agents a newer shipped
+ *  version is offered for, each list sorted by id. Worked out when read, never stored.
+ */
+export type DefinitionUpdates = {
+	flow_templates: DefinitionUpdate[],
+	agents: DefinitionUpdate[],
+};
 
 /**
  *  A delivery puts the session branch's work into the user's branch; it is the only thing that
@@ -1573,6 +1682,30 @@ export type EnvChanges = {
 	remove?: string[],
 };
 
+/**  Where the numbers of an estimate came from, shown with it as its label. */
+export type EstimateProvenance = 
+/**
+ *  The `estimate_defaults` of this harness's definition file: the workspace has too few
+ *  finished cards of this size.
+ */
+{ source: "harness_defaults"; harness_id: HarnessId } | 
+/**
+ *  The interquartile range of the active work of this workspace's finished cards of this
+ *  size.
+ */
+{ source: "history"; sample_count: number; 
+/**  The model the history was narrowed to, when there was enough of it. */
+model?: string | null };
+
+/**
+ *  A labelled range, `min` to `max` inclusive. A definition file with `min` above `max` does
+ *  not load.
+ */
+export type EstimateRange = {
+	min: number,
+	max: number,
+};
+
 /**  Which events to replay. An empty filter means all of them. */
 export type EventFilter = {
 	session_id?: SessionId | null,
@@ -1652,6 +1785,18 @@ export type FlowAgentBindingDef = {
 	owned_paths?: string[] | null,
 };
 
+/**
+ *  `appetite` of a flow file: the minutes of active work each appetite allows, and the ratio a
+ *  plan's preselected cards may reach before the plan is refused. Checked when the file is
+ *  read: minutes above 0 and ascending (small, medium, large), `overflow_ratio` at least 1.
+ */
+export type FlowAppetitePolicy = {
+	small_minutes: number,
+	medium_minutes: number,
+	large_minutes: number,
+	overflow_ratio: number,
+};
+
 export type FlowCodeBindingDef = {
 	node_id: NodeId,
 	label: string,
@@ -1692,6 +1837,13 @@ export type FlowConfigFile = {
 	settings?: FlowSettings | null,
 	/**  Position in lists. Files without it follow, ordered by id. */
 	sort_index?: number | null,
+	/**
+	 *  The minutes of each appetite and how far a plan may go past it; missing means
+	 *  `FlowAppetitePolicy::default()`.
+	 */
+	appetite?: FlowAppetitePolicy | null,
+	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
+	definition_version?: number | null,
 };
 
 export type FlowConfigFileDocument = {
@@ -1707,6 +1859,11 @@ export type FlowConfigFileDocument = {
 	 *  missing for shipped and user templates (a user file with the same id wins).
 	 */
 	source_plugin_id?: PluginId | null,
+	/**
+	 *  A newer shipped version of this definition, when there is one. Worked out when the file is
+	 *  read, never stored in it.
+	 */
+	update_available_version?: number | null,
 };
 
 export type FlowConnectionDef = {
@@ -1990,6 +2147,34 @@ export type FlowTurnDef = {
 	prerequisite_outputs?: string[] | null,
 	/**  The most cards a `PerCardLoop` step runs at once. `None` means two at a time. */
 	max_parallel_cards?: number | null,
+	/**
+	 *  The agent node of this flow that checks this step's output, outside the graph, and
+	 *  answers with a verdict. `None` means the output is not checked.
+	 */
+	check_by?: NodeId | null,
+	/**
+	 *  How many times a failed check sends the output back for revision before a person is
+	 *  asked; at most [`MAX_CHECK_RETRIES`]. `None` means [`DEFAULT_CHECK_RETRIES`].
+	 */
+	max_check_retries?: number | null,
+	/**
+	 *  Documents of record of this step that later steps must not change once its check has
+	 *  passed. Each is a path relative to the session's documents folder, as in
+	 *  `OutputContract::Text::expected_files`, kept trimmed: one file (no pattern) that this
+	 *  step's own agents declare. Needs `check_by`.
+	 */
+	protected_documents?: string[] | null,
+	/**
+	 *  Whether later steps' agents are refused any change to this step's `protected_documents`
+	 *  once its check has passed. `None` means no. Needs `check_by`.
+	 */
+	forbid_protected_doc_edits?: boolean | null,
+	/**
+	 *  Whether this step's agents may consult agents outside the round going on. `None` means
+	 *  yes; `Some(false)` stops this step's agents from consulting agents outside the round
+	 *  (D-028).
+	 */
+	allow_off_round_consults?: boolean | null,
 };
 
 export type FlowValue = ({ Text: string }) & { Asset?: never; Json?: never; Workspace?: never } | ({ Json: Value }) & { Asset?: never; Text?: never; Workspace?: never } | ({ Asset: AssetHandle }) & { Json?: never; Text?: never; Workspace?: never } | ({ Workspace: GitSnapshot }) & { Asset?: never; Json?: never; Text?: never } | "Skip";
@@ -2410,6 +2595,11 @@ export type HarnessDefinitionFile = {
 	 *  `*`), never counted as repeats by the loop guard.
 	 */
 	polling_tools?: string[],
+	/**
+	 *  Where estimates start before the workspace has history. Left out, cards run by this
+	 *  harness have no default estimate.
+	 */
+	estimate_defaults?: HarnessEstimateDefaults | null,
 };
 
 /**
@@ -2446,6 +2636,20 @@ export type HarnessDetection = {
 	login: LoginState,
 	checked_versions?: string[] | null,
 	checked_version_notice?: string | null,
+};
+
+/**
+ *  `estimate_defaults` of a harness definition file: the ranges an estimate starts from for
+ *  cards of each size, and for the integration that follows a card. Checked when the file is
+ *  read: every `min` at most its `max`, and `cache_read_ratio` between 0 and 1.
+ */
+export type HarnessEstimateDefaults = {
+	s: SizeEstimateDefault,
+	m: SizeEstimateDefault,
+	l: SizeEstimateDefault,
+	integration: SizeEstimateDefault,
+	/**  The share of input tokens expected to be read from the provider's cache. */
+	cache_read_ratio: number,
 };
 
 /**
@@ -3531,6 +3735,11 @@ export type OutputEvidence = {
 	 *  no limit; every changed file must fall under one of them otherwise.
 	 */
 	owned_paths?: string[] | null,
+	/**
+	 *  The owners a card may get, one entry per folder. A Cards output with a card no route
+	 *  of its folder takes is refused. `None`: owners are not checked.
+	 */
+	owner_routes?: AvailableRoutesResponse[] | null,
 };
 
 /**  One thing an output check found. */
@@ -3584,6 +3793,15 @@ export type PlanQuotaWindow = {
 	label: string,
 	used_percent: number,
 	reset_note: string,
+};
+
+/**
+ *  Cards that may run together: every prerequisite of a card in wave `number` is Done or in
+ *  an earlier wave. Waves count from 1.
+ */
+export type PlanWave = {
+	number: number,
+	card_codes: string[],
 };
 
 /**  A tool the user runs from a surface by an explicit click. */
@@ -4082,6 +4300,19 @@ export type PortSpec = {
 	is_loop_feedback: boolean,
 };
 
+/**
+ *  The estimate shown before a session starts, when it has no cards yet: one card of each
+ *  size, S first.
+ */
+export type PreRunEstimateResponse = {
+	sizes: CardEstimate[],
+	/**
+	 *  The minutes each appetite allows a session of this flow: the flow's own, else the
+	 *  defaults.
+	 */
+	appetite_policy?: FlowAppetitePolicy | null,
+};
+
 /**  Request payload for `POST /api/flows/{id}/disabled-effects`. */
 export type PredictDisabledEffectsRequest = {
 	disabled_node_ids: NodeId[],
@@ -4352,6 +4583,19 @@ export type PromptVariant = {
 	plugins?: { [key in PluginId]: PluginOverride } | null,
 };
 
+/**  A document a passed check made read-only for later steps, as it was when it was locked. */
+export type ProtectedDocumentSnapshot = {
+	/**
+	 *  Relative to the session's documents folder, as in
+	 *  `OutputContract::Text::expected_files` and `SessionDocumentItem::relative_path`.
+	 */
+	path: string,
+	content_hash: Blake3Hash,
+	/**  The step that declared it in `protected_documents`. */
+	step_id: StepId,
+	locked_at_utc_ms: number,
+};
+
 export type QuestionId = string;
 
 /**  Who a question is for. */
@@ -4506,6 +4750,76 @@ export type ReviseSessionSpecResponse = {
 	reopened_turn_ids: TurnId[],
 	preserved_card_ids: CardId[],
 	replaced_card_ids: CardId[],
+};
+
+/**  An agent node of a round's per-card step, whether or not it works this round. */
+export type RoundRosterNode = {
+	node_id: NodeId,
+	agent_name: string,
+	step_id?: StepId | null,
+	/**
+	 *  The agent nodes of its step whose work it checks: those that hand work on to it,
+	 *  directly or through other agents of the step. It checks the work of a round in which
+	 *  one of them owns a card, and only those cards.
+	 */
+	checks?: NodeId[],
+};
+
+/**  One agent node working in the session's round. */
+export type RoundTeamMember = {
+	node_id: NodeId,
+	agent_name: string,
+	role: RoundTeamRole,
+	step_id?: StepId | null,
+	/**
+	 *  The selected cards it works on this round, as the daemon used them: an owner's cards
+	 *  route to it, a verifier's are owned by a node it checks.
+	 */
+	card_ids?: CardId[],
+};
+
+/**  What a member of a round team does with the round's cards. */
+export type RoundTeamRole = 
+/**  Owns selected cards of the round and does their work. */
+"owner" | 
+/**  Checks the work of the round's owners. */
+"verifier";
+
+/**
+ *  Who works in one numbered round of a session: the agent nodes the round's selected cards
+ *  use, and the round's step nodes that none of them uses (off-round, shown dimmed).
+ */
+export type RoundTeamSummary = {
+	/**  The session's round (`Session::current_round` when it started). */
+	round: number,
+	members: RoundTeamMember[],
+	/**
+	 *  Nodes of the round's steps that no selected card uses. Empty until the round's
+	 *  selection is decided (written when its per-card step starts).
+	 */
+	off_round_node_ids: NodeId[],
+	/**
+	 *  Every agent node of the round's per-card steps, so the team can be worked out from the
+	 *  cards ticked while the selection is still open.
+	 */
+	roster?: RoundRosterNode[],
+};
+
+/**
+ *  An agent node a card may be given to: where a router edge of the session's flow leads for
+ *  a card with this owner tag in this folder. The edge's condition reads them as `tag` and
+ *  `card.folder_id`.
+ */
+export type RouteTarget = {
+	/**
+	 *  The owner tag that leads here (`SessionCard::owner_tag`). `None`: any tag, or none,
+	 *  leads here (a route with no condition, a default route, or a step with no router).
+	 */
+	tag?: string | null,
+	node_id: NodeId,
+	/**  The name a card shows as its owner (`SessionCard::assigned_agent_name`). */
+	agent_name: string,
+	step_id?: StepId | null,
 };
 
 /**  A single branch rule evaluated by a `Router` node. */
@@ -4710,6 +5024,28 @@ export type Session = {
 	 *  so a later change in Settings never changes a session that already started (D-066).
 	 */
 	launch_yolo?: YoloConfig | null,
+	/**  The documents passed step checks have locked, oldest first. */
+	protected_documents?: ProtectedDocumentSnapshot[] | null,
+	/**  Some turn's output went on without a passing check. */
+	spec_unchecked?: boolean | null,
+	/**
+	 *  Who works in the round going on. Kept in the workspace store; the session driver writes
+	 *  it when a round starts.
+	 */
+	round_team?: RoundTeamSummary | null,
+	/**  The estimate made when the plan was first ready, kept to compare against. */
+	first_estimate?: SessionEstimate | null,
+	/**  The latest estimate, recomputed as cards finish. */
+	current_estimate?: SessionEstimate | null,
+	/**  The appetite the user chose; missing means `Auto`. */
+	appetite?: AppetiteChoice | null,
+	/**
+	 *  The size the session is held to: the chosen one, or for `Auto` the one the
+	 *  specification's `Size:` line names. Never `Auto`; missing until it is known.
+	 */
+	resolved_appetite?: AppetiteChoice | null,
+	/**  When active work went past the appetite and the user was told. Set once. */
+	appetite_warned_at_utc_ms?: number | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -4803,6 +5139,21 @@ export type SessionCard = {
 	 *  the user may put it back on the Backlog. Kept in the workspace store.
 	 */
 	taken_back_delivery_id?: DeliveryId | null,
+	/**
+	 *  The user put the card off: it stays on the Backlog, outside the plan's waves, and YOLO
+	 *  never chooses it. Kept in the workspace store.
+	 */
+	later?: boolean | null,
+	/**
+	 *  Ticked in advance for the next card selection; the user may still untick it. Kept in
+	 *  the workspace store.
+	 */
+	preselected?: boolean | null,
+	/**
+	 *  The tag that routes the card to its owner along the flow's router edges
+	 *  (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
+	 */
+	owner_tag?: string | null,
 };
 
 /**
@@ -4904,6 +5255,36 @@ export type SessionDocumentKind =
 "spec" | "card" | "report";
 
 /**
+ *  What the cards of a session still to do are expected to take, cards running side by side
+ *  as the plan's waves allow. Recomputed as cards finish.
+ */
+export type SessionEstimate = {
+	/**  Wall-clock time until the last card is done, in seconds. */
+	duration_secs: EstimateRange,
+	/**  Missing when any card's tokens are missing (usage is missing). */
+	tokens?: EstimateRange | null,
+	/**  Missing when `tokens` is missing or any card's model has no price. */
+	usd?: UsdRange | null,
+	cards: { [key in CardId]: CardEstimate },
+	/**
+	 *  Cards still to do with no estimate at all (no defaults for their harness and no
+	 *  history): the totals leave them out, so they are partial.
+	 */
+	unestimated_card_ids?: CardId[],
+	computed_at_utc_ms: number,
+};
+
+/**  `GET /api/sessions/{id}/estimate`: computed on a read-only store, nothing is written. */
+export type SessionEstimateResponse = {
+	/**  The cards still to do, computed now. */
+	estimate: SessionEstimate,
+	/**  What each card with recorded runs took so far, Done or not. */
+	actuals: { [key in CardId]: CardActual },
+	/**  The minutes each appetite allows this session: its flow's own, else the defaults. */
+	appetite_policy?: FlowAppetitePolicy | null,
+};
+
+/**
  *  Something that happened in a session. Past tense, never a request. The session it belongs
  *  to and its sequence number are on the [`StoredEvent`] that carries it.
  * 
@@ -4953,7 +5334,14 @@ settings: FlowSettings } |
  */
 { type: "turn_held"; turn_id?: TurnId | null; reason?: string | null } | 
 /**  A turn started running its step's part of the flow graph. */
-{ type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
+{ type: "step_run_started"; turn_id: TurnId; run_id: RunId } | { type: "step_run_finished"; turn_id: TurnId; run_id: RunId; status: RunStatus } | { type: "run_cut"; run_id: RunId; node_id?: NodeId | null; reason: CutRunReason } | { type: "output_submitted"; turn_id: TurnId; node_id: NodeId; output_name: string; kind: OutputKind; value: FlowValue } | { type: "output_checked"; turn_id: TurnId; node_id: NodeId; result: OutputCheckResult } | 
+/**
+ *  The step's `check_by` checker judged the turn's output. A failed check sends the
+ *  output back for revision or, past the step's retry cap, to a person.
+ */
+{ type: "spec_checked"; turn_id: TurnId; attempt: SpecCheckAttempt; 
+/**  The documents this passing check made read-only for later steps, as they were. */
+locked?: ProtectedDocumentSnapshot[] | null } | { type: "gate_opened"; gate_id: GateId; kind: GateKind; turn_id?: TurnId | null; card_id?: CardId | null; 
 /**  What the user is asked to decide, in one sentence. */
 prompt: string } | { type: "gate_resolved"; gate_id: GateId; decision: GateDecision; by: Actor; turn_id?: TurnId | null; 
 /**  The gate version the decision was made against. */
@@ -5004,6 +5392,15 @@ cards?: CardId[] | null } |
 { type: "card_git_updated"; card_ids: CardId[] } | 
 /**  The first Done card of this top-level session reached a target branch. Recorded once. */
 { type: "first_version_delivered"; delivery_id: DeliveryId } | 
+/**
+ *  The session's estimate was computed again, from its cards still to do. The first one
+ *  logged is the session's `first_estimate`; the latest is its `current_estimate`.
+ */
+{ type: "plan_estimated"; estimate: SessionEstimate } | 
+/**  The session's active work went past its appetite. Logged once; work goes on. */
+{ type: "appetite_exceeded"; 
+/**  The resolved size, never `Auto`. */
+appetite: AppetiteChoice; appetite_minutes: number; active_secs: number } | 
 /**
  *  Git commits as someone else in this folder than when the session started (compared in
  *  memory); the merge went ahead with the identity from `source`. Stored in the session's
@@ -5136,6 +5533,43 @@ export type SessionLaunchSnapshot = {
 export type SessionNodeOverride = {
 	node_id: NodeId,
 	changes: AgentOverride,
+};
+
+/**
+ *  A session's plan (`GET /api/sessions/{id}/plan`), computed from its cards on each read and
+ *  never stored. Done cards and cards put off for later are in no wave. Every rule the Plan view
+ *  shows is decided here, so the UI repeats none of them.
+ */
+export type SessionPlanResponse = {
+	session_id: SessionId,
+	waves: PlanWave[],
+	edges: CardDependencyEdge[],
+	/**
+	 *  The longest chain of dependent cards still to do, first prerequisite first (the engine's
+	 *  longest chain; one name on the wire).
+	 */
+	critical_path_codes: string[],
+	/**
+	 *  How many cards may run at once: the per-card step's `max_parallel_cards`, else the
+	 *  session's default. `None` when no step runs one card at a time.
+	 */
+	max_parallel_cards?: number | null,
+	/**
+	 *  Cards put off for later (`SessionCard::later`) and the cards that wait on them, in no
+	 *  wave.
+	 */
+	later_codes: string[],
+	/**
+	 *  Cards still to do that wait, directly or through other cards, on a Blocked card or on a
+	 *  card that no longer exists.
+	 */
+	waiting_on_blocked_codes: string[],
+	/**
+	 *  The cards ticked in advance at the next selection, and the ones Select wave 1 ticks:
+	 *  the Backlog cards of wave 1 that wait on no missing card (never a card put off for
+	 *  later, Blocked or at work).
+	 */
+	preselected_codes?: string[],
 };
 
 /**  One finding of the checks run before a session launches. */
@@ -5274,6 +5708,10 @@ export type SessionTurn = {
 	 *  session read fills it from the turn's checkpoints.
 	 */
 	stopped_by?: AttemptEnd | null,
+	/**  Every check of this turn's output by its step's `check_by` checker, oldest first. */
+	spec_checks?: SpecCheckAttempt[] | null,
+	/**  The output went on without a passing check (a person let it through). */
+	spec_unchecked?: boolean | null,
 };
 
 /**
@@ -5342,6 +5780,14 @@ export type SettingsStorageInfo = {
 	known_workspace_count: number,
 };
 
+/**  What one piece of work of a size takes before the workspace has history of its own. */
+export type SizeEstimateDefault = {
+	/**  Active work, in seconds. */
+	duration_secs: EstimateRange,
+	/**  Input and output tokens together. */
+	tokens: EstimateRange,
+};
+
 export type SlotReadiness = {
 	slot_key: string,
 	agent_id?: AgentId | null,
@@ -5356,6 +5802,16 @@ export type SpecCardColumnCounts = {
 	human_review: number,
 	done: number,
 	blocked: number,
+};
+
+/**  One check of a step's output by the agent node its step names in `check_by`. */
+export type SpecCheckAttempt = {
+	/**  1 for the first check, one more for each revision checked again. */
+	attempt: number,
+	checker_node_id: NodeId,
+	passed: boolean,
+	findings: OutputFinding[],
+	checked_at_utc_ms: number,
 };
 
 export type SpecDiffLine = {
@@ -5520,7 +5976,13 @@ export type StructuredCardDraft = {
 	group_name?: string | null,
 	folder_id?: string | null,
 	group_id?: string | null,
-	size?: CardSize,
+	/**
+	 *  The size the author gave. Missing: a new card gets the default size and an existing
+	 *  card keeps its own.
+	 */
+	size?: CardSize | null,
+	/**  The author puts the card off: it is on the board, in no wave and not preselected. */
+	later?: boolean | null,
 };
 
 /**  Why an invocation was stopped as stuck, with the patch it left behind. */
@@ -5984,6 +6446,10 @@ export type UpdateSessionCardRequest = {
 	assigned_agent_name?: string | null,
 	size?: CardSize | null,
 	keep_unfinished_branch?: boolean | null,
+	/**  Puts the card off for later (`true`) or back in the plan (`false`). */
+	later?: boolean | null,
+	/**  Ticks (`true`) or unticks (`false`) the card in advance at the next selection. */
+	preselected?: boolean | null,
 };
 
 export type UpdateSessionRequest = {
@@ -6028,6 +6494,22 @@ export type UpsertProjectAgentOverridesRequest = {
  *  total of the invocation. A harness reports whichever its CLI prints; the runner folds both.
  */
 export type UsageScope = "delta" | "total";
+
+/**  Why an estimate has no USD range. */
+export type UsdMissing = 
+/**  Token usage is missing: these runs of the history reported none. */
+{ reason: "usage_missing"; run_ids: RunId[] } | 
+/**  No price is known for the model: its harness definition file sets no `price_per_mtok`. */
+{ reason: "no_price"; model?: string | null };
+
+/**
+ *  An API-equivalent cost range in US dollars, from the model prices in the harness definition
+ *  files. The app never bills: on a subscription this is what the same tokens would cost.
+ */
+export type UsdRange = {
+	min: number,
+	max: number,
+};
 
 /**  How the app names the user. No picture: the avatar is deferred. */
 export type UserProfile = {

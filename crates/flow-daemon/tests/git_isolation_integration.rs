@@ -1495,6 +1495,13 @@ async fn bringing_a_conflicting_target_in_adds_a_fix_card() -> TestResult {
         matches!(e, SessionEvent::ConflictFixCardAdded { card_id, files, .. } if card_id == fix.id && files == ["shared.txt"])
     });
     assert!(added);
+    // The fix card is new work: the stored estimate takes it in at once, estimated or named as left out.
+    let estimate = session.current_estimate.as_ref().ok_or("no estimate")?;
+    let left_out = &estimate.unestimated_card_ids;
+    assert!(
+        estimate.cards.contains_key(&fix.id) || left_out.contains(&fix.id),
+        "{estimate:?}"
+    );
 
     git(&ws, &["revert", "--no-edit", "HEAD"])?;
     let (status, body) = send(&d, Method::POST, &deliver, None).await?;

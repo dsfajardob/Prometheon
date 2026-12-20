@@ -105,3 +105,51 @@ describe('HarnessConfigApiClient invocation preview', () => {
     ]);
   });
 });
+
+describe('HarnessConfigApiClient definition updates', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the offers, lists and restores template versions, and refuses a malformed answer', async () => {
+    const requests: string[] = [];
+    const answers: Record<string, unknown> = {
+      'GET /api/definition-updates': {
+        flow_templates: [{ id: 'tpl a', installed_version: 1, available_version: 2 }],
+        agents: [],
+      },
+      'GET /api/flow-graph-templates/tpl%20a/versions': [
+        { revision: 2, saved_at_utc_ms: 20, summary: 'Shipped version' },
+        { revision: 1, saved_at_utc_ms: 10, summary: 'My copy' },
+      ],
+      'POST /api/flow-graph-templates/tpl%20a/versions/1/restore': {
+        version: { revision: 3, saved_at_utc_ms: 30, summary: 'Restored', restored_from: 1 },
+        definition: { name: 'A' },
+      },
+    };
+    let malformed = false;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const key = `${init?.method ?? 'GET'} ${url.replace('http://127.0.0.1:4321', '')}`;
+      requests.push(key);
+      const body = malformed ? { flow_templates: [{ id: 'tpl a', installed_version: '1' }], agents: [] } : answers[key];
+      return Promise.resolve(body === undefined ? new Response('Not found', { status: 404 }) : new Response(JSON.stringify(body), { status: 200 }));
+    });
+
+    const client = createHarnessConfigApiClient('http://127.0.0.1:4321/');
+    expect(await client.getDefinitionUpdates()).toEqual(answers['GET /api/definition-updates']);
+    const versions = await client.listFlowTemplateVersions('tpl a');
+    expect(versions.map((v) => v.revision)).toEqual([2, 1]);
+    const restored = await client.restoreFlowTemplateVersion('tpl a', 1);
+    expect(restored.version.restored_from).toBe(1);
+    expect(requests).toEqual([
+      'GET /api/definition-updates',
+      'GET /api/flow-graph-templates/tpl%20a/versions',
+      'POST /api/flow-graph-templates/tpl%20a/versions/1/restore',
+    ]);
+    await expect(client.installAgentUpdate('agt/x')).rejects.toThrow();
+    expect(requests.at(-1)).toBe('POST /api/agents/agt%2Fx/install-update');
+    malformed = true;
+    await expect(client.getDefinitionUpdates()).rejects.toThrow(/installed_version/);
+  });
+});

@@ -1179,6 +1179,23 @@ impl RunManager {
         Ok(agents.into_iter().filter_map(cli).collect())
     }
 
+    /// The CLI and model of each agent a run in `workspace_root` can bind and the project's
+    /// flow bindings, as a run start reads them: what an estimate of a run's cards needs.
+    pub(crate) async fn agent_clis_and_bindings(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<(crate::session_estimates::AgentClis, Vec<ProjectFlowBinding>), StartRunError> {
+        let (agents, project) = self.resolve_workspace_project(workspace_root).await?;
+        let cli = |p: AgentProfile| match p.runtime {
+            AgentRuntimeConfig::CliHarness {
+                provider, model, ..
+            } => Some((p.id, (provider, model))),
+            AgentRuntimeConfig::CustomProgram { .. } => None,
+        };
+        let bindings = project.map(|(_, bindings)| bindings).unwrap_or_default();
+        Ok((agents.into_iter().filter_map(cli).collect(), bindings))
+    }
+
     /// The output contract of each agent a run in `workspace_root` can bind.
     pub(crate) async fn agent_contracts(
         &self,
@@ -1440,20 +1457,9 @@ impl RunManager {
                 session = launched_for;
                 validate_authored_flow(&flow).map_err(DaemonError::Validation)?;
                 let project = project_ctx.as_ref().map(|(proj, _)| proj);
-                let binding = project_ctx.as_ref().and_then(|(_, bindings)| {
-                    bindings
-                        .iter()
-                        .find(|b| b.flow_template_id.as_str() == flow.id.as_str())
+                let binding = (project_ctx.as_ref()).and_then(|(_, bindings)| {
+                    flow_engine::project_rules::apply_slot_assignments(&mut flow, bindings)
                 });
-                if let Some(b) = binding {
-                    for node in &mut flow.nodes {
-                        if let NodeKind::Agent { agent_id, .. } = &mut node.kind
-                            && let Some(assigned_id) = b.slot_assignments.get(node.id.as_str())
-                        {
-                            *agent_id = Some(assigned_id.clone());
-                        }
-                    }
-                }
                 let harnesses: BTreeMap<HarnessId, HarnessDescriptor> = self
                     .harness_registry
                     .descriptors()
@@ -1848,6 +1854,7 @@ impl RunManager {
                 .with_session(session)
                 .with_talk(talk)
                 .with_read_only(read_only_dirs)
+                .with_submit_commits(is_git_workspace)
                 .with_plugin_servers(plugin_servers),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.

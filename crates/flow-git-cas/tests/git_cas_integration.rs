@@ -18,9 +18,10 @@ use flow_contracts::{
 };
 use flow_git_cas::{
     FsAssetStore, GitDeliveryDriver, GitWorktreeDriver, SharedRepoLocks, WorktreeLease,
-    confirm_git_init, get_lease, init_worktree_leases_schema, inspect_repo_facts, list_branches,
-    list_expired_leases, list_leases_for_run, now_unix_ms, parse_producer_node_from_ref,
-    preview_git_init, upsert_lease, validate_blake3_hash, validate_hidden_ref,
+    commit_on_submit, confirm_git_init, get_lease, init_worktree_leases_schema, inspect_repo_facts,
+    list_branches, list_expired_leases, list_leases_for_run, now_unix_ms,
+    parse_producer_node_from_ref, preview_git_init, upsert_lease, validate_blake3_hash,
+    validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -1774,5 +1775,86 @@ async fn merge_card_without_a_repo_identity_fails_and_changes_nothing() -> TestR
         run_git_test(&repo, &["rev-parse", &session.name]).await?,
         session.head_commit
     );
+    Ok(())
+}
+
+/// A shell-less agent's work is committed on submit through the run worktree's checkpoint (a
+/// copied ignored file the agent un-ignores stays out), and never in the user's checkout or
+/// another repository under the run worktrees folder.
+#[tokio::test]
+async fn submit_commits_only_run_worktrees_through_their_checkpoint() -> TestResult {
+    let (data_dir, repo_dir) = (TempDir::new()?, TempDir::new()?);
+    let repo = std::fs::canonicalize(repo_dir.path())?;
+    init_temp_git_repo(&repo).await?;
+    tokio::fs::write(repo.join(".gitignore"), ".env\n.prometheon/\n").await?;
+    tokio::fs::write(repo.join(".env"), "LOCAL=1\n").await?;
+    run_git_test(&repo, &["add", ".gitignore"]).await?;
+    run_git_test(&repo, &["commit", "--no-verify", "-q", "-m", "ignore"]).await?;
+    let head = run_git_test(&repo, &["rev-parse", "HEAD"]).await?;
+    let base = GitSnapshot {
+        repo_root: repo.clone(),
+        commit_sha: head.clone(),
+        hidden_ref: String::new(),
+        diff_asset: None,
+    };
+    let pool = create_wal_sqlite_pool(&data_dir.path().join("submit.db")).await?;
+    let ws = WorkspacePaths::of(&repo);
+    let driver = GitWorktreeDriver::new(pool, Arc::new(FsAssetStore::new(&ws.assets)));
+    let (run, node) = (RunId::from("run_submit"), NodeId::from("web"));
+    let opts = WorktreeOptions {
+        ignored_files_to_copy: vec![".env".to_owned()],
+        ..Default::default()
+    };
+    let dest = ws.run_worktree(&run, &node).ok_or("dest")?;
+    let wt = driver
+        .acquire_worktree_with_options(&run, &node, &base, &dest, false, &opts)
+        .await?;
+    assert!(wt.join(".env").exists(), "the ignored file is copied in");
+    tokio::fs::write(wt.join(".gitignore"), ".prometheon/\n!/.env\n").await?;
+    tokio::fs::write(wt.join("src/lib.rs"), "pub fn value() -> i32 { 1 }\n").await?;
+    let runs = ws.worktrees.join("runs");
+    let other = runs.join("plain");
+    tokio::fs::create_dir_all(&other).await?;
+    run_git_test(&other, &["init", "-q"]).await?;
+    for dir in [&repo, &other] {
+        tokio::fs::write(dir.join("loose.txt"), "x").await?;
+        let got = commit_on_submit(&driver, &runs, dir, "refs/flows/run_submit/web/submit_1");
+        assert!(
+            got.await?.is_none(),
+            "{} is not a run worktree",
+            dir.display()
+        );
+        let staged = run_git_test(dir, &["diff", "--cached", "--name-only"]).await?;
+        assert_eq!(staged, "", "nothing is staged in {}", dir.display());
+    }
+    assert_eq!(run_git_test(&repo, &["rev-parse", "HEAD"]).await?, head);
+    let hidden = "refs/flows/run_submit/web/submit_1";
+    let snap = commit_on_submit(&driver, &runs, &wt, hidden)
+        .await?
+        .ok_or("no commit")?;
+    let files = run_git_test(&wt, &["show", "--name-only", "--format=", &snap.commit_sha]).await?;
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        [".gitignore", "src/lib.rs"]
+    );
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", hidden]).await?,
+        snap.commit_sha
+    );
+    // The node's own checkpoint right after stages nothing but keeps the submit's diff;
+    // another node's checkpoint after a submit does not take it.
+    let own = driver
+        .checkpoint(&wt, "refs/flows/run_submit/web/iter_1")
+        .await?;
+    assert!(snap.diff_asset.is_some());
+    assert_eq!(own.diff_asset, snap.diff_asset);
+    std::fs::write(wt.join("src/lib.rs"), "pub fn two() {}\n")?;
+    commit_on_submit(&driver, &runs, &wt, "refs/flows/run_submit/web/submit_2")
+        .await?
+        .ok_or("no commit")?;
+    let other = driver
+        .checkpoint(&wt, "refs/flows/run_submit/qa/iter_1")
+        .await?;
+    assert_eq!(other.diff_asset, None);
     Ok(())
 }
