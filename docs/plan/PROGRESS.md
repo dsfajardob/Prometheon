@@ -125,7 +125,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | WORK-07 | A | merged (153615e1): the UI keeps every key of an agent file on import (it kept 21 of 41); parity tests for the agent file, both documents, the session template and three bindings | green (fast: tsc, lint, vitest 766) | SHIP, no required finding; what is left is a carried row (the parser of a bound harness node) | feature/EPC-008-WORK | 2026-12-20 |
-| BOARD-01 | A | implementing (Opus) | — | — | task/BOARD-01 in .worktrees/BOARD-01 | 2026-12-20 |
+| BOARD-01 | A | in review (Opus): the move's reason (`merged`, `requeued`, `sent_back_to_fix`, `merge_blocked`, `returned`) and comment, `column_entered_at_utc_ms`, `ReturnCard` refused for now; no migration | green (fast with Rust: tsc, lint, vitest 989, wire types, clippy, cargo test of three crates; +81 non-test lines) | running | task/BOARD-01 in .worktrees/BOARD-01 (078aa7bc) | 2026-12-20 |
 | DIFF-01 | A | implementing (Opus) | — | — | task/DIFF-01 in .worktrees/DIFF-01 | 2026-12-20 |
 
 ## 7. Waiting on the user
