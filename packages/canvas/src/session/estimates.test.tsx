@@ -49,7 +49,13 @@ describe('estimate formatting (1440x900)', () => {
 });
 
 describe('new-session dialog pre-run estimate', () => {
-  const flow: FlowGraph = { id: 'flw_e', name: 'Estimated flow', description: '', nodes: [], edges: [], ui_meta: { is_template: false, turns: [] } };
+  // Only a flow with a per-card step has cards to estimate.
+  const cardsFlow = (id: string, name: string): FlowGraph => ({
+    id, name, description: '', nodes: [], edges: [],
+    ui_meta: { is_template: false, turns: [{ id: 'step_impl', order_index: 1, title: 'Build', description: '', step_mode: 'per_card_loop' }] },
+  });
+  const flow = cardsFlow('flw_e', 'Estimated flow');
+  const plain: FlowGraph = { id: 'flw_plain', name: 'Plain flow', description: '', nodes: [], edges: [], ui_meta: { is_template: false, turns: [] } };
   const project: Project = {
     id: 'prj_e', name: 'E', description: '', root_path: '/e', asset_output_subdir: 'assets', linked_folders: [],
     core_instruction: '', created_at_utc_ms: 0, updated_at_utc_ms: 0,
@@ -58,7 +64,7 @@ describe('new-session dialog pre-run estimate', () => {
   function mount(preRun: EstimateApiClient['preRun'] | null): void {
     vi.stubGlobal('fetch', fetchSpy);
     const client: EstimateApiClient | undefined = preRun === null ? undefined : { preRun, session: () => Promise.reject(new Error('unused')) };
-    render(<NewSessionModal isOpen projects={[project]} defaultProjectId="prj_e" agents={[]} flows={[flow]} estimateClient={client} onClose={vi.fn()} onCreated={vi.fn()} />);
+    render(<NewSessionModal isOpen projects={[project]} defaultProjectId="prj_e" agents={[]} flows={[flow, plain, cardsFlow('tpl_software_factory', 'Factory')]} estimateClient={client} onClose={vi.fn()} onCreated={vi.fn()} />);
   }
   function open(answer: PreRunEstimateResponse): ReturnType<typeof vi.fn> {
     const preRun = vi.fn(() => Promise.resolve(answer));
@@ -67,7 +73,7 @@ describe('new-session dialog pre-run estimate', () => {
     return preRun;
   }
 
-  it('shows the S, M and L ranges of the chosen flow with their provenance', async () => {
+  it('shows the S, M and L ranges of the chosen flow with their provenance, and that its cards are known after Planning', async () => {
     const preRun = open({ sizes: [card(), card({ size: 'M', provenance: { source: 'history', sample_count: 9 } }), card({ size: 'L' })] });
     const shown = await screen.findByTestId('new-session-estimate');
     expect(preRun).toHaveBeenCalledWith('flw_e', 'prj_e');
@@ -76,12 +82,24 @@ describe('new-session dialog pre-run estimate', () => {
       'S2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults',
       'M2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · From 9 finished cards',
       'L2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults',
+      'The cards are known after Planning',
     ]);
   });
 
-  it('says the cards are known after Planning when the daemon returns no sizes', async () => {
+  it('shows nothing for a flow with no sizes (it never has cards), not that cards are known after Planning', async () => {
     open({ sizes: [] });
-    expect((await screen.findByTestId('new-session-estimate')).textContent).toBe('The cards are known after Planning');
+    await waitFor(() => { expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull(); });
+    expect(screen.queryByTestId('new-session-estimate')).toBeNull();
+    expect(screen.queryByText(/known after Planning/)).toBeNull();
+  });
+
+  it('neither reads nor reserves space for a flow with no per-card step', () => {
+    const preRun = vi.fn(() => Promise.resolve({ sizes: [card()] }));
+    mount(preRun);
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_plain' } });
+    expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull();
+    expect(screen.queryByTestId('new-session-estimate')).toBeNull();
+    expect(preRun).not.toHaveBeenCalledWith('flw_plain', 'prj_e');
   });
 
   it('reads nothing without a client of its own', () => {
@@ -105,7 +123,7 @@ describe('new-session dialog pre-run estimate', () => {
     const preRun = vi.fn(() => new Promise<PreRunEstimateResponse>((_resolve, reject) => { fail = reject; }));
     mount(preRun);
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_e' } });
-    expect(screen.getByTestId('new-session-estimate-loading').className).toContain('min-h-13');
+    expect(screen.getByTestId('new-session-estimate-loading').className).toContain('min-h-17.5');
     fail(new Error('down'));
     await waitFor(() => { expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull(); });
     expect(screen.queryByTestId('new-session-estimate')).toBeNull();

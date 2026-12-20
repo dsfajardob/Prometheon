@@ -370,6 +370,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
     [sessions, agents, daemonAttention],
   );
+  // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
+  const daemonNotices = useSessionStore((state) => state.daemonNotices);
+  const listedItems = useMemo(() => [...attentionItems, ...daemonNotices], [attentionItems, daemonNotices]);
 
   // A session stopped at a gate does not go on, so it is not offered under Continue.
   const resumableSessions = useMemo<readonly Session[]>(
@@ -922,7 +925,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             <p role="status" data-testid="gate-notice" className="text-xs text-muted-foreground">{gateNotice.text}</p>
           ) : null}
 
-          {attentionItems.length === 0 ? (
+          {listedItems.length === 0 ? (
             <p
               data-testid="home-needs-you-empty"
               className="text-[13px] text-muted-foreground"
@@ -931,8 +934,9 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             </p>
           ) : (
             <ul className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-              {attentionItems.map((item) => {
-                const gate = findGateForAttention(item, gates ?? [], sessions);
+              {listedItems.map((item) => {
+                const notice = item.kind === 'AppetiteExceeded';
+                const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
                 const resolution =
                   gate === null
                     ? getAttentionDecision(item.kind)
@@ -941,7 +945,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
                 // A turn held by its spec check (failed, or could not run) is answered here, whichever list found it.
                 const checkTurn = sessions.find((x) => x.id === item.session_id)?.turns.find((t) => t.id === item.turn_id);
-                const checkFailed = specCheckWaits(checkTurn);
+                const checkFailed = !notice && specCheckWaits(checkTurn);
                 const isResolving = resolvingAttentionId === item.id;
                 const hasSessionTarget = item.session_id.trim().length > 0;
                 const triggerProjectId = item.kind === 'BlockedTrigger' ? (item.project_id ?? null) : null;
@@ -960,7 +964,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                       className={`size-2 shrink-0 rounded-full ${getAttentionDotClass(item.kind)}`}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13px] font-medium text-card-foreground">
+                      <p className={`truncate text-[13px] text-card-foreground ${notice ? '' : 'font-medium'}`}>
                         {item.sentence}
                       </p>
                       <p className="truncate text-xs text-muted-foreground">
@@ -986,7 +990,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                         </Button>
                       ) : hasSessionTarget ? (
                         <Button
-                          variant="ghost"
+                          variant={notice ? 'link' : 'ghost'}
                           size="sm"
                           testId={`attention-open-session-${item.id}`}
                           onClick={(): void => {

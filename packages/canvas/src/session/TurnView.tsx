@@ -8,6 +8,7 @@ import type {
   Session,
   SessionTurn,
   SessionViewProps,
+  TurnActivityItem,
   TurnId,
   TurnOutputRecord,
   UpdateSessionTurnRequest,
@@ -37,6 +38,21 @@ import {
 function recordedName(): string {
   const name = useAppSettingsStore.getState().settings.profile?.display_name?.trim() ?? '';
   return name.length > 0 ? name : 'You';
+}
+
+/**
+ * How the daemon's one note that the work went past the appetite begins: written by
+ * `appetite_warning` in `crates/flow-daemon/src/appetite_overrun.rs`.
+ */
+const APPETITE_NOTE_START = 'The cards have taken ';
+
+/**
+ * The daemon's one note that the work went past the appetite, written with its event (which this
+ * list does not show, so it reads as one line): its own sentence, from the warning on.
+ */
+function isAppetiteNote(session: Session, entry: TurnActivityItem): boolean {
+  const warnedAt = session.appetite_warned_at_utc_ms ?? null;
+  return warnedAt !== null && entry.timestamp_utc_ms >= warnedAt && entry.text.startsWith(APPETITE_NOTE_START);
 }
 
 function getTurnBadgeText(turn: SessionTurn): string {
@@ -869,7 +885,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     Math.max(renderClockMs, session.updated_at_utc_ms),
                   )}
                 </span>
-                <span className="text-secondary-foreground">{entry.text}</span>
+                {isAppetiteNote(session, entry) ? (
+                  <span data-testid="turn-activity-appetite" className="text-status-warning">{entry.text}</span>
+                ) : (
+                  <span className="text-secondary-foreground">{entry.text}</span>
+                )}
               </div>
             ))}
           </div>

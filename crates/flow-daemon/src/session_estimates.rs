@@ -1,7 +1,7 @@
 //! Card run intervals and the session estimate (FTR-ESTIMATE). When a card's run ends, the
 //! driver copies each invocation of that run from `invocations` into `card_run_intervals` in the
 //! workspace store; [`refresh_session_estimate`] keeps `card_done` with the Board and the
-//! session's estimate current, from the driver and from the one route that moves a card without
+//! session's estimate current, from the driver and from every route that changes cards without
 //! the driver. [`session_estimate`] needs neither, so a read-only route computes the same thing.
 //!
 //! An invocation's clock starts after its run slot is granted and stops when its CLI ends, so a
@@ -14,10 +14,10 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowGraph, FlowId, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, ProjectId, RunId, Session, SessionCard, SessionEvent,
-    SessionId, StepMode,
-    session_runtime::{CardEstimate, SessionEstimate},
+    AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowConfigFile, FlowEngineBackend,
+    FlowGraph, FlowId, FlowTurnDef, HarnessId, HarnessRegistry, ModelPrice, NodeId, NodeKind,
+    ProjectFlowBinding, ProjectId, RunId, Session, SessionCard, SessionEvent, SessionId, StepMode,
+    session_runtime::{CardActual, CardEstimate, SessionEstimate, UsdMissing},
 };
 use flow_engine::session_engine::{
     estimates::{
@@ -28,6 +28,7 @@ use flow_engine::session_engine::{
     run_graph::session_run_graph,
     waves::compute_waves,
 };
+use flow_engine::{TurnRoundFlowEngine, project_rules::apply_slot_assignments};
 use sqlx::{Row, SqlitePool};
 
 use crate::{
@@ -57,6 +58,9 @@ pub struct IntervalRow {
     /// The card is in Done.
     pub card_done: bool,
 }
+
+/// The CLI and the model of each agent with a CLI.
+pub type AgentClis = BTreeMap<AgentId, (HarnessId, String)>;
 
 /// The agent a node of the session's graph runs, with its harness and model as far as the
 /// session knows them (`None` when it does not: a model is never guessed).
@@ -140,22 +144,26 @@ pub async fn insert_run_intervals(
     Ok(done.rows_affected())
 }
 
-/// Makes `card_done` of every row of `session` say whether its card is in Done now.
+/// Makes `card_done` of every row of `session` whose card it still has say whether that card
+/// is in Done now: the rows of a deleted card stay as they were, like those of a deleted session.
 ///
 /// # Errors
 /// The store refused the write.
 pub async fn sync_card_done(pool: &SqlitePool, session: &Session) -> Result<(), sqlx::Error> {
-    let done = (session.cards.iter())
-        .filter(|c| c.column == BoardColumn::Done)
-        .map(|c| c.id.as_str())
-        .collect::<Vec<_>>();
-    let done = serde_json::to_string(&done).unwrap_or_else(|_| "[]".to_owned());
+    let ids = |done_only: bool| {
+        let ids: Vec<&str> = (session.cards.iter())
+            .filter(|c| !done_only || c.column == BoardColumn::Done)
+            .map(|c| c.id.as_str())
+            .collect();
+        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned())
+    };
     sqlx::query(
         "UPDATE card_run_intervals SET card_done = (card_id IN (SELECT value FROM json_each(?1))) \
-         WHERE session_id = ?2",
+         WHERE session_id = ?2 AND card_id IN (SELECT value FROM json_each(?3))",
     )
-    .bind(done)
+    .bind(ids(true))
     .bind(session.id.as_str())
+    .bind(ids(false))
     .execute(pool)
     .await
     .map(|_| ())
@@ -182,19 +190,32 @@ pub(crate) async fn session_active_secs(
     Ok(merge_overlapping_intervals(&spans, &[]) / 1_000)
 }
 
+/// The columns of an [`IntervalRow`], as [`read_rows`] reads them.
+macro_rules! row_columns {
+    () => {
+        "session_id, card_id, run_id, card_size, harness_id, model, started_at_utc_ms, \
+         ended_at_utc_ms, input_tokens, output_tokens, cache_read_tokens, usage_missing, \
+         project_id, flow_id, agent_id, card_done"
+    };
+}
+
 /// This workspace's Done cards as estimate history.
 ///
 /// # Errors
 /// The store could not be read.
 pub async fn load_history(pool: &SqlitePool) -> Result<Vec<DoneCardSample>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT session_id, card_id, run_id, card_size, harness_id, model, started_at_utc_ms, \
-         ended_at_utc_ms, input_tokens, output_tokens, cache_read_tokens, usage_missing, \
-         project_id, flow_id, agent_id, card_done FROM card_run_intervals \
-         WHERE card_done = 1 ORDER BY id",
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        row_columns!(),
+        " FROM card_run_intervals WHERE card_done = 1 ORDER BY id"
+    ))
     .fetch_all(pool)
     .await?;
+    Ok(done_samples(&read_rows(rows)?))
+}
+
+/// Rows selected with `row_columns!()`; a row of an unknown size is left out.
+fn read_rows(rows: Vec<sqlx::sqlite::SqliteRow>) -> Result<Vec<IntervalRow>, sqlx::Error> {
     let mut read = Vec::with_capacity(rows.len());
     for row in rows {
         let text = |column: &str| row.try_get::<Option<String>, _>(column);
@@ -221,7 +242,118 @@ pub async fn load_history(pool: &SqlitePool) -> Result<Vec<DoneCardSample>, sqlx
             card_done: row.try_get("card_done")?,
         });
     }
-    Ok(done_samples(&read))
+    Ok(read)
+}
+
+/// What each card `session` has now took so far, from every row of its runs (a card with no
+/// row has no entry). Read only.
+///
+/// # Errors
+/// The store could not be read.
+pub async fn load_actuals(
+    pool: &SqlitePool,
+    session: &Session,
+    registry: &dyn HarnessRegistry,
+) -> Result<BTreeMap<CardId, CardActual>, sqlx::Error> {
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        row_columns!(),
+        " FROM card_run_intervals WHERE session_id = ?1 ORDER BY id"
+    ))
+    .bind(session.id.as_str())
+    .fetch_all(pool)
+    .await?;
+    let cards: BTreeSet<&CardId> = session.cards.iter().map(|c| &c.id).collect();
+    let rows: Vec<IntervalRow> = (read_rows(rows)?.into_iter())
+        .filter(|r| cards.contains(&r.card_id))
+        .collect();
+    Ok(card_actuals(&rows, |h, m| model_price(registry, h, m)))
+}
+
+/// Each card's actual in `rows`: spans merged (work side by side counts once), tokens summed,
+/// the runs that reported no usage named. USD is the sum of the rows at `price_of` (harness,
+/// model); `None` with `UsageMissing` when a run reported no usage, else with `NoPrice` when a
+/// row with tokens has no model or its model no price.
+#[must_use]
+pub fn card_actuals(
+    rows: &[IntervalRow],
+    price_of: impl Fn(Option<&HarnessId>, Option<&str>) -> Option<ModelPrice>,
+) -> BTreeMap<CardId, CardActual> {
+    let mut by_card: BTreeMap<&CardId, Vec<&IntervalRow>> = BTreeMap::new();
+    for row in rows {
+        by_card.entry(&row.card_id).or_default().push(row);
+    }
+    let actual = |runs: Vec<&IntervalRow>| {
+        let spans: Vec<Span> = (runs.iter())
+            .map(|r| Span {
+                start_ms: r.started_at_utc_ms,
+                end_ms: r.ended_at_utc_ms,
+            })
+            .collect();
+        let sum = |of: fn(&IntervalRow) -> u64| {
+            runs.iter().map(|r| of(r)).fold(0_u64, u64::saturating_add)
+        };
+        let missing: Vec<RunId> = (runs.iter().filter(|r| r.usage_missing))
+            .map(|r| r.run_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut usd = Ok(0.0);
+        for row in runs.iter().filter(|r| sum_tokens(r) > 0) {
+            let price = price_of(row.harness_id.as_ref(), row.model.as_deref());
+            match (price, &mut usd) {
+                (Some(p), Ok(total)) => {
+                    let cached = p.cached_input.unwrap_or(p.input);
+                    *total += (row.input_tokens as f64 * p.input
+                        + row.cache_read_tokens as f64 * cached
+                        + row.output_tokens as f64 * p.output)
+                        / 1_000_000.0;
+                }
+                (None, Ok(_)) => usd = Err(row.model.clone()),
+                (Some(_) | None, Err(_)) => {}
+            }
+        }
+        let (usd, usd_missing) = if missing.is_empty() {
+            match usd {
+                Ok(total) => (Some(total), None),
+                Err(model) => (None, Some(UsdMissing::NoPrice { model })),
+            }
+        } else {
+            let run_ids = missing.clone();
+            (None, Some(UsdMissing::UsageMissing { run_ids }))
+        };
+        CardActual {
+            active_secs: merge_overlapping_intervals(&spans, &[]).saturating_add(500) / 1000,
+            input_tokens: sum(|r| r.input_tokens),
+            output_tokens: sum(|r| r.output_tokens),
+            cache_read_tokens: sum(|r| r.cache_read_tokens),
+            usd,
+            usd_missing,
+            runs_missing_usage: missing,
+        }
+    };
+    (by_card.into_iter())
+        .map(|(id, runs)| (id.clone(), actual(runs)))
+        .collect()
+}
+
+fn sum_tokens(row: &IntervalRow) -> u64 {
+    (row.input_tokens)
+        .saturating_add(row.output_tokens)
+        .saturating_add(row.cache_read_tokens)
+}
+
+/// The price per million tokens of `model` in the definition file of `harness`, if it sets one.
+#[must_use]
+pub fn model_price(
+    registry: &dyn HarnessRegistry,
+    harness: Option<&HarnessId>,
+    model: Option<&str>,
+) -> Option<ModelPrice> {
+    let model = model?;
+    (registry.descriptor(harness?)?.models.into_iter())
+        .find(|m| m.id == model)
+        .and_then(|m| m.price_per_mtok)
 }
 
 /// One sample per Done card in `rows` (oldest row first): its rows' spans merged, tokens
@@ -270,13 +402,14 @@ pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
 }
 
 /// The agent of `node_id`, its harness and model: the node's own and the session's overrides
-/// (the session's last), else the agent's CLI (`harness_of`) and the model its turns name.
+/// (the session's last), else the agent's CLI and model (`clis`), else the model its turns
+/// name (with no session: the node's own override only).
 #[must_use]
 pub fn node_agent(
-    session: &Session,
+    session: Option<&Session>,
     graph: &FlowGraph,
     node_id: &NodeId,
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    clis: &AgentClis,
 ) -> NodeAgent {
     let node = graph.nodes.iter().find(|n| &n.id == node_id);
     let (agent_id, own) = match node.map(|n| &n.kind) {
@@ -299,7 +432,7 @@ pub fn node_agent(
     let Some(id) = agent_id else {
         return NodeAgent::default();
     };
-    let snap = session.launch_snapshot.as_ref();
+    let snap = session.and_then(|s| s.launch_snapshot.as_ref());
     let changes = (snap
         .and_then(|s| s.node_overrides.as_ref())
         .into_iter()
@@ -307,14 +440,18 @@ pub fn node_agent(
     .filter(|o| &o.node_id == node_id)
     .map(|o| &o.changes);
     let layers: Vec<&AgentOverride> = own.into_iter().chain(changes).collect();
+    let cli = clis.get(&id);
     let harness_id = (layers.iter().rev().find_map(|o| o.provider.clone()))
-        .or_else(|| harness_of.get(&id).cloned());
-    let named = (session.turns.iter().flat_map(|t| t.agents.iter()))
+        .or_else(|| cli.map(|(h, _)| h.clone()));
+    let named = (session.into_iter())
+        .flat_map(|s| s.turns.iter().flat_map(|t| t.agents.iter()))
         .find(|a| a.agent_id.as_ref() == Some(&id))
         .map(|a| a.model_label.clone());
-    let model = (layers.iter().rev().find_map(|o| o.model.clone()))
-        .or(named)
-        .filter(|m| !m.trim().is_empty());
+    let own = layers.iter().rev().find_map(|o| o.model.clone());
+    let model = [own, cli.map(|(_, m)| m.clone()), named]
+        .into_iter()
+        .flatten()
+        .find(|m| !m.trim().is_empty());
     NodeAgent {
         agent_id: Some(id),
         harness_id,
@@ -324,13 +461,13 @@ pub fn node_agent(
 
 /// The estimate of the session's cards still to do (every card not in Done), in the plan's
 /// waves (cards in none last), or `None` for a session without cards. A card's agent is the
-/// owner its route gives at the session's first per-card step; a card with none is
-/// unestimated.
+/// owner its route gives at the session's first per-card step, as the session's project
+/// assigns it (`bindings`, as at run start); a card with none is unestimated.
 #[must_use]
 pub fn session_estimate(
     session: &Session,
     history: &[DoneCardSample],
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    (clis, bindings): (&AgentClis, &[ProjectFlowBinding]),
     registry: &dyn HarnessRegistry,
     now_utc_ms: i64,
 ) -> Option<SessionEstimate> {
@@ -353,26 +490,28 @@ pub fn session_estimate(
             .map(|c| c.id.clone())
             .collect(),
     );
-    let cards = estimate_cards(session, to_do(), history, harness_of, registry);
+    let cards = estimate_cards(session, to_do(), history, (clis, bindings), registry);
     let slots = plan.max_parallel_cards.unwrap_or(NonZeroU32::MIN);
     Some(estimate_session(&waves, &cards, slots, now_utc_ms))
 }
 
 /// The estimate of each of `cards` (of `session`) that has one: its agent is the owner its
-/// route gives at the session's first per-card step; a card with none is unestimated.
+/// route gives at the session's first per-card step, as the project assigns it; a card with
+/// none is unestimated.
 pub(crate) fn estimate_cards<'a>(
     session: &Session,
     to_do: impl Iterator<Item = &'a SessionCard>,
     history: &[DoneCardSample],
-    harness_of: &BTreeMap<AgentId, HarnessId>,
+    (clis, bindings): (&AgentClis, &[ProjectFlowBinding]),
     registry: &dyn HarnessRegistry,
 ) -> BTreeMap<CardId, CardEstimate> {
     let snap = session.launch_snapshot.as_ref();
     let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
-    let graph = snap.and_then(|s| session_run_graph(s).ok());
-    let step = (steps.iter())
-        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop))
-        .min_by_key(|s| s.order_index);
+    let graph = snap.and_then(|s| session_run_graph(s).ok()).map(|mut g| {
+        apply_slot_assignments(&mut g, bindings);
+        g
+    });
+    let step = first_per_card_step(steps);
     let mut cards = BTreeMap::new();
     for card in to_do {
         let (Some(graph), Some(step)) = (graph.as_ref(), step) else {
@@ -387,17 +526,10 @@ pub(crate) fn estimate_cards<'a>(
         let Some(owner) = routes.first() else {
             continue;
         };
-        let agent = node_agent(session, graph, &owner.node_id, harness_of);
+        let agent = node_agent(Some(session), graph, &owner.node_id, clis);
         let defaults =
             (agent.harness_id.as_ref()).and_then(|h| Some((h, registry.estimate_defaults(h)?)));
-        let price = (agent.harness_id.as_ref())
-            .and_then(|h| registry.descriptor(h))
-            .and_then(|d| {
-                d.models
-                    .into_iter()
-                    .find(|m| Some(&m.id) == agent.model.as_ref())
-            })
-            .and_then(|m| m.price_per_mtok);
+        let price = model_price(registry, agent.harness_id.as_ref(), agent.model.as_deref());
         let context = CardContext {
             session_id: Some(&session.id),
             project_id: session.project_id.as_ref(),
@@ -413,6 +545,31 @@ pub(crate) fn estimate_cards<'a>(
         }
     }
     cards
+}
+
+/// The step of `steps` that works the cards: the first per-card step.
+fn first_per_card_step(steps: &[FlowTurnDef]) -> Option<&FlowTurnDef> {
+    (steps.iter())
+        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop))
+        .min_by_key(|s| s.order_index)
+}
+
+/// The agent that will work the cards of `flow` before any session has them, found as
+/// [`session_estimate`] finds a card's: the owner the route of the first per-card step gives a
+/// card with no tag and no folder, as a project's `bindings` assign it. `None` when the flow
+/// has no agent that works cards.
+#[must_use]
+pub fn flow_card_agent(
+    flow: &FlowConfigFile,
+    clis: &AgentClis,
+    bindings: &[ProjectFlowBinding],
+) -> Option<NodeAgent> {
+    let mut graph = TurnRoundFlowEngine.compile_config_to_graph(flow).ok()?;
+    apply_slot_assignments(&mut graph, bindings);
+    let step = first_per_card_step(&flow.turns)?;
+    let owner = route_of(&graph, &step.id, None, None).into_iter().next()?;
+    let agent = node_agent(None, &graph, &owner.node_id, clis);
+    agent.agent_id.is_some().then_some(agent)
 }
 
 /// `estimate` when it differs from `stored` apart from its time (or nothing is stored).
@@ -431,23 +588,17 @@ pub fn changed(
 }
 
 /// Keeps `card_done` with the Board, recomputes the session's estimate and, when it changed,
-/// writes it (`first_estimate` once, status untouched) and logs `PlanEstimated`. `harness_of`
-/// is read from the daemon when not given. A failure is logged and never fails the caller.
+/// writes it (`first_estimate` once, status untouched) and logs `PlanEstimated`. The agents and
+/// the project's slot assignments are read as a run start reads them. A failure is logged and
+/// never fails the caller.
 pub(crate) async fn refresh_session_estimate(
     store: &WorkspaceStore,
     runs: &RunManager,
     sid: &SessionId,
-    harness_of: Option<&BTreeMap<AgentId, HarnessId>>,
 ) {
     let refreshed = async {
-        let read;
-        let harness_of = match harness_of {
-            Some(map) => map,
-            None => {
-                read = runs.agent_harnesses(&store.paths().workspace_root).await?;
-                &read
-            }
-        };
+        let root = &store.paths().workspace_root;
+        let (clis, bindings) = runs.agent_clis_and_bindings(root).await?;
         let db = store.db();
         for _ in 0..16 {
             let Some(mut session) = db.get_session(sid, None).await? else {
@@ -456,15 +607,26 @@ pub(crate) async fn refresh_session_estimate(
             sync_card_done(db.pool(), &session).await?;
             let history = load_history(db.pool()).await?;
             let now = flow_contracts::now_utc_ms();
-            let estimate = session_estimate(&session, &history, harness_of, runs.harnesses(), now);
+            let agents = (&clis, bindings.as_slice());
             let stored = session.current_estimate.as_ref();
+            // A session whose last card is gone keeps no estimate of it.
+            let none_left = || estimate_session(&[], &BTreeMap::new(), NonZeroU32::MIN, now);
+            let estimate = session_estimate(&session, &history, agents, runs.harnesses(), now)
+                .or_else(|| stored.map(|_| none_left()));
+            let read_version = session.updated_at_utc_ms;
             let Some(estimate) = estimate.and_then(|e| changed(e, stored)) else {
+                // A change since the read (a Board move) may have synced `card_done` before
+                // this sync from the older session: then read and sync again.
+                let fresh = db.get_session(sid, None).await?;
+                if fresh.is_some_and(|s| s.updated_at_utc_ms != read_version) {
+                    continue;
+                }
                 return Ok(());
             };
-            let read_version = session.updated_at_utc_ms;
-            session
-                .first_estimate
-                .get_or_insert_with(|| estimate.clone());
+            // The first estimate is the first that could estimate a card.
+            if session.first_estimate.is_none() && !estimate.cards.is_empty() {
+                session.first_estimate = Some(estimate.clone());
+            }
             session.current_estimate = Some(estimate.clone());
             session.updated_at_utc_ms = now;
             match db.update_session(&session, read_version).await {
@@ -482,6 +644,25 @@ pub(crate) async fn refresh_session_estimate(
     };
     if let Err(err) = refreshed.await {
         tracing::warn!(session = %sid, error = %err, "session estimate not kept");
+    }
+}
+
+/// [`refresh_session_estimate`] after a route saved `saved`, then the session as it is after
+/// that (`saved` when it cannot be read again), so the route answers with the fresh estimate.
+pub(crate) async fn refreshed_session(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    saved: Session,
+) -> Session {
+    refresh_session_estimate(store, runs, &saved.id).await;
+    let project = (saved.project_id.as_ref()).map(|p| (p, saved.project_name.as_str()));
+    match store.db().get_session(&saved.id, project).await {
+        Ok(Some(fresh)) => fresh,
+        Ok(None) => saved,
+        Err(err) => {
+            tracing::warn!(session = %saved.id, error = %err, "session not read again");
+            saved
+        }
     }
 }
 
@@ -536,6 +717,60 @@ mod tests {
         assert_eq!(
             got,
             [(2_500, 15, 15, Some("model-run_1".to_owned()), vec!["run_2"])]
+        );
+    }
+
+    #[test]
+    fn actuals_count_side_by_side_work_once_and_say_why_usd_is_missing() {
+        let rows = [
+            row("crd_a", "run_1", (0, 1_000), 10, false),
+            row("crd_a", "run_2", (500, 2_000), 5, true),
+            row("crd_b", "run_3", (0, 3_000), 7, false),
+            row("crd_b", "run_4", (0, 500), 0, false),
+            row("crd_c", "run_5", (0, 1_000), 4, false),
+        ];
+        let price = ModelPrice {
+            input: 1.0,
+            output: 3.0,
+            cached_input: None,
+        };
+        let actuals = card_actuals(&rows, |h, m| {
+            (h.is_some() && m != Some("model-run_5")).then_some(price)
+        });
+        let got: Vec<_> = (actuals.iter())
+            .map(|(id, a)| {
+                let tokens = (a.input_tokens, a.output_tokens);
+                let missing: Vec<&str> = a.runs_missing_usage.iter().map(RunId::as_str).collect();
+                (
+                    id.as_str(),
+                    a.active_secs,
+                    tokens,
+                    a.usd,
+                    a.usd_missing.clone(),
+                    missing,
+                )
+            })
+            .collect();
+        let usage_missing = UsdMissing::UsageMissing {
+            run_ids: vec![RunId::new("run_4")],
+        };
+        let no_price = UsdMissing::NoPrice {
+            model: Some("model-run_5".to_owned()),
+        };
+        assert_eq!(
+            got,
+            [
+                (
+                    "crd_a",
+                    2,
+                    (15, 15),
+                    Some(40.0 / 1e6 + 20.0 / 1e6),
+                    None,
+                    vec![]
+                ),
+                ("crd_b", 3, (7, 7), None, Some(usage_missing), vec!["run_4"]),
+                ("crd_c", 1, (4, 4), None, Some(no_price), vec![]),
+            ]
         );
     }
 
@@ -614,6 +849,15 @@ mod tests {
         // Taken out of Done on the Board: no longer history.
         sync_card_done(pool, &session("InProgress")?).await?;
         assert!(load_history(pool).await?.is_empty());
+        // Back in Done, then deleted from the session: its rows stay history.
+        sync_card_done(pool, &done).await?;
+        let deleted = Session {
+            cards: Vec::new(),
+            ..done.clone()
+        };
+        sync_card_done(pool, &deleted).await?;
+        assert_eq!(load_history(pool).await?.len(), 1);
+        sync_card_done(pool, &session("InProgress")?).await?;
         // A run of the card that a pause cut never finishes: the card's next finished run takes
         // its work along. A run of the card that is still going keeps its work for its own end.
         for (id, run) in [

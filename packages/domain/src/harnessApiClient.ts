@@ -39,6 +39,7 @@ import type {
   ReportTone,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
+import { parseFlowAppetitePolicy } from './estimateApiClient';
 import { findSecretPatternMatches } from './secretScan';
 import {
   parseAgentOverride,
@@ -843,6 +844,7 @@ export function parseFlowConfigFile(
   const rawPrerequisites = rec['prerequisites'];
   const rawSortIndex = rec['sort_index'];
   const rawSettings = rec['settings'];
+  const rawAppetite = rec['appetite'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
     flow_id: expectString(rec['flow_id'], `${field}.flow_id`),
@@ -903,6 +905,10 @@ export function parseFlowConfigFile(
       : {}),
     ...(rec['definition_version'] !== undefined
       ? { definition_version: expectNullableNumber(rec['definition_version'], `${field}.definition_version`) }
+      : {}),
+    // The flow's own minutes per size: dropped here, an import through the UI lost them.
+    ...(rawAppetite !== undefined
+      ? { appetite: rawAppetite === null ? null : parseFlowAppetitePolicy(rawAppetite, `${field}.appetite`) }
       : {}),
   };
 }

@@ -88,7 +88,7 @@ use crate::{
         make_turn_activity_item, next_card_code,
     },
     sessions_routes::{apply_card_drafts, card_routing, load_probed_project_folders, owner_routes},
-    trial_runs::extract_value_and_cards,
+    trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
 
@@ -2826,7 +2826,10 @@ impl Driver {
         self.event(brought, None).await?;
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } => {
-                add_fix_card(self.store.db(), &session, &folder, files).await?
+                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // The fix card is new work: the estimate takes it in.
+                Box::pin(self.refresh_estimate()).await;
+                added
             }
             MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
                 (CardId::generate(), String::new())
@@ -2954,13 +2957,12 @@ impl Driver {
             .collect();
         // A spec or planning step hears the appetite; a planning step of a session held to no
         // size yet takes Medium first (SIZE-02).
-        if self.harness_of.is_none() {
-            let root = &self.store.paths().workspace_root;
-            self.harness_of = Box::pin(self.runs.agent_harnesses(root)).await.ok();
-        }
+        let root = &self.store.paths().workspace_root;
+        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok();
         let (appetite, first_size) = (session.as_ref()).map_or((None, None), |s| {
-            let harnesses = (self.harness_of.as_ref(), self.runs.harnesses());
-            crate::appetite_planning::step_appetite(s, &step, &self.graph, harnesses.0, harnesses.1)
+            let agents = agents.as_ref().map(|(clis, b)| (clis, b.as_slice()));
+            let registry = self.runs.harnesses();
+            crate::appetite_planning::step_appetite(s, &step, &self.graph, agents, registry)
         });
         if let Some(size) = first_size {
             let stored = self.edit(|s| {
@@ -3365,7 +3367,7 @@ impl Driver {
                 .rev()
                 .find(|n| in_step(&n.node_id) && !n.outputs.is_empty())
         });
-        let value = out.and_then(|n| n.outputs.values().next().cloned());
+        let value = out.and_then(|n| step_value(kind, &n.outputs));
         let node_id = out.map_or_else(|| NodeId::from(step.id.as_str()), |n| n.node_id.clone());
         let contract = contract_for(kind);
         // A Cards step's cards are read from its output and checked as evidence.
@@ -3527,7 +3529,12 @@ impl Driver {
         .await?;
         self.documents_out(&key, &label, step_branch.as_ref()).await;
         if key.card_id.is_none() {
-            Box::pin(self.resolve_from_spec(&step, &value, step_branch.as_ref())).await;
+            // The Size line is read from the answer first, also when the value is a file.
+            let port = flow_contracts::PortId::from(flow_contracts::ports::HARNESS_OUT_TEXT);
+            let text = out.and_then(|n| n.outputs.get(&port));
+            let spec = text.unwrap_or(&value);
+            let read = self.resolve_from_spec(&step, &key.turn_id, spec, step_branch.as_ref());
+            Box::pin(read).await;
         }
         self.event(checked, None).await
     }
@@ -3881,23 +3888,13 @@ impl Driver {
             tracing::warn!(session = %self.sid, error = %err, "estimate history not read");
             Vec::new()
         });
-        let read = match self.harness_of {
-            Some(_) => None,
-            None => Box::pin(
-                self.runs
-                    .agent_harnesses(&self.store.paths().workspace_root),
-            )
-            .await
-            .ok(),
-        };
-        let none = BTreeMap::new();
-        let harness_of = (self.harness_of.as_ref())
-            .or(read.as_ref())
-            .unwrap_or(&none);
+        let root = &self.store.paths().workspace_root;
+        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await;
+        let (clis, bindings) = agents.ok().unwrap_or_default();
         let registry = self.runs.harnesses();
         let estimator = crate::appetite_planning::Estimator {
             history: &history,
-            harness_of,
+            agents: (&clis, &bindings),
             registry,
         };
         let (mut refused, mut note) = (None, None);
@@ -3940,6 +3937,7 @@ impl Driver {
     async fn resolve_from_spec(
         &self,
         step: &FlowTurnDef,
+        turn_id: &TurnId,
         value: &FlowValue,
         branch: Option<&crate::appetite_planning::StepBranch>,
     ) {
@@ -3956,14 +3954,26 @@ impl Driver {
                 let declared =
                     documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
                 let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
-                Ok::<_, String>((declared, storage.read_docs().await?))
+                // The documents this turn captured, as `capture_unit_documents` lists them.
+                let filter = ArtifactFilter {
+                    session_id: Some(self.sid.clone()),
+                    turn_id: Some(turn_id.clone()),
+                    artifact_type: Some(flow_contracts::ArtifactType::Document),
+                    ..ArtifactFilter::default()
+                };
+                let listed = self.store.db().list_artifacts(&filter).await;
+                let captured = (listed.map_err(|e| e.to_string())?.into_iter())
+                    .map(|a| a.relative_path)
+                    .collect::<BTreeSet<String>>();
+                Ok::<_, String>(((declared, captured), storage.read_docs().await?))
             };
-            let (declared, docs) = Box::pin(known).await.unwrap_or_else(|why| {
+            let ((declared, captured), docs) = Box::pin(known).await.unwrap_or_else(|why| {
                 tracing::warn!(session = %self.sid, error = %why, "the documents were not read");
-                (Vec::new(), BTreeMap::new())
+                ((Vec::new(), BTreeSet::new()), BTreeMap::new())
             });
             let root = &self.store.paths().workspace_root;
-            let read = size_in_documents(step, &self.graph, &declared, &docs, root, branch);
+            let known = (declared.as_slice(), &captured);
+            let read = size_in_documents(step, &self.graph, known, &docs, root, branch);
             size = Box::pin(read).await;
         }
         let stored = self.try_edit(|s| {
@@ -4348,17 +4358,20 @@ impl Driver {
         if let Err(err) = stored.await {
             tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
         }
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
         Box::pin(self.warn_appetite()).await;
     }
 
     /// Tells the session once that its active work passed its appetite (FTR-SIZE): the warned
-    /// time is set only while it is unset, so of two runs ending together only one warns. Work
-    /// goes on; a failure is only logged.
+    /// time is set only while it is unset, so of two runs ending together only one warns. An
+    /// ended session is never told (a run recorded after a stop). Work goes on; a failure is
+    /// only logged.
     async fn warn_appetite(&self) {
         let warned = async {
             let session = self.session().await?;
+            if is_ended(session.status) {
+                return Ok(());
+            }
             let pool = self.store.db().pool();
             let due = crate::appetite_overrun::appetite_warning(pool, &session).await?;
             let Some((event, line)) = due else {
@@ -4366,7 +4379,7 @@ impl Driver {
             };
             let (now, mut claimed) = (now_utc_ms(), false);
             self.try_edit(|s| {
-                claimed = s.appetite_warned_at_utc_ms.is_none();
+                claimed = s.appetite_warned_at_utc_ms.is_none() && !is_ended(s.status);
                 if claimed {
                     s.appetite_warned_at_utc_ms = Some(now);
                 }
@@ -4385,9 +4398,7 @@ impl Driver {
     }
 
     async fn refresh_estimate(&self) {
-        let harness_of = self.harness_of.as_ref();
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, harness_of)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(
@@ -4728,7 +4739,7 @@ impl Driver {
                         reason: format!("the checker's CLI ({provider}) ran out of quota"),
                     },
                     None => CheckEvent::Checked {
-                        verdict: checker.and_then(|n| verdict_output(n.outputs)),
+                        verdict: checker.and_then(|n| step_value(OutputKind::Verdict, &n.outputs)),
                         checked_at_utc_ms: now_utc_ms(),
                     },
                 }
@@ -4924,14 +4935,6 @@ fn clip_reason(text: String) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     }
-}
-
-/// A verdict node's verdict: its structured result when it handed one in, else its text;
-/// never an asset or a workspace.
-fn verdict_output(mut outputs: BTreeMap<flow_contracts::PortId, FlowValue>) -> Option<FlowValue> {
-    let mut port = |id: &str| outputs.remove(&flow_contracts::PortId::from(id));
-    port(flow_contracts::ports::HARNESS_OUT_RESULT)
-        .or_else(|| port(flow_contracts::ports::HARNESS_OUT_TEXT))
 }
 
 /// The content hash of each document, by its path.

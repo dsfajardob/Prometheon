@@ -878,6 +878,22 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     ).toThrow(/DeliveryPolicy/);
   });
 
+  it("parseFlowConfigFile keeps the flow file's own minutes per size, so an import through the UI does not lose them", () => {
+    const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
+    const base = turnRoundFlowEngine.extractConfigFile(sf);
+    expect(parseFlowConfigFile(JSON.parse(JSON.stringify(base)) as unknown)).not.toHaveProperty('appetite');
+    const appetite = { small_minutes: 30, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.25 };
+    const text = JSON.stringify({ ...base, appetite });
+    expect(parseFlowConfigFile(JSON.parse(text) as unknown).appetite).toEqual(appetite);
+    // The import dialog parses the pasted file this way before it posts it.
+    const imported = parseAndValidateFlowConfigJson(text);
+    expect(imported.ok ? imported.config.appetite : imported.errors).toEqual(appetite);
+    expect(parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: null })) as unknown).appetite).toBeNull();
+    expect(() =>
+      parseFlowConfigFile(JSON.parse(JSON.stringify({ ...base, appetite: { small_minutes: 'x' } })) as unknown),
+    ).toThrow(/appetite\.small_minutes/);
+  });
+
   it('parses FlowConfigFile & FlowConfigFileDocument and calls flow/template config, duplicate, and delete endpoints', async () => {
     const sf = findBuiltInFlowGraphTemplate('tpl_software_factory', '/tmp/repo');
     const doc = turnRoundFlowEngine.buildConfigFileDocument(sf);

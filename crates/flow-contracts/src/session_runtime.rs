@@ -404,6 +404,9 @@ pub struct SessionEstimateResponse {
     pub estimate: SessionEstimate,
     /// What each card with recorded runs took so far, Done or not.
     pub actuals: BTreeMap<CardId, CardActual>,
+    /// The minutes each appetite allows this session: its flow's own, else the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
 }
 
 /// The estimate shown before a session starts, when it has no cards yet: one card of each
@@ -411,6 +414,10 @@ pub struct SessionEstimateResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct PreRunEstimateResponse {
     pub sizes: Vec<CardEstimate>,
+    /// The minutes each appetite allows a session of this flow: the flow's own, else the
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appetite_policy: Option<crate::FlowAppetitePolicy>,
 }
 
 /// An agent node a card may be given to: where a router edge of the session's flow leads for

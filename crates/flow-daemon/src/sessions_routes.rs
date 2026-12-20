@@ -90,6 +90,7 @@ use crate::{
         Answer, RUN_GONE, StoredCheck, card_repos, edit_session, findings_note, own_card_branch,
         remove_session_card_worktrees,
     },
+    session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
@@ -1690,18 +1691,30 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
-    // The appetite: Auto unless one is chosen. A chosen size holds as it is; Auto takes the
-    // size a brief that is the specification names (Medium when it names none), else it waits
-    // for the specification step.
+    // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
+    // specification step skipped, Auto takes the size the specification names (Medium when it
+    // names none): a pinned one's first document, else a brief that is the specification.
+    // Otherwise it waits for the specification step.
     use flow_contracts::AppetiteChoice;
     let appetite = req.appetite.unwrap_or_default();
-    let resolved_appetite = match appetite {
-        AppetiteChoice::Auto if req.input_is_spec == Some(true) => Some(
-            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(&req.brief))
+    let pinned_spec_text = (docs_to_materialize.as_ref())
+        .filter(|_| effective_skip_spec_turn == Some(true))
+        .map(|docs| docs.first().map_or("", |d| d.content.as_str()));
+    // The flow's specification step itself was skipped, not merely some step.
+    let skipped = launch.as_ref().is_some_and(|l| {
+        let spec = flow_engine::session_engine::appetite_plan::spec_step(&l.flow.turns);
+        spec.is_some_and(|s| l.report.skipped_step_ids.contains(&s.id))
+    });
+    let brief_spec = (skipped && req.input_is_spec == Some(true)).then_some(req.brief.as_str());
+    let resolved_appetite = match (appetite, pinned_spec_text.or(brief_spec)) {
+        (AppetiteChoice::Auto, Some(spec)) => Some(
+            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(spec))
                 .unwrap_or(AppetiteChoice::Medium),
         ),
-        AppetiteChoice::Auto => None,
-        AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large => Some(appetite),
+        (AppetiteChoice::Auto, None) => None,
+        (AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large, _) => {
+            Some(appetite)
+        }
     };
     let mut session = Session {
         round_team: None,
@@ -3116,6 +3129,7 @@ async fn create_session_card(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
@@ -3306,11 +3320,8 @@ async fn update_session_card(
             "Session '{session_id}' not found"
         )));
     };
-    // A move on the Board emits no `CardMoved`: the estimate and its history follow it here.
-    if req.column.is_some_and(|c| c != card_snapshot.column) {
-        let runs = &state.run_manager;
-        crate::session_estimates::refresh_session_estimate(&store, runs, &session_id, None).await;
-    }
+    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3626,6 +3637,7 @@ async fn edit_card_dependencies(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3674,6 +3686,7 @@ async fn delete_session_card(
                 let saved = saved.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
+                let saved = refreshed_session(&store, &state.run_manager, saved).await;
                 Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
@@ -3702,6 +3715,7 @@ async fn delete_session_card(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -4128,6 +4142,7 @@ async fn sync_turn_cards(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -4991,6 +5006,7 @@ async fn revise_session_spec(
         .update_session(&session, read)
         .await?
         .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     // With the project's sync on, the driver commits the new documents onto the session's own
     // branch; a failure is said on the turn and never refuses the revision.
     if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {

@@ -1,5 +1,5 @@
 import type {
-  CardActual, CardEstimate, EstimateProvenance, EstimateRange, SessionEstimate, UsdMissing, UsdRange,
+  AppetiteChoice, CardActual, CardEstimate, EstimateProvenance, EstimateRange, FlowAppetitePolicy, SessionEstimate, UsdMissing, UsdRange,
 } from '@prometheon/contracts';
 import { formatTokensCompact, formatUsd } from './sessionFormatters';
 
@@ -52,7 +52,8 @@ export function provenanceLabel(provenance: EstimateProvenance): string {
   }
 }
 
-const NO_PRICE_LABEL = 'No price';
+/** Why a USD is missing when only the price is: the one-line card form keeps it in a title. */
+export const NO_PRICE_LABEL = 'No price';
 const USD_USAGE_MISSING_LABEL = 'No USD: usage missing';
 
 /** Why there is no USD range. */
@@ -97,18 +98,32 @@ export function tokensText(estimate: CardEstimate | SessionEstimate): string {
 /** Said once wherever actuals are shown: active work leaves out Human Review and gate waits. */
 export const GATE_WAITS_NOTE = 'Waits at gates are not counted';
 
+/** Said once beside the gate note (and as a title on card lines): Usage and Home count input + output only. */
+export const CACHE_READS_NOTE = 'Tokens here include cache reads';
+
+/** The three parts of what a card took. */
+export interface ActualParts { readonly time: string; readonly tokens: string; readonly usd: string }
+
 /**
- * What a card took: "7 min · 42k tokens · $0.80". Never 0 tokens when no run reported usage, and
- * "at least 42k tokens" when only some did.
+ * What a card took, in parts. Never 0 tokens when no run reported usage, and "at least 42k
+ * tokens" when only some did.
  */
-export function actualText(actual: CardActual): string {
+export function actualParts(actual: CardActual): ActualParts {
   const tokens = actual.input_tokens + actual.output_tokens + actual.cache_read_tokens;
   const someMissing = (actual.runs_missing_usage ?? []).length > 0;
-  const tokensPart = !someMissing ? `${formatTokensCompact(tokens)} tokens`
-    : tokens === 0 ? TOKENS_MISSING_LABEL : `at least ${formatTokensCompact(tokens)} tokens`;
-  const usdPart = actual.usd != null ? formatUsd(actual.usd)
-    : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : NO_PRICE_LABEL;
-  return `${formatMinutes(actual.active_secs)} · ${tokensPart} · ${usdPart}`;
+  return {
+    time: formatMinutes(actual.active_secs),
+    tokens: !someMissing ? `${formatTokensCompact(tokens)} tokens`
+      : tokens === 0 ? TOKENS_MISSING_LABEL : `at least ${formatTokensCompact(tokens)} tokens`,
+    usd: actual.usd != null ? formatUsd(actual.usd)
+      : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : NO_PRICE_LABEL,
+  };
+}
+
+/** What a card took: "7 min · 42k tokens · $0.80". */
+export function actualText(actual: CardActual): string {
+  const { time, tokens, usd } = actualParts(actual);
+  return `${time} · ${tokens} · ${usd}`;
 }
 
 /** "2 runs reported no usage", or null when every run did. */
@@ -148,4 +163,33 @@ export function selectedTotal(
     sources.size === 1 && source !== undefined ? source : MIXED_SOURCES_LABEL,
   ];
   return { text: parts.join(' · '), partial: unestimated || known.length < estimates.length };
+}
+
+/** A size a session can be held to: every appetite but Auto. */
+export type AppetiteSize = Exclude<AppetiteChoice, 'auto'>;
+
+export const APPETITE_SIZES: readonly AppetiteSize[] = ['small', 'medium', 'large'];
+
+/** The size a session is held to, or null while the team still sizes it. */
+export function heldSize(choice: AppetiteChoice | null | undefined): AppetiteSize | null {
+  return choice === 'small' || choice === 'medium' || choice === 'large' ? choice : null;
+}
+
+export function appetiteLabel(size: AppetiteSize): string {
+  switch (size) {
+    case 'small': return 'Small';
+    case 'medium': return 'Medium';
+    case 'large': return 'Large';
+    default: return size satisfies never;
+  }
+}
+
+/** The minutes `size` allows under `policy`, which comes only from the daemon's estimate answers. */
+export function appetiteMinutes(policy: FlowAppetitePolicy, size: AppetiteSize): number {
+  switch (size) {
+    case 'small': return policy.small_minutes;
+    case 'medium': return policy.medium_minutes;
+    case 'large': return policy.large_minutes;
+    default: return size satisfies never;
+  }
 }
