@@ -8,10 +8,11 @@ use std::{
 
 use flow_contracts::{
     AppetiteChoice, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowGraph, FlowTurnDef,
-    HarnessRegistry, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
+    FlowValue, HarnessRegistry, NodeId, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
     is_safe_relative_path,
 };
 use flow_engine::project_rules::apply_slot_assignments;
+use flow_engine::prompt_composer::writers_fed_in_step;
 use flow_engine::session_engine::{
     appetite::{check_plan_fit, parse_size_header},
     appetite_plan::{
@@ -90,6 +91,44 @@ pub(crate) fn step_appetite(
     let defaults = harness.and_then(|h| registry.estimate_defaults(&h));
     let part = appetite_part(role, held.or(store), &policy_of(session), defaults.as_ref());
     (part, store)
+}
+
+/// The writers of `step` not told the appetite: while the spec step still awaits the size,
+/// those another of its writers feeds, so only the first of a chain names it; once the session
+/// is held to a size every writer hears the limit; in any other step none.
+pub(crate) fn appetite_skipped(
+    session: &Session,
+    step: &FlowTurnDef,
+    graph: &FlowGraph,
+) -> BTreeSet<NodeId> {
+    match plan_role(steps_of(session), step) {
+        Some(PlanRole::Spec) if held(session).is_none() => writers_fed_in_step(graph, &step.id),
+        Some(PlanRole::Spec | PlanRole::Planning) | None => BTreeSet::new(),
+    }
+}
+
+/// The answer whose Size line decides the size: the step value's (`value`) when it names one,
+/// else the first, in run order, of the step's `answers` by a node that was asked for the line
+/// (not in `skipped`) and names one; else `value`, and the documents decide.
+pub(crate) fn size_answer<'a>(
+    value: &'a FlowValue,
+    answers: impl IntoIterator<Item = (&'a NodeId, &'a FlowValue)>,
+    skipped: &BTreeSet<NodeId>,
+) -> &'a FlowValue {
+    let names = |v: &FlowValue| {
+        let FlowValue::Text(text) = v else {
+            return false;
+        };
+        parse_size_header(text).is_some()
+    };
+    if names(value) {
+        return value;
+    }
+    (answers.into_iter())
+        .filter(|(id, _)| !skipped.contains(*id))
+        .map(|(_, v)| v)
+        .find(|v| names(v))
+        .unwrap_or(value)
 }
 
 /// Whether `step_id` is the spec step of a session held to no size yet.
@@ -352,9 +391,30 @@ mod tests {
     use flow_contracts::{AppetiteChoice, FlowGraph, FlowTurnDef};
     use serde_json::json;
 
-    use super::size_in_documents;
+    use super::{size_answer, size_in_documents};
 
     type Res = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_first_asked_answer_that_names_a_size_decides() {
+        use flow_contracts::{FlowValue, NodeId};
+        let text = |t: &str| FlowValue::Text(t.to_owned());
+        let (a, b, c) = (NodeId::from("a"), NodeId::from("b"), NodeId::from("c"));
+        let (sized, plain, small) = (text("Size: L\n# Spec"), text("refined"), text("Size: S"));
+        let skip_b: BTreeSet<NodeId> = [b.clone()].into_iter().collect();
+        let none = BTreeSet::new();
+        // (the step value, answers in run order, skipped, the answer that decides)
+        let cases = [
+            (&small, vec![(&a, &sized)], &none, &small),
+            (&plain, vec![(&a, &sized), (&b, &plain)], &skip_b, &sized),
+            (&plain, vec![(&b, &small), (&a, &sized)], &skip_b, &sized),
+            (&plain, vec![(&a, &plain), (&c, &small)], &none, &small),
+            (&plain, vec![(&b, &small)], &skip_b, &plain),
+        ];
+        for (value, answers, skipped, decides) in cases {
+            assert_eq!(size_answer(value, answers, skipped), decides);
+        }
+    }
 
     fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
         let out = Command::new("git")

@@ -430,6 +430,8 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         breakpoints: None,
         owner_routes: Vec::new(),
         appetite: None,
+        no_appetite: std::collections::BTreeSet::new(),
+        node_kinds: std::collections::BTreeMap::new(),
     };
     let started = daemon
         .state()
