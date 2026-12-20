@@ -557,7 +557,7 @@ async fn start(
         && state.emergency_stop.triggers_suspended()
     {
         let reason = PauseReason::EmergencyStop;
-        match stop_session_now_as(state, sid.clone(), reason.clone()).await {
+        match Box::pin(stop_session_now_as(state, sid.clone(), reason.clone())).await {
             Ok(_) => {
                 let now = state.triggers.now_utc_ms();
                 recovery::record_notice(store.db(), &sid, &reason, now).await?;
@@ -579,7 +579,7 @@ pub async fn fire(
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let offset = utc_offset_minutes(state, now).await;
-    fire_as(state, store, config, (key, None), ctx, (now, offset)).await
+    Box::pin(fire_as(state, store, config, (key, None), ctx, (now, offset))).await
 }
 
 /// [`fire`], where a firing its daily ceiling or its launch checks hold back is recorded under
@@ -624,7 +624,7 @@ async fn fire_as(
     }
     if outcome == TriggerRunOutcome::Started {
         let started = start(state, store, config, record.idempotency_key, launch, now);
-        return started.await.map(Some);
+        return Box::pin(started).await.map(Some);
     }
     tracing::info!(trigger = %config.id, ?outcome, "trigger fired without starting a session");
     Ok(Some(record))
@@ -661,7 +661,7 @@ async fn drain_queue(
         TriggerFireDecision::Record {
             outcome: TriggerRunOutcome::Started,
             ..
-        } => start(state, store, config, key, launch, fired_at)
+        } => Box::pin(start(state, store, config, key, launch, fired_at))
             .await
             .map(|_| ()),
         TriggerFireDecision::Record { outcome, detail } => {
@@ -777,7 +777,7 @@ async fn tick_schedule(
             ..TriggerRenderContext::default()
         };
         let key = slot_key(schedule, slot, offset);
-        fire_as(state, store, config, (key, None), &ctx, (now, offset_now)).await?;
+        Box::pin(fire_as(state, store, config, (key, None), &ctx, (now, offset_now))).await?;
     }
     Ok(())
 }
@@ -886,7 +886,7 @@ async fn tick_files(
         if !fired {
             let store = ts.write().await?;
             let keys = (key.clone(), Some(held_key));
-            fire_as(state, &store, config, keys, &ctx, (now, offset)).await?;
+            Box::pin(fire_as(state, &store, config, keys, &ctx, (now, offset))).await?;
             fired = has_fired(store.db(), config, &key).await?;
         }
         let mut files = locked(&state.triggers.files);
@@ -977,7 +977,7 @@ pub async fn tick(state: &AppState, now: i64) {
             written: None,
         };
         for config in configs.iter().filter(|c| c.enabled) {
-            if let Err(err) = tick_one(&mut ts, config, (now, &mut offsets)).await {
+            if let Err(err) = Box::pin(tick_one(&mut ts, config, (now, &mut offsets))).await {
                 tracing::warn!(trigger = %config.id, error = %err, "trigger tick failed");
             }
         }
@@ -1006,11 +1006,11 @@ async fn tick_one(
         .await?;
     if waiting.is_some() && active_sessions(&ts.read, &config.id).await? == 0 {
         let store = ts.write().await?;
-        drain_queue(state, &store, config, (now, offset)).await?;
+        Box::pin(drain_queue(state, &store, config, (now, offset))).await?;
     }
     match &config.kind {
         TriggerKind::Schedule { schedule } => {
-            tick_schedule(ts, config, schedule, (now, offsets)).await
+            Box::pin(tick_schedule(ts, config, schedule, (now, offsets))).await
         }
         TriggerKind::FileWatch {
             folder,
@@ -1022,7 +1022,7 @@ async fn tick_one(
                 pattern.as_deref(),
                 *include_existing == Some(true),
             );
-            tick_files(ts, config, watch, (now, offsets)).await
+            Box::pin(tick_files(ts, config, watch, (now, offsets))).await
         }
         TriggerKind::LocalCall => Ok(()),
     }
@@ -1063,7 +1063,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 () = stop.cancelled() => break,
                 _ = every.tick() => {}
             }
-            tick(&state, state.triggers.now_utc_ms()).await;
+            Box::pin(tick(&state, state.triggers.now_utc_ms())).await;
             if n % AWAKE_EVERY_TICKS == 0 {
                 keep_awake(&state).await;
             }

@@ -387,7 +387,7 @@ impl SessionsStopHook {
         runs: u32,
     ) -> Option<(SessionId, u32)> {
         let reason = PauseReason::EmergencyStop;
-        let stopped = stop_session_now_as(&self.state, sid.clone(), reason.clone()).await;
+        let stopped = Box::pin(stop_session_now_as(&self.state, sid.clone(), reason.clone())).await;
         let session = match stopped {
             Ok((_, Json(session))) => session,
             Err(err) => {
