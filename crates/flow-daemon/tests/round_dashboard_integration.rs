@@ -481,6 +481,31 @@ async fn dashboard_get_and_put_pins_support_dynamic_pin_unpin_with_backfill() ->
     assert_eq!(
         send(
             &d,
+            Method::PUT,
+            &pins_url,
+            None,
+            Some(json!({"pin_name": "x".repeat(129)}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let fake_key = ["sk", "-", &"a1".repeat(14)].concat();
+    assert_eq!(
+        send(
+            &d,
+            Method::PUT,
+            &pins_url,
+            None,
+            Some(json!({"pin_name": "leaked", "label": fake_key}))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &d,
             Method::GET,
             "/api/sessions/ses_missing/dashboard",
             None,

@@ -19,12 +19,16 @@ use flow_contracts::{
     FieldValidationError, PinDashboardMetricRequest, SessionDashboardResponse, SessionId,
     now_utc_ms,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     dashboard_db::SessionPinsUpdate, error::Spec002ApiError, routes::AppState,
-    sessions_routes::find_session_store_for_write,
+    secret_scan::ensure_no_secret, sessions_routes::find_session_store_for_write,
 };
+
+const MAX_PIN_NAME_BYTES: usize = 128;
+const MAX_PIN_LABEL_BYTES: usize = 128;
+const MAX_PIN_UNIT_BYTES: usize = 64;
 
 pub fn dashboard_router() -> Router<AppState> {
     Router::new()
@@ -32,7 +36,7 @@ pub fn dashboard_router() -> Router<AppState> {
         .route("/sessions/{id}/pins", put(put_session_pins))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateSessionPinsBody {
     #[serde(default)]
@@ -77,11 +81,39 @@ fn validate_pin_requests(
                 "required",
                 "pin_name must not be empty",
             ));
+        } else if name.len() > MAX_PIN_NAME_BYTES {
+            errors.push(field_err(
+                format!("{prefix}[{idx}].pin_name"),
+                "too_long",
+                format!("pin_name exceeds {MAX_PIN_NAME_BYTES} bytes"),
+            ));
         } else if reject_dups && !seen.insert(name.to_owned()) {
             errors.push(field_err(
                 format!("{prefix}[{idx}].pin_name"),
                 "duplicate",
                 format!("Duplicate pin_name '{name}'"),
+            ));
+        }
+        if req
+            .label
+            .as_deref()
+            .is_some_and(|l| l.trim().len() > MAX_PIN_LABEL_BYTES)
+        {
+            errors.push(field_err(
+                format!("{prefix}[{idx}].label"),
+                "too_long",
+                format!("label exceeds {MAX_PIN_LABEL_BYTES} bytes"),
+            ));
+        }
+        if req
+            .unit
+            .as_deref()
+            .is_some_and(|u| u.trim().len() > MAX_PIN_UNIT_BYTES)
+        {
+            errors.push(field_err(
+                format!("{prefix}[{idx}].unit"),
+                "too_long",
+                format!("unit exceeds {MAX_PIN_UNIT_BYTES} bytes"),
             ));
         }
     }
@@ -112,6 +144,16 @@ fn body_to_update(body: UpdateSessionPinsBody) -> Result<SessionPinsUpdate, Spec
                 )],
             ));
         }
+        if trimmed.len() > MAX_PIN_NAME_BYTES {
+            return Err(Spec002ApiError::unprocessable(
+                "Session pin update validation failed",
+                vec![field_err(
+                    "pin_name",
+                    "too_long",
+                    format!("pin_name exceeds {MAX_PIN_NAME_BYTES} bytes"),
+                )],
+            ));
+        }
         return Ok(if body.pinned == Some(false) {
             SessionPinsUpdate::Delta {
                 pin: Vec::new(),
@@ -123,6 +165,7 @@ fn body_to_update(body: UpdateSessionPinsBody) -> Result<SessionPinsUpdate, Spec
                 label: body.label,
                 unit: body.unit,
             };
+            validate_pin_requests("pin", std::slice::from_ref(&req), false)?;
             SessionPinsUpdate::Delta {
                 pin: vec![req],
                 unpin: Vec::new(),
@@ -184,6 +227,12 @@ async fn put_session_pins(
     Json(body): Json<UpdateSessionPinsBody>,
 ) -> Result<Json<SessionDashboardResponse>, Spec002ApiError> {
     let sid = SessionId::new(id);
+    if let Err(err) = ensure_no_secret(&body) {
+        return Err(Spec002ApiError::unprocessable(
+            "Session pin update contains a forbidden secret pattern",
+            vec![err],
+        ));
+    }
     let update = body_to_update(body)?;
     let (store, _session) = find_session_store_for_write(&state, &sid).await?;
     Ok(Json(

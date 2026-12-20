@@ -1938,7 +1938,7 @@ impl Driver {
         }
 
         let reported_kpis = db.list_round_reported_kpis(&self.sid, round).await?;
-        let extracted = extract_round_dashboard_points(&RoundExtractionInput {
+        let extracted: Vec<_> = extract_round_dashboard_points(&RoundExtractionInput {
             session_id: &self.sid,
             round,
             flow_version_id: flow_version_id.as_deref(),
@@ -1948,7 +1948,10 @@ impl Driver {
             default_pins,
             outputs: &outputs,
             reported_kpis: &reported_kpis,
-        });
+        })
+        .into_iter()
+        .filter(|pt| pt.value_json.len() <= 16 * 1024)
+        .collect();
         db.record_round_dashboard_points(&self.sid, round, &extracted)
             .await
     }
