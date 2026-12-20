@@ -542,12 +542,13 @@ struct Driver {
 }
 
 /// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
-/// comment, and the unit's own round limit.
+/// comment, and the unit's own round limit (`None`: its step has no loop).
 struct CardStart {
+    key: UnitKey,
     card_id: CardId,
     reason: Option<CardMoveReason>,
     comment: Option<String>,
-    limit: u32,
+    limit: Option<u32>,
 }
 
 /// A per-card run whose loop moves its card: its unit, the step's loop, the last event of the
@@ -3490,10 +3491,11 @@ impl Driver {
                     let note = context.feedback.clone();
                     let reason = start_move(card.column, verdict, note.is_some());
                     self.starts.push(CardStart {
+                        key: key.clone(),
                         card_id: card.id.clone(),
                         reason,
                         comment: note.filter(|_| reason == Some(CardMoveReason::SentBack)),
-                        limit: card_loop(&slice.graph, &step.id).map_or(1, |l| l.max_iterations),
+                        limit: card_loop(&slice.graph, &step.id).map(|l| l.max_iterations),
                     });
                 }
                 let root = Some(self.store.paths().workspace_root.clone());
@@ -3548,25 +3550,32 @@ impl Driver {
     }
 
     /// The moves the per-card units that just started ask of their cards ([`CardStart`]), each
-    /// with the card's round, 1 of the unit's own limit (1 with no loop), in one store write. A
-    /// start that asks for no move, or whose move is refused, writes the round alone.
+    /// with the card's round, 1 of the unit's own limit (a step with no loop leaves both as they
+    /// are), in one store write. A start that asks for no move, or whose move is refused, writes
+    /// the round alone. A unit whose run is no longer going (it did not start, or its card was
+    /// returned meanwhile) and a card no longer in the store move nothing.
     async fn card_starts(&mut self) -> Result<(), DaemonError> {
         for start in std::mem::take(&mut self.starts) {
+            let run = self.run_ids.get(&start.key);
+            if !run.is_some_and(|run| self.live.contains(run)) {
+                continue;
+            }
             let card_id = &start.card_id;
             let count = |s: &mut Session| {
                 for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
-                    (c.iteration, c.max_iterations) = (1, start.limit);
+                    let now = (c.iteration, c.max_iterations);
+                    (c.iteration, c.max_iterations) = start_count(start.limit, now);
                 }
             };
             let refused = match start.reason {
                 Some(reason) => {
                     let comment = start.comment.clone();
                     let moved = self.move_card(card_id, reason, Mover::Run, comment, None, count);
-                    Box::pin(moved).await?.is_err()
+                    moved_or_gone(Box::pin(moved).await)? == Some(false)
                 }
                 None => true,
             };
-            if refused {
+            if refused && start.limit.is_some() {
                 self.edit(count).await?;
             }
         }
@@ -3616,7 +3625,7 @@ impl Driver {
         let refused = match found.reason {
             Some(reason) => {
                 let moved = self.move_card(&card_id, reason, Mover::Run, None, None, count);
-                moved.await?.is_err()
+                moved_or_gone(moved.await)? == Some(false)
             }
             None => true,
         };
@@ -3664,9 +3673,9 @@ impl Driver {
         };
         let failed = CardMoveReason::Failed;
         let moved = self.move_card(card_id, failed, Mover::Run, Some(why), None, |_| {});
-        // A card already Blocked or Done stays (the refusal is logged by `move_card`).
-        let _refused = moved.await?;
-        Ok(())
+        // A card already Blocked or Done stays (the refusal is logged by `move_card`), and one
+        // removed from the store meanwhile has nothing to move.
+        moved_or_gone(moved.await).map(drop)
     }
 
     /// Puts the unit on its app branches in every writable Git folder of the session: the
@@ -6720,6 +6729,28 @@ fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
     }
 }
 
+/// A card's round and round limit once a unit starts with `limit` (its step's loop): round 1 of
+/// it, or `now` unchanged for a step with no loop (the rounds another step counted stay).
+const fn start_count(limit: Option<u32>, now: (u32, u32)) -> (u32, u32) {
+    match limit {
+        Some(limit) => (1, limit),
+        None => now,
+    }
+}
+
+/// What a move of the run's answered: `Some(true)` moved, `Some(false)` refused, `None` when
+/// the card is no longer in the store (removed outside the driver): nothing to move, never an
+/// error that would stop the driver and cut the session's other runs.
+fn moved_or_gone(
+    moved: Result<Result<BoardColumn, MoveRefused>, DaemonError>,
+) -> Result<Option<bool>, DaemonError> {
+    match moved {
+        Ok(moved) => Ok(Some(moved.is_ok())),
+        Err(DaemonError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// The next event of the store that starts a node of a watched per-card run; `None` when the
 /// subscription lagged or closed (the caller reads the runs again from the store). Pending
 /// while nothing is subscribed.
@@ -7517,6 +7548,36 @@ pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     let tag = format!("{kind:?}").to_lowercase();
     let plain = serde_json::json!({"kind": tag, "expected_files": [], "accepted_mimes": []});
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
+}
+
+#[cfg(test)]
+mod card_write_tests {
+    use super::*;
+
+    /// A failed unit whose card was removed from the store meanwhile moves nothing and lets
+    /// the driver go on; any other error still stops it.
+    #[test]
+    fn a_card_gone_from_the_store_is_nothing_to_move() {
+        let refused = MoveRefused::AlreadyThere(BoardColumn::Blocked);
+        let gone = DaemonError::NotFound("Card 'c1'".to_owned());
+        let cases = [
+            (Ok(Ok(BoardColumn::InProgress)), Some(Some(true))),
+            (Ok(Err(refused)), Some(Some(false))),
+            (Err(gone), Some(None)),
+            (Err(DaemonError::Internal("disk".to_owned())), None),
+        ];
+        for (moved, want) in cases {
+            assert_eq!(moved_or_gone(moved).ok(), want);
+        }
+    }
+
+    /// A unit's start counts round 1 of its loop; a step with no loop leaves the count.
+    #[test]
+    fn a_start_counts_rounds_only_for_a_step_with_a_loop() {
+        for (limit, now, want) in [(Some(3), (2, 3), (1, 3)), (None, (2, 3), (2, 3))] {
+            assert_eq!(start_count(limit, now), want, "{limit:?}");
+        }
+    }
 }
 
 #[cfg(test)]

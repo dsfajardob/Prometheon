@@ -1270,8 +1270,19 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     let ended = ended.ok_or("no card was sent back and failed")?;
     assert!(ended.run_id.is_some(), "{ended:?}");
     let loser_id = ended.card_id.clone().ok_or("no card id")?;
-    let (_, body) = send(d, Method::GET, &uri, None).await?;
-    let session: Session = serde_json::from_value(body)?;
+    // Its failed attempt is saved just before its card's move to Blocked: read until it is there.
+    let mut session = None;
+    for _ in 0..100 {
+        let (_, body) = send(d, Method::GET, &uri, None).await?;
+        let read: Session = serde_json::from_value(body)?;
+        let blocked = |c: &SessionCard| c.id == loser_id && c.column == BoardColumn::Blocked;
+        if read.cards.iter().any(blocked) {
+            session = Some(read);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = session.ok_or("the card that failed never reached Blocked")?;
     let loser = (session.cards.iter())
         .find(|c| c.id == loser_id)
         .ok_or("no losing card")?;

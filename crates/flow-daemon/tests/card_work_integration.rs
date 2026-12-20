@@ -206,6 +206,15 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
             })
             .collect();
         let chain: Vec<_> = moves.iter().map(|m| (m.0, m.1, m.2)).collect();
+        // The column after each move is the next move's `from`; after the last, the stored one.
+        let tos: Vec<_> = chain.iter().map(|m| m.1).collect();
+        let next_froms: Vec<_> = chain
+            .iter()
+            .skip(1)
+            .map(|m| m.0)
+            .chain([card.column])
+            .collect();
+        assert_eq!(tos, next_froms, "{}", card.code);
         let want = match card.code.as_str() {
             "A" => vec![
                 (Backlog, InProgress, Some(Started)),
