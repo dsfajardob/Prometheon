@@ -233,7 +233,7 @@ impl WorkspaceDb {
         if default_pins.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         init_default_pins_in_tx(&mut tx, sid, default_pins, pinned_at_utc_ms).await?;
         tx.commit().await?;
         Ok(())
@@ -268,7 +268,7 @@ impl WorkspaceDb {
                 "pin_name must not be empty".to_owned(),
             ));
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let is_pinned: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM session_pins WHERE session_id = ?1 AND pin_name = ?2",
         )
@@ -396,7 +396,7 @@ impl WorkspaceDb {
         for point in extracted {
             ensure_valid_round(point.round)?;
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let active_pins = load_pins(&mut *tx, sid).await?;
         let pinned_names: HashSet<&str> = active_pins.iter().map(|p| p.pin_name.trim()).collect();
         let existing_unpinned = load_points(&mut *tx, sid, false).await?;
@@ -443,7 +443,7 @@ impl WorkspaceDb {
         update: SessionPinsUpdate,
         now_utc_ms: i64,
     ) -> Result<SessionDashboardResponse, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let existing_pins = load_pins(&mut *tx, sid).await?;
         let pinned_pts = load_points(&mut *tx, sid, true).await?;
         let unpinned_pts = load_points(&mut *tx, sid, false).await?;
