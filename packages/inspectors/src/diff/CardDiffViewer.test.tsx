@@ -213,6 +213,12 @@ describe('CardDiffViewer', () => {
     return el;
   };
 
+  const gutterEl = (container: HTMLElement, path: string, num: number): HTMLElement => {
+    const gutter = lineEl(container, path, num).querySelector<HTMLElement>('[data-diff-gutter]');
+    if (gutter === null) throw new Error(`Missing gutter on line ${String(num)} in ${path}`);
+    return gutter;
+  };
+
   it('writes a comment with c on a focused line and Cmd-Enter, closes on Escape, and guards shortcuts', async () => {
     const onCreateComment = vi.fn(() => Promise.resolve());
     const { container } = mount([file('a.txt'), file('b.txt')], { onCreateComment });
@@ -242,11 +248,29 @@ describe('CardDiffViewer', () => {
     expect(screen.queryByTestId('inline-comment-composer')).toBeNull();
   });
 
-  it('comments on a selected line range with Ctrl-Enter and quotes the selected new-side lines', async () => {
+  it('opens the composer on a gutter click or shift-click, not on a click on the code', () => {
     const onCreateComment = vi.fn(() => Promise.resolve());
     const { container } = mount([file('a.txt')], { onCreateComment });
     FakeObserver.last?.show();
-    fireEvent.mouseDown(lineEl(container, 'a.txt', 30), { button: 0 });
+
+    const line31 = lineEl(container, 'a.txt', 31);
+    fireEvent.mouseDown(line31, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(line31);
+    expect(screen.queryByTestId('inline-comment-composer')).toBeNull();
+
+    fireEvent.click(gutterEl(container, 'a.txt', 30));
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Line 30');
+
+    fireEvent.click(gutterEl(container, 'a.txt', 32), { shiftKey: true });
+    expect(screen.getByTestId('inline-comment-composer').textContent).toContain('Lines 30–32');
+  });
+
+  it('comments on a gutter-dragged line range with Ctrl-Enter and quotes the selected new-side lines', async () => {
+    const onCreateComment = vi.fn(() => Promise.resolve());
+    const { container } = mount([file('a.txt')], { onCreateComment });
+    FakeObserver.last?.show();
+    fireEvent.mouseDown(gutterEl(container, 'a.txt', 30), { button: 0 });
     fireEvent.mouseEnter(lineEl(container, 'a.txt', 32));
     fireEvent.mouseUp(window);
 
@@ -260,7 +284,7 @@ describe('CardDiffViewer', () => {
     });
   });
 
-  it('shows Draft, Open, Resolved and LineChanged threads with resolve/reopen, developer answer, and semantic tokens', async () => {
+  it('shows Draft, Open, Resolved and LineChanged threads with resolve/reopen, inline delete confirm, developer answer, and semantic tokens', async () => {
     const onUpdateComment = vi.fn(() => Promise.resolve());
     const onDeleteComment = vi.fn(() => Promise.resolve());
     const comments: ReviewComment[] = [
@@ -286,6 +310,15 @@ describe('CardDiffViewer', () => {
     expect(within(openThread).getByTestId('comment-answer-c_open').textContent).toContain('Added guard');
     await act(async () => { fireEvent.click(within(openThread).getByRole('button', { name: 'Resolve' })); });
     expect(onUpdateComment).toHaveBeenCalledWith('c_open', { state: 'Resolved' });
+
+    fireEvent.click(within(openThread).getByRole('button', { name: 'Delete' }));
+    expect(onDeleteComment).not.toHaveBeenCalled();
+    expect(openThread.textContent).toContain('Delete this comment?');
+    fireEvent.click(within(openThread).getByRole('button', { name: 'Cancel' }));
+    expect(openThread.textContent).not.toContain('Delete this comment?');
+    expect(onDeleteComment).not.toHaveBeenCalled();
+
+    fireEvent.click(within(openThread).getByRole('button', { name: 'Delete' }));
     await act(async () => { fireEvent.click(within(openThread).getByRole('button', { name: 'Delete' })); });
     expect(onDeleteComment).toHaveBeenCalledWith('c_open');
 
@@ -299,5 +332,33 @@ describe('CardDiffViewer', () => {
 
     const classes = Array.from(container.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
     expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+  });
+
+  it('shows off-hunk anchored comments, unmatched-path comments with their path, and collapsed file comment counts', () => {
+    const comments: ReviewComment[] = [
+      makeComment({ id: 'c_off_hunk', path: 'a.txt', start_line: 10, end_line: 11, line_text: 'line 10\nline 11', state: 'Open', anchor_status: 'Anchored', body: 'Outside hunk' }),
+      makeComment({ id: 'c_missing_file', path: 'gone/old.ts', start_line: 4, end_line: 4, line_text: 'const x = 1;', state: 'Open', anchor_status: 'Anchored', body: 'File not in diff' }),
+      makeComment({ id: 'c_collapsed_1', path: 'b.txt', start_line: 30, end_line: 30, state: 'Open', body: 'One' }),
+      makeComment({ id: 'c_collapsed_2', path: 'b.txt', start_line: 31, end_line: 31, state: 'Draft', body: 'Two' }),
+    ];
+    mount([file('a.txt'), file('b.txt', { viewed: true })], { comments });
+    FakeObserver.last?.show();
+
+    const offHunkBox = screen.getByTestId('line-changed-comments-a.txt');
+    expect(screen.getAllByTestId('comment-thread-c_off_hunk')).toHaveLength(1);
+    expect(offHunkBox.textContent).toContain('Lines 10–11');
+    expect(within(offHunkBox).getByTestId('comment-quote-c_off_hunk').textContent).toBe('line 10\nline 11');
+
+    const unmatchedBox = screen.getByTestId('unmatched-file-comments');
+    expect(screen.getAllByTestId('comment-thread-c_missing_file')).toHaveLength(1);
+    const pathBdi = unmatchedBox.querySelector('bdi');
+    expect(pathBdi?.textContent).toBe('gone/old.ts');
+    expect(pathBdi?.parentElement?.className).toContain('font-mono');
+    expect(within(unmatchedBox).getByTestId('comment-quote-c_missing_file').textContent).toBe('const x = 1;');
+
+    const collapsedCount = screen.getByTestId('collapsed-comment-count-b.txt');
+    expect(collapsedCount.textContent).toBe('2 comments');
+    expect(collapsedCount.className).toContain('tabular-nums');
+    expect(collapsedCount.className).toContain('text-muted-foreground');
   });
 });

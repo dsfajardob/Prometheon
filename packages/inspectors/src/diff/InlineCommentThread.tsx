@@ -86,14 +86,19 @@ export function InlineCommentComposer(props: InlineCommentComposerProps): ReactE
 
 export interface InlineCommentThreadProps {
   readonly comment: ReviewComment;
+  /** Show the quoted `line_text` block even when anchored (for comments whose line is not on screen). */
+  readonly showQuote?: boolean | undefined;
+  /** Show the file path in `font-mono` inside `<bdi>` (for comments whose path is not in the diff). */
+  readonly showPath?: boolean | undefined;
   readonly onUpdate?: ((commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>) | undefined;
   readonly onDelete?: ((commentId: ReviewCommentId) => Promise<void>) | undefined;
 }
 
 /** One line-anchored (or line-changed) review comment with quiet state, optional developer answer, and actions. */
 export function InlineCommentThread(props: InlineCommentThreadProps): ReactElement {
-  const { comment, onUpdate, onDelete } = props;
+  const { comment, showQuote, showPath, onUpdate, onDelete } = props;
   const [editing, setEditing] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,6 +122,9 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
       className="my-1.5 whitespace-normal rounded-md border border-border bg-card px-3 py-2 font-sans text-xs text-card-foreground"
     >
       <div className="flex flex-wrap items-center gap-2">
+        {showPath === true ? (
+          <span className="font-mono text-foreground"><bdi>{comment.path}</bdi></span>
+        ) : null}
         <span data-testid={`comment-state-${comment.id}`} className="text-muted-foreground">{comment.state}</span>
         {lineChanged ? (
           <span className="text-muted-foreground">on a line that changed</span>
@@ -127,31 +135,57 @@ export function InlineCommentThread(props: InlineCommentThreadProps): ReactEleme
         )}
         {!editing ? (
           <div className="ml-auto flex items-center gap-1">
-            {onUpdate !== undefined ? (
-              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { setEditing(true); setError(null); }}>
-                Edit
-              </Button>
-            ) : null}
-            {onUpdate !== undefined && canResolve ? (
-              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Resolved' })); }}>
-                Resolve
-              </Button>
-            ) : null}
-            {onUpdate !== undefined && canReopen ? (
-              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Open' })); }}>
-                Reopen
-              </Button>
-            ) : null}
-            {onDelete !== undefined ? (
-              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onDelete(comment.id)); }}>
-                Delete
-              </Button>
-            ) : null}
+            {confirmingDelete && onDelete !== undefined ? (
+              <>
+                <span className="text-muted-foreground">Delete this comment?</span>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  disabled={busy}
+                  onClick={(): void => { run(() => onDelete(comment.id)); }}
+                >
+                  Delete
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={(): void => { setConfirmingDelete(false); setError(null); }}
+                >
+                  Cancel
+                </Button>
+              </>
+            ) : (
+              <>
+                {onUpdate !== undefined ? (
+                  <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { setEditing(true); setError(null); }}>
+                    Edit
+                  </Button>
+                ) : null}
+                {onUpdate !== undefined && canResolve ? (
+                  <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Resolved' })); }}>
+                    Resolve
+                  </Button>
+                ) : null}
+                {onUpdate !== undefined && canReopen ? (
+                  <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { run(() => onUpdate(comment.id, { state: 'Open' })); }}>
+                    Reopen
+                  </Button>
+                ) : null}
+                {onDelete !== undefined ? (
+                  <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={(): void => { setConfirmingDelete(true); setError(null); }}>
+                    Delete
+                  </Button>
+                ) : null}
+              </>
+            )}
           </div>
         ) : null}
       </div>
 
-      {lineChanged ? (
+      {lineChanged || showQuote === true ? (
         <pre
           data-testid={`comment-quote-${comment.id}`}
           className="mt-1.5 overflow-x-auto whitespace-pre rounded bg-muted px-2 py-1 font-mono text-[11px] leading-5 text-muted-foreground"

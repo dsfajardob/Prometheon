@@ -74,7 +74,7 @@ export function DiffLineRow(props: DiffLineRowProps): ReactElement {
   return (
     <div className={className}>
       {numbers?.map((n, i) => (
-        <span key={i} className="inline-block w-10 select-none pr-2 text-right tabular-nums text-muted-foreground">
+        <span key={i} data-diff-gutter="" className="inline-block w-10 select-none pr-2 text-right tabular-nums text-muted-foreground">
           {n ?? ''}
         </span>
       ))}
