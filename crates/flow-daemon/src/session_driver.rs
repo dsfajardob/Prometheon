@@ -4916,7 +4916,7 @@ impl Driver {
     /// session branch for a whole step, in the card's `worktree` for a card. The findings and
     /// words are those of [`Self::documents_back`]: returned the first time this round (they
     /// fail the check, so the unit runs again, told why). A document that cannot be put back
-    /// fails the check every time. The locking step itself (its revise runs; its checker never
+    /// fails the check every time, and so does a branch whose changes could not be read. The locking step itself (its revise runs; its checker never
     /// moves a branch) writes its documents freely. A folder that is not a Git repository has no
     /// unit branch: there, as before, only a document the step declares or captures, or the
     /// document sync, catches a change ([`Self::guard_protected`], [`Self::documents_back`]).
@@ -4963,11 +4963,13 @@ impl Driver {
             Ok((refused, ..)) if refused.is_empty() => return refused,
             Ok(found) => found,
             Err(why) => {
-                let text = format!("The locked documents were not checked on {name}: {why}");
-                if let Err(err) = self.say(&key.turn_id, text, None).await {
-                    tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
-                }
-                return Vec::new();
+                // A unit whose branch could not be checked does not pass unchecked.
+                let message = format!("The locked documents could not be checked on {name}: {why}");
+                return vec![OutputFinding {
+                    severity: FindingSeverity::Error,
+                    message,
+                    path: None,
+                }];
             }
         };
         let put_back = async {
