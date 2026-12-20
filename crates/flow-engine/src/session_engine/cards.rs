@@ -59,14 +59,29 @@ pub fn check_move(
     by: Mover,
     from: BoardColumn,
 ) -> Result<BoardColumn, MoveRefused> {
-    use BoardColumn::{Backlog, Blocked, Done, InProgress};
+    use BoardColumn::{Backlog, Blocked, Done, HumanReview, InProgress, ToTest};
+    let not_done_or_blocked = !matches!(from, Done | Blocked);
+    let in_loop = matches!(from, InProgress | ToTest);
     // For each reason: the columns it moves a card from, the column it moves it to, and who.
     let (allowed_from, to, mover) = match reason {
         CardMoveReason::Finished => (from != Done, Done, Mover::Run),
         CardMoveReason::Requeued => (from == Done, Backlog, Mover::Person),
-        CardMoveReason::SentBackToFix => (from == Blocked, InProgress, Mover::Run),
-        CardMoveReason::MergeBlocked => (!matches!(from, Done | Blocked), Blocked, Mover::Run),
+        CardMoveReason::SentBackToFix => (
+            matches!(from, Blocked | HumanReview),
+            InProgress,
+            Mover::Run,
+        ),
+        CardMoveReason::MergeBlocked => (not_done_or_blocked, Blocked, Mover::Run),
         CardMoveReason::Returned => (!matches!(from, Done | Backlog), Backlog, Mover::Person),
+        CardMoveReason::Started => (matches!(from, Backlog | Blocked), InProgress, Mover::Run),
+        CardMoveReason::Checking => (from == InProgress, ToTest, Mover::Run),
+        CardMoveReason::FindingsReturned => (from == ToTest, InProgress, Mover::Run),
+        CardMoveReason::PassedChecks => (in_loop, HumanReview, Mover::Run),
+        CardMoveReason::ChecksNotPassed => (in_loop, HumanReview, Mover::Run),
+        CardMoveReason::NextRound => (in_loop, Backlog, Mover::Run),
+        CardMoveReason::Failed => (not_done_or_blocked, Blocked, Mover::Run),
+        CardMoveReason::SentBack => (from == HumanReview, InProgress, Mover::Run),
+        CardMoveReason::PrerequisiteBlocked => (not_done_or_blocked, Blocked, Mover::Run),
     };
     if by != mover {
         return Err(MoveRefused::NotYours { reason, by });
@@ -157,6 +172,15 @@ const fn doing(reason: CardMoveReason) -> &'static str {
         CardMoveReason::SentBackToFix => "sent back to fix",
         CardMoveReason::MergeBlocked => "blocked",
         CardMoveReason::Returned => "returned to the Backlog",
+        CardMoveReason::Started => "started",
+        CardMoveReason::Checking => "sent to its checker",
+        CardMoveReason::FindingsReturned => "given back its checker's findings",
+        CardMoveReason::PassedChecks => "sent to Human review as passed",
+        CardMoveReason::ChecksNotPassed => "sent to Human review as not passed",
+        CardMoveReason::NextRound => "put back for the next round",
+        CardMoveReason::Failed => "marked as failed",
+        CardMoveReason::SentBack => "sent back from its review",
+        CardMoveReason::PrerequisiteBlocked => "blocked by its prerequisite",
     }
 }
 
@@ -166,7 +190,10 @@ mod tests {
 
     use super::*;
     use BoardColumn::{Backlog, Blocked, Done, HumanReview, InProgress, ToTest};
-    use CardMoveReason::{Finished, MergeBlocked, Requeued, Returned, SentBackToFix};
+    use CardMoveReason::{
+        Checking, ChecksNotPassed, Failed, FindingsReturned, Finished, MergeBlocked, NextRound,
+        PassedChecks, PrerequisiteBlocked, Requeued, Returned, SentBack, SentBackToFix, Started,
+    };
     use Mover::{Person, Run};
 
     #[test]
@@ -223,6 +250,34 @@ mod tests {
                 "{reason:?} by {by:?} from {from:?}"
             );
         }
+        // The run's reasons of the card's work: (reason, an allowed start, its target, a
+        // refused start); a person may make none of them.
+        let run_moves = [
+            (SentBackToFix, HumanReview, InProgress, Backlog),
+            (Started, Backlog, InProgress, ToTest),
+            (Started, Blocked, InProgress, HumanReview),
+            (Checking, InProgress, ToTest, Backlog),
+            (FindingsReturned, ToTest, InProgress, HumanReview),
+            (PassedChecks, InProgress, HumanReview, Backlog),
+            (PassedChecks, ToTest, HumanReview, Blocked),
+            (ChecksNotPassed, ToTest, HumanReview, Done),
+            (NextRound, InProgress, Backlog, HumanReview),
+            (NextRound, ToTest, Backlog, Blocked),
+            (Failed, HumanReview, Blocked, Done),
+            (SentBack, HumanReview, InProgress, ToTest),
+            (PrerequisiteBlocked, Backlog, Blocked, Done),
+        ];
+        for (reason, ok_from, to, bad_from) in run_moves {
+            assert_eq!(check_move(reason, Run, ok_from), Ok(to), "{reason:?}");
+            assert_eq!(check_move(reason, Run, bad_from), wrong(reason, bad_from));
+            let mine = check_move(reason, Person, ok_from);
+            assert_eq!(mine, Err(MoveRefused::NotYours { reason, by: Person }));
+        }
+        let refused = check_move(Failed, Run, Done).err().map(|r| r.to_string());
+        assert_eq!(
+            refused.as_deref(),
+            Some("A card in Done cannot be marked as failed.")
+        );
         let refused = check_move(Returned, Person, Done)
             .err()
             .map(|r| r.to_string());
