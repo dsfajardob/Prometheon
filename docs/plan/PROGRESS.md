@@ -135,7 +135,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ESTIMATE-03B | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (d8ba8a03) | 2026-12-19 |
 | FTR-ESTIMATE (feature) | A | feature review done; fixes in ESTIMATE-07 and 08, then a second full gate | green (full --rust on d8ba8a03: tsc, oxlint, vitest 924, tokens, bundle, rustfmt, specta, clippy, cargo test) | FIX: the estimate is stale after most board writes; a project's agent swap is ignored | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
 | ESTIMATE-07 | A | implementing | — | — | task/ESTIMATE-07, .worktrees/ESTIMATE-07 | 2026-12-19 |
-| ESTIMATE-08 | A | review | green (fast; +67 non-test lines) | running | task/ESTIMATE-08, .worktrees/ESTIMATE-08 | 2026-12-19 |
+| ESTIMATE-08 | A | fix (run 2 of 2) | green (fast) | FIX: the Summary lost "No price" (it has no drawer to fall back on); the dialog would jump for flows with no per-card step | task/ESTIMATE-08, .worktrees/ESTIMATE-08 | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
 | ESTIMATE-06 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (7786853e) | 2026-12-19 |
