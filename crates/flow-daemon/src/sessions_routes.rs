@@ -47,6 +47,7 @@ use flow_engine::{
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        card_loop::loop_limit,
         cards::{CardLocked, Mover, check_delete, check_edit, check_move},
         gates::EngineGate,
         lifecycle::{
@@ -3224,7 +3225,7 @@ async fn create_session_card_once(
             .to_owned(),
         round: req.round.unwrap_or(session.current_round),
         iteration: 1,
-        max_iterations: 3,
+        max_iterations: card_round_limit(&session),
         size: req.size.unwrap_or_default(),
         branch_name: None,
         commits_count: 0,
@@ -3623,6 +3624,14 @@ pub(crate) fn card_routing(session: &Session) -> Option<CardRouting> {
         titles: titles.collect(),
         graph,
     })
+}
+
+/// The round limit of a new card of `session`: the loop of the first per-card step of the
+/// graph it runs ([`loop_limit`]), 1 with no such loop or no launch snapshot.
+pub(crate) fn card_round_limit(session: &Session) -> u32 {
+    let snap = session.launch_snapshot.as_ref();
+    let graph = snap.and_then(|s| Some((session_run_graph(s).ok()?, &s.flow.turns)));
+    graph.map_or(1, |(graph, steps)| loop_limit(&graph, steps))
 }
 
 /// The folder a card with no folder of its own is put in, resolved as
@@ -4237,6 +4246,7 @@ pub(crate) fn apply_card_drafts(
         }
     };
 
+    let round_limit = card_round_limit(session);
     let mut synced_summaries: Vec<String> = Vec::with_capacity(drafts.len());
     let mut synced_codes: Vec<String> = Vec::with_capacity(drafts.len());
     let turn_round = session.turns.get(turn_idx).map_or(1, |t| t.round);
@@ -4337,7 +4347,7 @@ pub(crate) fn apply_card_drafts(
             author_name: author_name.clone(),
             round: turn_round,
             iteration: 1,
-            max_iterations: 3,
+            max_iterations: round_limit,
             size: draft.size.unwrap_or_default(),
             branch_name: None,
             commits_count: 0,

@@ -16,13 +16,13 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, CardExecutionState as Cp, CardId, CardMoveReason, CardSize, CardWorktree,
-    CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome,
-    DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole,
-    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
-    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
-    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
+    BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardMoveReason, CardSize,
+    CardWorktree, CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId,
+    DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity,
+    FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode,
+    FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder,
+    MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
     RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session,
     SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
@@ -38,7 +38,10 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
-        card_loop::{CardLoop, card_loop, once_without_checker, round_move, start_move},
+        card_loop::{
+            CardLoop, LoopOutcome, card_loop, left_line_move, loop_outcome, once_without_checker,
+            round_move, start_move,
+        },
         cards::{CardLocked, MoveRefused, Mover, check_delete, check_move, in_work},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
@@ -1185,10 +1188,12 @@ impl Driver {
                     .await?;
                 }
             }
+            // A held card is flagged only when its checks did not pass: an unchecked one is not.
+            let failed = |c: &SessionCard| out.held.contains(&c.id) && c.qa_passed == Some(false);
             let unflagged = |c: &SessionCard| c.qa_not_passed_flag != Some(true);
-            if (session.cards.iter()).any(|c| out.held.contains(&c.id) && unflagged(c)) {
+            if (session.cards.iter()).any(|c| failed(c) && unflagged(c)) {
                 self.edit(|s| {
-                    let held = s.cards.iter_mut().filter(|c| out.held.contains(&c.id));
+                    let held = s.cards.iter_mut().filter(|c| failed(c));
                     held.for_each(|c| c.qa_not_passed_flag = Some(true));
                 })
                 .await?;
@@ -1571,6 +1576,31 @@ impl Driver {
         }
         driver.recover_take_backs().await;
         driver.recover_deliveries().await;
+        // A card whose loop ended while the daemon stopped before its leaving move makes it now.
+        let last = driver.state.card_line().last().map(|t| t.turn_id.clone());
+        for cp in (latest.values())
+            .filter(|cp| cp.state == Cp::Succeeded && Some(&cp.turn_id) == last.as_ref())
+        {
+            let card = (driver.state.cards.iter()).find(|c| Some(&c.id) == cp.card_id.as_ref());
+            let in_loop = card
+                .is_some_and(|c| matches!(c.column, BoardColumn::InProgress | BoardColumn::ToTest));
+            if !in_loop || cp.round != Some(driver.state.round) {
+                continue;
+            }
+            let key = UnitKey {
+                turn_id: cp.turn_id.clone(),
+                card_id: cp.card_id.clone(),
+                attempt: cp.attempt,
+            };
+            let details = match &cp.run_id {
+                Some(run_id) => runs.get_run_details(run_id).await.ok().flatten(),
+                None => None,
+            };
+            let looped = card_loop(&driver.graph, &driver.step(&key.turn_id)?.id);
+            let ended =
+                (details.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
+            Box::pin(driver.end_card_loop(&key, ended)).await?;
+        }
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -3682,6 +3712,48 @@ impl Driver {
         moved_or_gone(moved.await).map(drop)
     }
 
+    /// A per-card unit succeeded: when its step ends the card's per-card line, the card's move
+    /// ([`left_line_move`], asked once the unit's check and verdict are folded) with what its
+    /// step's loop `ended` as written on the card in the same store write ([`loop_fields`]);
+    /// with no move (or a refused one) those fields alone. A step with no loop changes no field,
+    /// so the rounds an earlier step counted stay. A card no longer in the store moves nothing.
+    async fn end_card_loop(
+        &mut self,
+        key: &UnitKey,
+        ended: Option<(u32, LoopOutcome)>,
+    ) -> Result<(), DaemonError> {
+        let Some(card_id) = key.card_id.as_ref() else {
+            return Ok(());
+        };
+        let last = self.state.card_line().last().map(|t| t.turn_id.clone());
+        let reason = (last.as_ref() == Some(&key.turn_id))
+            .then(|| left_line_move(&self.state, card_id))
+            .flatten();
+        let comment = match &ended {
+            Some((limit, LoopOutcome::NotPassed { reason, .. })) => {
+                Some(not_passed_note(*limit, reason.as_ref()))
+            }
+            Some((_, LoopOutcome::Approved { .. } | LoopOutcome::NoChecker)) | None => None,
+        };
+        let fields = |s: &mut Session| {
+            if let Some((_, outcome)) = &ended {
+                let card = s.cards.iter_mut().find(|c| &c.id == card_id);
+                card.into_iter().for_each(|c| loop_fields(c, outcome));
+            }
+        };
+        let refused = match reason {
+            Some(reason) => {
+                let moved = self.move_card(card_id, reason, Mover::Run, comment, None, fields);
+                moved_or_gone(Box::pin(moved).await)? == Some(false)
+            }
+            None => true,
+        };
+        if refused && ended.is_some() {
+            self.edit(fields).await?;
+        }
+        Ok(())
+    }
+
     /// Puts the unit on its app branches in every writable Git folder of the session: the
     /// session branch, made from the folder's target branch, and for a card its own branch,
     /// checked out at `WorkspacePaths::card_worktree` (an existing checkout is reused). Returns
@@ -3923,6 +3995,13 @@ impl Driver {
             let locked = self.locked_on_branch(&key, &step.id, on);
             found.findings.extend(Box::pin(locked).await);
         }
+        // How the card's loop ended, read from a run that succeeded; a loop that did not pass
+        // is a rejection, folded before the card could be merged.
+        let looped = key
+            .card_id
+            .as_ref()
+            .and_then(|_| card_loop(&self.graph, &step.id));
+        let ended = (ok.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
         let mut verdict = None;
         if ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
@@ -3956,7 +4035,8 @@ impl Driver {
                 attempt,
             };
             let unit = key.clone();
-            let checked = [EngineEvent::OutputChecked { key: unit, record }];
+            let mut checked = vec![EngineEvent::OutputChecked { key: unit, record }];
+            checked.extend(not_passed(&key, ended.as_ref()));
             let refused = self.merge_done_cards(&key.turn_id, &checked).await?;
             found.findings.extend(refused);
         }
@@ -4004,6 +4084,13 @@ impl Driver {
         {
             self.give_verdict(&key, approved).await?;
         }
+        // The stored attempt keeps the rejection, so a restart rebuilds it.
+        let rejection = not_passed(&key, ended.as_ref()).filter(|_| verdict.is_none());
+        if let Some(event) = rejection
+            && self.state.succeeded(&key.turn_id, key.card_id.as_ref())
+        {
+            self.apply(event)?;
+        }
         let turn_id = key.turn_id.clone();
         let checked = SessionEvent::OutputChecked {
             turn_id: turn_id.clone(),
@@ -4029,6 +4116,9 @@ impl Driver {
         .await?;
         if let Some(card_id) = key.card_id.as_ref().filter(|_| state == Cp::Failed) {
             Box::pin(self.card_failed(card_id, &messages)).await?;
+        }
+        if state == Cp::Succeeded {
+            Box::pin(self.end_card_loop(&key, ended)).await?;
         }
         let (Some(value), Cp::Succeeded) = (value, state) else {
             return self.event(checked, None).await;
@@ -6631,7 +6721,7 @@ async fn add_fix_card(
             author_name: "Prometheon".to_owned(),
             round: s.current_round,
             iteration: 1,
-            max_iterations: 3,
+            max_iterations: crate::sessions_routes::card_round_limit(session),
             size: CardSize::default(),
             branch_name: None,
             commits_count: 0,
@@ -6739,6 +6829,48 @@ const fn start_count(limit: Option<u32>, now: (u32, u32)) -> (u32, u32) {
     match limit {
         Some(limit) => (1, limit),
         None => now,
+    }
+}
+
+/// The rejection a loop that ended not passed folds on the unit `key`.
+fn not_passed(key: &UnitKey, ended: Option<&(u32, LoopOutcome)>) -> Option<EngineEvent> {
+    matches!(ended, Some((_, LoopOutcome::NotPassed { .. }))).then(|| EngineEvent::VerdictGiven {
+        key: key.clone(),
+        approved: false,
+    })
+}
+
+/// What a card's loop ended as, on the card: its rounds, whether its checks passed (none when
+/// nothing checked it), the not-passed flag, and whether they passed in its first round.
+fn loop_fields(card: &mut SessionCard, outcome: &LoopOutcome) {
+    let (rounds, passed) = match outcome {
+        LoopOutcome::Approved { rounds } => (*rounds, Some(true)),
+        LoopOutcome::NotPassed { rounds, .. } => (*rounds, Some(false)),
+        LoopOutcome::NoChecker => (0, None),
+    };
+    if rounds > 0 {
+        card.iteration = rounds;
+    }
+    card.qa_passed = passed;
+    card.qa_not_passed_flag = (passed == Some(false)).then_some(true);
+    card.passed_qa_first_try = passed == Some(true) && rounds == 1;
+}
+
+/// Why a card's checks did not pass, in a person's words: the limit its loop reached.
+fn not_passed_note(limit: u32, reason: Option<&BreakReason>) -> String {
+    let said = "Its checker did not approve it";
+    match reason {
+        Some(BreakReason::MaxIterationsReached) => {
+            format!("{said} within its round limit of {limit}")
+        }
+        Some(BreakReason::TimeoutReached) => format!("{said} before its time limit ran out"),
+        Some(BreakReason::LoopTokenBudgetReached | BreakReason::RunTokenBudgetReached) => {
+            format!("{said} before its token limit was reached")
+        }
+        Some(BreakReason::QuotaTriggered { .. }) => {
+            format!("{said} before its CLI's usage quota ran low")
+        }
+        Some(BreakReason::DataConditionMet { .. }) | None => said.to_owned(),
     }
 }
 

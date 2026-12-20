@@ -312,14 +312,46 @@ pub fn node_prompt_variables<'a>(
         vars.entry("brief").or_insert_with(|| prompt.clone());
         vars.entry("requirement").or_insert_with(|| prompt.clone());
     }
+    // A slot for what a loop hands back (`handed_back.<port>`, the binder's static variable)
+    // shows the port's value under its heading: a text as it is, anything else as compact JSON.
+    for key in static_vars.into_iter().flatten().map(|(key, _)| key) {
+        let Some(port) = key.strip_prefix(HANDED_BACK_SLOT) else {
+            continue;
+        };
+        let shown = match inputs.get(&flow_contracts::PortId::from(port)) {
+            Some(FlowValue::Text(text)) => text.trim().to_owned(),
+            Some(FlowValue::Json(value)) => value.to_string(),
+            Some(FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip) | None => {
+                String::new()
+            }
+        };
+        if !shown.is_empty() {
+            vars.insert(key.as_str(), format!("\n\n{HANDED_BACK_HEADING}\n{shown}"));
+        }
+    }
     vars
 }
 
+/// The template key prefix of the slot the binder gives an input port a loop hands a value
+/// back on ([`crate::agent_binding::with_handed_back_slots`]).
+pub(crate) const HANDED_BACK_SLOT: &str = "handed_back.";
+/// The heading a handed-back value is shown under.
+pub(crate) const HANDED_BACK_HEADING: &str = "## What the check of the last round found";
+
 /// A node's prompt from its template, without the line breaks an empty value leaves at its
-/// ends (indents and spaces stay); an empty render falls back to the prompt input.
+/// ends (indents and spaces stay); an empty render falls back to the prompt input. A slot for
+/// what a loop hands back shows nothing before round 2: in round 1 its port holds the value
+/// the loop started with, not a check's answer.
 #[must_use]
 pub fn render_node_prompt(template: &str, vars: &HashMap<&str, String>) -> String {
-    let rendered = render_agent_main_prompt(template, vars);
+    let first_round = (vars.get("iteration")).is_none_or(|i| i.parse::<u32>().unwrap_or(0) <= 1);
+    let rendered = render_template_with_lookup(template, |key| {
+        if first_round && key.starts_with(HANDED_BACK_SLOT) {
+            Some("")
+        } else {
+            vars.get(key).map(String::as_str)
+        }
+    });
     let rendered = rendered.trim_matches(['\r', '\n']).to_owned();
     match vars.get(ports::HARNESS_IN_PROMPT) {
         Some(prompt) if rendered.is_empty() => prompt.clone(),
