@@ -74,6 +74,11 @@ impl_session_prefixed_id!(TurnId, "trn");
 pub struct CardId(pub String); // "crd_01J..."
 impl_session_prefixed_id!(CardId, "crd");
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct ReviewCommentId(pub String); // "cmt_01J..."
+impl_session_prefixed_id!(ReviewCommentId, "cmt");
+
 // ─── 1. HOST FILESYSTEM FOLDER BROWSER CONTRACTS ────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1139,6 +1144,81 @@ pub struct ReviseSessionSpecResponse {
     pub replaced_card_ids: Vec<CardId>,
 }
 
+// ─── 7. INLINE CARD DIFF REVIEW COMMENTS (EPC-008 FTR-COMMENT) ───────────────
+
+/// Which side of a card's diff an inline review comment is anchored to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentSide {
+    Old,
+    New,
+}
+
+/// Lifecycle of an inline review comment: held as `Draft` until the card is sent back,
+/// then promoted to `Open`, and `Resolved` once addressed or dismissed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentState {
+    Draft,
+    Open,
+    Resolved,
+}
+
+/// Whether an inline review comment's quoted lines still match at a unique place in the
+/// current diff (`Anchored`) or moved ambiguously / disappeared (`LineChanged`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentAnchorStatus {
+    Anchored,
+    LineChanged,
+}
+
+/// A line-anchored comment left on a card's diff during review, stored per workspace in
+/// `review_comments`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviewComment {
+    pub id: ReviewCommentId,
+    pub session_id: SessionId,
+    pub card_id: CardId,
+    pub folder_id: String,
+    pub commit_sha: String,
+    pub path: String,
+    pub side: ReviewCommentSide,
+    pub start_line: u32,
+    pub end_line: u32,
+    /// The quoted lines from the diff, joined with `\n`.
+    pub line_text: String,
+    pub body: String,
+    pub state: ReviewCommentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_answer: Option<String>,
+    pub anchor_status: ReviewCommentAnchorStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_ms: i64,
+}
+
+/// Request body to add a new draft inline review comment on a card's diff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct NewReviewComment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub commit_sha: String,
+    pub path: String,
+    pub side: ReviewCommentSide,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub line_text: String,
+    pub body: String,
+}
+
+/// Request body to edit an existing inline review comment's text or state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviewCommentPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ReviewCommentState>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1654,6 +1734,72 @@ mod tests {
         assert_eq!(wire["type"], "spec_checked");
         assert_eq!(wire["locked"][0]["path"], "docs/spec.md");
         assert_eq!(serde_json::from_value::<crate::SessionEvent>(wire)?, event);
+        Ok(())
+    }
+
+    #[test]
+    fn review_comment_wire_types_round_trip() -> Result<(), serde_json::Error> {
+        let id = ReviewCommentId::generate();
+        assert!(id.as_str().starts_with("cmt_"));
+        let comment = ReviewComment {
+            id,
+            session_id: SessionId::new("ses_1"),
+            card_id: CardId::new("crd_1"),
+            folder_id: "fld_1".to_owned(),
+            commit_sha: "abc1234".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            side: ReviewCommentSide::New,
+            start_line: 10,
+            end_line: 12,
+            line_text: "let a = 1;\nlet b = 2;\nlet c = 3;".to_owned(),
+            body: "Extract a helper".to_owned(),
+            state: ReviewCommentState::Draft,
+            developer_answer: None,
+            anchor_status: ReviewCommentAnchorStatus::Anchored,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        };
+        let wire = serde_json::to_string(&comment)?;
+        assert!(!wire.contains("developer_answer"));
+        assert_eq!(serde_json::from_str::<ReviewComment>(&wire)?, comment);
+
+        let answered = ReviewComment {
+            state: ReviewCommentState::Open,
+            developer_answer: Some("Extracted into helper().".to_owned()),
+            anchor_status: ReviewCommentAnchorStatus::LineChanged,
+            ..comment
+        };
+        assert_eq!(
+            serde_json::from_str::<ReviewComment>(&serde_json::to_string(&answered)?)?,
+            answered
+        );
+
+        let new_req = NewReviewComment {
+            folder_id: None,
+            commit_sha: "abc1234".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            side: ReviewCommentSide::Old,
+            start_line: 4,
+            end_line: 4,
+            line_text: "old()".to_owned(),
+            body: "Why removed?".to_owned(),
+        };
+        let new_json = serde_json::to_string(&new_req)?;
+        assert!(!new_json.contains("folder_id"));
+        assert_eq!(
+            serde_json::from_str::<NewReviewComment>(&new_json)?,
+            new_req
+        );
+
+        let patch = ReviewCommentPatch {
+            body: None,
+            state: Some(ReviewCommentState::Resolved),
+        };
+        assert_eq!(serde_json::to_string(&patch)?, r#"{"state":"Resolved"}"#);
+        assert_eq!(
+            serde_json::from_str::<ReviewCommentPatch>(r#"{"state":"Resolved"}"#)?,
+            patch
+        );
         Ok(())
     }
 }

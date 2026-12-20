@@ -77,10 +77,12 @@ const MIGRATION_EPC007_CARD_RUN_INTERVALS: &str =
     include_str!("../migrations/epc007_card_run_intervals.sql");
 const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
     include_str!("../migrations/epc008_card_file_views.sql");
+const MIGRATION_EPC008_REVIEW_COMMENTS: &str =
+    include_str!("../migrations/epc008_review_comments.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 32;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 33;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1270,6 +1272,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC007_CARD_RUN_INTERVALS).await?;
     // The files of a card's diff marked viewed, with the patch hash seen (step 32).
     apply_additive_migration(pool, MIGRATION_EPC008_CARD_FILE_VIEWS).await?;
+    // Line-anchored inline diff review comments on a card (step 33).
+    apply_additive_migration(pool, MIGRATION_EPC008_REVIEW_COMMENTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2427,7 +2431,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (32, 32));
+        assert_eq!(version, WORKSPACE_SCHEMA_VERSION);
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE name LIKE '%card_file_views%' ORDER BY name",
         )
@@ -2453,6 +2457,77 @@ mod tests {
             ("path", 3),
             ("patch_hash", 0),
             ("viewed_at_utc_ms", 0),
+        ]
+        .map(|(name, pk)| (name.to_owned(), pk));
+        assert_eq!(columns, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_32_upgrades_to_33_with_review_comments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE review_comments; PRAGMA user_version = 32")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        // Idempotent: a second pass over an upgraded store changes nothing.
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (33, 33));
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: review_comments belong only in WorkspaceDb"
+        );
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%review_comments%' ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_review_comments_session_card_state",
+                "review_comments",
+                "sqlite_autoindex_review_comments_1",
+            ]
+        );
+        let columns: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT name, pk FROM pragma_table_info('review_comments') ORDER BY cid",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        let expected = [
+            ("id", 1),
+            ("session_id", 0),
+            ("card_id", 0),
+            ("folder_id", 0),
+            ("commit_sha", 0),
+            ("path", 0),
+            ("side", 0),
+            ("start_line", 0),
+            ("end_line", 0),
+            ("line_text", 0),
+            ("body", 0),
+            ("state", 0),
+            ("developer_answer", 0),
+            ("anchor_status", 0),
+            ("created_at_ms", 0),
+            ("updated_at_ms", 0),
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
