@@ -398,7 +398,9 @@ describe('knowledge plugin contributed Brain writer agent and optional closing-s
     expect(agent['backing_kind']).toBe('ConfigFile');
     expect(agent['harness_class']).toBe('ClaudeCodeHarness');
     expect(agent['brain_write']).toBe(false);
-    const combinedPrompts = `${String(agent['system_prompt'] ?? '')}\n${String(agent['main_prompt'] ?? '')}`.toLowerCase();
+    const systemPrompt = typeof agent['system_prompt'] === 'string' ? agent['system_prompt'] : '';
+    const mainPrompt = typeof agent['main_prompt'] === 'string' ? agent['main_prompt'] : '';
+    const combinedPrompts = `${systemPrompt}\n${mainPrompt}`.toLowerCase();
     expect(combinedPrompts).toContain('brain_write');
     expect(combinedPrompts).toContain('what was built');
     expect(combinedPrompts).toContain('where');
