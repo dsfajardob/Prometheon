@@ -94,5 +94,8 @@ describe('session header', () => {
     expect(header(total())).not.toContain('partial');
     cleanup();
     expect(header(null)).toBeNull();
+    cleanup();
+    // Every card left is unestimated: the total is 0 to 0 and says nothing.
+    expect(header(total({ duration_secs: { min: 0, max: 0 }, unestimated_card_ids: ['crd_1'] }))).toBeNull();
   });
 });

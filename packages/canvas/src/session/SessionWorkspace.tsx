@@ -554,13 +554,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
           <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
             <span className="tabular-nums">{progressSummaryText}</span>
-            {session.current_estimate != null ? (
+            {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
+            {session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span data-testid="session-estimate-left" className="tabular-nums" title="Time left, as a range">
                   {`${formatMinutesRange(session.current_estimate.duration_secs)} left`}
                 </span>
-                {isPartial(session.current_estimate) ? <span title="Some cards have no estimate">{PARTIAL_LABEL}</span> : null}
+                {isPartial(session.current_estimate) ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span title="Some cards have no estimate">{PARTIAL_LABEL}</span>
+                  </>
+                ) : null}
               </>
             ) : null}
             {waitingItemsCount > 0 ? (
