@@ -3237,6 +3237,8 @@ async fn create_session_card_once(
         stopped_by: None,
         conflict_retry_used: None,
         folder_commits: None,
+        kind: None,
+        related_card_ids: None,
     };
 
     let code = card.code.clone();
@@ -4359,6 +4361,8 @@ pub(crate) fn apply_card_drafts(
             stopped_by: None,
             conflict_retry_used: None,
             folder_commits: None,
+            kind: None,
+            related_card_ids: None,
         });
     }
 
