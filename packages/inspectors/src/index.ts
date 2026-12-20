@@ -88,6 +88,8 @@ export const loadPluginTracePanel = (): Promise<{
 }> => import('./pluginViews/PluginTracePanel');
 
 export type { CardDiffViewerProps, DiffSide } from './diff/CardDiffViewer';
+export { ReviewAdvicePanel } from './diff/ReviewAdvicePanel';
+export type { ReviewAdvicePanelProps } from './diff/ReviewAdvicePanel';
 
 /** The card diff viewer, loaded only when a card's review screen opens. */
 export const loadCardDiffViewer = (): Promise<{

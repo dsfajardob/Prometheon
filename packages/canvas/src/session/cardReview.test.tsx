@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, ReviewComment, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
+import type { CardAdvice, CardReviewEntry, IdentityOverview, LinkedFolder, OpenGate, ReviewComment, Session, SessionCard, SessionViewTab } from '@prometheon/contracts';
 import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
@@ -53,6 +53,8 @@ function makeFixture(cards: readonly SessionCard[]): Session {
 interface StubState {
   gates: OpenGate[];
   reviews: CardReviewEntry[];
+  advice: CardAdvice[];
+  adviceFetches: number;
   comments: ReviewComment[];
   identity: IdentityOverview;
   decideReply: { status: number; body: unknown };
@@ -62,13 +64,17 @@ interface StubState {
 
 function installStub(init: Partial<StubState>): StubState {
   const state: StubState = {
-    gates: [], reviews: [], comments: [], identity: identityOverview('Ada Lovelace'),
+    gates: [], reviews: [], advice: [], adviceFetches: 0, comments: [], identity: identityOverview('Ada Lovelace'),
     decideReply: { status: 202, body: {} }, session: makeFixture([]), decides: [], ...init,
   };
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, req?: RequestInit): Promise<Response> => {
     const url = urlOf(input);
     if (url.includes('/api/git/identity')) return Promise.resolve(json(state.identity));
     if (url.includes('/reviews')) return Promise.resolve(json(state.reviews));
+    if (url.includes('/advice')) {
+      state.adviceFetches += 1;
+      return Promise.resolve(json(state.advice));
+    }
     if (url.includes('/comments') && (req?.method === undefined || req.method === 'GET')) return Promise.resolve(json(state.comments));
     if (url.includes('/diff')) return Promise.resolve(json(DIFF));
     if (url.endsWith('/api/attention')) {
@@ -329,5 +335,66 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     expect(stub.decides[0]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' } });
     expect(stub.decides[1]?.body).toEqual({ expected_version: 2, decision: { decision: 'approve' }, confirm_open_comments: true });
     await waitFor(() => { expect(screen.queryByRole('alertdialog')).toBeNull(); });
+  });
+
+  it('shows ReviewAdvicePanel with approving, rejecting and non-stopping advisers, reloads after a decision, hides when empty, and strictly parses advice', async () => {
+    const card = makeCard({ id: 'crd_1', session_id: 'ses_r', code: 'C-1', column: 'HumanReview', folder_id: 'fld_api', branch_name: 'b/C-1' });
+    const session = makeFixture([card]);
+    const sampleAdvice: CardAdvice[] = [
+      { step_id: 'trn_rev', node_id: 'adv_sec', agent_label: 'Security Adviser', approved: true, finding: 'No auth issues found.', stops_yolo: true, attempt: 1 },
+      { step_id: 'trn_rev', node_id: 'adv_perf', agent_label: 'Performance Adviser', approved: false, finding: 'N+1 query in loader.', stops_yolo: true, attempt: 2 },
+      { step_id: 'trn_rev', node_id: 'adv_style', agent_label: 'Style Adviser', approved: false, finding: 'Prefer const.', stops_yolo: false, attempt: 2 },
+    ];
+    const stub = installStub({ session, gates: [makeGate({ version: 2 })], advice: sampleAdvice });
+    render(<CardReviewPanel session={session} card={card} folders={[FOLDER]} client={useSessionStore.getState().client} expanded={false} />);
+
+    const panel = await screen.findByTestId('review-advice-panel');
+    expect(panel.querySelectorAll('button')).toHaveLength(0);
+    expect(panel.className).not.toMatch(/\bborder\b/);
+    const classes = Array.from(panel.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+
+    const sec = screen.getByTestId('review-advice-item-adv_sec');
+    expect(sec.textContent).toContain('Security Adviser');
+    expect(sec.textContent).toContain('Approved');
+    expect(sec.textContent).toContain('No auth issues found.');
+    expect(sec.textContent).not.toContain('does not stop YOLO');
+    expect(sec.textContent).toContain('Attempt 1');
+    expect(sec.querySelector('.bg-status-success.size-2')).not.toBeNull();
+    expect(sec.querySelector('.tabular-nums')?.textContent).toContain('1');
+
+    const perf = screen.getByTestId('review-advice-item-adv_perf');
+    expect(perf.textContent).toContain('Performance Adviser');
+    expect(perf.textContent).toContain('Rejected');
+    expect(perf.textContent).toContain('N+1 query in loader.');
+    expect(perf.textContent).not.toContain('does not stop YOLO');
+    expect(perf.querySelector('.bg-status-error.size-2')).not.toBeNull();
+
+    const style = screen.getByTestId('review-advice-item-adv_style');
+    expect(style.textContent).toContain('Style Adviser');
+    expect(style.textContent).toContain('Rejected');
+    expect(style.textContent).toContain('does not stop YOLO');
+    expect(style.textContent).toContain('Attempt 2');
+
+    // Reloads advice again after a decision.
+    const beforeDecision = stub.adviceFetches;
+    stub.gates = [];
+    fireEvent.click(screen.getByTestId('card-review-merge'));
+    await waitFor(() => { expect(stub.adviceFetches).toBeGreaterThan(beforeDecision); });
+
+    // Shows nothing when a card has no adviser.
+    cleanup();
+    installStub({ session, gates: [], advice: [] });
+    render(<CardReviewPanel session={session} card={card} folders={[FOLDER]} client={useSessionStore.getState().client} expanded={false} />);
+    await screen.findByLabelText('Viewed src/a.ts');
+    expect(screen.queryByTestId('review-advice-panel')).toBeNull();
+
+    // Strict client parser checks.
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json(sampleAdvice))));
+    await expect(createSpec003ApiClient('http://daemon').getCardAdvice?.('ses_r', 'crd_1')).resolves.toEqual(sampleAdvice);
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json([{ ...sampleAdvice[0], approved: 'yes' }]))));
+    await expect(createSpec003ApiClient('http://daemon').getCardAdvice?.('ses_r', 'crd_1')).rejects.toThrow('CardAdvice[0].approved');
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(json([{ ...sampleAdvice[0], attempt: 0 }]))));
+    await expect(createSpec003ApiClient('http://daemon').getCardAdvice?.('ses_r', 'crd_1')).rejects.toThrow('CardAdvice[0].attempt');
   });
 });

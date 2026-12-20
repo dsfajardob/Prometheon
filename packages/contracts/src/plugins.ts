@@ -81,6 +81,10 @@ export interface NodeConfigEditorProps {
   readonly node: FlowNode;
   readonly onChange: (updated: FlowNode) => void;
   readonly rosterAgents?: readonly AgentProfile[] | undefined;
+  /** True when the node is a review adviser in its flow and may carry the `stops_yolo` switch. */
+  readonly isReviewAdviser?: boolean | undefined;
+  /** Updates `stops_yolo` for an adviser node (e.g. undoable store mutation). */
+  readonly onStopsYoloChange?: ((stopsYolo: boolean) => void) | undefined;
 }
 
 export interface NodePlugin {
