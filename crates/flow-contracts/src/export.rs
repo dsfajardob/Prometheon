@@ -489,6 +489,16 @@ pub fn collect_types() -> Types {
         // STORE-01: storage version header and the versioned settings file
         .register::<crate::StorageVersionHeader>()
         .register::<crate::DaemonSettingsFile>()
+        // BACKUP-01: workspace backup archive, restore preview, usage breakdown, daily schedule
+        .register::<crate::StorageUsageCategory>()
+        .register::<crate::StorageUsageCategoryEntry>()
+        .register::<crate::StorageUsageBreakdown>()
+        .register::<crate::BackupContentCounts>()
+        .register::<crate::BackupArchiveEntry>()
+        .register::<crate::BackupArchiveManifest>()
+        .register::<crate::RestoreReplacementCounts>()
+        .register::<crate::RestorePreview>()
+        .register::<crate::DailyBackupSchedule>()
         // ORPHANS-01: workspace process registry and orphan sweep contracts
         .register::<crate::OsProcessIdentity>()
         .register::<crate::TrackedProcessState>()

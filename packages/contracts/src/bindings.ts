@@ -608,6 +608,46 @@ export type AvailableRoutesResponse = {
 	owners_checked?: boolean | null,
 };
 
+/**  One file entry inside a single-file BLAKE3-verified workspace backup archive. */
+export type BackupArchiveEntry = {
+	/**  Relative path inside `<workspace>/.prometheon/` (e.g. `store.db`, `settings.json`). */
+	path: string,
+	category: StorageUsageCategory,
+	blake3_hash: Blake3Hash,
+	size_bytes: number,
+};
+
+/**  Manifest header embedded in a single-file credential-free workspace backup archive (HC2). */
+export type BackupArchiveManifest = {
+	/**  Backup bundle format version ([`BACKUP_ARCHIVE_VERSION`]). */
+	archive_version: number,
+	/**  Workspace SQLite `store.db` schema version (`PRAGMA user_version`) at backup time. */
+	schema_version: number,
+	/**  Prometheon version that created this backup. */
+	app_version?: string | null,
+	created_at_utc_ms: number,
+	project_id?: ProjectId | null,
+	workspace_name?: string | null,
+	/**  BLAKE3 digest covering the archive payload bytes. */
+	payload_blake3: Blake3Hash,
+	/**  Total uncompressed bytes across all entries. */
+	total_bytes: number,
+	/**  Domain record counts captured inside the backup. */
+	counts: BackupContentCounts,
+	/**  Files packed into the archive, relative to `<workspace>/.prometheon/`. */
+	entries: BackupArchiveEntry[],
+};
+
+/**  Logical counts of records captured in a workspace backup or present in a workspace. */
+export type BackupContentCounts = {
+	sessions: number,
+	runs: number,
+	cards: number,
+	agents: number,
+	documents: number,
+	assets: number,
+};
+
 export type Blake3Hash = string;
 
 export type BoardColumn = "Backlog" | "InProgress" | "ToTest" | "HumanReview" | "Done" | "Blocked";
@@ -1296,6 +1336,16 @@ export type DaemonSettingsFile = {
 	 */
 	triggers_held_since_utc_ms?: number | null,
 } & AppSettings;
+
+/**
+ *  Opt-in daily workspace backup schedule state.
+ * 
+ *  Disabled by default (`enabled: false`): no automatic backup runs until the user turns it on.
+ */
+export type DailyBackupSchedule = {
+	enabled?: boolean,
+	last_backup_at_utc_ms?: number | null,
+};
 
 export type DataFieldDef = {
 	name: string,
@@ -4778,6 +4828,40 @@ export type ResolvedAgentSettings = {
 	provenance: { [key in string]: FieldProvenance },
 };
 
+/**  Pure, side-effect-free preview of what restoring a verified backup archive will replace. */
+export type RestorePreview = {
+	archive_version: number,
+	schema_version: number,
+	app_version?: string | null,
+	created_at_utc_ms: number,
+	project_id?: ProjectId | null,
+	workspace_name?: string | null,
+	payload_blake3: Blake3Hash,
+	total_bytes: number,
+	/**
+	 *  `true` when `schema_version` is older than the app's current workspace schema and will
+	 *  be upgraded on the next write open.
+	 */
+	needs_schema_upgrade: boolean,
+	/**  A safety fallback snapshot of the current workspace is taken before replacing files. */
+	creates_fallback_snapshot: boolean,
+	replacements: RestoreReplacementCounts,
+};
+
+/**  Exact file- and record-level replacement counts computed when previewing a backup restore. */
+export type RestoreReplacementCounts = {
+	/**  Existing workspace records that will be replaced by the restore. */
+	replaced: BackupContentCounts,
+	/**  Records from the backup archive that will be restored. */
+	incoming: BackupContentCounts,
+	/**  Existing `.prometheon/` files whose path also exists in the backup (overwritten). */
+	files_replaced: number,
+	/**  Files in the backup that do not currently exist in `.prometheon/` (created). */
+	files_added: number,
+	/**  Current `.prometheon/` files absent from the backup (removed on restore). */
+	files_removed: number,
+};
+
 export type ReviseSessionSpecRequest = {
 	spec_id?: SpecId | null,
 	spec_version?: number | null,
@@ -5980,6 +6064,30 @@ export type StoppedSessionNotice = {
 	stopped_at_utc_ms: number,
 	/**  The name of the project (workspace) the session belongs to. */
 	workspace?: string | null,
+};
+
+/**
+ *  Disk usage summary for one workspace's `.prometheon` folder.
+ * 
+ *  Workspace-scoped (HC8) and strictly credential-free (HC2).
+ */
+export type StorageUsageBreakdown = {
+	project_id?: ProjectId | null,
+	workspace_root: string,
+	total_bytes: number,
+	total_files: number,
+	categories: StorageUsageCategoryEntry[],
+	measured_at_utc_ms: number,
+};
+
+/**  High-level bucket of files stored inside `<workspace>/.prometheon/`. */
+export type StorageUsageCategory = "database" | "assets" | "runs" | "worktrees" | "documents" | "backups" | "other";
+
+/**  Disk usage for one category inside a workspace's `.prometheon` folder. */
+export type StorageUsageCategoryEntry = {
+	category: StorageUsageCategory,
+	bytes: number,
+	file_count: number,
 };
 
 /**

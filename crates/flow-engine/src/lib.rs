@@ -12,6 +12,7 @@ pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
+pub mod backup_rules;
 pub mod branch_gate;
 pub mod builder_draft;
 pub mod catalog_rules;
@@ -72,6 +73,9 @@ pub use agent_score::{
 pub use artifact_rules::{
     ARTIFACT_DB_MAX_BYTES, is_safe_inline_mime, passive_mime, truncate_for_db_utf8,
     validate_artifact_filter,
+};
+pub use backup_rules::{
+    BackupValidationError, RestoreTargetContext, is_daily_backup_due, validate_backup_manifest,
 };
 pub use builder_draft::{
     BuilderAtomicSavePlan, BuilderDraftError, BuilderDraftPatch, BuilderPreviewContext,
