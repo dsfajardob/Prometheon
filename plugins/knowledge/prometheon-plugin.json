@@ -114,6 +114,16 @@
       "default_value": "KNOWLEDGE_VECTOR_URL",
       "scopes": ["app", "project"],
       "description": "Environment variable name holding the user's Qdrant or Chroma HTTP base URL."
+    },
+    {
+      "key": "vector_inline_limit",
+      "label": "Max changed chunks embedded inline",
+      "field_type": "integer",
+      "default_value": 64,
+      "min": 0,
+      "max": 1000,
+      "scopes": ["app", "project"],
+      "description": "Maximum changed or new chunks embedded inline before a search; beyond this limit search answers from graph and keyword and reports how many chunks are behind."
     }
   ],
   "mcp_server": {
@@ -124,7 +134,8 @@
   "contributes": {
     "data_globs": ["paths/*.json", "index/*.json", "vectors/*.json"],
     "actions": [
-      { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] }
+      { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] },
+      { "id": "build_vector_index", "label": "Build vector index", "tool": "knowledge_build_vector_index", "timeout_seconds": 300, "arguments": [] }
     ],
     "context_providers": [
       { "id": "pinned_knowledge", "label": "Pinned knowledge", "tool": "knowledge_ground", "max_tokens": 2000 }

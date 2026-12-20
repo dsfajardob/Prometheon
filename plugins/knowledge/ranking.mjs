@@ -122,6 +122,55 @@ export function rankSearch(notes, rawQuery, limit = 8) {
   }));
 }
 
+const round6 = (n) => Math.round(n * 1e6) / 1e6;
+const hitKey = (hit) => String(hit?.location ?? hit?.path ?? hit?.id ?? '');
+
+/** Pure Reciprocal Rank Fusion over graph+keyword hits and vector hits, with deterministic tie-break. */
+export function fuseReciprocalRank(graphHits = [], vectorHits = [], k = 60, limit = 8) {
+  const kVal = Number.isFinite(k) && k > 0 ? k : 60;
+  const maxResults = Number.isInteger(limit) && limit >= 0 ? limit : 8;
+  if (maxResults === 0) return [];
+
+  const merged = new Map();
+  const addList = (list, kind) => {
+    const seen = new Set();
+    let rank = 0;
+    for (const hit of Array.isArray(list) ? list : []) {
+      const key = hitKey(hit);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      rank += 1;
+      const entry = merged.get(key) ?? { key, rrf: 0, graph: null, vector: null };
+      entry.rrf += 1 / (kVal + rank);
+      entry[kind] = hit;
+      merged.set(key, entry);
+    }
+  };
+
+  addList(graphHits, 'graph');
+  addList(vectorHits, 'vector');
+
+  return [...merged.values()]
+    .map((e) => ({ ...e, score: round6(e.rrf) }))
+    .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
+    .slice(0, maxResults)
+    .map(({ key, score, graph, vector }) => {
+      const base = graph ?? vector;
+      const howReached = graph && vector
+        ? (graph.how_reached ? `${graph.how_reached}+vector` : 'search:graph+vector')
+        : (base.how_reached ?? (graph ? 'search:graph' : 'search:vector'));
+      const { content: _c, body: _b, ...rest } = base;
+      return {
+        ...rest,
+        source: base.source ?? 'note',
+        location: base.location ?? base.path ?? key,
+        excerpt: base.excerpt ?? '',
+        how_reached: howReached,
+        score,
+      };
+    });
+}
+
 /** Order 1-hop and optional 2-hop neighbors by count of already-read notes linking to each candidate. */
 export function rankNeighbors(notes, center, openedIds, depth = 1) {
   const byId = new Map(notes.map((n) => [n.id, n]));
