@@ -20,7 +20,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
   2. `brief`
   3. `implementing`
   4. `gate` (green or red)
-  5. `review`, with a verdict of SHIP or FIX
+  5. `review`, with a verdict of SHIP or FI| **Line A** (Claude Code) | 179 | 16 | 9% | A1 EPC-007: ESTIMATE is on the epic; its merge into SIZE is being verified, then SIZE-03, SIZE-04 and SIZE-05; TEAM-06 merged, TEAM-02 fixed (gate rerun owed), TEAM-07 being planned | H2: COMMENT and INTEGRATION from 008 |
   6. `fix` (back to gate)
   7. `merged` (into its feature)
   8. `on dev`
@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 628 | 330 | **53%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 178 | 15 | 8% | A1 EPC-007: ESTIMATE complete, second full gate running, then its merge into the epic and into SIZE; SIZE-03 and SIZE-04 next; TEAM-02 and TEAM-06 in review, TEAM-07 being planned | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 629 | 331 | **53%** | 9 epics on `dev` | — |
+X
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 37 | 29 | 78% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two) |
+| 007 Spec and planning | 38 | 30 | 79% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -60,9 +60,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
-| A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
-| A1 | 007 | SIZE (01, 02, 02B, 03, 04) | 5 | 3 | 60% | in progress | feature/EPC-007-SIZE (holds feature/EPC-007-ESTIMATE up to 569b112a) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-08) | 9 | 3 | 33% | in progress | feature/EPC-007-TEAM (holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
+| A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 3 | 50% | in progress | feature/EPC-007-SIZE (the merge of all of ESTIMATE is being verified in .worktrees/SIZE-SYNC) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-08) | 9 | 4 | 44% | in progress | feature/EPC-007-TEAM (holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -129,14 +129,16 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | SIZE-02 | A | merged | green (fast) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (127f786a) | 2026-12-19 |
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
-| TEAM-02 | A | fix (run 2 of 2) | green (fast) | FIX: a copy with no version was stamped with today's shipped version on its next save, which would hide its update offer | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
+| TEAM-02 | A | fix run done (d2d8a6fa), the fix matches the finding (orchestrator check); gate rerun owed | red once, only on the load-sensitive trigger test (8/8 alone) | FIX: a copy with no version was stamped with today's shipped version on its next save, which would hide its update offer | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
+| SIZE-SYNC (ESTIMATE into SIZE) | A | two conflicts resolved by the orchestrator (the appetite callers take the agents and bindings ESTIMATE-07 introduced); checks running | compiles; clippy and the affected tests running | — | task/SIZE-SYNC, .worktrees/SIZE-SYNC | 2026-12-19 |
+| SIZE-05 | A | row added: the TEAM-06 review confirmed that a step's value is the first output port in name order, so with a CLI that reports a JSON result an "approved" answer and a `Size:` line cannot be read (on `dev` too) | — | — | — | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-04 | A | done already (no legacy base flow left in any crate, in the bindings or in the definitions; checked by grep on the feature) | covered by the feature gate | — | feature/EPC-007-TEAM | 2026-12-19 |
-| TEAM-06 | A | review | green (fast; definitions only) | running | task/TEAM-06, .worktrees/TEAM-06 | 2026-12-19 |
+| TEAM-06 | A | merged | green (fast, both runs; definitions only) | FIX (five prompt sentences against the parsers), one fix run, checked by the orchestrator | feature/EPC-007-TEAM (5240d19f) | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (d8ba8a03) | 2026-12-19 |
-| FTR-ESTIMATE (feature) | A | second full gate (--rust) on 49a59071, then the merge into the epic | running | FIX, fixed by ESTIMATE-07 and 08 (each reviewed) | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
+| FTR-ESTIMATE (feature) | A | merged into the epic (6a94831d; same tree as the gated tip) | green (full --rust on 49a59071: tsc, oxlint, vitest 932, tokens, bundle, rustfmt, specta, clippy, cargo test) | FIX, fixed by ESTIMATE-07 and 08 (each reviewed) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | ESTIMATE-07 | A | merged | green (fast, second run; the first was red on one trigger test that passes alone) | FIX (one gap), fixed by the orchestrator with a test | feature/EPC-007-ESTIMATE (49a59071) | 2026-12-19 |
 | ESTIMATE-08 | A | merged | green (fast) | FIX, then SHIP (the fix matches the two findings) | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
