@@ -129,7 +129,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | SIZE-02 | A | merged | green (fast) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (127f786a) | 2026-12-19 |
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
-| TEAM-02 | A | review | green (fast; +241 non-test lines) | running | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
+| TEAM-02 | A | fix (run 2 of 2) | green (fast) | FIX: a copy with no version was stamped with today's shipped version on its next save, which would hide its update offer | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-04 | A | done already (no legacy base flow left in any crate, in the bindings or in the definitions; checked by grep on the feature) | covered by the feature gate | — | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-06 | A | review | green (fast; definitions only) | running | task/TEAM-06, .worktrees/TEAM-06 | 2026-12-19 |
