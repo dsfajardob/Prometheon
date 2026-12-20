@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 624 | 322 | **52%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 174 | 7 | 4% | A1 EPC-007: SIZE-02 implementing; ESTIMATE-03B and TEAM-01 in review; SIZE-02B next | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 624 | 323 | **52%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 174 | 8 | 5% | A1 EPC-007: SIZE-02 and SIZE-02B implementing; ESTIMATE-03B in review; TEAM-01 merged, TEAM-02 next | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 33 | 21 | 64% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row; SIZE-02 split in two) |
+| 007 Spec and planning | 33 | 22 | 67% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row; SIZE-02 split in two) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06) | 7 | 6 | 86% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03) | 4 | 1 | 25% | in progress | feature/EPC-007-SIZE (holds feature/EPC-007-ESTIMATE up to 569b112a) | 2026-12-19 |
-| A1 | 007 | TEAM | 8 | 0 | 0% | in progress | feature/EPC-007-TEAM (cut from SIZE at 2ebda713) | 2026-12-19 |
+| A1 | 007 | TEAM | 8 | 1 | 13% | in progress | feature/EPC-007-TEAM (cut from SIZE at 2ebda713) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -126,9 +126,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | ESTIMATE-03 | A | merged | green (fast; +502 non-test lines) | FIX, one fix run; re-review FIX, fixed by the orchestrator | feature/EPC-007-ESTIMATE (569b112a) | 2026-12-19 |
-| TEAM-01 | A | review | green (fast) | running | task/TEAM-01, .worktrees/TEAM-01 | 2026-12-19 |
+| TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | SIZE-02 | A | implementing | — | — | task/SIZE-02, .worktrees/SIZE-02 | 2026-12-19 |
-| SIZE-02B | A | queued (next free slot; runs beside SIZE-02) | — | — | feature/EPC-007-SIZE | 2026-12-19 |
+| SIZE-02B | A | implementing | — | — | task/SIZE-02B, .worktrees/SIZE-02B | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | review | green (fast, third run: one test of its own list, then a flaky take-back test) | running | task/ESTIMATE-03B, .worktrees/ESTIMATE-03B | 2026-12-19 |
