@@ -483,6 +483,17 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
     items
 }
 
+/// The JSON a session is stored as: without what a read derives (active nodes, each turn's
+/// card progress), whoever filled it on the copy written.
+fn stored_session_json(session: &Session) -> serde_json::Result<String> {
+    let mut stored = session.clone();
+    stored.active_nodes = None;
+    for turn in &mut stored.turns {
+        turn.card_progress = None;
+    }
+    serde_json::to_string(&stored)
+}
+
 fn row_to_session(
     row: &SqliteRow,
     project_override: Option<(&ProjectId, &str)>,
@@ -783,7 +794,7 @@ impl WorkspaceDb {
         assets: &[AssetHandle],
         promote_spec: bool,
     ) -> Result<Session, DaemonError> {
-        let session_json = serde_json::to_string(session)?;
+        let session_json = stored_session_json(session)?;
         let snapshot_json = session
             .launch_snapshot
             .as_ref()
@@ -891,7 +902,7 @@ impl WorkspaceDb {
         session.updated_at_utc_ms = session
             .updated_at_utc_ms
             .max(read_version.saturating_add(1));
-        let session_json = serde_json::to_string(&session)?;
+        let session_json = stored_session_json(&session)?;
 
         let mut tx = self.pool().begin().await?;
         let result = sqlx::query(
@@ -1613,6 +1624,27 @@ mod tests {
         assert_eq!(issued, 2);
         assert_eq!(next_card_code(&shrunk.cards, issued), "C-3");
         assert_eq!(next_card_code(&shrunk.cards, 0), "C-2");
+
+        // What a read derives is never stored, whoever writes the filled copy back.
+        let mut filled = shrunk.clone();
+        filled.active_nodes = Some(vec![flow_contracts::ActiveNodeState {
+            node_id: flow_contracts::NodeId("dev".to_owned()),
+            card_ids: shrunk.cards.iter().map(|c| c.id.clone()).collect(),
+            active_count: 1,
+        }]);
+        for turn in &mut filled.turns {
+            let (moved_on, selected) = (0, 1);
+            let progress = flow_contracts::TurnCardProgress { moved_on, selected };
+            turn.card_progress = Some(progress);
+        }
+        (db.update_session(&filled, shrunk.updated_at_utc_ms).await?).ok_or("no session")?;
+        let raw: String = sqlx::query_scalar("SELECT session_json FROM sessions WHERE id = ?1")
+            .bind(sid.as_str())
+            .fetch_one(db.pool())
+            .await?;
+        for key in ["active_nodes", "card_progress"] {
+            assert!(!raw.contains(key), "{key} in {raw}");
+        }
 
         assert!(db.delete_session(&sid).await?);
         let sf_after: i64 =

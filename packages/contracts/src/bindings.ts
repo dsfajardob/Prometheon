@@ -5833,8 +5833,9 @@ export type SessionTurn = {
 	/**  The output went on without a passing check (a person let it through). */
 	spec_unchecked?: boolean | null,
 	/**
-	 *  How many of a per-card turn's selected cards are left. Filled when the session is read,
-	 *  never stored.
+	 *  How many of a per-card turn's selected cards this round have moved on (to Human review,
+	 *  Done or Blocked), of how many are selected. Filled when the session is read, never
+	 *  stored.
 	 */
 	card_progress?: TurnCardProgress | null,
 };
@@ -6462,11 +6463,16 @@ export type TurnAgentExecution = {
 };
 
 /**
- *  How many of a per-card turn's selected cards are not done yet. Never stored: the session
- *  read derives it.
+ *  How far a per-card turn's selected cards got this round. Never stored: the session read
+ *  derives it.
  */
 export type TurnCardProgress = {
-	left: number,
+	/**
+	 *  The selected cards that have left the step's line: they are in Human review, Done or
+	 *  Blocked.
+	 */
+	moved_on: number,
+	/**  The cards chosen for this round, less the cards returned to the Backlog in it. */
 	selected: number,
 };
 

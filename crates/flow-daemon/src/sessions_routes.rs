@@ -52,6 +52,7 @@ use flow_engine::{
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
+        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
@@ -1938,7 +1939,55 @@ async fn with_stopped_by(
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
+    Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
     Ok(crate::card_git::present_card_git(session))
+}
+
+/// Fills what a read derives of the session's card work, only on the copy a route answers
+/// with (the store never keeps it): the flow's nodes that work on cards now, from the running
+/// nodes of the runs of the cards' current attempts, and on each per-card turn how many of
+/// the round's selected cards moved on. Reads only.
+async fn fill_card_work(
+    store: &WorkspaceStore,
+    session: &mut Session,
+    checkpoints: &[SessionCheckpoint],
+) -> Result<(), DaemonError> {
+    let Some(snap) = session.launch_snapshot.as_ref() else {
+        return Ok(());
+    };
+    let db = store.db();
+    let runs: Vec<_> = (running_card_runs(checkpoints).into_iter())
+        .map(|(_, run_id)| run_id)
+        .collect();
+    if !runs.is_empty() {
+        let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
+        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let mut node_runs = db.running_nodes(&runs).await?;
+        node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
+        let active = active_nodes(checkpoints, &node_runs);
+        session.active_nodes = (!active.is_empty()).then_some(active);
+    }
+    let per_card: BTreeSet<TurnId> = turn_steps(&session.turns, &snap.flow.turns)
+        .into_iter()
+        .filter(|(turn, step)| {
+            turn.status != TurnStatus::Skipped
+                && step.is_some_and(|s| s.step_mode == Some(StepMode::PerCardLoop))
+        })
+        .map(|(turn, _)| turn.id.clone())
+        .collect();
+    if per_card.is_empty() || session.current_round == 0 {
+        return Ok(());
+    }
+    let gates = db.list_gates(Some(&session.id)).await?;
+    let decisions = db.list_gate_decisions(&session.id).await?;
+    let log = (db.event_store().selection_events(&session.id).await).map_err(DaemonError::from)?;
+    let gates = gates.into_iter().map(|(gate, _)| gate).collect();
+    let selected = round_selection(&session.cards, gates, &decisions, &log);
+    let progress = turn_card_progress(&session.cards, &selected);
+    for turn in (session.turns.iter_mut()).filter(|t| per_card.contains(&t.id)) {
+        turn.card_progress = progress;
+    }
+    Ok(())
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn

@@ -17,6 +17,7 @@ pub mod first_version;
 pub mod gates;
 pub mod launch;
 pub mod lifecycle;
+pub mod progress;
 pub mod recovery;
 pub mod restore;
 pub mod routing;
