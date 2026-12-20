@@ -508,7 +508,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
     is_update: bool,
     restored_from: Option<u32>,
     origin: Option<flow_contracts::VersionOrigin>,
-    original_before: Option<serde_json::Value>,
+    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
@@ -614,7 +614,7 @@ pub(crate) async fn persist_global_agent_profile_with_origin(
     is_update: bool,
     restored_from: Option<u32>,
     origin: Option<flow_contracts::VersionOrigin>,
-    original_before: Option<serde_json::Value>,
+    original_before: Option<Result<serde_json::Value, serde_json::Error>>,
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let _ = validate_safe_agent_id(&profile.id).map_err(|err| {
         let msg = err.to_string();
@@ -1257,6 +1257,7 @@ async fn import_agent_config(
         &profile,
         &normalized_cfg,
         is_update,
+        None,
         None,
         None,
     )
