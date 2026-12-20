@@ -14,7 +14,14 @@ const trimStr = (raw) => (typeof raw === 'string' && raw.trim().length > 0 ? raw
 const sanitizeRunId = (raw) => String(raw || 'default').trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'default';
 const sanitizeCheckId = (raw) => String(raw || '').trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 80);
 const unavailable = (message) => Object.assign(new Error(message), { unavailable: true });
-const readJson = (filePath) => { try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch { return null; } };
+const readJsonOrNull = (filePath) => {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    if (err && typeof err === 'object' && err.code === 'ENOENT') return null;
+    throw new Error(`Failed to read JSON file ${path.basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+};
 const dedupeStrings = (items) => [...new Set(items.map(trimStr).filter(Boolean))];
 const parseExpectedNotesArg = (raw) => (Array.isArray(raw) ? dedupeStrings(raw) : typeof raw === 'string' ? dedupeStrings(raw.split(/[\n,]+/)) : null);
 
@@ -188,7 +195,12 @@ function resolveDataDir(workspaceRoot, pluginDataDir) {
 /** Builds a check from a run's paths/<run_id>.json (or explicit args) and saves it to checks/checks.json. */
 export function keepAsCheck({ workspaceRoot, pluginDataDir, runId = 'default', args = {} } = {}) {
   const dataDir = resolveDataDir(workspaceRoot, pluginDataDir);
-  const trace = readJson(path.join(dataDir, 'paths', `${sanitizeRunId(args.run_id || runId || 'default')}.json`));
+  let trace;
+  try {
+    trace = readJsonOrNull(path.join(dataDir, 'paths', `${sanitizeRunId(args.run_id || runId || 'default')}.json`));
+  } catch (err) {
+    return { ok: false, error: 'corrupt_trace', message: err instanceof Error ? err.message : 'Trace file could not be read.' };
+  }
   const question = trimStr(args.question) ?? extractQuestionFromTrace(trace);
   if (!question) return { ok: false, error: 'missing_question', message: 'A check needs a question (pass question or keep from a run with a recorded query).' };
   const explicitNotes = parseExpectedNotesArg(args.expected_notes);
@@ -196,7 +208,16 @@ export function keepAsCheck({ workspaceRoot, pluginDataDir, runId = 'default', a
   if (!expectedNotes.length) return { ok: false, error: 'missing_expected_notes', message: 'A check needs at least one expected note (pass expected_notes or keep from a run that opened notes).' };
 
   const checksFile = path.join(dataDir, 'checks', 'checks.json');
-  const existing = Array.isArray(readJson(checksFile)?.checks) ? readJson(checksFile).checks : [];
+  let checksDisk;
+  try {
+    checksDisk = readJsonOrNull(checksFile);
+  } catch (err) {
+    return { ok: false, error: 'corrupt_checks', message: err instanceof Error ? err.message : 'Saved checks file is corrupt.' };
+  }
+  if (checksDisk !== null && !Array.isArray(checksDisk?.checks)) {
+    return { ok: false, error: 'corrupt_checks', message: 'Saved checks file has an invalid shape (expected a checks array).' };
+  }
+  const existing = checksDisk?.checks ?? [];
   const id = (args.id !== undefined ? sanitizeCheckId(args.id) : '') || nextCheckId(existing);
   const remark = trimStr(args.remark);
   const check = { id, question, expected_notes: expectedNotes, ...(remark ? { remark } : {}), created_at_utc_ms: Date.now() };
@@ -227,13 +248,26 @@ export function runChecks({ workspaceRoot, pluginDataDir, settings = {}, args = 
     notes_subdir: scan.normalizedSubdir, ignore_globs: limits.ignoreGlobs, max_files: limits.maxFiles, max_file_kb: Math.trunc(limits.maxFileBytes / 1024),
   };
   const checksDir = path.join(dataDir, 'checks');
-  const checks = Array.isArray(readJson(path.join(checksDir, 'checks.json'))?.checks) ? readJson(path.join(checksDir, 'checks.json')).checks : [];
+  let checksDisk;
+  let runsDisk;
+  try {
+    checksDisk = readJsonOrNull(path.join(checksDir, 'checks.json'));
+    runsDisk = readJsonOrNull(path.join(checksDir, 'runs.json'));
+  } catch (err) {
+    return { ok: false, error: 'corrupt_checks_data', message: err instanceof Error ? err.message : 'Checks storage is corrupt.' };
+  }
+  if (checksDisk !== null && !Array.isArray(checksDisk?.checks)) {
+    return { ok: false, error: 'corrupt_checks', message: 'Saved checks file has an invalid shape (expected a checks array).' };
+  }
+  if (runsDisk !== null && !Array.isArray(runsDisk?.runs)) {
+    return { ok: false, error: 'corrupt_runs', message: 'Checks run history file has an invalid shape (expected a runs array).' };
+  }
+  const checks = checksDisk?.checks ?? [];
   const results = checks.map((c) => evaluateCheck(notes, c, { noteLimit, packBudgetTokens, settings: runSettings }));
   const passed = results.filter((r) => r.found).length;
 
   const runsFile = path.join(checksDir, 'runs.json');
-  const runsDisk = readJson(runsFile);
-  const prevRuns = Array.isArray(runsDisk?.runs) ? runsDisk.runs : [];
+  const prevRuns = runsDisk?.runs ?? [];
   const prevRun = prevRuns.length > 0 ? prevRuns[prevRuns.length - 1] : null;
   const runSeq = Number.isInteger(runsDisk?.last_seq) ? runsDisk.last_seq + 1 : prevRuns.length + 1;
   const runRecord = {

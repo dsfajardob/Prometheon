@@ -124,4 +124,16 @@ describe('KnowledgeSection & KnowledgeGraphView (KNOW-09, 1440x900)', () => {
     expect(within(drawer).getByTestId('knowledge-graph-summary').textContent).toContain('3 notes · 1 direct · 1 two hops out · 2 links');
     expect(within(drawer).getByTestId('knowledge-graph-canvas')).toBeTruthy();
   });
+
+  it('surfaces newer vectors/status.json runtime errors over status.json', async () => {
+    const loadJson = vi.fn((relPath: string) => Promise.resolve(
+      relPath === 'status.json'
+        ? makeStatus({ mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: true } })
+        : relPath === 'vectors/status.json'
+          ? { updated_at_utc_ms: 1700000001000, vector_status: { ok: false, reason: 'Endpoint unreachable.' } }
+          : null,
+    ));
+    render(<KnowledgeSection pluginId="knowledge" surface={SURFACE_DEF} scope={SCOPE} host={makeHost(null, { loadJson })} />);
+    expect((await screen.findByTestId('knowledge-vector-warning')).textContent).toContain('Endpoint unreachable.');
+  });
 });

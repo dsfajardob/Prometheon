@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { PluginHostApi, PluginSurfaceDef, PluginSurfaceScope, PluginToolResult, PluginViewData, Value } from '@prometheon/contracts';
-import { KnowledgePathPanel } from './KnowledgePathPanel';
+import { KnowledgePathPanel, traceFileForScope } from './KnowledgePathPanel';
 import { TurnKnowledgeLine } from './TurnKnowledgeLine';
 import {
   BRAIN_SURFACE, KNOWLEDGE_PATH_SURFACE, KNOWLEDGE_SURFACE, TURN_BRAIN_WRITES_SURFACE, TURN_KNOWLEDGE_LINE_SURFACE, createKnowledgeUi,
@@ -141,5 +141,33 @@ describe('KnowledgePathPanel & TurnKnowledgeLine (KNOW-10, 1440x900)', () => {
 
     rerender(<TurnKnowledgeLine pluginId="knowledge" surface={TURN_LINE_DEF} scope={{ ...TURN_SCOPE, runId: 'run_unused' }} host={makeHost(null)} />);
     await waitFor(() => { expect(container.innerHTML).toBe(''); });
+  });
+
+  it('sanitizes runId in traceFileForScope and clears stale trace and Undo races on run switch', async () => {
+    expect(traceFileForScope({ ...INSPECTOR_SCOPE, runId: '..run/a:b c' })).toBe('paths/run_a_b_c.json');
+    expect(traceFileForScope({ ...INSPECTOR_SCOPE, runId: '...' })).toBe('paths/default.json');
+
+    let resolveSecond!: (v: Value | null) => void;
+    let rejectUndo!: (e: Error) => void;
+    const loadJson = vi.fn((rel: string) => (rel === 'paths/run_1.json'
+      ? Promise.resolve(makeTrace())
+      : new Promise<Value | null>((resolve) => { resolveSecond = resolve; })));
+    const runAction = vi.fn(() => new Promise<PluginToolResult>((_, reject) => { rejectUndo = reject; }));
+    const host = makeHost(makeTrace(), { loadJson, runAction });
+
+    const { rerender } = render(
+      <KnowledgePathPanel pluginId="knowledge" surface={PATH_SURFACE_DEF} scope={{ ...INSPECTOR_SCOPE, runId: 'run_1' }} host={host} />,
+    );
+    const undoBtn = await screen.findByTestId('knowledge-path-undo-state-7');
+    fireEvent.click(undoBtn);
+
+    rerender(<KnowledgePathPanel pluginId="knowledge" surface={PATH_SURFACE_DEF} scope={{ ...INSPECTOR_SCOPE, runId: 'run_2' }} host={host} />);
+    expect(screen.queryByTestId('knowledge-path-queries')).toBeNull();
+    expect(screen.queryByTestId('knowledge-path-undo-state-7')).toBeNull();
+
+    rejectUndo(new Error('late run_1 undo error'));
+    resolveSecond(makeTrace({ queries: [{ query: 'second run', result_count: 1 }], brain_writes: [], brain_note_writes: [] }));
+    expect(await screen.findByText('second run')).toBeTruthy();
+    expect(screen.queryByText('late run_1 undo error')).toBeNull();
   });
 });

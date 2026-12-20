@@ -146,8 +146,30 @@ export function KnowledgeSection({ host }: PluginSurfaceProps): ReactElement {
     let active = true;
     const triggerKey = refreshTick + reloadNonce;
     if (loadJson === undefined) return undefined;
-    void loadJson('status.json')
-      .then((raw) => { if (active && triggerKey >= 0) { setError(null); setStatus(parseKnowledgeStatus(raw)); } })
+    void Promise.all([loadJson('status.json'), loadJson('vectors/status.json').catch(() => null)])
+      .then(([raw, vecRaw]) => {
+        if (!active || triggerKey < 0) return;
+        const parsed = parseKnowledgeStatus(raw);
+        const vecObj = asObj(vecRaw);
+        const rtStatus = asObj(vecObj?.['vector_status']);
+        const rtAt = asNum(vecObj?.['updated_at_utc_ms']);
+        if (parsed !== null && parsed.vector_configured && rtStatus !== null && (parsed.indexed_at_utc_ms === null || rtAt === undefined || rtAt >= parsed.indexed_at_utc_ms)) {
+          const reason = asStr(rtStatus['reason']);
+          const behind_by = asNum(rtStatus['behind_by']);
+          setError(null);
+          setStatus({
+            ...parsed,
+            vector_status: {
+              ok: rtStatus['ok'] !== false,
+              ...(reason !== undefined ? { reason } : {}),
+              ...(behind_by !== undefined ? { behind_by } : {}),
+            },
+          });
+          return;
+        }
+        setError(null);
+        setStatus(parsed);
+      })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Failed to load Knowledge status.'); })
       .finally(() => { if (active) setLoading(false); });
     return (): void => { active = false; };

@@ -143,4 +143,26 @@ describe('model-free knowledge checks as a declared surface', () => {
       ['same', 'unchanged', '0', '0', '0'],
     ]);
   });
+
+  it('refuses to overwrite corrupt checks.json or runs.json', () => {
+    const { root, data } = seedWorkspace();
+    const checksFile = path.join(data, 'checks', 'checks.json');
+    const runsFile = path.join(data, 'checks', 'runs.json');
+    writeFile(data, 'checks/checks.json', '{not-json');
+
+    const keepRes = keepAsCheck({ workspaceRoot: root, pluginDataDir: data, args: { question: 'q', expected_notes: ['ops/Deploy Runbook.md'] } });
+    expect(keepRes).toMatchObject({ ok: false, error: 'corrupt_checks' });
+    expect(fs.readFileSync(checksFile, 'utf8')).toBe('{not-json');
+
+    const runBadChecks = runChecks({ workspaceRoot: root, pluginDataDir: data });
+    expect(runBadChecks).toMatchObject({ ok: false, error: 'corrupt_checks_data' });
+    expect(fs.readFileSync(checksFile, 'utf8')).toBe('{not-json');
+
+    keepAsCheck({ workspaceRoot: root, pluginDataDir: data, args: { id: 'ok', question: 'canary', expected_notes: ['ops/Deploy Runbook.md'] } });
+    fs.writeFileSync(checksFile, JSON.stringify({ schema_version: 1, checks: [{ id: 'ok', question: 'canary', expected_notes: ['ops/Deploy Runbook.md'] }] }), 'utf8');
+    writeFile(data, 'checks/runs.json', '{broken-runs');
+    const runBadRuns = runChecks({ workspaceRoot: root, pluginDataDir: data });
+    expect(runBadRuns).toMatchObject({ ok: false, error: 'corrupt_checks_data' });
+    expect(fs.readFileSync(runsFile, 'utf8')).toBe('{broken-runs');
+  });
 });

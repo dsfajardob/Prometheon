@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginSurfaceProps, PluginSurfaceScope, Value } from '@prometheon/contracts';
 import { Alert, AlertDescription, AlertTitle, Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
@@ -40,9 +40,17 @@ const asArr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const isUnavailableKind = (k: string): boolean => k === 'notes_unavailable' || k === 'notes_folder_unavailable' || k === 'unavailable';
 const isKeywordFallback = (f: KnowledgeTraceFallback): boolean => f.kind.startsWith('vector_') || f.kind === 'keyword_only' || f.kind === 'graph_keyword' || f.mode === 'graph_keyword';
 
+/** Normalizes a run ID to match the plugin's on-disk trace filename sanitizer. */
+function sanitizeRunId(raw: string): string {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120);
+  return cleaned.length > 0 ? cleaned : 'default';
+}
+
 /** Resolves the relative JSON trace path for a plugin surface scope. */
 export function traceFileForScope(scope: PluginSurfaceScope): string {
-  const runId = (scope.kind === 'inspector' || scope.kind === 'session') && scope.runId !== undefined && scope.runId.length > 0 ? scope.runId : 'default';
+  const runId = (scope.kind === 'inspector' || scope.kind === 'session') && scope.runId !== undefined && scope.runId.length > 0
+    ? sanitizeRunId(scope.runId)
+    : 'default';
   return `paths/${runId}.json`;
 }
 
@@ -184,9 +192,9 @@ function WriteRow(p: {
 export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactElement {
   const { loadJson, refreshTick = 0 } = host;
   const tracePath = traceFileForScope(scope);
-  const [trace, setTrace] = useState<KnowledgeTrace | null>(null);
-  const [loading, setLoading] = useState<boolean>(loadJson !== undefined);
-  const [error, setError] = useState<string | null>(null);
+  const tracePathRef = useRef<string>(tracePath);
+  tracePathRef.current = tracePath;
+  const [loaded, setLoaded] = useState<{ readonly path: string; readonly trace: KnowledgeTrace | null; readonly error: string | null }>({ path: '', trace: null, error: null });
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [undoneKeys, setUndoneKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [reloadNonce, setReloadNonce] = useState<number>(0);
@@ -196,26 +204,34 @@ export function KnowledgePathPanel({ host, scope }: PluginSurfaceProps): ReactEl
     const trigger = refreshTick + reloadNonce;
     if (loadJson === undefined) return undefined;
     void loadJson(tracePath)
-      .then((raw) => { if (active && trigger >= 0) { setError(null); setTrace(parseKnowledgeTrace(raw)); } })
-      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : 'Failed to load Knowledge path.'); })
-      .finally(() => { if (active) setLoading(false); });
+      .then((raw) => { if (active && trigger >= 0) setLoaded({ path: tracePath, trace: parseKnowledgeTrace(raw), error: null }); })
+      .catch((err: unknown) => { if (active) setLoaded({ path: tracePath, trace: null, error: err instanceof Error ? err.message : 'Failed to load Knowledge path.' }); });
     return (): void => { active = false; };
   }, [loadJson, tracePath, refreshTick, reloadNonce]);
 
   const handleUndo = useCallback(async (kind: 'state' | 'note', seq: number, actionId: 'brain_undo' | 'brain_undo_note', args: Value): Promise<void> => {
-    const token = `${tracePath}:${kind}:${String(seq)}`;
+    const requestPath = tracePath;
+    const token = `${requestPath}:${kind}:${String(seq)}`;
     setBusyKey(token);
-    setError(null);
+    setLoaded((prev) => (prev.path === requestPath ? { ...prev, error: null } : prev));
     try {
       const errMsg = extractActionError(await host.runAction(actionId, args));
-      if (errMsg !== null) { setError(errMsg); return; }
+      if (tracePathRef.current !== requestPath) return;
+      if (errMsg !== null) { setLoaded((prev) => ({ path: requestPath, trace: prev.path === requestPath ? prev.trace : null, error: errMsg })); return; }
       setUndoneKeys((prev) => new Set([...prev, token]));
       setReloadNonce((n) => n + 1);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to undo Brain write.');
-    } finally { setBusyKey(null); }
+      if (tracePathRef.current !== requestPath) return;
+      const message = err instanceof Error ? err.message : 'Failed to undo Brain write.';
+      setLoaded((prev) => ({ path: requestPath, trace: prev.path === requestPath ? prev.trace : null, error: message }));
+    } finally {
+      if (tracePathRef.current === requestPath) setBusyKey(null);
+    }
   }, [host, tracePath]);
 
+  const trace = loaded.path === tracePath ? loaded.trace : null;
+  const error = loaded.path === tracePath ? loaded.error : null;
+  const loading = loadJson !== undefined && loaded.path !== tracePath;
   const usage = summarizeKnowledgeUsage(trace);
   const displayError = error ?? (loadJson === undefined ? 'Knowledge trace storage is unavailable in this host.' : null);
 

@@ -332,9 +332,30 @@ function computeVectorStatus(workspaceRootReal, dataDir, rawSettings, entries, e
       if (baseChunks[c.chunk_id]?.content_hash !== c.content_hash) behindBy += 1;
     }
   }
-  return behindBy > 0
-    ? { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Vector index is behind by ${behindBy} ${behindBy === 1 ? 'chunk' : 'chunks'}.`, behind_by: behindBy } }
-    : { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: true, behind_by: 0 } };
+  if (behindBy > 0) {
+    return { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: false, reason: `Vector index is behind by ${behindBy} ${behindBy === 1 ? 'chunk' : 'chunks'}.`, behind_by: behindBy } };
+  }
+  const vecStatusFile = path.join(dataDir, 'vectors', 'status.json');
+  if (fs.existsSync(vecStatusFile)) {
+    try {
+      const rt = JSON.parse(fs.readFileSync(vecStatusFile, 'utf8'));
+      const sameTarget = (!rt?.workspace_root || rt.workspace_root === workspaceRootReal)
+        && (!rt?.model || rt.model === model)
+        && (!rt?.collection || rt.collection === col);
+      if (sameTarget && rt?.vector_status?.ok === false) {
+        return {
+          mode: 'graph_and_vectors',
+          vector_configured: true,
+          vector_status: {
+            ok: false,
+            reason: typeof rt.vector_status.reason === 'string' && rt.vector_status.reason ? rt.vector_status.reason : 'Vector search is currently unavailable.',
+            behind_by: 0,
+          },
+        };
+      }
+    } catch { /* ignore unreadable vector runtime status */ }
+  }
+  return { mode: 'graph_and_vectors', vector_configured: true, vector_status: { ok: true, behind_by: 0 } };
 }
 
 function buildStatusSummary(index, indexedAt, vectorInfo) {

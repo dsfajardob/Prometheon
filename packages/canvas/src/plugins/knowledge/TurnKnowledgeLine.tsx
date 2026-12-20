@@ -12,18 +12,19 @@ const KNOWLEDGE_PATH_SURFACE_ID = 'knowledge_path';
 export function TurnKnowledgeLine({ host, scope }: PluginSurfaceProps): ReactElement | null {
   const { loadJson, refreshTick = 0 } = host;
   const tracePath = traceFileForScope(scope);
-  const [trace, setTrace] = useState<KnowledgeTrace | null>(null);
+  const [loaded, setLoaded] = useState<{ readonly path: string; readonly trace: KnowledgeTrace | null }>({ path: '', trace: null });
 
   useEffect(() => {
     let active = true;
     const trigger = refreshTick;
     if (loadJson === undefined) return undefined;
     void loadJson(tracePath)
-      .then((raw) => { if (active && trigger >= 0) setTrace(parseKnowledgeTrace(raw)); })
-      .catch(() => { if (active) setTrace(null); });
+      .then((raw) => { if (active && trigger >= 0) setLoaded({ path: tracePath, trace: parseKnowledgeTrace(raw) }); })
+      .catch(() => { if (active) setLoaded({ path: tracePath, trace: null }); });
     return (): void => { active = false; };
   }, [loadJson, tracePath, refreshTick]);
 
+  const trace = loaded.path === tracePath ? loaded.trace : null;
   const usage = summarizeKnowledgeUsage(trace);
   if (!usage.used) return null;
 
