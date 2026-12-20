@@ -245,12 +245,51 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     assert_eq!(doc.config.rounds.len(), 0);
     assert_eq!(doc.config.turns.len(), 5);
     assert_eq!(doc.config.turns[0].output_name.as_deref(), Some("spec"));
-    assert_eq!(doc.config.turns[0].conversation_turns, Some(4));
+    // Spec runs PM then Architect once each, checked by its QA node and locked.
+    assert_eq!(doc.config.turns[0].conversation_turns, None);
+    assert_eq!(
+        doc.config.turns[0].check_by.as_ref().map(|n| n.as_str()),
+        Some("agent-qa-spec")
+    );
     assert_eq!(doc.config.turns[1].output_name.as_deref(), Some("cards"));
-    assert_eq!(doc.config.loops.len(), 1);
+    assert_eq!(doc.config.loops.len(), 2);
     assert_eq!(doc.config.loops[0].node_id.as_str(), "dev-loop");
+    assert_eq!(doc.config.loops[1].node_id.as_str(), "int-loop");
     assert!(!doc.config.agents.is_empty());
     assert!(!doc.config.connections.is_empty());
+
+    // A step's conversation turns reach the config file: a flow saved from the template with
+    // a four-turn Spec conversation.
+    let mut talking = templates
+        .iter()
+        .find(|t| t.id.as_str() == "tpl_software_factory")
+        .ok_or("missing tpl_software_factory template")?
+        .clone();
+    talking.id = FlowId::from("flw_talking_spec");
+    let meta = talking.ui_meta.as_mut().ok_or("template ui_meta")?;
+    meta.is_template = false;
+    meta.config_file_path = None;
+    meta.turns
+        .first_mut()
+        .ok_or("template has no step")?
+        .conversation_turns = Some(4);
+    let (put_status, _): (_, FlowGraph) = send_json(
+        &daemon,
+        Method::PUT,
+        "/api/flows/flw_talking_spec",
+        Some(serde_json::to_value(&talking)?),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK);
+    let (talk_status, talk_doc): (_, FlowConfigFileDocument) = send_json(
+        &daemon,
+        Method::GET,
+        "/api/flows/flw_talking_spec/config-file",
+        None,
+    )
+    .await?;
+    assert_eq!(talk_status, StatusCode::OK);
+    assert_eq!(talk_doc.config.turns[0].conversation_turns, Some(4));
 
     daemon.shutdown().await;
     Ok(())
@@ -270,7 +309,7 @@ async fn duplicate_and_delete_flow_template_persists_on_disk_and_stays_deleted()
     .await?;
     assert_eq!(dup_status, StatusCode::CREATED);
     assert_ne!(duplicated.id, FlowId::from("tpl_software_factory"));
-    assert_eq!(duplicated.name, "Software Factory Copy");
+    assert_eq!(duplicated.name, "Standard product team Copy");
     assert!(flow_template_config_path(data_dir.path(), &duplicated.id).exists());
 
     let (list_status, all_templates): (_, Vec<FlowGraph>) =

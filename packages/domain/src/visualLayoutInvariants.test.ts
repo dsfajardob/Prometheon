@@ -585,7 +585,24 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
 
     const sfContainers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
     expect(sfContainers).toHaveLength(5);
-    expect(sfContainers[4]?.consultAgentNames).toEqual(['Architect', 'PM']);
+    // Talk lines draw no consult footer; the footer is checked on a copy whose Integration
+    // developers consult the Architect and the PM by name.
+    expect(sfContainers[4]?.consultAgentNames).toEqual([]);
+    const consultingSf: FlowGraph = {
+      ...sf,
+      nodes: sf.nodes.map((n) =>
+        (n.id === 'agent-backend-int' || n.id === 'agent-frontend-int') &&
+        n.ui_meta !== undefined &&
+        n.ui_meta !== null
+          ? { ...n, ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] } }
+          : n,
+      ),
+    };
+    assertGraphVisualInvariants('Consulting Standard product team', consultingSf);
+    expect(
+      turnRoundFlowEngine.computeTurnGroupContainers(consultingSf)[4]
+        ?.consultAgentNames,
+    ).toEqual(['Architect', 'PM']);
     expect(countContainerRows(sfContainers)).toBe(2);
 
     expect(

@@ -139,7 +139,7 @@ describe('Step DAG timeline rail', () => {
     const preview = screen.getByTestId('timeline-step-preview');
     expect(preview.textContent).toContain('3 Implementation');
     expect(preview.textContent).toContain('Backend Dev');
-    expect(preview.textContent).toContain('Repeats up to 5 rounds');
+    expect(preview.textContent).toContain('Repeats up to 3 rounds');
     expect(preview.textContent).toContain('implementation · Code');
     expect(useStepHoverStore.getState().hoveredStepId).toBe('turn_3_impl');
 
