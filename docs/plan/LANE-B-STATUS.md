@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED` done; `STATE`: `STATE-01..02` merged on feature, dispatching `STATE-03`.
-- Sub-agent: `STATE-03` (default `dispatch.sh` routing).
+- B0 complete (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED` done; `STATE`: `STATE-01..03` merged on feature, preparing `STATE-04`.
+- No sub-agents running.
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint` warnings on `dev` (`7ecf11c7`).
@@ -22,6 +22,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
 - `B0-04` (`flow-tauri` `on_download` + `DataStorageSection.tsx` deferred blob revoke).
 - `B0-03A` (additive contract + Line A file hooks): `PluginRefusal::PluginUninstalling` (`crates/flow-contracts/src/plugins.rs`, `bindings.ts`), `crates/flow-daemon/src/{agent_configs.rs,projects_routes.rs,flow_configs.rs,plugin_host_routes.rs}`.
+- `STATE-03` (additive contract + plugin host hooks, `PASS WITH FOLLOW-UPS`): `FlowGraphUiMeta.requested_brain_write_node_ids` (`crates/flow-contracts/src/lib.rs`, `bindings.ts`), `plugin_enablement.rs`, `library_inject.rs`, `flow_portability.rs`, `flow_configs.rs`, `run_manager.rs`, `plugin_context.rs`.
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
@@ -56,7 +57,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| STATE-03 | B | implementing | — | — | task/STATE-03 | 2026-12-19 |
+| STATE-04 | B | queued | — | — | feature/EPC-010-STATE | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
@@ -65,4 +66,4 @@ on `dev` is what Line A last merged. Under 6 KB.
 - 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-19 21:38 -05 (`agy usage`): Gemini Weekly 98% rem, 5h 94% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
 - 2026-12-19 22:15 -05 (`agy usage`): Gemini Weekly 97% rem, 5h 93% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- Runs per task: `KNOW-01..04` 1 ea; `KNOW-05..06` 1 ea (gate/smoke 0; `PASS WITH FOLLOW-UPS`); `STATE-01..02` 1 ea (default; gate/smoke 0).
+- Runs per task: `KNOW-01..04` 1 ea; `KNOW-05..06` 1 ea; `STATE-01..03` 1 ea (`STATE-03` review `PASS WITH FOLLOW-UPS`, gate `--rust` 0).
