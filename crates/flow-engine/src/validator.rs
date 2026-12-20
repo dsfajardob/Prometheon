@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::conditions::{ConditionError, parse_condition};
+use crate::{
+    conditions::{ConditionError, parse_condition},
+    session_engine::advice::may_carry_stops_yolo,
+};
 use flow_contracts::{
     EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
     is_safe_relative_path,
@@ -186,8 +189,9 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
 
 /// Validates an authored [`FlowGraph`]: enforces all structural rules of [`validate_flow`],
 /// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`],
-/// and rejects any agent `output_globs` entry or node `owned_paths` entry outside the
-/// workspace with [`ValidationError::InvalidOutputGlob`].
+/// rejects any agent `output_globs` entry or node `owned_paths` entry outside the
+/// workspace with [`ValidationError::InvalidOutputGlob`], and rejects `stops_yolo` on any node
+/// that is not an adviser, switched on or off, with [`ValidationError::InvalidStopsYolo`].
 pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
     for node in &graph.nodes {
@@ -200,6 +204,16 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
                     pattern: path.clone(),
                 });
             }
+        }
+        if node
+            .ui_meta
+            .as_ref()
+            .is_some_and(|m| m.stops_yolo.is_some())
+            && !may_carry_stops_yolo(graph, node)
+        {
+            errors.push(ValidationError::InvalidStopsYolo {
+                node_id: node.id.clone(),
+            });
         }
         match &node.kind {
             NodeKind::Harness { .. } => errors.push(ValidationError::RawCommandNode {
@@ -828,5 +842,175 @@ mod tests {
                 node_id: NodeId::from("raw_worker"),
             }])
         );
+    }
+
+    #[test]
+    fn validate_authored_flow_refuses_stops_yolo_on_non_adviser() {
+        use flow_contracts::{
+            CodeLanguage, FlowGraphUiMeta, FlowNodeUiMeta, FlowTurnDef, OutputKind, StepId,
+        };
+        use serde_json::json;
+
+        let mk_step = |id: &str, extra: serde_json::Value| -> FlowTurnDef {
+            let mut v = json!({
+                "id": id, "order_index": 1, "title": id, "description": "", "output_kind": "Verdict"
+            });
+            if let (Some(dst), Some(src)) = (v.as_object_mut(), extra.as_object()) {
+                dst.extend(src.clone());
+            }
+            serde_json::from_value(v).unwrap_or_else(|e| panic!("step fixture: {e}"))
+        };
+        let ui_meta = Some(FlowGraphUiMeta {
+            turns: vec![
+                mk_step(
+                    "s_gate",
+                    json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } }),
+                ),
+                mk_step("s_plain", json!({ "step_mode": "per_card_loop" })),
+                mk_step("s_whole", json!({ "gate": { "kind": "approve_card" } })),
+            ],
+            ..Default::default()
+        });
+        let mk_agent = |id: &str,
+                        turn: Option<&str>,
+                        out: Option<OutputKind>,
+                        enabled: Option<bool>,
+                        stops_yolo: Option<bool>| {
+            let mut node = make_node(
+                id,
+                NodeKind::Agent {
+                    agent_id: None,
+                    overrides: None,
+                    output_globs: Vec::new(),
+                    required_output: out,
+                },
+            );
+            node.ui_meta = Some(FlowNodeUiMeta {
+                turn_id: turn.map(StepId::from),
+                enabled,
+                stops_yolo,
+                ..Default::default()
+            });
+            node
+        };
+        let mut code_node = make_node(
+            "n_code",
+            NodeKind::Code {
+                language: CodeLanguage::Python,
+                script: String::new(),
+                output_kind: OutputKind::Verdict,
+                writes_code: false,
+                timeout_secs: 30,
+                env_names: Vec::new(),
+                reviewed: true,
+            },
+        );
+        code_node.ui_meta = Some(FlowNodeUiMeta {
+            turn_id: Some(StepId::from("s_gate")),
+            stops_yolo: Some(false),
+            ..Default::default()
+        });
+
+        let cases = [
+            (
+                "adviser false passes",
+                mk_agent(
+                    "a_ok_f",
+                    Some("s_gate"),
+                    Some(OutputKind::Verdict),
+                    None,
+                    Some(false),
+                ),
+                true,
+            ),
+            (
+                "adviser true passes",
+                mk_agent(
+                    "a_ok_t",
+                    Some("s_gate"),
+                    Some(OutputKind::Verdict),
+                    None,
+                    Some(true),
+                ),
+                true,
+            ),
+            (
+                "non-adviser unset passes",
+                mk_agent(
+                    "a_unset",
+                    Some("s_plain"),
+                    Some(OutputKind::Text),
+                    None,
+                    None,
+                ),
+                true,
+            ),
+            (
+                "non-verdict agent refused",
+                mk_agent(
+                    "a_text",
+                    Some("s_gate"),
+                    Some(OutputKind::Text),
+                    None,
+                    Some(false),
+                ),
+                false,
+            ),
+            (
+                "adviser switched off keeps its switch",
+                mk_agent(
+                    "a_off",
+                    Some("s_gate"),
+                    Some(OutputKind::Verdict),
+                    Some(false),
+                    Some(false),
+                ),
+                true,
+            ),
+            (
+                "ungated step refused",
+                mk_agent(
+                    "a_plain",
+                    Some("s_plain"),
+                    Some(OutputKind::Verdict),
+                    None,
+                    Some(true),
+                ),
+                false,
+            ),
+            (
+                "non-per-card step refused",
+                mk_agent(
+                    "a_whole",
+                    Some("s_whole"),
+                    Some(OutputKind::Verdict),
+                    None,
+                    Some(false),
+                ),
+                false,
+            ),
+            (
+                "no step refused",
+                mk_agent(
+                    "a_orphan",
+                    None,
+                    Some(OutputKind::Verdict),
+                    None,
+                    Some(false),
+                ),
+                false,
+            ),
+            ("non-agent code node refused", code_node, false),
+        ];
+        for (label, node, ok) in cases {
+            let mut graph = make_graph(vec![node.clone()], Vec::new());
+            graph.ui_meta = ui_meta.clone();
+            let want = if ok {
+                Ok(())
+            } else {
+                Err(vec![ValidationError::InvalidStopsYolo { node_id: node.id }])
+            };
+            assert_eq!(validate_authored_flow(&graph), want, "{label}");
+        }
     }
 }

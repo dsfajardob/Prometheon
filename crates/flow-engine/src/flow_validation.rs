@@ -232,6 +232,7 @@ impl<'a> V<'a> {
             AgentNotRunnable { node_id, .. } => ("agent_not_runnable", Some(node_id), None),
             RawCommandNode { node_id } => ("raw_command_node", Some(node_id), None),
             InvalidOutputGlob { node_id, .. } => ("invalid_output_glob", Some(node_id), None),
+            InvalidStopsYolo { node_id } => ("invalid_stops_yolo", Some(node_id), None),
         };
         err!(self, code, msg, node_id: n, edge_id: e);
     }
