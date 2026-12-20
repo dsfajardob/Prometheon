@@ -50,9 +50,9 @@ struct UpdateSessionPinsBody {
     #[serde(default)]
     pinned: Option<bool>,
     #[serde(default)]
-    pin: Vec<PinDashboardMetricRequest>,
+    pin: Option<Vec<PinDashboardMetricRequest>>,
     #[serde(default)]
-    unpin: Vec<String>,
+    unpin: Option<Vec<String>>,
 }
 
 fn field_err(
@@ -94,27 +94,37 @@ fn validate_pin_requests(
                 format!("Duplicate pin_name '{name}'"),
             ));
         }
-        if req
-            .label
-            .as_deref()
-            .is_some_and(|l| l.trim().len() > MAX_PIN_LABEL_BYTES)
-        {
-            errors.push(field_err(
-                format!("{prefix}[{idx}].label"),
-                "too_long",
-                format!("label exceeds {MAX_PIN_LABEL_BYTES} bytes"),
-            ));
+        if let Some(label) = req.label.as_deref() {
+            let trimmed = label.trim();
+            if trimmed.is_empty() {
+                errors.push(field_err(
+                    format!("{prefix}[{idx}].label"),
+                    "invalid",
+                    "label must not be whitespace-only",
+                ));
+            } else if trimmed.len() > MAX_PIN_LABEL_BYTES {
+                errors.push(field_err(
+                    format!("{prefix}[{idx}].label"),
+                    "too_long",
+                    format!("label exceeds {MAX_PIN_LABEL_BYTES} bytes"),
+                ));
+            }
         }
-        if req
-            .unit
-            .as_deref()
-            .is_some_and(|u| u.trim().len() > MAX_PIN_UNIT_BYTES)
-        {
-            errors.push(field_err(
-                format!("{prefix}[{idx}].unit"),
-                "too_long",
-                format!("unit exceeds {MAX_PIN_UNIT_BYTES} bytes"),
-            ));
+        if let Some(unit) = req.unit.as_deref() {
+            let trimmed = unit.trim();
+            if trimmed.is_empty() {
+                errors.push(field_err(
+                    format!("{prefix}[{idx}].unit"),
+                    "invalid",
+                    "unit must not be whitespace-only",
+                ));
+            } else if trimmed.len() > MAX_PIN_UNIT_BYTES {
+                errors.push(field_err(
+                    format!("{prefix}[{idx}].unit"),
+                    "too_long",
+                    format!("unit exceeds {MAX_PIN_UNIT_BYTES} bytes"),
+                ));
+            }
         }
     }
     if errors.is_empty() {
@@ -129,10 +139,70 @@ fn validate_pin_requests(
 
 fn body_to_update(body: UpdateSessionPinsBody) -> Result<SessionPinsUpdate, Spec002ApiError> {
     if let Some(pins) = body.pins {
+        let mut mixed = Vec::new();
+        for (present, field) in [
+            (body.pin_name.is_some(), "pin_name"),
+            (body.label.is_some(), "label"),
+            (body.unit.is_some(), "unit"),
+            (body.pinned.is_some(), "pinned"),
+            (body.pin.is_some(), "pin"),
+            (body.unpin.is_some(), "unpin"),
+        ] {
+            if present {
+                mixed.push(field_err(
+                    field,
+                    "conflict",
+                    format!("'{field}' cannot be combined with 'pins'"),
+                ));
+            }
+        }
+        if !mixed.is_empty() {
+            return Err(Spec002ApiError::unprocessable(
+                "Session pin update validation failed",
+                mixed,
+            ));
+        }
         validate_pin_requests("pins", &pins, true)?;
         return Ok(SessionPinsUpdate::Replace(pins));
     }
     if let Some(pin_name) = body.pin_name {
+        let mut mixed = Vec::new();
+        if body.pin.is_some() {
+            mixed.push(field_err(
+                "pin",
+                "conflict",
+                "'pin' cannot be combined with 'pin_name'",
+            ));
+        }
+        if body.unpin.is_some() {
+            mixed.push(field_err(
+                "unpin",
+                "conflict",
+                "'unpin' cannot be combined with 'pin_name'",
+            ));
+        }
+        if body.pinned == Some(false) {
+            if body.label.is_some() {
+                mixed.push(field_err(
+                    "label",
+                    "conflict",
+                    "'label' cannot be combined with pinned=false",
+                ));
+            }
+            if body.unit.is_some() {
+                mixed.push(field_err(
+                    "unit",
+                    "conflict",
+                    "'unit' cannot be combined with pinned=false",
+                ));
+            }
+        }
+        if !mixed.is_empty() {
+            return Err(Spec002ApiError::unprocessable(
+                "Session pin update validation failed",
+                mixed,
+            ));
+        }
         let trimmed = pin_name.trim();
         if trimmed.is_empty() {
             return Err(Spec002ApiError::unprocessable(
@@ -172,9 +242,30 @@ fn body_to_update(body: UpdateSessionPinsBody) -> Result<SessionPinsUpdate, Spec
             }
         });
     }
-    validate_pin_requests("pin", &body.pin, false)?;
-    let blank: Vec<_> = body
-        .unpin
+    let mut stray = Vec::new();
+    for (present, field) in [
+        (body.label.is_some(), "label"),
+        (body.unit.is_some(), "unit"),
+        (body.pinned.is_some(), "pinned"),
+    ] {
+        if present {
+            stray.push(field_err(
+                field,
+                "conflict",
+                format!("'{field}' requires 'pin_name'"),
+            ));
+        }
+    }
+    if !stray.is_empty() {
+        return Err(Spec002ApiError::unprocessable(
+            "Session pin update validation failed",
+            stray,
+        ));
+    }
+    let pin = body.pin.unwrap_or_default();
+    let unpin = body.unpin.unwrap_or_default();
+    validate_pin_requests("pin", &pin, true)?;
+    let blank: Vec<_> = unpin
         .iter()
         .enumerate()
         .filter(|(_, n)| n.trim().is_empty())
@@ -192,10 +283,7 @@ fn body_to_update(body: UpdateSessionPinsBody) -> Result<SessionPinsUpdate, Spec
             blank,
         ));
     }
-    Ok(SessionPinsUpdate::Delta {
-        pin: body.pin,
-        unpin: body.unpin,
-    })
+    Ok(SessionPinsUpdate::Delta { pin, unpin })
 }
 
 async fn get_session_dashboard(

@@ -32,6 +32,7 @@ pub mod conversations_db;
 pub mod conversations_routes;
 pub mod custom_agents_routes;
 pub mod dashboard_db;
+pub mod dashboard_recorder;
 pub mod dashboard_routes;
 pub mod db;
 pub mod definition_history;
