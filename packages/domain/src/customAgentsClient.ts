@@ -38,13 +38,13 @@ export interface CustomAgentsApiClient {
   getFactoryAgentHelperUrl(): string;
 }
 
-const parseContractInput = (v: unknown, f: string): CustomAgentContractInput => {
+export const parseContractInput = (v: unknown, f: string): CustomAgentContractInput => {
   const r = expectRecord(v, f);
   const desc = expectNullableString(r['description'], `${f}.description`);
   return { name: expectString(r['name'], `${f}.name`), field_type: expectString(r['field_type'], `${f}.field_type`), required: expectBoolean(r['required'], `${f}.required`), ...(r['description'] !== undefined ? { description: desc } : {}) };
 };
 
-const parseContractOutput = (v: unknown, f: string): CustomAgentContractOutput => {
+export const parseContractOutput = (v: unknown, f: string): CustomAgentContractOutput => {
   const r = expectRecord(v, f);
   const desc = expectNullableString(r['description'], `${f}.description`);
   return { name: expectString(r['name'], `${f}.name`), field_type: expectString(r['field_type'], `${f}.field_type`), ...(r['description'] !== undefined ? { description: desc } : {}) };

@@ -24,13 +24,14 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
-    CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind, EventFilter,
-    EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph, FlowId,
-    FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId, IdentityOverview,
-    InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
-    RunDetailsResponse, RunStatus, Session, SessionCheckpoint, SessionEvent, SessionStatus,
-    ToolPermissions, card_branch_name, default_ports_for_kind, ports, session_branch_name,
+    Actor, AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CardMoveReason,
+    CliProviderDetector, CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind,
+    EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
+    FlowId, FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId,
+    IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
+    OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionStatus, ToolPermissions, TurnStatus, card_branch_name,
+    default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
@@ -1231,10 +1232,12 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
     Ok(())
 }
 
-/// Both cards wait in Blocked for an identity; the user sets one and moves them back. Whichever
-/// merges first goes Done; the other now conflicts with it, which is its agent's to fix: it is
-/// sent back to work (its unit runs again, told why), never held in Blocked for good, and ends
-/// failed once its repair conflicts too, so the session waits on nothing. Which card wins is up
+/// Both cards wait in Blocked for an identity; the user sets one and lets the session go on
+/// (a pause and a resume wake its driver; no card is moved by hand): the merges are tried
+/// again. Whichever merges first goes Done; the other now conflicts with it, which is its
+/// agent's to fix: it is sent back to work (its unit runs again, told why), never held in
+/// Blocked for good, and ends failed once its repair conflicts too, so the session waits on
+/// nothing. Which card wins is up
 /// to the scheduler, so the test names them only once one has failed.
 async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     d: &RunningDaemon,
@@ -1245,13 +1248,12 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     git(ws, &["config", "user.name", "T"])?;
     git(ws, &["config", "user.email", "t@example.invalid"])?;
     let uri = format!("/api/sessions/{}", s.id);
-    let (_, body) = send(d, Method::GET, &uri, None).await?;
-    let session: Session = serde_json::from_value(body)?;
-    for card in &session.cards {
-        let patch = json!({ "column": "InProgress" });
-        let card_uri = format!("{uri}/cards/{}", card.id);
-        let (status, body) = send(d, Method::PATCH, &card_uri, Some(patch)).await?;
-        assert_eq!(status, StatusCode::OK, "{body}");
+    for control in ["pause", "resume"] {
+        if control == "resume" {
+            status_is(d, s, SessionStatus::Paused).await?;
+        }
+        let (status, body) = send(d, Method::POST, &format!("{uri}/{control}"), None).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{control}: {body}");
     }
     let mut ended = None;
     for _ in 0..1200 {
@@ -1286,12 +1288,157 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     let lead = format!("{} was not merged into ", loser.code);
     let sent = (activity.iter()).any(|a| a.starts_with(&lead) && a.contains("Its agent is asked"));
     assert!(sent, "{activity:?}");
+    // Out of Blocked by the run: the winner finished, the loser sent back to its agent.
+    let log = session_log(store, s).await?;
+    let moved_out = |card: &SessionCard| -> Vec<_> {
+        let out = log.iter().filter_map(|e| {
+            if let SessionEvent::CardMoved {
+                card_id,
+                from: BoardColumn::Blocked,
+                to,
+                by,
+                reason,
+                ..
+            } = e
+                && card_id == &card.id
+            {
+                Some((*to, by.clone(), *reason))
+            } else {
+                None
+            }
+        });
+        out.collect()
+    };
+    let finished = (
+        BoardColumn::Done,
+        Actor::System,
+        Some(CardMoveReason::Finished),
+    );
+    let sent_back = (
+        BoardColumn::InProgress,
+        Actor::System,
+        Some(CardMoveReason::SentBackToFix),
+    );
+    assert_eq!(moved_out(winner), [finished]);
+    assert_eq!(moved_out(loser), [sent_back]);
     let session_branch = session_branch_name(&s.id);
     for (code, merged) in [(winner.code.as_str(), true), (loser.code.as_str(), false)] {
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
         let is = git(ws, &["merge-base", "--is-ancestor", &name, &session_branch]);
         assert_eq!(is.is_ok(), merged, "{code}");
     }
+    Ok(())
+}
+
+/// A person returns K-1 to the Backlog, with a comment, while its fake CLI works on it: the
+/// CLI's process is gone, the card is on the Backlog with the move logged as the person's
+/// return, its branch and worktree stay, and the round goes on without it: K-2 is merged and
+/// Done, the step completes and K-1 never runs again in it.
+#[tokio::test]
+async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it() -> TestResult {
+    if !isolated_git("a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (pid_file, go) = (root.join("k1.pid"), root.join("go"));
+    let arms = format!(
+        r#"*"Card K-1:"*) echo $$ > '{}'; echo one > one.txt; i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;; *"Card K-2:"*) echo two > two.txt ;;"#,
+        pid_file.display(),
+        go.display()
+    );
+    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], json!({})).await?;
+    let mut pid = String::new();
+    for _ in 0..300 {
+        pid = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !pid.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!pid.is_empty(), "K-1's CLI never started");
+    let uri = format!("/api/sessions/{}", s.id);
+    let session: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+    let k1 = (session.cards.iter())
+        .find(|c| c.code == "K-1")
+        .ok_or("no K-1")?;
+    let back = format!("{uri}/cards/{}/return", k1.id);
+    let (status, body) = send(&d, Method::POST, &back, Some(json!({"comment": "Not now"}))).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut gone = false;
+    for _ in 0..100 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if !alive.success() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "K-1's CLI {pid} outlived the return");
+    let done = completed(&d, &s).await?;
+    let column = |code: &str| {
+        (done.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.column)
+    };
+    assert_eq!(
+        (column("K-1"), column("K-2")),
+        (Some(BoardColumn::Backlog), Some(BoardColumn::Done))
+    );
+    let moves: Vec<_> = (session_log(&store, &s).await?.into_iter())
+        .filter_map(|e| {
+            if let SessionEvent::CardMoved {
+                card_id,
+                from,
+                to,
+                by,
+                reason,
+                comment,
+                ..
+            } = e
+                && card_id == k1.id
+            {
+                Some((from, to, by, reason, comment))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let returned = (BoardColumn::Backlog, BoardColumn::Backlog, Actor::User);
+    let why = (Some(CardMoveReason::Returned), Some("Not now".to_owned()));
+    assert_eq!(moves, [(returned.0, returned.1, returned.2, why.0, why.1)]);
+    // Its one attempt in the round, ended by the return; the step completed without it.
+    let k1_attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .filter(|c| c.card_id.as_ref() == Some(&k1.id))
+        .map(|c| (c.attempt.get(), c.state))
+        .collect();
+    assert_eq!(k1_attempts, [(1, CardExecutionState::Failed)]);
+    assert!(
+        done.turns.iter().all(|t| t.status == TurnStatus::Done),
+        "{:?}",
+        done.turns
+    );
+    let branch = card_branch_name(&s.id, "K-1").ok_or("no name")?;
+    git(
+        &ws,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )?;
+    let worktrees = git(&ws, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        worktrees.contains(&format!("branch refs/heads/{branch}")),
+        "{worktrees}"
+    );
+    let session_branch = session_branch_name(&s.id);
+    let k2 = card_branch_name(&s.id, "K-2").ok_or("no name")?;
+    git(&ws, &["merge-base", "--is-ancestor", &k2, &session_branch])?;
+    d.shutdown().await;
     Ok(())
 }
 

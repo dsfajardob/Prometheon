@@ -15,19 +15,20 @@ use axum::http::StatusCode;
 use crate::card_git::{CardCommitsCache, announce_card_git, read_card_git};
 use flow_contracts::{
     APP_BRANCH_PREFIX, Actor, AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash,
-    BoardColumn, CardExecutionState as Cp, CardId, CardSize, CardWorktree, CommitAuthorMode,
-    ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord,
-    EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings,
-    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
-    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
-    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
-    OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunId,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft,
-    TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage,
-    ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name,
-    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    BoardColumn, CardExecutionState as Cp, CardId, CardMoveReason, CardSize, CardWorktree,
+    CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome,
+    DeliveryRecord, EventFilter, EventPayload, EventStore, FindingSeverity, FlowGateRole,
+    FlowGraph, FlowSettings, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
+    GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
+    MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
+    RoundTeamSummary, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
+    SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
+    SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
+    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
+    generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
@@ -36,6 +37,7 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
+        cards::{MoveRefused, Mover, check_move},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -120,7 +122,8 @@ pub(crate) enum Answer {
     CardDeleted(Result<(), DriverRefusal>),
     /// The delivery's record with its taken-back mark, or why nothing was changed.
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
-    /// The cards went back to the Backlog, or why none did.
+    /// The cards went back to the Backlog (put back after a take-back, or returned by a
+    /// person), or why none did.
     Requeued(Result<(), DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
@@ -509,6 +512,9 @@ struct Driver {
     card_commits: CardCommitsCache,
     /// Runs, merges or deliveries may have moved card branches since they were last read.
     card_git_dirty: bool,
+    /// The runs cut because a person returned their card to the Backlog: their attempt is
+    /// already recorded, and when they end nothing more is.
+    returned_runs: BTreeSet<RunId>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -542,6 +548,8 @@ const PAUSE_DRAINED: &str =
     "Paused before the step finished; it runs again when the session resumes";
 /// Why stop now cut a run: its next attempt takes over the review gates it waited at.
 const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resumes";
+/// Why a run ended when a person returned its card to the Backlog.
+const RETURNED_CUT: &str = "Stopped: the card was returned to the Backlog";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
 /// `true` when YOLO stopped on a plan limit.
@@ -629,6 +637,9 @@ impl Driver {
             // next start finds it interrupted, its review gates still waiting.
             if self.runs.stopping() {
                 return Ok(());
+            }
+            if self.let_go(&key).await? {
+                continue;
             }
             self.finishing = Some(key.clone());
             let turn_id = key.turn_id.clone();
@@ -1432,6 +1443,7 @@ impl Driver {
             checking: JoinSet::new(),
             card_commits: CardCommitsCache::new(),
             card_git_dirty: true,
+            returned_runs: BTreeSet::new(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1464,6 +1476,26 @@ impl Driver {
             .filter(|c| waiting.contains(&c.id))
         {
             card.column = BoardColumn::Done;
+        }
+        // Cards a person returned to the Backlog in this round stay out of it, as they do
+        // while the driver lives.
+        let mut returned = BTreeSet::new();
+        for event in &log {
+            if let SessionEvent::CardMoved {
+                card_id,
+                reason: Some(CardMoveReason::Returned),
+                ..
+            } = event
+            {
+                returned.insert(card_id.clone());
+            } else if let SessionEvent::RoundStarted { .. } = event {
+                returned.clear();
+            }
+        }
+        for card_id in returned {
+            if let Err(err) = driver.apply(EngineEvent::CardReturned { card_id }) {
+                tracing::warn!(session = %sid, error = %err, "a returned card was left out");
+            }
         }
         driver.recover_take_backs().await;
         driver.recover_deliveries().await;
@@ -1667,7 +1699,8 @@ impl Driver {
                 }
                 self.complete_turn(&turn_id).await?;
             }
-            EngineCommand::MoveCard { card_id, to } => {
+            // The engine moves a card only to Done, once every step that covers it approved it.
+            EngineCommand::MoveCard { card_id, .. } => {
                 let Some(from) = self
                     .state
                     .cards
@@ -1681,39 +1714,20 @@ impl Driver {
                 // user can unblock leaves it in Blocked ("Needs you"), not Done, not rejected
                 // and with no run started; the merge is tried again on the next pass. One its
                 // agent must fix (a conflict, a forbidden file) sends the card back to work.
-                if to == BoardColumn::Done
-                    && let Some((why, agents)) = self.merge_before_done(&card_id).await?
-                {
+                if let Some((why, agents)) = self.merge_before_done(&card_id).await? {
                     if agents && self.send_card_back(&card_id, from, &why).await? {
                         self.replan = true;
                         return Ok(true);
                     }
                     self.merge_held = true;
                     if from != BoardColumn::Blocked {
-                        self.block_card(&card_id, from, why).await?;
+                        self.block_card(&card_id, why).await?;
                     }
                     return Ok(false);
                 }
-                self.apply(EngineEvent::CardMoved {
-                    card_id: card_id.clone(),
-                    to,
-                })?;
-                let event = SessionEvent::CardMoved {
-                    card_id: card_id.clone(),
-                    from,
-                    to,
-                    by: Actor::System,
-                    previous_branch_head: None,
-                };
-                self.edit(|s| {
-                    s.cards
-                        .iter_mut()
-                        .filter(|c| c.id == card_id)
-                        .for_each(|c| c.column = to)
-                })
-                .await?;
-                self.event(event, None).await?;
-                if to == BoardColumn::Done {
+                let finished = CardMoveReason::Finished;
+                let moved = self.move_card(&card_id, finished, Mover::Run, None, None, |_| {});
+                if moved.await?.is_ok() {
                     let merged = DeliveryTrigger::CardMerged { regression: false };
                     self.deliver_when_due(&[merged]).await;
                 }
@@ -1998,6 +2012,8 @@ impl Driver {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
             Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
+        } else if let SessionCommand::ReturnCard { card_id, comment } = command {
+            Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
         } else if let SessionCommand::DeliveryTimingChanged = command {
             self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
                 .await;
@@ -2007,6 +2023,81 @@ impl Driver {
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    /// A person returns the card to the Backlog ([`check_move`] from [`Self::ruled_column`]):
+    /// each run of it going is cut as a cancel cuts a run, its attempt recorded as stopped by
+    /// the return (never retried, holding nothing), then the card moves with its `CardMoved`
+    /// and the engine lets go of it for this round ([`EngineEvent::CardReturned`]). Its branch,
+    /// worktree and commits stay. Refused, with nothing changed, as the rule refuses.
+    async fn return_card(
+        &mut self,
+        card_id: &CardId,
+        comment: Option<String>,
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
+        let returned = CardMoveReason::Returned;
+        let ruled = self.ruled_column(card_id, card.column);
+        if let Err(refused) = check_move(returned, Mover::Person, ruled) {
+            return Ok(Err(("card_not_returned", refused.to_string())));
+        }
+        let going: Vec<(UnitKey, RunId)> = (self.run_ids.iter())
+            .filter(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(*run))
+            .map(|(k, run)| (k.clone(), run.clone()))
+            .collect();
+        let mut cut = Vec::new();
+        for (key, run_id) in going {
+            let _ = self.runs.cancel_run(&run_id).await;
+            self.live.remove(&run_id);
+            let text = Some(RETURNED_CUT.to_owned());
+            self.save_attempt(&key, Cp::Failed, text, None).await?;
+            cut.push(run_id);
+        }
+        // Only a written return lets go of its cut runs; else they end as a cancelled run does.
+        let moved = self.move_card(card_id, returned, Mover::Person, comment, None, |_| {});
+        if let Err(refused) = moved.await? {
+            return Ok(Err(("card_not_returned", refused.to_string())));
+        }
+        self.returned_runs.extend(cut);
+        let card_id = card_id.clone();
+        self.apply(EngineEvent::CardReturned { card_id })?;
+        Ok(Ok(()))
+    }
+
+    /// The column the rule decides a person's move of the card from: the stored one, except
+    /// that a card the run works on this round is In progress, wherever the store keeps it
+    /// (the run moves a card only on to Done or Blocked).
+    fn ruled_column(&self, card_id: &CardId, stored: BoardColumn) -> BoardColumn {
+        let round = self.state.round;
+        let open = self.state.open_cards().any(|c| &c.id == card_id);
+        let worked = (self.state.units.iter())
+            .any(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
+        if stored == BoardColumn::Backlog && open && worked {
+            BoardColumn::InProgress
+        } else {
+            stored
+        }
+    }
+
+    /// When the run of `key` that ended was cut by a return to the Backlog: the review gates
+    /// and holds it waited at go with it, and nothing else is recorded. `false` for any other
+    /// run.
+    async fn let_go(&mut self, key: &UnitKey) -> Result<bool, DaemonError> {
+        let Some(run_id) = self.run_ids.get(key).cloned() else {
+            return Ok(false);
+        };
+        if !self.returned_runs.remove(&run_id) {
+            return Ok(false);
+        }
+        let _ = self.runs.attempt_end(&run_id).await;
+        release_run(&self.held, self.store.db(), &self.sid, &run_id).await;
+        self.close_run_gates(key).await?;
+        self.sync_node_gates().await?;
+        self.repairing.remove(key);
+        self.branches.remove(key);
+        Ok(true)
     }
 
     /// Whether the card runs now or is about to: a run of it is going, or its unit of this
@@ -2715,7 +2806,6 @@ impl Driver {
             );
             return Ok(Err(("session_not_reverted", why)));
         }
-        let (from, to) = (BoardColumn::Done, BoardColumn::Backlog);
         for (card, plan) in cards.iter().zip(plans) {
             let code = card.code.as_str();
             let mut previous_branch_head = None;
@@ -2738,22 +2828,24 @@ impl Driver {
                 }
                 previous_branch_head = Some(head);
             }
-            self.edit(|s| {
-                let now = now_utc_ms();
-                for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
-                    (c.column, c.taken_back_delivery_id, c.branch_name) = (to, None, None);
-                    (c.commits_count, c.branch_gone, c.updated_at_utc_ms) = (0, None, now);
-                }
-            })
-            .await?;
-            let event = SessionEvent::CardMoved {
-                card_id: card.id.clone(),
-                from,
-                to,
-                by: Actor::User,
+            // The engine still has the card in Done: it joins at the next round's start.
+            let requeued = CardMoveReason::Requeued;
+            let moved = self.move_card(
+                &card.id,
+                requeued,
+                Mover::Person,
+                None,
                 previous_branch_head,
-            };
-            self.event(event, None).await?;
+                |s| {
+                    for c in s.cards.iter_mut().filter(|c| c.id == card.id) {
+                        (c.taken_back_delivery_id, c.branch_name) = (None, None);
+                        (c.commits_count, c.branch_gone) = (0, None);
+                    }
+                },
+            );
+            if let Err(refused) = moved.await? {
+                return Ok(Err(("not_taken_back", format!("Card {code}: {refused}"))));
+            }
         }
         if session.status == SessionStatus::Completed && !cards.is_empty() {
             self.reopen_requeued(&cards).await?;
@@ -2977,7 +3069,9 @@ impl Driver {
         self.event(SessionEvent::RoundStarted { round }, None)
             .await?;
         for command in decide(&self.state) {
-            self.exec(command).await?;
+            // Boxed: a reopen runs inside another command's `exec`, and two nested `exec`
+            // futures on one stack overflow a debug test thread.
+            Box::pin(self.exec(command)).await?;
         }
         Ok(())
     }
@@ -3818,67 +3912,32 @@ impl Driver {
             self.next_attempt(slot).await?;
         }
         if from == BoardColumn::Blocked {
-            let to = BoardColumn::InProgress;
-            self.apply(EngineEvent::CardMoved {
-                card_id: card_id.clone(),
-                to,
-            })?;
-            self.edit(|s| {
-                let card = s.cards.iter_mut().filter(|c| &c.id == card_id);
-                card.for_each(|c| c.column = to);
-            })
-            .await?;
-            let event = SessionEvent::CardMoved {
-                card_id: card_id.clone(),
-                from,
-                to,
-                by: Actor::System,
-                previous_branch_head: None,
-            };
-            self.event(event, None).await?;
+            let back = CardMoveReason::SentBackToFix;
+            let moved = self.move_card(card_id, back, Mover::Run, None, None, |_| {});
+            let _ = moved.await?;
         }
         Ok(true)
     }
 
     /// Moves a card whose merge waits for the user to Blocked (a "Needs you" item), with a
     /// note on its turn saying why and what happens next.
-    async fn block_card(
-        &mut self,
-        card_id: &CardId,
-        from: BoardColumn,
-        why: String,
-    ) -> Result<(), DaemonError> {
-        let to = BoardColumn::Blocked;
-        self.apply(EngineEvent::CardMoved {
-            card_id: card_id.clone(),
-            to,
-        })?;
+    async fn block_card(&mut self, card_id: &CardId, why: String) -> Result<(), DaemonError> {
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
         let text = format!(
-            "{why}. The card waits in Blocked; once that is fixed, the merge is tried again \
-             when the session goes on: then move the card back to In progress"
+            "{why}. The card waits in Blocked until that is fixed; its merge is tried again \
+             when the session goes on"
         );
-        self.edit(|s| {
-            let now = now_utc_ms();
-            for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
-                c.column = to;
-                c.updated_at_utc_ms = now;
-            }
+        let blocked = CardMoveReason::MergeBlocked;
+        let moved = self.move_card(card_id, blocked, Mover::Run, None, None, |s| {
             let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
             if let Some(t) = turn {
-                t.activity.push(make_turn_activity_item(text.clone(), now));
+                t.activity
+                    .push(make_turn_activity_item(text.clone(), now_utc_ms()));
             }
-        })
-        .await?;
-        let event = SessionEvent::CardMoved {
-            card_id: card_id.clone(),
-            from,
-            to,
-            by: Actor::System,
-            previous_branch_head: None,
-        };
-        self.event(event, None).await
+        });
+        let _ = moved.await?;
+        Ok(())
     }
 
     /// The turn of the card's latest work (its notes go there), else the session's first.
@@ -4410,20 +4469,119 @@ impl Driver {
         Some(halt)
     }
 
-    /// Cards put on the board since the driver last looked join the engine state. Answers
-    /// why the session is halted, `None` when it goes on.
+    /// Cards put on the board since the driver last looked join the engine state, and a known
+    /// card takes the column the store holds ([`Self::align_card`]). Answers why the session
+    /// is halted, `None` when it goes on.
     async fn sync(&mut self) -> Result<Option<Halt>, DaemonError> {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             return Ok(None);
         };
         for card in &session.cards {
-            if !self.state.cards.iter().any(|c| c.id == card.id) {
+            if self.state.cards.iter().any(|c| c.id == card.id) {
+                self.align_card(&card.id, card.column)?;
+            } else {
                 self.apply(EngineEvent::CardAdded {
                     card: engine_card(card),
                 })?;
             }
         }
         Ok(self.halt(&session))
+    }
+
+    /// Brings the engine's column of a known card in line with `stored`, the store's. A card
+    /// put back on the Backlog after a take-back stays Done in the engine until the next round
+    /// starts ([`Self::pick_up_requeued`]).
+    fn align_card(&mut self, card_id: &CardId, stored: BoardColumn) -> Result<(), DaemonError> {
+        let known = self.state.cards.iter().find(|c| &c.id == card_id);
+        let Some(known) = known.map(|c| c.column) else {
+            return Ok(());
+        };
+        let requeued = known == BoardColumn::Done && stored == BoardColumn::Backlog;
+        if known == stored || requeued {
+            return Ok(());
+        }
+        let (card_id, to) = (card_id.clone(), stored);
+        self.apply(EngineEvent::CardMoved { card_id, to })
+    }
+
+    /// The one path that moves a card. On the session as stored it asks the pure rule
+    /// ([`check_move`]) with the card's stored column, sets the new column and when the card
+    /// entered it, applies `also` (what else the move changes) and writes the session with its
+    /// `CardMoved` in one transaction under the version read (a write that lost the race reads
+    /// and decides again). Only then does the engine follow the store, and the event is
+    /// broadcast after the commit. A refused move writes nothing and only brings the engine in
+    /// line with the stored column. Answers the column the card left, or the refusal.
+    async fn move_card(
+        &mut self,
+        card_id: &CardId,
+        reason: CardMoveReason,
+        by: Mover,
+        comment: Option<String>,
+        previous_branch_head: Option<String>,
+        mut also: impl FnMut(&mut Session),
+    ) -> Result<Result<BoardColumn, MoveRefused>, DaemonError> {
+        let actor = match by {
+            Mover::Run => Actor::System,
+            Mover::Person => Actor::User,
+        };
+        let (sid, mut outcome) = (self.sid.clone(), None);
+        let in_run = self.ruled_column(card_id, BoardColumn::Backlog) == BoardColumn::InProgress;
+        let written = edit_session_logged(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            !self.finished,
+            |s| {
+                let card = s.cards.iter_mut().find(|c| &c.id == card_id);
+                let Some(card) = card else {
+                    outcome = None;
+                    return Ok(None);
+                };
+                let from = card.column;
+                // A requeue holds only for a card whose delivery is still marked taken back.
+                let unmarked =
+                    reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
+                let moved = if unmarked {
+                    Err(MoveRefused::WrongColumn { reason, from })
+                } else if by == Mover::Person && in_run && from == BoardColumn::Backlog {
+                    check_move(reason, by, BoardColumn::InProgress)
+                } else {
+                    check_move(reason, by, from)
+                };
+                outcome = Some((from, moved));
+                let Ok(to) = moved else {
+                    return Ok(None);
+                };
+                let now = now_utc_ms();
+                (card.column, card.column_entered_at_utc_ms) = (to, Some(now));
+                card.updated_at_utc_ms = now;
+                also(s);
+                let event = SessionEvent::CardMoved {
+                    card_id: card_id.clone(),
+                    from,
+                    to,
+                    by: actor.clone(),
+                    previous_branch_head: previous_branch_head.clone(),
+                    reason: Some(reason),
+                    comment: comment.clone(),
+                };
+                Ok(Some(vec![NewEvent::session(sid.clone(), None, event)]))
+            },
+        );
+        written.await?;
+        let Some((from, moved)) = outcome else {
+            return Err(DaemonError::NotFound(format!("Card '{card_id}'")));
+        };
+        self.align_card(card_id, moved.unwrap_or(from))?;
+        match moved {
+            // Boxed: the driver's futures stay as small as before.
+            Ok(_) => Box::pin(self.refresh_estimate()).await,
+            Err(refused) => {
+                tracing::info!(session = %self.sid, card = %card_id, %refused, "card not moved");
+            }
+        }
+        Ok(moved.map(|_| from))
     }
 
     fn step(&self, turn_id: &TurnId) -> Result<FlowTurnDef, DaemonError> {
@@ -4439,13 +4597,7 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        let moved = matches!(event, SessionEvent::CardMoved { .. });
-        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
-        if moved {
-            // Boxed: the driver's futures stay as small as before.
-            Box::pin(self.refresh_estimate()).await;
-        }
-        Ok(())
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
     }
 
     /// Stores the invocations of a card's finished run as its spans (FTR-ESTIMATE), then the
@@ -5719,14 +5871,30 @@ async fn edit_session_as(
     driving: bool,
     mut change: impl FnMut(&mut Session) -> Result<bool, DaemonError>,
 ) -> Result<(), DaemonError> {
+    let edit = edit_session_logged(db, sid, ended, block, driving, |s| {
+        Ok(change(s)?.then(Vec::new))
+    });
+    edit.await.map(drop)
+}
+
+/// [`edit_session_as`] whose `change` also answers the events to log with the session, written
+/// in the same transaction ([`WorkspaceDb::update_session_logged`]); `None` writes nothing.
+async fn edit_session_logged(
+    db: &WorkspaceDb,
+    sid: &SessionId,
+    ended: Option<SessionStatus>,
+    block: Option<&Option<Vec<CardId>>>,
+    driving: bool,
+    mut change: impl FnMut(&mut Session) -> Result<Option<Vec<NewEvent>>, DaemonError>,
+) -> Result<(), DaemonError> {
     for _ in 0..EDIT_TRIES {
         let Some(mut session) = db.get_session(sid, None).await? else {
             return Ok(());
         };
         let read = session.updated_at_utc_ms;
-        if !change(&mut session)? {
+        let Some(events) = change(&mut session)? else {
             return Ok(());
-        }
+        };
         if let Some(block) = block {
             session.blocked_by.clone_from(block);
         }
@@ -5752,7 +5920,7 @@ async fn edit_session_as(
         let next = session.turns.iter().find(|t| active.contains(&t.status));
         session.active_turn_id = next.map(|t| t.id.clone());
         session.updated_at_utc_ms = now_utc_ms();
-        match db.update_session(&session, read).await {
+        match db.update_session_logged(&session, read, events).await {
             Err(DaemonError::Conflict { .. }) => {}
             written => return written.map(drop),
         }
@@ -6092,6 +6260,7 @@ async fn add_fix_card(
         code = next_card_code(&s.cards, issued);
         s.cards.push(SessionCard {
             owner_tag: owner_tag.clone(),
+            column_entered_at_utc_ms: None,
             id: card_id.clone(),
             session_id: s.id.clone(),
             code: code.clone(),
@@ -6125,6 +6294,8 @@ async fn add_fix_card(
             taken_back_delivery_id: None,
             later: None,
             preselected: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         });
         Ok(true)
     })

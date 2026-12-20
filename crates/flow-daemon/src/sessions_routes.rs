@@ -19,12 +19,12 @@ use axum::{
 };
 use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
-    LimitHoldSummary, PauseReason, SessionCommand,
+    LimitHoldSummary, PauseReason, ReturnCardRequest, SessionCommand,
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
     AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
-    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason,
     CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
@@ -47,6 +47,7 @@ use flow_engine::{
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        cards::{Mover, check_move},
         gates::EngineGate,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
@@ -173,6 +174,10 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/return",
+            post(return_session_card),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
         .route("/sessions/{id}/routes", get(get_session_routes))
@@ -1830,6 +1835,7 @@ pub(crate) async fn create_session_as(
         updated_at_utc_ms: now,
         protected_documents: None,
         spec_unchecked: None,
+        active_nodes: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -3115,28 +3121,17 @@ async fn create_session_card_once(
         }
     };
 
-    if req.column == BoardColumn::InProgress {
-        let unfinished = find_unfinished_dependencies(&session.cards, &code, &req.depends_on_codes);
-        if !unfinished.is_empty() {
-            let message = format!(
-                "Cannot start card '{code}' before unfinished dependencies are Done: {}",
-                unfinished.join(", ")
-            );
-            return Err(Spec002ApiError::conflict(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "depends_on_codes".to_owned(),
-                    code: "unfinished_dependencies".to_owned(),
-                    message,
-                }],
-            ));
-        }
+    // A card starts on the Backlog; only its work moves it on.
+    if req.column != BoardColumn::Backlog {
+        let why = "A new card starts on the Backlog; its work moves it on from there";
+        return Err(unprocessable_field("column", "backlog_only", why));
     }
 
     let now = now_utc_ms();
     let new_deps = req.depends_on_codes.clone();
     let card = SessionCard {
         owner_tag: None,
+        column_entered_at_utc_ms: None,
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
         later: None,
@@ -3153,7 +3148,7 @@ async fn create_session_card_once(
             .acceptance_criteria
             .map(|c| c.trim().to_owned())
             .filter(|c| !c.is_empty()),
-        column: req.column,
+        column: BoardColumn::Backlog,
         group_name: req
             .group_name
             .map(|g| g.trim().to_owned())
@@ -3185,6 +3180,8 @@ async fn create_session_card_once(
         total_tokens: 0,
         updated_at_utc_ms: now,
         stopped_by: None,
+        conflict_retry_used: None,
+        folder_commits: None,
     };
 
     let code = card.code.clone();
@@ -3226,7 +3223,7 @@ async fn update_session_card(
             break saved;
         }
     };
-    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    // An edit moves no card and emits no `CardMoved`: the estimate follows the edit here.
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
@@ -3275,28 +3272,12 @@ async fn update_session_card_once(
         .cloned()
         .collect();
 
-    if req.column == Some(BoardColumn::InProgress) {
-        let effective_deps = req
-            .depends_on_codes
-            .as_deref()
-            .unwrap_or(&card_snapshot.depends_on_codes);
-        let unfinished =
-            find_unfinished_dependencies(&session.cards, &card_snapshot.code, effective_deps);
-        if !unfinished.is_empty() {
-            let message = format!(
-                "Cannot move card '{}' to InProgress before unfinished dependencies are Done: {}",
-                card_snapshot.code,
-                unfinished.join(", ")
-            );
-            return Err(Spec002ApiError::conflict(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "depends_on_codes".to_owned(),
-                    code: "unfinished_dependencies".to_owned(),
-                    message,
-                }],
-            ));
-        }
+    // A card moves only when its work moves it, or when a person returns it (`/return`). The
+    // column it is in is accepted and changes nothing, so a whole card sent back still works.
+    if req.column.is_some_and(|c| c != card_snapshot.column) {
+        let why = "A card moves when its work moves it; you can return it to the Backlog";
+        let field = field_err("column", "moved_by_its_work", why);
+        return Err(Spec002ApiError::conflict(why, vec![field]));
     }
 
     if let Some(ref raw_folder_id) = req.folder_id {
@@ -3333,13 +3314,6 @@ async fn update_session_card_once(
             } else {
                 Some(trimmed.to_owned())
             };
-        }
-        if let Some(column) = req.column {
-            if column == BoardColumn::InProgress && card.column == BoardColumn::HumanReview {
-                card.sent_back_count = card.sent_back_count.saturating_add(1);
-                card.iteration = 1;
-            }
-            card.column = column;
         }
         if let Some(group_name) = req.group_name {
             let trimmed = group_name.trim();
@@ -3383,7 +3357,7 @@ async fn update_session_card_once(
         }
         card.updated_at_utc_ms = now;
     }
-    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    // An edit leaves the card's owner as it is: only a new owner input is routed.
     let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
         (&c.tags, &c.assigned_agent_name, &c.folder_id)
             != (
@@ -3817,6 +3791,99 @@ async fn delete_session_card(
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
 
+/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
+/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
+/// work is cut and the round goes on without it. Without a flow only the board changes, under
+/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
+async fn return_session_card(
+    State(state): State<AppState>,
+    AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
+    body: Option<Json<ReturnCardRequest>>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
+    let comment = body.and_then(|Json(b)| b.comment);
+    let comment = comment
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
+    if !session.cards.iter().any(|card| card.id == card_id) {
+        return Err(missing());
+    }
+    let refused = |why: String| {
+        let field = field_err("card_id", "card_not_returned", why.clone());
+        Spec002ApiError::conflict(why, vec![field])
+    };
+    if session.launch_snapshot.is_some() {
+        let command = SessionCommand::ReturnCard {
+            card_id: card_id.clone(),
+            comment,
+        };
+        let runs = Arc::clone(&state.run_manager);
+        let drivers = &state.session_drivers;
+        let answers =
+            (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
+        match answers.into_iter().next() {
+            Some(Answer::Requeued(Ok(()))) => {}
+            Some(Answer::Requeued(Err((_, why)))) => return Err(refused(why)),
+            Some(
+                Answer::Delivered(_)
+                | Answer::BroughtIn(_)
+                | Answer::Tidied(_)
+                | Answer::Committed
+                | Answer::CardDeleted(_)
+                | Answer::TakenBack(_)
+                | Answer::TimingApplied,
+            )
+            | None => return Err(crate::delivery_routes::unexpected()),
+        }
+    } else {
+        // No driver: the same rule, and the card with its `CardMoved` in one write.
+        let mut tries = SessionTries::new(&store, session);
+        loop {
+            let mut session = tries.next().await?;
+            let read = session.updated_at_utc_ms;
+            let card = session.cards.iter_mut().find(|c| c.id == card_id);
+            let card = card.ok_or_else(missing)?;
+            let from = card.column;
+            let reason = CardMoveReason::Returned;
+            let to = check_move(reason, Mover::Person, from).map_err(|r| refused(r.to_string()))?;
+            let now = now_utc_ms();
+            (
+                card.column,
+                card.column_entered_at_utc_ms,
+                card.updated_at_utc_ms,
+            ) = (to, Some(now), now);
+            recompute_status_preserving_explicit_pause(&mut session, false);
+            let event = SessionEvent::CardMoved {
+                card_id: card_id.clone(),
+                from,
+                to,
+                by: Actor::User,
+                previous_branch_head: None,
+                reason: Some(reason),
+                comment: comment.clone(),
+            };
+            let event = NewEvent::session(session_id.clone(), None, event);
+            match store
+                .db()
+                .update_session_logged(&session, read, vec![event])
+                .await
+            {
+                Err(DaemonError::Conflict { .. }) => {}
+                written => {
+                    written?.ok_or_else(missing)?;
+                    break;
+                }
+            }
+        }
+    }
+    let saved = store.db().get_session(&session_id, None).await?;
+    let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    Ok(Json(with_stopped_by(&store, saved).await?))
+}
+
 /// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
 /// back on the Backlog through the session's driver ([`SessionCommand::RequeueTakenBack`]),
 /// each on a fresh branch; a `Completed` session is reopened for a round it has left. Refusals
@@ -3860,27 +3927,6 @@ async fn requeue_taken_back_cards(
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────
-
-fn find_unfinished_dependencies(
-    cards: &[SessionCard],
-    self_code: &str,
-    deps: &[String],
-) -> Vec<String> {
-    let mut unfinished = Vec::new();
-    for raw_dep in deps {
-        let dep_code = raw_dep.trim();
-        if dep_code.is_empty() || dep_code == self_code {
-            continue;
-        }
-        if let Some(dep_card) = cards.iter().find(|c| c.code == dep_code)
-            && dep_card.column != BoardColumn::Done
-            && !unfinished.iter().any(|existing| existing == dep_code)
-        {
-            unfinished.push(dep_code.to_owned());
-        }
-    }
-    unfinished
-}
 
 async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Option<FlowGraph> {
     if let Ok(Some(graph)) = state.db.get_flow(flow_id).await {
@@ -4095,6 +4141,7 @@ pub(crate) fn apply_card_drafts(
 
         session.cards.push(SessionCard {
             owner_tag: None,
+            column_entered_at_utc_ms: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: draft.later,
@@ -4128,6 +4175,8 @@ pub(crate) fn apply_card_drafts(
             total_tokens: 0,
             updated_at_utc_ms: now,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         });
     }
 

@@ -247,7 +247,8 @@ export function agentConfigFileToProfile(
       archived: false,
       icon_glyph: config.icon_glyph ?? deriveIconGlyph(config.name),
       icon_color: config.icon_color ?? null,
-      brain_write: config.category === 'Dev' || config.category === 'Product',
+      // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
+      brain_write: config.brain_write ?? false,
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
@@ -256,6 +257,9 @@ export function agentConfigFileToProfile(
       harness_class: config.harness_class,
       config_file_path: isRawCli ? null : `agents/${config.agent_id}.json`,
       capabilities: [...config.capabilities],
+      ...(config.context_mode !== undefined ? { context_mode: config.context_mode } : {}),
+      ...(config.env_names !== undefined ? { env_names: config.env_names === null ? null : [...config.env_names] } : {}),
+      ...(config.sort_index !== undefined ? { sort_index: config.sort_index } : {}),
     },
     created_at_utc_ms: tsMs,
     updated_at_utc_ms: tsMs,
@@ -932,6 +936,9 @@ export function parseSessionTemplateConfigFile(
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTemplateTurnDef(item, `${field}.turns[${String(idx)}]`),
     ),
+    ...(rec['sort_index'] !== undefined
+      ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) }
+      : {}),
   };
 }
 
@@ -1385,6 +1392,12 @@ function buildExportableAgentConfigFile(
     ...(agent.ui_meta?.icon_color !== undefined
       ? { icon_color: agent.ui_meta.icon_color }
       : {}),
+    // As the daemon's export writes them: each only when set, `brain_write` only when true,
+    // `env_names` as variable names only.
+    ...(agent.ui_meta?.context_mode != null ? { context_mode: agent.ui_meta.context_mode } : {}),
+    ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
+    ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
+    ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
   };
 }
 

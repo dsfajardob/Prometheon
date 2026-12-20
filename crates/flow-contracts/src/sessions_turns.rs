@@ -277,6 +277,10 @@ pub struct SessionTurn {
     /// The output went on without a passing check (a person let it through).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
+    /// How many of a per-card turn's selected cards are left. Filled when the session is read,
+    /// never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_progress: Option<crate::TurnCardProgress>,
 }
 
 /// One check of a step's output by the agent node its step names in `check_by`.
@@ -405,6 +409,40 @@ pub struct SessionCard {
     /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_tag: Option<String>,
+    /// When the card entered its current column. Written by two paths only: the driver's move
+    /// path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
+    /// driver, `sessions_routes.rs`); absent on a card that has not moved since this field
+    /// exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub column_entered_at_utc_ms: Option<i64>,
+    /// The card's one retry after a merge that conflicted is used. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_retry_used: Option<bool>,
+    /// The commits of the card's work in each linked folder, at most one entry per folder.
+    /// Written only by the driver, by later tasks; kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_commits: Option<Vec<CardFolderCommits>>,
+}
+
+/// The commits of a card's work in one linked folder of its session
+/// (`SessionCard::folder_commits`). Written only by the driver, by later tasks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardFolderCommits {
+    /// A linked folder of the session (`SessionFolderBinding::folder_id`).
+    pub folder_id: String,
+    /// The head of the card's branch in that folder when a person last decided at the card's
+    /// gate: the diff "since the last review" starts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_sha: Option<String>,
+    /// The base commit of the card's diff as it was merged into the session branch. After the
+    /// merge the card's branch no longer differs from the session branch, so the diff is read
+    /// between `merged_base_sha` and `merged_head_sha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base_sha: Option<String>,
+    /// The head commit of the card's diff as it was merged into the session branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_head_sha: Option<String>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -772,6 +810,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub appetite_warned_at_utc_ms: Option<i64>,
+    /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
