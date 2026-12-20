@@ -7,6 +7,7 @@ import {
 import type {
   AgentProfile,
   AssetKind,
+  CardEstimate,
   CardsBy,
   CommitAuthorMode,
   CreateSessionRequest,
@@ -51,7 +52,7 @@ import {
   useSessionStore,
   withYoloSwitch,
 } from '@prometheon/domain';
-import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import {
   Alert,
@@ -74,6 +75,7 @@ import { pluginDisplayName, pluginIsListedOff, sessionTemplatePluginName } from 
 import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
+import { EstimateRanges } from './EstimateRanges';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -100,6 +102,8 @@ export interface NewSessionModalProps {
   readonly spec003Client?: Spec003ApiClient | undefined;
   /** Reads who Git merges as per folder; without one nothing is read. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  /** Reads the pre-run estimate of the chosen flow; without one nothing is read. */
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly listFolderBranches?:
     | ((folderId: string) => Promise<readonly string[]>)
     | undefined;
@@ -260,6 +264,7 @@ function NewSessionModalBody(
     spec002Client,
     spec003Client,
     identityClient,
+    estimateClient,
     listFolderBranches,
     onClose,
     onCreated,
@@ -627,6 +632,8 @@ function NewSessionModalBody(
   const selectedTemplateDoc =
     templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
+  // The pre-run estimate is of the chosen flow, or of the flow the chosen template names.
+  const estimateFlowId = flowLaunch ? selectedFlowId : selectedTemplateDoc?.config.flow_id;
   // A session template a plugin contributes says so, quietly; the name falls back to the plugin id.
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
@@ -776,7 +783,7 @@ function NewSessionModalBody(
     return () => {
       cancelled = true;
     };
-  }, [preflightKey, spec003Client]);
+  }, [preflightKey, spec003Client, launchReqRef]);
 
   // What a launch carries over, as the daemon does: the step pauses (never the cards) of the
   // latest session a person started of this project and flow.
@@ -1037,6 +1044,11 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
+              {/* Only a flow with a per-card step has cards to estimate: no read and no reserved space for the others. */}
+              {estimateClient !== undefined && estimateFlowId != null && chosenProject !== undefined
+                && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? (
+                <PreRunEstimate key={`${estimateFlowId}:${chosenProject.id}`} client={estimateClient} flowId={estimateFlowId} projectId={chosenProject.id} />
+              ) : null}
             </div>
 
             {flowLaunch ? (
@@ -1627,6 +1639,38 @@ function NewSessionModalBody(
         }}
         onCancel={() => setImpactOpen(false)}
       />
+    </div>
+  );
+}
+
+/** Four `text-xs` lines (1rem each) with their 0.125rem gaps. */
+const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
+
+/**
+ * The S, M and L ranges of the chosen flow before a session starts, and that its cards are known
+ * after Planning. Their lines' height is held while the read is out, so the dialog does not
+ * shift; a failed read, and a flow with no sizes (it never has cards), show nothing.
+ */
+function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly flowId: string; readonly projectId: string }): ReactElement | null {
+  const { client, flowId, projectId } = props;
+  const [sizes, setSizes] = useState<readonly CardEstimate[] | 'loading' | 'failed'>('loading');
+  useEffect(() => {
+    let live = true;
+    void client.preRun(flowId, projectId).then((res) => { if (live) setSizes(res.sizes); }, () => { if (live) setSizes('failed'); });
+    return () => { live = false; };
+  }, [client, flowId, projectId]);
+  if (sizes === 'failed') return null;
+  if (sizes === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
+  if (sizes.length === 0) return null;
+  return (
+    <div data-testid="new-session-estimate" className={ESTIMATE_BLOCK_CLASS}>
+      {sizes.map((e) => (
+        <p key={e.size} className="text-xs">
+          <span className="mr-2 font-medium text-muted-foreground">{e.size}</span>
+          <EstimateRanges estimate={e} />
+        </p>
+      ))}
+      <p className="text-xs text-muted-foreground">The cards are known after Planning</p>
     </div>
   );
 }

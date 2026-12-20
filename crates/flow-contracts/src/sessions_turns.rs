@@ -738,6 +738,12 @@ pub struct Session {
     /// it when a round starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round_team: Option<crate::RoundTeamSummary>,
+    /// The estimate made when the plan was first ready, kept to compare against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_estimate: Option<crate::session_runtime::SessionEstimate>,
+    /// The latest estimate, recomputed as cards finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_estimate: Option<crate::session_runtime::SessionEstimate>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,

@@ -420,7 +420,13 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(overview.cardsDone).toBe(2);
     expect(overview.cardsTotal).toBe(3);
     expect(overview.billedUsd).toBe(0);
-    expect(overview.apiEquivalentUsd).toBeGreaterThan(0);
+    // No harness file prices the model: no cost is shown.
+    expect(overview.apiEquivalentUsd).toBeNull();
+    const priceOf = (run: { readonly model_label: string }) =>
+      run.model_label === 'test-model' ? { input: 3, output: 15 } : undefined;
+    expect(
+      computeLast30DaysOverview(sessions, now, priceOf).apiEquivalentUsd,
+    ).toBeGreaterThan(0);
     expect(overview.dailyBuckets).toHaveLength(30);
     expect(overview.dailyBuckets[29]?.dayIso).toBe('2026-12-13');
     expect(overview.recentActivity.length).toBeGreaterThan(0);
@@ -437,7 +443,9 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(usage.notPassed).toBe(1);
     expect(usage.cardsSentBack).toBe(2);
     expect(usage.billedUsd).toBe(0);
-    expect(usage.apiEquivalentUsd).toBeGreaterThan(0);
+    expect(usage.apiEquivalentUsd).toBeNull();
+    // 12k input and 3.5k output tokens at $3 and $15 per million.
+    expect(computeSessionUsage(active, priceOf).apiEquivalentUsd).toBe(0.0885);
     expect(usage.incompleteAgentNames).toEqual(['QA']);
     expect(usage.agents).toHaveLength(2);
 

@@ -36,7 +36,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
-import type { GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
 import {
@@ -64,6 +64,8 @@ import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 import { CopyToProjectModal } from './CopyToProjectModal';
+import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
+import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 
 export interface SessionWorkspaceProps {
@@ -82,6 +84,8 @@ export interface SessionWorkspaceProps {
   readonly onCopyToProject?: ((session: Session) => void) | undefined;
   /** Lists the session's documents and copies them to the project; without one nothing is copied. */
   readonly documentsClient?: GitDeliveryApiClient | undefined;
+  /** Reads what the cards took for the Plan and the Summary; without one no actuals are shown. */
+  readonly estimateClient?: EstimateApiClient | undefined;
 }
 
 const lazySessionViewCache = new WeakMap<
@@ -193,6 +197,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onOpenProjectSpec,
     onCopyToProject,
     documentsClient,
+    estimateClient,
   } = props;
 
   const resolvedRegistry = useMemo<PluginRegistry>(
@@ -553,6 +558,21 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
           <span className="flex min-w-0 shrink items-center gap-1.5 truncate text-xs text-muted-foreground">
             <span className="tabular-nums">{progressSummaryText}</span>
+            {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
+            {session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span data-testid="session-estimate-left" className="tabular-nums" title="Time left, as a range">
+                  {`${formatMinutesRange(session.current_estimate.duration_secs)} left`}
+                </span>
+                {isPartial(session.current_estimate) ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span title="Some cards have no estimate">{PARTIAL_LABEL}</span>
+                  </>
+                ) : null}
+              </>
+            ) : null}
             {waitingItemsCount > 0 ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -830,13 +850,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel */}
       <main className="flex-1">
         {activeView === undefined ? null : (
-          <Suspense fallback={<SessionViewFallback />}>
-            <SessionViewSlot
-              key={activeView.id}
-              Component={getLazySessionView(activeView)}
-              viewProps={viewProps}
-            />
-          </Suspense>
+          <EstimateClientContext value={estimateClient ?? null}>
+            <Suspense fallback={<SessionViewFallback />}>
+              <SessionViewSlot
+                key={activeView.id}
+                Component={getLazySessionView(activeView)}
+                viewProps={viewProps}
+              />
+            </Suspense>
+          </EstimateClientContext>
         )}
         {pluginScope === null ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />

@@ -24,6 +24,7 @@ import {
   isSessionEnded,
 } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
+import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
 
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
@@ -173,6 +174,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
   const { session } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
   const [plainTextPreview, setPlainTextPreview] = useState<string | null>(null);
+  const actuals = useSessionActuals(session);
 
   const ended = isSessionEnded(session.status);
   const milestone = formatFirstVersionMilestone(session);
@@ -252,6 +254,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
             From {formatDateTimeStamp(session.created_at_utc_ms)} to{' '}
             {formatDateTimeStamp(session.updated_at_utc_ms)}.
           </p>
+          <SessionEstimateCompare session={session} actuals={actuals} />
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button
@@ -354,6 +357,7 @@ export function SummaryView(props: SessionViewProps): ReactElement {
                   </span>{' '}
                   {card.title} &middot;{' '}
                   <span className="text-muted-foreground">Done</span>
+                  <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={false} className="mt-0.5" />
                 </span>
               </li>
             ))}

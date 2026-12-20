@@ -47,6 +47,7 @@ fn built_in_backends() -> Vec<Arc<dyn CliHarnessBackend>> {
 struct RegisteredHarness {
     backend: Arc<dyn CliHarnessBackend>,
     descriptor: HarnessDescriptor,
+    estimate_defaults: Option<flow_contracts::catalog::HarnessEstimateDefaults>,
 }
 
 impl RegisteredHarness {
@@ -67,6 +68,7 @@ impl RegisteredHarness {
         Self {
             backend,
             descriptor,
+            estimate_defaults: None,
         }
     }
 }
@@ -203,6 +205,7 @@ impl DefaultHarnessRegistry {
                             RegisteredHarness {
                                 backend,
                                 descriptor,
+                                estimate_defaults: def.estimate_defaults,
                             },
                         ));
                     }
@@ -237,6 +240,16 @@ impl HarnessRegistry for DefaultHarnessRegistry {
             .iter()
             .find(|entry| entry.descriptor.harness_id == *id)
             .map(|entry| entry.descriptor.clone())
+    }
+
+    fn estimate_defaults(
+        &self,
+        id: &HarnessId,
+    ) -> Option<flow_contracts::catalog::HarnessEstimateDefaults> {
+        self.entries
+            .iter()
+            .find(|entry| entry.descriptor.harness_id == *id)
+            .and_then(|entry| entry.estimate_defaults)
     }
 }
 
@@ -295,6 +308,7 @@ mod tests {
                 install_hint: Some("npm i -g @openai/codex".to_owned()),
                 checked_versions: Some(">=0.114".to_owned()),
                 polling_tools: Vec::new(),
+                estimate_defaults: None,
                 commands: vec![
                     HarnessCommandDef {
                         command: "/usage".to_owned(),
@@ -330,6 +344,7 @@ mod tests {
                 install_hint: None,
                 checked_versions: None,
                 polling_tools: Vec::new(),
+                estimate_defaults: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -384,6 +399,7 @@ mod tests {
                 install_hint: None,
                 checked_versions: None,
                 polling_tools: Vec::new(),
+                estimate_defaults: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -398,6 +414,7 @@ mod tests {
                 install_hint: Some("ignored".to_owned()),
                 checked_versions: None,
                 polling_tools: Vec::new(),
+                estimate_defaults: None,
                 commands: Vec::new(),
                 models: Vec::new(),
                 default_model: None,
@@ -457,6 +474,7 @@ mod tests {
             install_hint: None,
             checked_versions: None,
             polling_tools: Vec::new(),
+            estimate_defaults: None,
             commands: Vec::new(),
             models: Vec::new(),
             default_model: None,

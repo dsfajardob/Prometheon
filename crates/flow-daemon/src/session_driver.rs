@@ -81,6 +81,7 @@ use crate::{
     limit_holds::active_holds,
     recovery,
     run_manager::{RunLaunch, RunManager},
+    session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
@@ -2825,7 +2826,10 @@ impl Driver {
         self.event(brought, None).await?;
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } => {
-                add_fix_card(self.store.db(), &session, &folder, files).await?
+                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // The fix card is new work: the estimate takes it in.
+                Box::pin(self.refresh_estimate()).await;
+                added
             }
             MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
                 (CardId::generate(), String::new())
@@ -3282,6 +3286,9 @@ impl Driver {
             };
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
+            if let Some(card_id) = &key.card_id {
+                Box::pin(self.record_card_run(card_id, &run_id)).await;
+            }
             self.event(event, Some(run_id)).await?;
         }
         // A succeeded run's work goes on its branch; a branch that moved meanwhile fails it.
@@ -3854,6 +3861,9 @@ impl Driver {
             })
             .await;
         edited.map_err(|e| e.to_string())?;
+        if refused.is_none() {
+            Box::pin(self.refresh_estimate()).await;
+        }
         refused.map_or(Ok(()), Err)
     }
 
@@ -4200,7 +4210,42 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await
+        let moved = matches!(event, SessionEvent::CardMoved { .. });
+        commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
+        if moved {
+            // Boxed: the driver's futures stay as small as before.
+            Box::pin(self.refresh_estimate()).await;
+        }
+        Ok(())
+    }
+
+    /// Stores the invocations of a card's finished run as its spans (FTR-ESTIMATE), then the
+    /// estimate again. A failure is logged and never fails the session.
+    async fn record_card_run(&self, card_id: &CardId, run_id: &RunId) {
+        let root = &self.store.paths().workspace_root;
+        let read = match self.harness_of {
+            Some(_) => None,
+            None => (self.runs.agent_harnesses(root).await).ok(),
+        };
+        let (none, known) = (BTreeMap::new(), self.harness_of.as_ref().or(read.as_ref()));
+        let harness_of = known.unwrap_or(&none);
+        let stored = async {
+            let db = self.store.db();
+            let Some(session) = db.get_session(&self.sid, None).await? else {
+                return Ok(());
+            };
+            let at = (card_id, run_id);
+            session_estimates::insert_run_intervals(db.pool(), &session, at, harness_of).await?;
+            Ok::<(), DaemonError>(())
+        };
+        if let Err(err) = stored.await {
+            tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
+        }
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
+    }
+
+    async fn refresh_estimate(&self) {
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(
