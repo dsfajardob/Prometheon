@@ -26,6 +26,18 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   bare `env_names` only, no plugin UI code loaded at run time (first-party screens compiled into
   `packages/canvas/src/plugins/<id>/`, mounted only while on).
 
+## Notes from Line A
+- **UI parsers drop override keys (2026-12-20):** `parseAgentOverride` in
+  `packages/domain/src/apiClient.ts` keeps 10 of the 20 keys of `AgentOverride` (it drops
+  `provider`, `temperature`, `sub_agents`, `items_added`, `items_removed`, `knowledge_enabled`,
+  `brain_write`, `fallbacks`, `fallback_when_judging`, `plugins`), on import and when a flow is
+  read from the daemon, so the next save of the graph erases them. `parseFlowTurnDef` drops
+  `allow_off_round_consults`; `parseAgentToolName` refuses `host_module_tool` and `plugin_tool`.
+  Line A fixed all of it in TEAM-11 (commit 60668ba2 on `feature/EPC-007-TEAM`), with a parity
+  test over the nested types; it reaches `dev` with the EPC-007 merge. Line B: do not fix these functions in parallel; if
+  KNOWUI needs `knowledge_enabled` or `brain_write` to survive a reload sooner, say so in
+  `LANE-B-STATUS.md` and the commit is cherry-picked to `dev` first.
+
 ## Handoffs delivered to Line B
 - **H1 (2026-12-19):** EPC-014 Prompt Lab on `dev` at 5c1cc801 (schema 30). B0-03 is free.
 
