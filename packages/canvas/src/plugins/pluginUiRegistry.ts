@@ -15,6 +15,10 @@ export const PLUGIN_UI_MODULES: readonly PluginUiPlugin[] = [
       createLabApiClient(resolveApiBaseUrl(), () => useProjectStore.getState().activeProjectId),
     ),
   },
+  {
+    uiModule: 'knowledge',
+    load: async () => (await import('./knowledge/index')).createKnowledgeUi(),
+  },
 ];
 
 export function findPluginUi(uiModule: string): PluginUiPlugin | undefined {

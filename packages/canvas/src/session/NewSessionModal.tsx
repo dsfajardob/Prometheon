@@ -20,13 +20,16 @@ import type {
   FlowTemplateListEntry,
   FolderPreflightStatus,
   LinkedFolder,
+  NodeId,
   OutputKind,
+  OverrideLayer,
   Project,
   ProjectId,
   ProjectSpecSummary,
   Session,
   SessionAttachment,
   SessionFolderBinding,
+  SessionNodeOverride,
   SessionPreflightResponse,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
@@ -52,11 +55,12 @@ import {
   withYoloSwitch,
 } from '@prometheon/domain';
 import type { GitDeliveryApiClient, GitIdentityBlocker, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
-import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, FileUp, Folder, Kanban, Paperclip, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
   AlertTitle,
+  Badge,
   Button,
   FIELD_CLASS,
   Popover,
@@ -64,6 +68,7 @@ import {
   PopoverTrigger,
   SectionHeading,
 } from '@prometheon/ui';
+import { formatOverrideLayerLabel } from '@prometheon/nodes';
 import {
   getOfflineBundledAgents,
   getOfflineBundledFlows,
@@ -77,6 +82,28 @@ import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
+import { deriveActivePluginGrants } from '../workspace/ProjectAgentsOverridesView';
+
+function setSessionNodeGrant(
+  req: CreateSessionRequest,
+  nodeId: NodeId,
+  key: 'brain_write' | 'knowledge_enabled',
+  value: boolean | null,
+): CreateSessionRequest {
+  const others: SessionNodeOverride[] = [];
+  let changes: SessionNodeOverride['changes'] = {};
+  for (const ov of req.node_overrides ?? []) {
+    if (ov.node_id === nodeId) changes = ov.changes;
+    else others.push(ov);
+  }
+  const next = { ...changes };
+  if (value === null) delete next[key];
+  else next[key] = value;
+  return {
+    ...req,
+    node_overrides: Object.keys(next).length > 0 ? [...others, { node_id: nodeId, changes: next }] : others,
+  };
+}
 
 /**
  * Whether YOLO starts on, in the daemon's order: the project's, else the flow's default, else the
@@ -278,6 +305,7 @@ function NewSessionModalBody(
   );
   // A session template of a plugin the list shows as not on is hidden, as in the gallery.
   const installedPlugins = usePluginsStore((state) => state.installed);
+  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
   const templates = useMemo<readonly SessionTemplateDocument[]>(
     () =>
       rawTemplates
@@ -1116,12 +1144,44 @@ function NewSessionModalBody(
                         className={`${FIELD_CLASS} w-24 tabular-nums`}
                       />
                     </label>
-                    {agentNodes.map((node) => (
-                      <label key={node.id} className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                        <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
-                        {node.label}
-                      </label>
-                    ))}
+                    {agentNodes.map((node) => {
+                      const sessionOv = choices.node_overrides?.find((o) => o.node_id === node.id)?.changes;
+                      const flowOv = ('Agent' in node.kind ? node.kind.Agent.overrides : null) ?? node.ui_meta?.override_patch ?? null;
+                      const matchedAgent = 'Agent' in node.kind && node.kind.Agent.agent_id != null
+                        ? agents.find((a) => a.id === ('Agent' in node.kind ? node.kind.Agent.agent_id : null))
+                        : undefined;
+                      const bwLayer: OverrideLayer = sessionOv?.brain_write != null ? 'session' : flowOv?.brain_write != null ? 'flow_node' : 'agent';
+                      const bwVal = sessionOv?.brain_write ?? flowOv?.brain_write ?? matchedAgent?.ui_meta?.brain_write ?? false;
+                      const knLayer: OverrideLayer = sessionOv?.knowledge_enabled != null ? 'session' : flowOv?.knowledge_enabled != null ? 'flow_node' : 'agent';
+                      const knVal = sessionOv?.knowledge_enabled ?? flowOv?.knowledge_enabled ?? true;
+                      return (
+                        <div key={node.id} className="space-y-1.5">
+                          <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                            <input type="checkbox" data-testid={`new-session-node-${node.id}`} checked={!isNodeOff(node)} onChange={(e) => { const on = e.target.checked; setChoices((c) => setNodeEnabled(c, node.id, on)); }} className="size-3.5 accent-primary" />
+                            {node.label}
+                          </label>
+                          {[
+                            ...(activeGrants.brainWrite ? [{ key: 'brain_write' as const, slug: 'brain-write', label: 'May write to the Brain', val: bwVal, layer: bwLayer }] : []),
+                            ...(activeGrants.knowledgeEnabled ? [{ key: 'knowledge_enabled' as const, slug: 'knowledge', label: 'Project knowledge', val: knVal, layer: knLayer }] : []),
+                          ].map((g) => (
+                            <div key={g.key} className="flex items-center justify-between gap-2 pl-5 text-xs">
+                              <label className="flex cursor-pointer items-center gap-2 text-foreground">
+                                <input type="checkbox" data-testid={`new-session-node-${g.slug}-${node.id}`} checked={g.val} onChange={(e) => { const on = e.currentTarget.checked; setChoices((c) => setSessionNodeGrant(c, node.id, g.key, on)); }} className="size-3.5 accent-primary" />
+                                <span>{g.label}</span>
+                              </label>
+                              <div className="flex items-center gap-1.5">
+                                <Badge variant="outline" testId={`new-session-node-${g.slug}-provenance-${node.id}`}>{formatOverrideLayerLabel(g.layer)}</Badge>
+                                {g.layer === 'session' ? (
+                                  <Button type="button" variant="link" size="xs" testId={`new-session-node-${g.slug}-reset-${node.id}`} onClick={(): void => { setChoices((c) => setSessionNodeGrant(c, node.id, g.key, null)); }} className="h-auto px-0 py-0 text-[11px]">
+                                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Reset</span>
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : null}
               </section>

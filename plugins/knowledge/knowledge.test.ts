@@ -132,10 +132,12 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
       contributes: {
-        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json'],
+        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json'],
         actions: [
           { id: 'reindex', tool: 'knowledge_reindex' },
           { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
+          { id: 'brain_undo', tool: 'brain_undo' },
+          { id: 'brain_clear', tool: 'brain_clear' },
         ],
       },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],

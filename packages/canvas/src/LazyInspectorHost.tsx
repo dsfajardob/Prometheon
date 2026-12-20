@@ -41,6 +41,7 @@ import {
   loadPluginTracePanel,
 } from '@prometheon/inspectors';
 import { ScopedPluginSlot, defaultPluginsClient, pluginRows, usePluginScopes } from './plugins/AgentPluginsSection';
+import { deriveActivePluginGrants } from './workspace/ProjectAgentsOverridesView';
 import { FlowStepsProvider, NodeFallbackBadge } from '@prometheon/nodes';
 import { Button, DrawerShell, toast } from '@prometheon/ui';
 import {
@@ -207,6 +208,8 @@ export function LazyInspectorHost(
   const storeNodes = useFlowGraphStore((state) => state.nodes);
   const storeEdges = useFlowGraphStore((state) => state.edges);
   const storeAgents = useAgentRosterStore((state) => state.agents);
+  const installedPlugins = usePluginsStore((state) => state.installed);
+  const activeGrants = useMemo(() => deriveActivePluginGrants(installedPlugins), [installedPlugins]);
 
   const [mode, setMode] = useState<InspectorHostMode>('inspect');
   const [selectedInspectorId, setSelectedInspectorId] = useState<string | null>(
@@ -554,6 +557,8 @@ export function LazyInspectorHost(
               loadToolCalls: invocationsClient?.listToolCalls ?? null,
               invocationId: runtime?.invocationId ?? null,
               loadInvocation: invocationsClient?.getInvocation ?? null,
+              showBrainWriteGrant: activeGrants.brainWrite,
+              showKnowledgeGrant: activeGrants.knowledgeEnabled,
             })}
           </Suspense>
         ) : (

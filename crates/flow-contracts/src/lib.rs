@@ -791,6 +791,9 @@ pub struct FlowGraphUiMeta {
     /// What YOLO does by default for sessions of this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_yolo: Option<YoloConfig>,
+    /// Imported flow nodes that requested `brain_write` and have not been approved yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_brain_write_node_ids: Option<Vec<NodeId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
