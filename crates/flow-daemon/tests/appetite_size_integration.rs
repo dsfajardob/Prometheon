@@ -346,3 +346,36 @@ async fn auto_reads_the_size_from_the_spec_file_when_the_answer_names_none() -> 
     assert_eq!(s.resolved_appetite, Some(AppetiteChoice::Large));
     Ok(())
 }
+
+/// A card the plan put off stays put off when a later cards step sends it with `later: false`.
+#[tokio::test]
+async fn a_card_put_off_stays_put_off_when_sent_again_with_later_false() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let steps = [
+        ("plan", "MAKE_CARDS", json!({"output_kind": "Cards"})),
+        (
+            "more",
+            "MORE_CARDS",
+            json!({"output_kind": "Cards", "gate": {"kind": "select_items"}}),
+        ),
+        ("build", "BUILD", json!({"step_mode": "per_card_loop"})),
+    ];
+    let answers = [
+        (
+            "MAKE_CARDS",
+            r#"[{"code":"K-1","title":"One","brief":"x"},{"code":"K-2","title":"Two","brief":"x","later":true}]"#,
+        ),
+        (
+            "MORE_CARDS",
+            r#"[{"code":"K-2","title":"Two","brief":"y","size":"S","later":false}]"#,
+        ),
+    ];
+    let (d, sid) = launch(&root, &steps, &answers).await?;
+    let s = at_select_gate(&d, &sid).await;
+    d.shutdown().await;
+    let s = s?;
+    let k2 = s.cards.iter().find(|c| c.code == "K-2").ok_or("no K-2")?;
+    assert_eq!((k2.brief.as_str(), k2.later), ("y", Some(true)));
+    Ok(())
+}

@@ -22,6 +22,7 @@ use flow_engine::session_engine::{
     routing::route_of,
 };
 
+use flow_harnesses::runner::collect_output_globs;
 use glob::Pattern;
 
 use crate::{
@@ -47,7 +48,8 @@ fn policy_of(session: &Session) -> FlowAppetitePolicy {
     snap.and_then(|s| s.flow.appetite).unwrap_or_default()
 }
 
-fn held(session: &Session) -> Option<AppetiteChoice> {
+/// The size `session` is held to: the resolved one, else the chosen one unless it is `Auto`.
+pub(crate) fn held(session: &Session) -> Option<AppetiteChoice> {
     held_to(session.appetite, session.resolved_appetite)
 }
 
@@ -114,11 +116,15 @@ pub(crate) fn resolve_from_spec(
 /// the step started from.
 pub(crate) type StepBranch = (PathBuf, String, String);
 
+/// The most of a file read for its Size line.
+const SIZE_READ_BYTES: usize = 64 * 1024;
+
 /// The size the spec step's specification document names, when its answer named none: its
 /// first protected document, else its first document of record (`declared`), else the one
 /// file its nodes' `output_globs` match. Each is read from the session's documents (`docs`),
-/// else from the step's branch, else from the workspace folder `root`. A failed read is
-/// logged and names no size.
+/// else from the step's branch, else from the workspace folder `root`. On a branch, a file the
+/// step did not change is skipped: a Size line an earlier session left never decides. A
+/// failed read is logged and names no size.
 pub(crate) async fn size_in_documents(
     step: &FlowTurnDef,
     graph: &FlowGraph,
@@ -127,13 +133,31 @@ pub(crate) async fn size_in_documents(
     root: &Path,
     branch: Option<&StepBranch>,
 ) -> Option<AppetiteChoice> {
+    // The files the step changed on its branch (`-z`: paths as they are, never quoted).
+    let changed: Option<BTreeSet<String>> = match branch {
+        Some((repo, name, base)) => {
+            let head = format!("refs/heads/{name}");
+            let args = ["diff", "--name-only", "-z", base, &head, "--"];
+            let out = git_text(repo, &args).await.unwrap_or_else(|why| {
+                tracing::warn!(error = %why, "the step's changed files were not listed");
+                String::new()
+            });
+            let paths = out.split('\0').filter(|p| !p.is_empty());
+            Some(paths.map(str::to_owned).collect())
+        }
+        None => None,
+    };
+    let fresh = |p: &str| docs.contains_key(p) || changed.as_ref().is_none_or(|c| c.contains(p));
     let protected = step.protected_documents.as_deref().unwrap_or_default();
     for path in protected.first().into_iter().chain(declared.first()) {
+        if !fresh(path) {
+            continue;
+        }
         if let Some(size) = read_size(path, docs, root, branch).await {
             return Some(size);
         }
     }
-    let globs: Vec<String> = (graph.nodes.iter())
+    let globs: BTreeSet<String> = (graph.nodes.iter())
         .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
         .flat_map(|n| match &n.kind {
             NodeKind::Agent { output_globs, .. } | NodeKind::Harness { output_globs, .. } => {
@@ -151,18 +175,23 @@ pub(crate) async fn size_in_documents(
     if globs.is_empty() {
         return None;
     }
-    let matched = match branch {
-        Some((repo, name, base)) => {
-            let head = format!("refs/heads/{name}");
-            let changed = git_text(repo, &["diff", "--name-only", base, &head, "--"]).await;
+    // Two distinct files are enough to know there is not one.
+    let matched: Result<Vec<String>, String> = match changed {
+        Some(changed) => {
             let fits =
-                |p: &str| (globs.iter()).any(|g| Pattern::new(g).is_ok_and(|g| g.matches(p)));
-            changed.map(|out| out.lines().filter(|p| fits(p)).map(str::to_owned).collect())
+                |p: &&String| (globs.iter()).any(|g| Pattern::new(g).is_ok_and(|g| g.matches(p)));
+            Ok(changed.iter().filter(fits).take(2).cloned().collect())
         }
         None => {
-            let root = root.to_path_buf();
-            let found = tokio::task::spawn_blocking(move || folder_matches(&root, &globs)).await;
-            found.map_err(|e| e.to_string())
+            let (root, globs) = (root.to_path_buf(), Vec::from_iter(globs));
+            let found = tokio::task::spawn_blocking(move || {
+                let found = collect_output_globs(&root, &globs, 2).map_err(|e| e.to_string())?;
+                let relative = found.iter().filter_map(|p| p.strip_prefix(&root).ok());
+                Ok(relative
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .collect())
+            });
+            found.await.map_err(|e| e.to_string()).and_then(|r| r)
         }
     };
     let only = match matched {
@@ -176,19 +205,8 @@ pub(crate) async fn size_in_documents(
     read_size(&only?, docs, root, branch).await
 }
 
-/// The files under `root` that `globs` match, relative to it.
-fn folder_matches(root: &Path, globs: &[String]) -> BTreeSet<String> {
-    let found = (globs.iter())
-        .filter_map(|g| glob::glob(&root.join(g.trim()).to_string_lossy()).ok())
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|p| p.is_file());
-    let relative = found.filter_map(|p| p.strip_prefix(root).ok().map(Path::to_path_buf));
-    relative
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .collect()
-}
-
+/// The Size line of `path`, of which at most [`SIZE_READ_BYTES`] are read. A blob on the
+/// branch past that size is not read: Git hands it over whole.
 async fn read_size(
     path: &str,
     docs: &BTreeMap<String, Vec<u8>>,
@@ -196,14 +214,22 @@ async fn read_size(
     branch: Option<&StepBranch>,
 ) -> Option<AppetiteChoice> {
     let read = match docs.get(path) {
-        Some(bytes) => Ok(bytes.clone()),
+        Some(bytes) => Ok(bytes.get(..SIZE_READ_BYTES).unwrap_or(bytes).to_vec()),
         None => match (checked(root, path).await, branch) {
             (Err(why), _) => Err(why),
             (Ok(_), Some((repo, name, _))) => {
                 let at = format!("refs/heads/{name}:{path}");
-                git_text(repo, &["show", &at]).await.map(String::into_bytes)
+                let size = git_text(repo, &["cat-file", "-s", &at]).await;
+                match size.map(|s| s.trim().parse::<usize>()) {
+                    Ok(Ok(n)) if n <= SIZE_READ_BYTES => {
+                        git_text(repo, &["show", &at]).await.map(String::into_bytes)
+                    }
+                    Ok(Ok(n)) => Err(format!("{n} bytes, past {SIZE_READ_BYTES}")),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(why) => Err(why),
+                }
             }
-            (Ok(at), None) => tokio::fs::read(&at).await.map_err(|e| e.to_string()),
+            (Ok(at), None) => read_head(&at).await,
         },
     };
     match read {
@@ -213,6 +239,18 @@ async fn read_size(
             None
         }
     }
+}
+
+/// The first [`SIZE_READ_BYTES`] of the file at `at`.
+async fn read_head(at: &Path) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt as _;
+    let file = tokio::fs::File::open(at).await.map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let mut head = file.take(SIZE_READ_BYTES as u64);
+    head.read_to_end(&mut bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 /// The plan fit check of `session`, whose cards the drafts were just applied to. A plan past
@@ -260,4 +298,68 @@ pub(crate) fn fit_plan(
         codes.join(", "),
         round_minutes(fit.limit_minutes)
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, path::Path, process::Command};
+
+    use flow_contracts::{AppetiteChoice, FlowGraph, FlowTurnDef};
+    use serde_json::json;
+
+    use super::size_in_documents;
+
+    type Res = Result<(), Box<dyn std::error::Error>>;
+
+    fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@t.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("git {args:?}: {out:?}").into());
+        }
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    /// On the step's branch a protected document decides only when the step changed it: a
+    /// `Size: Small` an earlier session committed is skipped.
+    #[tokio::test]
+    async fn on_a_branch_only_a_document_the_step_changed_names_the_size() -> Res {
+        let step: FlowTurnDef = serde_json::from_value(json!({"id": "spec", "order_index": 1,
+            "title": "spec", "description": "", "protected_documents": ["docs/spec.md"]}))?;
+        let graph: FlowGraph = serde_json::from_value(
+            json!({"id": "flw", "name": "f", "description": "", "nodes": [], "edges": []}),
+        )?;
+        // (the file the step changes, the size named)
+        let cases = [
+            ("docs/spec.md", Some(AppetiteChoice::Large)),
+            ("docs/notes.md", None),
+        ];
+        for (changed, want) in cases {
+            let tmp = tempfile::TempDir::new()?;
+            let repo = std::fs::canonicalize(tmp.path())?;
+            std::fs::create_dir_all(repo.join("docs"))?;
+            std::fs::write(repo.join("docs/spec.md"), "Size: Small\n# An old spec\n")?;
+            git(&repo, &["init", "-q"])?;
+            git(&repo, &["add", "-A"])?;
+            git(&repo, &["commit", "-q", "-m", "old"])?;
+            let base = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["checkout", "-q", "-b", "step"])?;
+            std::fs::write(repo.join(changed), "Size: Large\n# Spec\n")?;
+            git(&repo, &["add", "-A"])?;
+            git(&repo, &["commit", "-q", "-m", "step"])?;
+            // The folder holds the old file: only the branch can name Large.
+            git(&repo, &["checkout", "-q", &base])?;
+            let branch = (repo.clone(), "step".to_owned(), base);
+            let docs = BTreeMap::new();
+            let got = size_in_documents(&step, &graph, &[], &docs, &repo, Some(&branch)).await;
+            assert_eq!(got, want, "{changed}");
+        }
+        Ok(())
+    }
 }

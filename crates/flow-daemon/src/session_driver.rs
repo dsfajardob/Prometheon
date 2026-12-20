@@ -4349,11 +4349,15 @@ impl Driver {
     }
 
     /// Tells the session once that its active work passed its appetite (FTR-SIZE): the warned
-    /// time is set only while it is unset, so of two runs ending together only one warns. Work
-    /// goes on; a failure is only logged.
+    /// time is set only while it is unset, so of two runs ending together only one warns. An
+    /// ended session is never told (a run recorded after a stop). Work goes on; a failure is
+    /// only logged.
     async fn warn_appetite(&self) {
         let warned = async {
             let session = self.session().await?;
+            if is_ended(session.status) {
+                return Ok(());
+            }
             let pool = self.store.db().pool();
             let due = crate::appetite_overrun::appetite_warning(pool, &session).await?;
             let Some((event, line)) = due else {
@@ -4361,7 +4365,7 @@ impl Driver {
             };
             let (now, mut claimed) = (now_utc_ms(), false);
             self.try_edit(|s| {
-                claimed = s.appetite_warned_at_utc_ms.is_none();
+                claimed = s.appetite_warned_at_utc_ms.is_none() && !is_ended(s.status);
                 if claimed {
                     s.appetite_warned_at_utc_ms = Some(now);
                 }

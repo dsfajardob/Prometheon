@@ -1691,18 +1691,28 @@ pub(crate) async fn create_session_as(
         resolved_yolo: Some(yolo.clone()),
         launched_at_utc_ms: now,
     });
-    // The appetite: Auto unless one is chosen. A chosen size holds as it is; Auto takes the
-    // size a brief that is the specification names (Medium when it names none), else it waits
-    // for the specification step.
+    // The appetite: Auto unless one is chosen. A chosen size holds as it is. With the
+    // specification step skipped, Auto takes the size the specification names (Medium when it
+    // names none): a pinned one's first document, else a brief that is the specification.
+    // Otherwise it waits for the specification step.
     use flow_contracts::AppetiteChoice;
     let appetite = req.appetite.unwrap_or_default();
-    let resolved_appetite = match appetite {
-        AppetiteChoice::Auto if req.input_is_spec == Some(true) => Some(
-            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(&req.brief))
+    let pinned_spec_text = (docs_to_materialize.as_ref())
+        .filter(|_| effective_skip_spec_turn == Some(true))
+        .map(|docs| docs.first().map_or("", |d| d.content.as_str()));
+    let skipped = launch
+        .as_ref()
+        .is_some_and(|l| !l.report.skipped_step_ids.is_empty());
+    let brief_spec = (skipped && req.input_is_spec == Some(true)).then_some(req.brief.as_str());
+    let resolved_appetite = match (appetite, pinned_spec_text.or(brief_spec)) {
+        (AppetiteChoice::Auto, Some(spec)) => Some(
+            flow_engine::session_engine::appetite::resolve_appetite(appetite, Some(spec))
                 .unwrap_or(AppetiteChoice::Medium),
         ),
-        AppetiteChoice::Auto => None,
-        AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large => Some(appetite),
+        (AppetiteChoice::Auto, None) => None,
+        (AppetiteChoice::Small | AppetiteChoice::Medium | AppetiteChoice::Large, _) => {
+            Some(appetite)
+        }
     };
     let mut session = Session {
         round_team: None,
