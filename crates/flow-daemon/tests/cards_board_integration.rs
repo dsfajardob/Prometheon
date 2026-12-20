@@ -123,17 +123,30 @@ async fn add_card(d: &RunningDaemon, s: &Session, code: &str, deps: &[&str]) -> 
 }
 
 /// A daemon whose Hermes adds a line to `work.txt` on each run (once the file `hold` in the
-/// data folder is gone, if the test made one), with one flow (a per-card
-/// build step; with `held`, a second per-card step that waits for the user before it starts,
-/// so a card cannot pass until the test says so), and a session of it with no card.
+/// data folder is gone, if the test made one), with one flow (a per-card build step; with
+/// `held`, a second per-card step that waits for the user before it starts), and a session of it.
 async fn session_of(data: &Path, ws: &Path, held: bool) -> TestResult<(RunningDaemon, Session)> {
+    session_with_flow(data, ws, held, None).await
+}
+
+/// Shared harness for [`session_of`] (`plan = None`) and planning flows (`plan = Some(select)`
+/// puts a Cards `plan` step emitting `C-1` and `C-2` waiting on `C-1` ahead of `build`, with an
+/// optional `select_items` gate and `max_rounds = 1`).
+async fn session_with_flow(
+    data: &Path,
+    ws: &Path,
+    held: bool,
+    plan: Option<bool>,
+) -> TestResult<(RunningDaemon, Session)> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(data)?;
     let cli = data.join("hermes");
     let hold = data.join("hold");
+    let cards = r#"[{"code":"C-1","title":"C-1","brief":"Original brief"},{"code":"C-2","title":"C-2","brief":"Waiting brief","depends_on_codes":["C-1"]}]"#;
     let script = format!(
-        "#!/bin/sh\nn=0\nwhile [ -f '{}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n\
-         echo work >> work.txt\n",
+        "#!/bin/sh\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
+         *) n=0; while [ -f '{}' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; \
+         echo work >> work.txt ;;\nesac\n",
         hold.display()
     );
     std::fs::write(&cli, script)?;
@@ -146,37 +159,68 @@ async fn session_of(data: &Path, ws: &Path, held: bool) -> TestResult<(RunningDa
     };
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
-    let agent: AgentProfile = serde_json::from_value(json!({
-        "id": "agt_build", "project_id": null, "name": "agt_build", "role": "worker", "avatar_cas_hash": null,
-        "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-    }))?;
-    let registry = d.state().harness_registry.as_ref();
-    persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+    let agents: &[(&str, &str)] = if plan.is_some() {
+        &[("agt_cards", "MAKE_CARDS"), ("agt_build", "Go")]
+    } else {
+        &[("agt_build", "Go")]
+    };
+    for (id, prompt) in agents {
+        let agent: AgentProfile = serde_json::from_value(json!({
+            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
+                "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+        }))?;
+        let registry = d.state().harness_registry.as_ref();
+        persist_global_agent_profile_file_first(&d.state().db, data, &agent, registry, false, None)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+    }
     let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
-    let mut flow = json!({
+    let (mut turns, mut nodes, mut edges) = if let Some(select_gate) = plan {
+        let mut step = json!({"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"});
+        if select_gate {
+            step["gate"] = json!({"kind": "select_items"});
+        }
+        (
+            vec![
+                step,
+                json!({"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}),
+            ],
+            vec![
+                json!({"node_id": "n_plan", "label": "n_plan", "agent_id": "agt_cards", "turn_id": "plan", "position": {"x": 1, "y": 0}}),
+                json!({"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 2, "y": 0}}),
+            ],
+            vec![
+                link("e_plan", "start", "out", "n_plan"),
+                link("e_build", "n_plan", "text", "n_build"),
+            ],
+        )
+    } else {
+        (
+            vec![
+                json!({"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}),
+            ],
+            vec![
+                json!({"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 1, "y": 0}}),
+            ],
+            vec![link("e_build", "start", "out", "n_build")],
+        )
+    };
+    if held {
+        turns.push(json!({"id": "check", "order_index": 2, "title": "check", "description": "", "output_kind": "Any",
+            "step_mode": "per_card_loop", "gate": {"kind": "pre_turn_wait_for_me"}}));
+        nodes.push(json!({"node_id": "n_check", "label": "n_check", "agent_id": "agt_build", "turn_id": "check", "position": {"x": 2, "y": 0}}));
+        edges.push(link("e_check", "n_build", "text", "n_check"));
+    }
+    let flow = json!({
         "schema_version": 1, "flow_id": "flw_board", "name": "flw_board", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
-        "inputs": [], "loops": [],
-        "agents": [{"node_id": "n_build", "label": "n_build", "agent_id": "agt_build", "turn_id": "build", "position": {"x": 1, "y": 0}}],
-        "connections": [link("e_build", "start", "out", "n_build")],
+        "turns": turns, "inputs": [], "loops": [], "agents": nodes, "connections": edges,
     });
-    if held {
-        let check = json!({"id": "check", "order_index": 2, "title": "check", "description": "", "output_kind": "Any",
-            "step_mode": "per_card_loop", "gate": {"kind": "pre_turn_wait_for_me"}});
-        let node = json!({"node_id": "n_check", "label": "n_check", "agent_id": "agt_build", "turn_id": "check", "position": {"x": 2, "y": 0}});
-        (flow["turns"].as_array_mut().ok_or("turns")?).push(check);
-        (flow["agents"].as_array_mut().ok_or("agents")?).push(node);
-        let edge = link("e_check", "n_build", "text", "n_check");
-        (flow["connections"].as_array_mut().ok_or("connections")?).push(edge);
-    }
     let config: FlowConfigFile = serde_json::from_value(flow)?;
     let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
     assert_eq!(
@@ -185,7 +229,8 @@ async fn session_of(data: &Path, ws: &Path, held: bool) -> TestResult<(RunningDa
     );
     let body = json!({"name": "P", "description": "", "root_path": ws});
     let (_, project) = send(&d, Method::POST, "/api/projects", body).await?;
-    let req = json!({"project_id": project["id"], "flow_id": "flw_board", "title": "t", "brief": "Goal", "yolo_enabled": false, "turns": [], "max_rounds": 2});
+    let max_rounds = if plan.is_some() { 1 } else { 2 };
+    let req = json!({"project_id": project["id"], "flow_id": "flw_board", "title": "t", "brief": "Goal", "yolo_enabled": false, "turns": [], "max_rounds": max_rounds});
     let (st, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(st, StatusCode::CREATED, "{body}");
     Ok((d, serde_json::from_value(body)?))
@@ -635,6 +680,169 @@ async fn a_blocked_merge_is_tried_again_by_one_call() -> TestResult {
         &["log", "--first-parent", "--format=%s", &branch],
     )?;
     assert!(merges.lines().any(|l| l.contains("C-1")), "{merges}");
+    d.shutdown().await;
+    Ok(())
+}
+
+/// `sync-cards` skips cards outside the Backlog, so a card another agent works on (stored
+/// `InProgress`) keeps its brief while a waiting Backlog card is updated.
+#[tokio::test]
+async fn sync_cards_skips_a_card_that_is_in_progress() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
+    let (d, s) = session_with_flow(data.path(), ws.path(), false, Some(false)).await?;
+    let running = wait_for(&d, &s, |r| {
+        r.cards
+            .iter()
+            .any(|c| c.code == "C-1" && c.column == BoardColumn::InProgress)
+    })
+    .await?;
+    let plan_turn = running
+        .turns
+        .iter()
+        .find(|t| t.title == "plan")
+        .ok_or("no plan turn")?;
+    let uri = format!("/api/sessions/{}/turns/{}/sync-cards", s.id, plan_turn.id);
+    let sync = json!({
+        "author_name": "Planner",
+        "cards": [
+            {"code": "C-1", "title": "Rewritten C-1", "brief": "Rewritten brief", "tags": [], "depends_on_codes": []},
+            {"code": "C-2", "title": "Updated C-2", "brief": "Updated waiting brief", "tags": [], "depends_on_codes": ["C-1"]},
+        ],
+    });
+    let (st, body) = send(&d, Method::POST, &uri, sync).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let after: Session = serde_json::from_value(body)?;
+    let one = after.cards.iter().find(|c| c.code == "C-1").ok_or("C-1")?;
+    let two = after.cards.iter().find(|c| c.code == "C-2").ok_or("C-2")?;
+    assert_eq!(
+        (one.column, one.title.as_str(), one.brief.as_str()),
+        (BoardColumn::InProgress, "C-1", "Original brief")
+    );
+    assert_eq!(
+        (two.column, two.title.as_str(), two.brief.as_str()),
+        (BoardColumn::Backlog, "Updated C-2", "Updated waiting brief")
+    );
+    std::fs::remove_file(&hold)?;
+    wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A card chosen by this round's selection gate that has not started refuses edits naming the
+/// return; returning it leaves it in Backlog with no `CardMoved`, makes it editable, and drops
+/// it from the round.
+#[tokio::test]
+async fn a_chosen_card_that_has_not_started_is_returned_out_of_the_round_and_then_edited()
+-> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let hold = data.path().join("hold");
+    std::fs::write(&hold, "")?;
+    let (d, s) = session_with_flow(data.path(), ws.path(), false, Some(true)).await?;
+    let waiting = wait_for(&d, &s, |r| {
+        r.status == SessionStatus::NeedsYou && r.cards.len() == 2
+    })
+    .await?;
+    let id = |code: &str| {
+        waiting
+            .cards
+            .iter()
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
+            .ok_or("no card")
+    };
+    let (c1, c2) = (id("C-1")?, id("C-2")?);
+    let store = d.state().workspaces.open(ws.path()).await?;
+    let (gate, _) = store
+        .db()
+        .list_gates(Some(&s.id))
+        .await?
+        .into_iter()
+        .find(|(_, open)| *open)
+        .ok_or("no open select gate")?;
+    let pick = json!({"expected_version": gate.version, "card_ids": [&c1, &c2]});
+    let (st, body) = send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{}/gates/{}/select-cards", s.id, gate.gate_id),
+        pick,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    wait_for(&d, &s, |r| {
+        r.cards
+            .iter()
+            .any(|c| c.id == c1 && c.column == BoardColumn::InProgress)
+    })
+    .await?;
+    let c2_uri = format!("/api/sessions/{}/cards/{c2}", s.id);
+    // Chosen for this round and not started: edit is refused naming the return.
+    let (st, body) = send(&d, Method::PATCH, &c2_uri, json!({"title": "Renamed"})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body["detail"],
+        "Return the card to the Backlog first; it is planned for this round."
+    );
+    // Return takes it out of the round with no column change and no `CardMoved`.
+    let ret_uri = format!("{c2_uri}/return");
+    let (st, body) = send(&d, Method::POST, &ret_uri, json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let after_return: Session = serde_json::from_value(body)?;
+    assert_eq!(
+        after_return
+            .cards
+            .iter()
+            .find(|c| c.id == c2)
+            .map(|c| c.column),
+        Some(BoardColumn::Backlog)
+    );
+    let c2_moves = |events: Vec<flow_contracts::StoredEvent>| {
+        events
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    &e.payload,
+                    EventPayload::Session(SessionEvent::CardMoved { card_id, .. }) if *card_id == c2
+                )
+            })
+            .count()
+    };
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    assert_eq!(c2_moves(events), 0, "no CardMoved logged for C-2");
+    // A second return is refused as already in the Backlog.
+    let (st, body) = send(&d, Method::POST, &ret_uri, json!({})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["detail"], "The card is already in the Backlog.");
+    // After the return, editing C-2 succeeds.
+    let (st, body) = send(&d, Method::PATCH, &c2_uri, json!({"title": "Renamed"})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    std::fs::remove_file(&hold)?;
+    let ended = wait_for(&d, &s, |r| {
+        matches!(
+            r.status,
+            SessionStatus::Completed | SessionStatus::StoppedAtLimit
+        )
+    })
+    .await?;
+    let c1_end = ended.cards.iter().find(|c| c.id == c1).ok_or("C-1")?;
+    let c2_end = ended.cards.iter().find(|c| c.id == c2).ok_or("C-2")?;
+    assert_eq!(c1_end.column, BoardColumn::Done);
+    assert_eq!(
+        (c2_end.column, c2_end.title.as_str()),
+        (BoardColumn::Backlog, "Renamed")
+    );
+    let events = store.db().event_store().replay(&filter, 0, 10_000).await?;
+    assert_eq!(c2_moves(events), 0, "C-2 never moved during the round");
+    let cps = store.db().list_checkpoints(&s.id).await?;
+    assert!(
+        !cps.iter().any(|cp| cp.card_id.as_ref() == Some(&c2)),
+        "C-2 never started in the round: {cps:?}"
+    );
     d.shutdown().await;
     Ok(())
 }
