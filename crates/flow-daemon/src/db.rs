@@ -77,10 +77,12 @@ const MIGRATION_EPC009_FIRST_VERSION: &str = include_str!("../migrations/epc009_
 const MIGRATION_EPC007_CARD_RUN_INTERVALS: &str =
     include_str!("../migrations/epc007_card_run_intervals.sql");
 const MIGRATION_EPC018_PROCESSES: &str = include_str!("../migrations/epc018_processes.sql");
+const MIGRATION_EPC012_DASHBOARD_POINTS: &str =
+    include_str!("../migrations/epc012_dashboard_points.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 32;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 33;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1427,6 +1429,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC007_CARD_RUN_INTERVALS).await?;
     // Tracked work processes for orphan cleanup (step 32; bumped above EPC-007's 31 on merge).
     apply_additive_migration(pool, MIGRATION_EPC018_PROCESSES).await?;
+    // Round dashboard points, session pins, and 20-round unpinned KPI window (step 33).
+    apply_additive_migration(pool, MIGRATION_EPC012_DASHBOARD_POINTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
