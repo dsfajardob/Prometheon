@@ -63,10 +63,10 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A2 | 008 | BOARD (01, 02, 02B, 03) | 4 | 1 | 25% | BOARD-01 merged (5a4844f1); BOARD-02 in progress; 02B and 03 follow in order | feature/EPC-008-BOARD | 2026-12-20 |
-| A2 | 008 | WORK (01-06, 07) | 7 | 1 | 14% | WORK-07 merged (153615e1); 01-06 wait for BOARD and are rewritten when the feature opens (the plan's reshape note says how) | feature/EPC-008-WORK | 2026-12-20 |
-| A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
+| A2 | 008 | WORK (01-06, 07) | 7 | 1 | 14% | WORK-07 merged (153615e1); rows 01-06 rewritten from the design pass (the loop already runs inside a card's run; the rows make the card show it); WORK-01 follows BOARD-02 | feature/EPC-008-WORK | 2026-12-20 |
+| A2 | 008 | QA (01-03) | 3 | 0 | 0% | rows rewritten (three rows; the suite verdict parts moved to INTEGRATION); QA-03 can start at any time | — | 2026-12-20 |
 | A2 | 008 | DIFF | 5 | 2 | 40% | DIFF-01 and DIFF-02 merged (cbb823dc); DIFF-03 (the routes) waits for BOARD-02B in the epic, DIFF-04 and 05 for it | feature/EPC-008-DIFF | 2026-12-20 |
-| A2 | 008 | REVIEW | 4 | 0 | 0% | queued | — | |
+| A2 | 008 | REVIEW (01-05) | 5 | 0 | 0% | rows rewritten (a review gate per card, Human Review, one conflict retry, the history, the team's Review step, the review panel) | — | 2026-12-20 |
 | A2 | 008 | COMMENT (H2) | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | ADVICE | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | INTEGRATION (H2) | 7 | 0 | 0% | queued | — | |
@@ -126,11 +126,10 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | WORK-07 | A | merged (153615e1): the UI keeps every key of an agent file on import (it kept 21 of 41); parity tests for the agent file, both documents, the session template and three bindings | green (fast: tsc, lint, vitest 766) | SHIP, no required finding; what is left is a carried row (the parser of a bound harness node) | feature/EPC-008-WORK | 2026-12-20 |
 | BOARD-01 | A | merged (5a4844f1): a move's reason (`finished`, `requeued`, `sent_back_to_fix`, `merge_blocked`, `returned`) and comment, `column_entered_at_utc_ms`, `ReturnCard` refused until BOARD-02B; no migration | green (fast with Rust, twice) | FIX, one finding (`merged` was logged where nothing was merged), fixed by the orchestrator, gated again | feature/EPC-008-BOARD | 2026-12-20 |
-| BOARD-02 | A | implementing (Opus) | — | — | task/BOARD-02 in .worktrees/BOARD-02 | 2026-12-20 |
+| BOARD-02 | A | in review (Opus): a pure rule per move reason; the driver's `move_card` takes the stored column as `from` and writes the card and its event in one transaction; `sync` carries stored columns | green (fast with Rust: clippy and every test of flow-daemon and flow-engine; +380 non-test lines) | running | task/BOARD-02 in .worktrees/BOARD-02 (ce81a3bd) | 2026-12-20 |
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | merged: `card_diff`, `file_lines`, `file_raw` read Git objects only; nothing from the request or the repository's config becomes an option or starts a program; output capped while read; a stable patch hash | green (fast with Rust, both commits) | FIX, three required findings (a program `check-attr` could start, an unbounded read, an unstable hash), fixed in one run with a test for each, checked by the orchestrator | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-04 | A | implementing (Opus): the diff viewer as a component that takes everything as props, so it needs no route; the client wiring moved to DIFF-05 | — | — | task/DIFF-04 in .worktrees/DIFF-04 | 2026-12-20 |
-| WORK, QA, REVIEW rows | A | design pass (Opus, read-only) running: rewrite the 14 rows of the three features to the ruling, from how a card runs, loops, is checked and merged today | — | — | dev (read-only); result in .worktrees/_orchestration/logs/EPC008-rows-WORK-QA-REVIEW.md | 2026-12-20 |
 
 ## 7. Waiting on the user
 
@@ -141,3 +140,4 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | 3 | Close the Emergency Stop window gap (flow and trial runs started in the 5 s before a stop takes hold) | 2026-12-19 | nothing now |
 | 4 | The word for a session's size: the dialog, Home and the Turn note say "Appetite"; a reviewer proposed "Size" (the options already read "Small 15 min") | 2026-12-19 | nothing now (TEAM-11 keeps "Appetite") |
 | 5 | Estimates from history: the criterion says an owner's past cards "on the same model"; the code prefers the same model and, below 3 such cards, counts any model of the same tier. Keep it as a preference, or make it a rule (then fewer cards get a history-based estimate) | 2026-12-20 | nothing now (the code keeps the preference) |
+| 6 | EPC-008 defaults I chose where the product text leaves room (say if you want otherwise): a card whose checks did not pass in a flow with no card gate returns to the Backlog flagged for the next round; a merge conflict goes back to the developer once per approval; a loop ended by time or tokens with the checker still rejecting shows as "QA not passed" with the reason; the shipped team's Review step keeps its adviser node, which then runs once per card; after BOARD-02B the only move by hand is "return to Backlog" (CR-V1-0330) | 2026-12-20 | nothing |
