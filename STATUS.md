@@ -31,8 +31,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic): in the epic (7d3464cb, full gates green) are
   BOARD 01, 02, 02B, 02C; WORK 01, 07, 08, 09, 10; QA 01, 03, 04; DIFF 01 to 04 (schema 32).
-  Merged on their branches: REVIEW-01, WORK-03. In flight: REVIEW-01B (in review: a failed
-  rework must be shown), WORK-02.
+  Merged on their branches: REVIEW-01, WORK-03. In review: REVIEW-01B (a failed rework must
+  be shown), WORK-02 (a card's column follows its work). In flight: BOARD-03 (the Board's UI).
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
