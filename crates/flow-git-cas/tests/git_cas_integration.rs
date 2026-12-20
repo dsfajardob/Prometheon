@@ -2268,6 +2268,7 @@ async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult 
         large_file_changed_lines: 40,
         large_patch_bytes: 400,
         max_diff_lines: 80,
+        max_diff_bytes: 100_000,
         max_file_patch_bytes: 4_000,
     };
     let diff = card_diff_within(repo, DiffFrom::Commit(&base), &head, limits, None).await?;
@@ -2336,6 +2337,7 @@ async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult 
         large_file_changed_lines: 50,
         large_patch_bytes: 10_000,
         max_diff_lines: 22,
+        max_diff_bytes: 100_000,
         max_file_patch_bytes: 10_000,
     };
     let over = card_diff_within(repo, DiffFrom::Commit(&base2), &head2, budget, None).await?;
@@ -2353,6 +2355,24 @@ async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult 
             ("f4.txt", true, false),
         ]
     );
+    // The byte budget of one answer works like the line budget: nothing fits in one byte, and a
+    // file left out for it still loads by itself.
+    let tight = DiffLimits {
+        max_diff_lines: 1_000,
+        max_diff_bytes: 1,
+        ..budget
+    };
+    let none = card_diff_within(repo, DiffFrom::Commit(&base2), &head2, tight, None).await?;
+    let left_out = |f: &flow_contracts::CardDiffFile| f.is_large_or_generated && f.hunks.is_none();
+    assert!(none.files.len() == 4 && none.files.iter().all(left_out));
+    let f1 = card_diff_within(
+        repo,
+        DiffFrom::Commit(&base2),
+        &head2,
+        tight,
+        Some("f1.txt"),
+    );
+    assert!(one_file(f1.await?.files, "f1.txt")?.is_some_and(|f| f.hunks.is_some()));
     let f3_single = card_diff_within(
         repo,
         DiffFrom::Commit(&base2),

@@ -29,6 +29,9 @@ pub const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
 /// The most hunk lines one [`card_diff`] or [`card_diff_of_file`] answer carries in total; files
 /// are filled in order while this budget lasts and the rest are left to load one by one.
 pub const MAX_DIFF_LINES: usize = 20_000;
+/// The most patch text (bytes) one [`card_diff`] answer carries as hunks in total: a second budget
+/// beside [`MAX_DIFF_LINES`], because a line has no length limit of its own.
+pub const MAX_DIFF_BYTES: usize = 8 * 1024 * 1024;
 /// The longest patch (bytes) of the one file [`card_diff_of_file`] answers with its hunks; a
 /// larger one is refused as too large to show here. It is the patch text in memory, so the hunks
 /// sent stay a few times this size at most.
@@ -52,6 +55,7 @@ pub struct DiffLimits {
     pub large_file_changed_lines: u32,
     pub large_patch_bytes: usize,
     pub max_diff_lines: usize,
+    pub max_diff_bytes: usize,
     pub max_file_patch_bytes: usize,
 }
 
@@ -60,6 +64,7 @@ impl DiffLimits {
         large_file_changed_lines: LARGE_FILE_CHANGED_LINES,
         large_patch_bytes: LARGE_PATCH_BYTES,
         max_diff_lines: MAX_DIFF_LINES,
+        max_diff_bytes: MAX_DIFF_BYTES,
         max_file_patch_bytes: MAX_FILE_PATCH_BYTES,
     };
 }
@@ -600,6 +605,7 @@ struct PatchCollector<'a> {
     wanted_sections: usize,
     seen_sections: usize,
     used_lines: usize,
+    used_bytes: usize,
     budget_exhausted: bool,
     files: Vec<CardDiffFile>,
     current: Option<ActiveFile>,
@@ -628,6 +634,7 @@ impl<'a> PatchCollector<'a> {
             wanted_sections,
             seen_sections: 0,
             used_lines: 0,
+            used_bytes: 0,
             budget_exhausted: false,
             files: Vec::with_capacity(cap),
             current: None,
@@ -758,8 +765,10 @@ impl<'a> PatchCollector<'a> {
             let bytes = active.buf.unwrap_or_default();
             let parsed = parse_hunks(&String::from_utf8_lossy(&bytes));
             let lines: usize = parsed.iter().map(|h| h.lines.len()).sum();
-            if self.used_lines.saturating_add(lines) <= self.limits.max_diff_lines {
-                self.used_lines = self.used_lines.saturating_add(lines);
+            let lines = self.used_lines.saturating_add(lines);
+            let size = self.used_bytes.saturating_add(bytes.len());
+            if lines <= self.limits.max_diff_lines && size <= self.limits.max_diff_bytes {
+                (self.used_lines, self.used_bytes) = (lines, size);
                 (Some(parsed), false)
             } else {
                 self.budget_exhausted = true;
@@ -980,6 +989,7 @@ mod tests {
             large_file_changed_lines: 50,
             large_patch_bytes: 200,
             max_diff_lines: 50,
+            max_diff_bytes: MAX_DIFF_BYTES,
             max_file_patch_bytes: 200,
         };
         let listed = card_diff_within(repo, DiffFrom::Commit(&base), &head, tight, None).await?;
