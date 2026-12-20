@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 (9/9), B1 (16/16), B2 (7/7) done! Next: sync `dev`, then start B3 `FTR-PINS` (`PINS-01..04`).
-- Sub-agent: none.
+- B0 (9/9), B1 (16/16), B2 (7/7) done; `dev` synced (`Q2` fixed, `oxlint` 0 warnings). B3 `PINS-01` dispatched!
+- Sub-agent: `PINS-01` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -23,7 +23,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
-- **Q2 (pre-existing `oxlint` warnings from `dev` `EPC-007` merge):** `EstimateRanges.tsx:86`, `PlanDependencyOverlay.tsx:84`, and `PlanView.tsx:91` report `react(exhaustive-effect-dependencies)` (extra deps). Left untouched on `lane-b`; please confirm/fix on `dev` so `gate.sh` returns 0.
+- (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
 - `library_db.rs::resolve_plugins_dir` prefers `exe.ancestors()` over `CARGO_MANIFEST_DIR`; worktree tests need `FLOW_PLUGINS_DIR="$WT/plugins"`.
@@ -37,7 +37,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | done on lane-b | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | done on lane-b | now | 2026-12-20 |
-| B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
+| B3 | 012 | PINS | 4 | 0 | 0% | in progress | now | 2026-12-20 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
@@ -55,9 +55,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| (none) | — | — | — | — | — | 2026-12-20 |
+| PINS-01 | B | implementing | — | — | task/PINS-01 | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 01:51 -05 (`agy usage`): Gemini W 95%, 5h 93%; Claude/GPT W 96%, 5h 100%.
 - 2026-12-20 10:25 -05 (`agy usage`): Gemini W 93%, 5h 93%; Claude/GPT W 96%, 5h 100%.
+- 2026-12-20 12:22 -05 (`agy usage`): Gemini W 92%, 5h 89%; Claude/GPT W 96%, 5h 100%.
 - Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03`, `BACKUP-01..04` 1 ea.
