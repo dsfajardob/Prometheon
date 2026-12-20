@@ -1695,6 +1695,8 @@ impl Driver {
             EngineCommand::CompleteTurn { turn_id } => {
                 // Completing a turn already completed changes nothing: never progress.
                 if self.state.completed_this_round(&turn_id) {
+                    let (sid, round) = (&self.sid, self.state.round);
+                    tracing::warn!(session = %sid, turn = %turn_id, round, "the completion of a completed turn was asked for");
                     return Ok(false);
                 }
                 let step = self.step(&turn_id)?;

@@ -1539,3 +1539,54 @@ async fn a_send_back_after_a_card_went_done_reruns_only_open_cards_and_settles()
     d.shutdown().await;
     Ok(())
 }
+
+/// A per-card check, a per-card build with a person's review node fed by it, a whole review.
+/// C-1 passes and goes Done; C-2 (which needs it) runs through check and build; the person sends
+/// C-2 back at the build's node and the check's rerun rejects it: the round ends at its limit
+/// (never a silent stop with nothing running).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_the_check_rejects_after_a_send_back_ends_the_round() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cards = r#"[{"code":"C-1","title":"One","brief":"First"},{"code":"C-2","title":"Two","brief":"Second","depends_on_codes":["C-1"]}]"#;
+    // Verdicts in order: check C-1, review, check C-2, then the check's rerun of C-2 rejects.
+    let calls = bin.path().join("q");
+    let verdict = format!(
+        "$(n=1; while ! mkdir '{}'$n 2>/dev/null; do n=$((n+1)); done; [ $n = 4 ] && echo rejected || echo approved)",
+        calls.display()
+    );
+    let cli = factory_cli(bin.path(), cards, &verdict, "")?;
+    let check = json!({"step_mode": "per_card_loop", "output_kind": "Verdict"});
+    let build = json!({"step_mode": "per_card_loop", "node": {"gate_role": "HumanReview"}});
+    let steps = [
+        ("plan", "agt_cards", json!({"output_kind": "Cards"})),
+        ("check", "agt_qa", check),
+        ("build", "agt_ok", build),
+        ("review", "agt_qa", json!({"output_kind": "Verdict"})),
+    ];
+    let flows = vec![flow("flw_check_back", &steps)?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch_with(&d, &project, "flw_check_back", json!({"max_rounds": 1})).await?;
+    let mut seen = Vec::new();
+    for decision in ["approve", "send_back"] {
+        let gate = next_gate(&d, &s, &seen).await?;
+        let uri = format!("/api/sessions/{}/gates/{gate}/decide", s.id);
+        let body =
+            json!({"expected_version": 1, "decision": {"decision": decision, "note": "Again"}});
+        let (st, body) = send(&d, Method::POST, &uri, body).await?;
+        assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+        seen.push(gate);
+    }
+    let uri = format!("/api/sessions/{}", s.id);
+    let mut status = Value::Null;
+    for _ in 0..300 {
+        status = send(&d, Method::GET, &uri, Value::Null).await?.1["status"].clone();
+        if status == json!(SessionStatus::StoppedAtLimit) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, json!(SessionStatus::StoppedAtLimit));
+    d.shutdown().await;
+    Ok(())
+}
