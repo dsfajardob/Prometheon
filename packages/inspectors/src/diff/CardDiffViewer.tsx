@@ -105,6 +105,26 @@ function partitionFileComments(
   return { aboveFile, inlineNew, inlineOld };
 }
 
+/** Clamps a range from `anchor` toward `target` to lines on screen in the same hunk and consecutive with `anchor`. */
+function clampLineRange(
+  merged: readonly ShownHunk[],
+  anchor: number,
+  target: number,
+): { readonly startLine: number; readonly endLine: number } | null {
+  const hunk = merged.find((h) => h.lines.some((line) => line.new_line === anchor));
+  if (hunk === undefined) return null;
+  const onScreen = new Set<number>();
+  for (const line of hunk.lines) {
+    if (line.new_line != null) onScreen.add(line.new_line);
+  }
+  const step = target >= anchor ? 1 : -1;
+  let end = anchor;
+  while (end !== target && onScreen.has(end + step)) {
+    end += step;
+  }
+  return { startLine: Math.min(anchor, end), endLine: Math.max(anchor, end) };
+}
+
 function collectQuotedLines(file: CardDiffFile, extra: ReadonlyMap<number, string>, startLine: number, endLine: number): string {
   const byLine = new Map<number, string>();
   for (const h of file.hunks ?? []) {
@@ -228,8 +248,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const [composer, setComposer] = useState<LineSelection | null>(null);
   const [dragRange, setDragRange] = useState<LineSelection | null>(null);
   const currentRef = useRef<string | null>(null);
-  const anchorRef = useRef<{ readonly path: string; readonly line: number } | null>(null);
-  const dragRef = useRef<{ readonly path: string; readonly anchor: number; current: number; moved: boolean } | null>(null);
+  const anchorRef = useRef<{ readonly headSha: string; readonly path: string; readonly line: number } | null>(null);
+  const dragRef = useRef<{ readonly path: string; readonly anchor: number; startLine: number; endLine: number; moved: boolean } | null>(null);
   const suppressClickRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
@@ -297,9 +317,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       if (drag === null) return;
       dragRef.current = null;
       setDragRange(null);
-      const startLine = Math.min(drag.anchor, drag.current);
-      const endLine = Math.max(drag.anchor, drag.current);
-      anchorRef.current = { path: drag.path, line: drag.anchor };
+      const { startLine, endLine } = drag;
+      anchorRef.current = { headSha: diff.head_sha, path: drag.path, line: drag.anchor };
       if (drag.moved) suppressClickRef.current = true;
       setComposer({ headSha: diff.head_sha, path: drag.path, startLine, endLine });
     };
@@ -318,7 +337,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         const num = Number(lineEl.getAttribute('data-diff-new-line'));
         if (path === null || !Number.isInteger(num) || num <= 0) return;
         event.preventDefault();
-        anchorRef.current = { path, line: num };
+        anchorRef.current = { headSha: diff.head_sha, path, line: num };
         setComposer({ headSha: diff.head_sha, path, startLine: num, endLine: num });
         return;
       }
@@ -386,40 +405,48 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     event.preventDefault();
     suppressClickRef.current = false;
     if (event.shiftKey) return;
-    dragRef.current = { path, anchor: lineNum, current: lineNum, moved: false };
+    dragRef.current = { path, anchor: lineNum, startLine: lineNum, endLine: lineNum, moved: false };
   };
 
-  const onLineMouseEnter = (path: string, lineNum: number): void => {
+  const onLineMouseEnter = (path: string, lineNum: number, merged: readonly ShownHunk[]): void => {
     const drag = dragRef.current;
-    if (drag === null || drag.path !== path || drag.current === lineNum) return;
-    drag.current = lineNum;
+    if (drag === null || drag.path !== path) return;
+    const clamped = clampLineRange(merged, drag.anchor, lineNum);
+    if (clamped === null) return;
+    if (lineNum !== drag.anchor) drag.moved = true;
+    if (drag.startLine === clamped.startLine && drag.endLine === clamped.endLine) return;
+    drag.startLine = clamped.startLine;
+    drag.endLine = clamped.endLine;
     drag.moved = true;
     setDragRange({
       headSha: diff.head_sha,
       path,
-      startLine: Math.min(drag.anchor, lineNum),
-      endLine: Math.max(drag.anchor, lineNum),
+      startLine: clamped.startLine,
+      endLine: clamped.endLine,
     });
   };
 
-  const onLineClick = (event: ReactMouseEvent<HTMLDivElement>, path: string, lineNum: number): void => {
+  const onLineClick = (event: ReactMouseEvent<HTMLDivElement>, path: string, lineNum: number, merged: readonly ShownHunk[]): void => {
     if (!isGutterTarget(event.target) || onCreateComment === undefined) return;
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
     }
-    if (event.shiftKey && anchorRef.current?.path === path) {
-      const a = anchorRef.current.line;
-      setComposer({ headSha: diff.head_sha, path, startLine: Math.min(a, lineNum), endLine: Math.max(a, lineNum) });
-      return;
+    if (event.shiftKey && anchorRef.current?.headSha === diff.head_sha && anchorRef.current.path === path) {
+      const clamped = clampLineRange(merged, anchorRef.current.line, lineNum);
+      if (clamped !== null) {
+        setComposer({ headSha: diff.head_sha, path, startLine: clamped.startLine, endLine: clamped.endLine });
+        return;
+      }
     }
-    anchorRef.current = { path, line: lineNum };
+    anchorRef.current = { headSha: diff.head_sha, path, line: lineNum };
     setComposer({ headSha: diff.head_sha, path, startLine: lineNum, endLine: lineNum });
   };
 
   const renderLineSlot = (
     file: CardDiffFile,
     extra: ReadonlyMap<number, string>,
+    merged: readonly ShownHunk[],
     buckets: FileCommentBuckets,
     line: SpecDiffLine,
     numbers: readonly (number | null | undefined)[],
@@ -451,8 +478,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             data-diff-new-line={String(newLine)}
             className="[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             onMouseDown={(e): void => { onLineMouseDown(e, file.path, newLine); }}
-            onMouseEnter={(): void => { onLineMouseEnter(file.path, newLine); }}
-            onClick={(e): void => { onLineClick(e, file.path, newLine); }}
+            onMouseEnter={(): void => { onLineMouseEnter(file.path, newLine, merged); }}
+            onClick={(e): void => { onLineClick(e, file.path, newLine, merged); }}
           >
             {row}
           </div>
@@ -489,12 +516,12 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     );
   };
 
-  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: CodeLanguage | null): ReactElement =>
+  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: CodeLanguage | null): ReactElement =>
     line === null
       ? <DiffLineRow className="bg-muted/50" numbers={[null]}>{' '}</DiffLineRow>
-      : renderLineSlot(file, extra, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
+      : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
 
-  const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
+  const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
     const language = languageOf(file.path);
     const aboveEnd = shownHunk.aboveStart + shownHunk.above - 1;
     const rows: readonly (SpecDiffLine | SplitRow)[] = mode === 'unified' ? shownHunk.lines : pairLines(shownHunk.lines);
@@ -517,7 +544,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               {noObserver || near.has(key)
                 ? mode === 'unified'
                   ? group.map((row, r) => ('kind' in row ? (
-                    <Fragment key={r}>{renderLineSlot(file, extra, buckets, row, [row.old_line, row.new_line], 'unified', language)}</Fragment>
+                    <Fragment key={r}>{renderLineSlot(file, extra, merged, buckets, row, [row.old_line, row.new_line], 'unified', language)}</Fragment>
                   ) : null))
                   : (
                     <div className="grid grid-cols-2">
@@ -525,7 +552,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                         <div key={side} data-side={side} className="min-w-0 overflow-x-auto">
                           <div className="w-max min-w-full">
                             {group.map((row, r) => ('kind' in row ? null : (
-                              <Fragment key={r}>{splitSide(file, extra, buckets, side === 'old' ? row.left : row.right, side, language)}</Fragment>
+                              <Fragment key={r}>{splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language)}</Fragment>
                             )))}
                           </div>
                         </div>
@@ -580,7 +607,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     return (
       <div className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-[11px] leading-5">
         <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
-          {merged.map((m, i) => renderHunk(file, extra, buckets, m, i))}
+          {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
         {canBelow ? (
           <Button variant="ghost" size="xs" ariaLabel={`Show more lines after line ${String(bottom)} of ${file.path}`} onClick={(): void => { loadLines(listed, bottom + 1, MORE_LINES, true); }}>
