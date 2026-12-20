@@ -276,6 +276,7 @@ async fn a_connected_answer_reaches_a_prompt_that_names_the_brief_in_a_session()
 
 /// The fake team's texts (`tests/fixtures/fake-standard-team.mjs`, see its header).
 const REJECT_ONCE: &str = "QA sends this card back once.";
+const REJECT_ALWAYS: &str = "QA rejects this card every round.";
 const QA_FINDING: &str = "The saved note is not shown after a reload.";
 /// The heading a value the loop hands back is shown under.
 const HANDED_BACK: &str = "## What the check of the last round found";
@@ -301,22 +302,19 @@ impl CliProviderDetector for FakeTeam {
     }
 }
 
-/// The shipped team over its fake in a temp Git repository, with one card QA sends back once.
-/// Each CLI is a wrapper around the fake: the Codex one (the team's one Codex agent, the backend
-/// developer, whose prompt the fake is given after `--`) logs each call's arguments to `calls`;
-/// `after_claude` runs after each Claude call. Returns the daemon and the session.
-async fn team_with_card_b(root: &Path, after_claude: &str) -> TestResult<(RunningDaemon, String)> {
+/// The shipped team over its fake in a temp Git repository, with one card whose acceptance
+/// criteria are `criteria` (a sentence of the fake's). Each CLI is a wrapper around the fake: the
+/// Codex one (the team's one Codex agent, the backend developer, whose prompt the fake is given
+/// after `--`) logs each call's arguments to `calls`. Returns the daemon and the session.
+async fn team_with_card_b(root: &Path, criteria: &str) -> TestResult<(RunningDaemon, String)> {
     let (bin, ws, calls) = (root.join("bin"), root.join("ws"), root.join("codex.log"));
     std::fs::create_dir_all(&bin)?;
     std::fs::create_dir_all(&ws)?;
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
     let log = format!("printf '%s\\n' \"$@\" '=====' >> '{}'\n", calls.display());
-    for (binary, before, after) in [("claude", "", after_claude), ("codex", log.as_str(), "")] {
-        let script = format!(
-            "#!/bin/sh\n{before}node '{}' \"$@\"\ns=$?\n{after}exit $s\n",
-            fake.display()
-        );
+    for (binary, before) in [("claude", ""), ("codex", log.as_str())] {
+        let script = format!("#!/bin/sh\n{before}exec node '{}' \"$@\"\n", fake.display());
         std::fs::write(bin.join(binary), script)?;
         std::fs::set_permissions(bin.join(binary), std::fs::Permissions::from_mode(0o755))?;
     }
@@ -338,7 +336,7 @@ async fn team_with_card_b(root: &Path, after_claude: &str) -> TestResult<(Runnin
         .ok_or("no session id")?
         .to_owned();
     let card = json!({"code": "B", "title": "Card B", "brief": "Written by the person.",
-        "acceptance_criteria": REJECT_ONCE, "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
+        "acceptance_criteria": criteria, "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
     send(
         &d,
         Method::POST,
@@ -366,7 +364,7 @@ fn developer_rounds(root: &Path) -> Vec<String> {
 async fn the_developers_second_round_reads_what_the_check_found() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let (d, sid) = team_with_card_b(&root, "").await?;
+    let (d, sid) = team_with_card_b(&root, REJECT_ONCE).await?;
     // Round 2 is checked once the card is back in To test with round 2 as its round.
     let mut checked_twice = false;
     for _ in 0..900 {
@@ -404,14 +402,14 @@ async fn the_developers_second_round_reads_what_the_check_found() -> TestResult 
     Ok(())
 }
 
-/// The shipped team, one card QA rejects in every round (the wrapper takes away the fake's
-/// note that it sent the card back once): the card's loop ends at its limit of three rounds,
-/// with no fourth developer round, and each later round reads QA's answer.
+/// The shipped team, one card QA rejects in every round (the fake's REJECT_ALWAYS): the card's
+/// loop ends at its limit of three rounds, with no fourth developer round, and each later round
+/// reads QA's answer.
 #[tokio::test]
 async fn the_teams_card_loop_ends_at_its_limit_when_qa_never_approves() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
-    let (d, sid) = team_with_card_b(&root, "rm -f ../fake-qa-sent-back\n").await?;
+    let (d, sid) = team_with_card_b(&root, REJECT_ALWAYS).await?;
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&root.join("ws")).await? else {
         return Err("the workspace's store is not open".into());
     };
@@ -460,6 +458,184 @@ async fn the_teams_card_loop_ends_at_its_limit_when_qa_never_approves() -> TestR
     assert_eq!(
         (&looped["iteration"], &looped["break_reason"]),
         (&json!(3), &json!("MaxIterationsReached"))
+    );
+    Ok(())
+}
+
+/// A fake for the shipped loop templates that prints the events of the real CLIs (Claude's
+/// stream-json ending in a `result` event that holds the answer as a string, Codex's
+/// `exec --json` with no result): a checker (its prompt asks for the bare word) rejects with
+/// CHECK_FINDING in its first `@REJECTS@` calls, then approves; the code template's writer and
+/// each checker save each prompt as `<root>/dev.<n>` and `<root>/check.<n>`.
+const TEMPLATE_FAKE: &str = r#"const fs = require('fs');
+const root = '@ROOT@', rejects = @REJECTS@, a = process.argv.slice(2);
+const out = (ls) => process.stdout.write(ls.map((l) => JSON.stringify(l) + '\n').join(''));
+if (a.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+if (a[0] === 'auth' || a[0] === 'login') { console.log('{"loggedIn":true}'); process.exit(0); }
+const codex = a[0] === 'exec';
+let stdin = '';
+if (!codex) { try { stdin = fs.readFileSync(0, 'utf8'); } catch {} }
+const p = codex ? a.slice(a.indexOf('--') + 1).join('\n') : a.join('\n') + '\n' + stdin;
+const log = (name) => {
+  const n = fs.readdirSync(root).filter((f) => f.startsWith(name + '.')).length;
+  fs.writeFileSync(root + '/' + name + '.' + n, p);
+  return n;
+};
+let text = 'done';
+if (p.includes('bare word approved or rejected')) {
+  text = log('check') < rejects ? 'rejected\nFIND-3307 the loop test fails' : 'approved\nAll checks pass.';
+} else if (p.includes('Implement the specified module')) { log('dev'); text = 'built'; }
+const usage = { input_tokens: 10, output_tokens: 5 };
+out(codex ? [{ type: 'thread.started', thread_id: 't-1' }, { type: 'turn.started' },
+    { type: 'item.completed', item: { id: 'i', type: 'agent_message', text } }, { type: 'turn.completed', usage }]
+  : [{ type: 'system', subtype: 'init', session_id: 's-1', model: 'm' },
+    { type: 'assistant', message: { model: 'm', content: [{ type: 'text', text }] } },
+    { type: 'result', subtype: 'success', is_error: false, result: text, session_id: 's-1', usage }]);
+"#;
+const CHECK_FINDING: &str = "FIND-3307 the loop test fails";
+
+/// Runs a Created Flow made from the shipped template `template` in a temp Git repository, over
+/// [`TEMPLATE_FAKE`], to its end, with the shipped agents `on_codex` moved to Codex first;
+/// returns the run's view.
+async fn run_template(
+    root: &Path,
+    template: &str,
+    on_codex: &[&str],
+    rejects: usize,
+) -> TestResult<Value> {
+    let (bin, ws) = (root.join("bin"), root.join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&ws)?;
+    let r = root.display().to_string();
+    let fake = (TEMPLATE_FAKE.replace("@ROOT@", &r)).replace("@REJECTS@", &rejects.to_string());
+    std::fs::write(root.join("fake.js"), fake)?;
+    for binary in ["claude", "codex"] {
+        let script = format!("#!/bin/sh\nexec node '{r}/fake.js' \"$@\"\n");
+        std::fs::write(bin.join(binary), script)?;
+        std::fs::set_permissions(bin.join(binary), std::fs::Permissions::from_mode(0o755))?;
+    }
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeTeam(bin))).await?;
+    let req = json!({"name": "P", "description": "", "root_path": ws});
+    send(&d, Method::POST, "/api/projects", req).await?;
+    for id in on_codex {
+        let uri = format!("/api/agents/{id}");
+        let mut a = send(&d, Method::GET, &uri, Value::Null).await?;
+        a["runtime"]["provider"] = json!("Codex");
+        a["runtime"]["model"] = json!("gpt-6.2-sol");
+        a["runtime"]["effort"] = Value::Null;
+        let body = json!({"name": a["name"], "role": a["role"], "runtime": a["runtime"],
+            "output_contract": a["output_contract"], "budgets": a["budgets"], "ui_meta": a["ui_meta"]});
+        send(&d, Method::PUT, &uri, body).await?;
+    }
+    let uri = format!("/api/flow-graph-templates/{template}/instantiate");
+    let made = send(&d, Method::POST, &uri, json!({"name": "Copy"})).await?;
+    let flow = made["flow"]["id"].as_str().ok_or("no flow id")?.to_owned();
+    let uri = format!("/api/flows/{flow}/runs");
+    let started = send(&d, Method::POST, &uri, json!({"workspace_root": ws})).await?;
+    let run = started["run_id"].as_str().ok_or("no run id")?.to_owned();
+    let mut view = Value::Null;
+    for _ in 0..600 {
+        view = send(&d, Method::GET, &format!("/api/runs/{run}"), Value::Null).await?;
+        let status = view.pointer("/summary/status").and_then(Value::as_str);
+        if matches!(status, Some("Succeeded" | "Failed" | "Cancelled")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    Ok(view)
+}
+
+/// The prompts the fake saved as `<root>/<name>.<n>`, in order.
+fn saved(root: &Path, name: &str) -> Vec<String> {
+    (0..)
+        .map_while(|n| std::fs::read_to_string(root.join(format!("{name}.{n}"))).ok())
+        .collect()
+}
+
+/// The loop node `id`'s last round and why it ended, in the run's view.
+fn loop_end(view: &Value, id: &str) -> (Value, Value) {
+    let node = (view["nodes"].as_array().into_iter().flatten()).find(|n| n["node_id"] == id);
+    node.map_or((Value::Null, Value::Null), |n| {
+        (n["iteration"].clone(), n["break_reason"].clone())
+    })
+}
+
+/// The code template's loop ends in the round its checker approves, on Claude's event (whose
+/// `result` holds the answer as a string inside the CLI's final event) and on Codex's (no
+/// `result` port at all); the writer's next round reads the checker's words and nothing of the
+/// event. As shipped before, an approval in round 1 ran five rounds.
+#[tokio::test]
+async fn the_code_templates_loop_ends_in_the_round_its_checker_approves() -> TestResult {
+    for (on_codex, rejects) in [(&[][..], 0), (&[], 1), (&["agt_starter_qa"], 1)] {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let view = run_template(&root, "tpl_code_qa_loop", on_codex, rejects).await?;
+        let (dev, checks) = (saved(&root, "dev"), saved(&root, "check"));
+        let case = format!("on Codex {on_codex:?}, rejecting {rejects}: {dev:?}");
+        assert_eq!(
+            (dev.len(), checks.len(), loop_end(&view, "verify-loop")),
+            (
+                rejects + 1,
+                rejects + 1,
+                (
+                    json!(rejects + 1),
+                    json!({"DataConditionMet": {"predicate_index": 0}})
+                )
+            ),
+            "{case}"
+        );
+        assert!(!dev[0].contains(CHECK_FINDING), "{case}");
+        // A Codex checker gives no `result`; a Claude one gives the CLI's whole final event there.
+        let qa =
+            (view["nodes"].as_array().into_iter().flatten()).find(|n| n["node_id"] == "agent-qa");
+        let result = qa.and_then(|n| n["outputs"].get("result"));
+        assert_eq!(result.is_some(), on_codex.is_empty(), "{case}");
+        if let Some(second) = dev.get(1) {
+            let shown = second.split_once(HANDED_BACK).map(|(_, rest)| rest);
+            assert!(
+                shown.is_some_and(|rest| rest.contains(&format!("rejected\n{CHECK_FINDING}"))),
+                "{case}"
+            );
+            assert!(
+                !["session_id", "usage", "is_error", "thread"]
+                    .iter()
+                    .any(|w| second.contains(w)),
+                "{case}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The bounded loop's one node is its own checker: its round 2 reads its own answer of round 1
+/// as text, and its loop ends in the round it approves.
+#[tokio::test]
+async fn the_bounded_loops_node_reads_its_own_last_answer_in_round_2() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let view = run_template(&root, "tpl_bounded_loop", &[], 1).await?;
+    let rounds = saved(&root, "check");
+    assert_eq!(
+        (rounds.len(), loop_end(&view, "loop-controller").0),
+        (2, json!(2)),
+        "{rounds:?}"
+    );
+    assert!(!rounds[0].contains(CHECK_FINDING), "round 1: {}", rounds[0]);
+    let shown = rounds[1].split_once(HANDED_BACK).map(|(_, rest)| rest);
+    assert!(
+        shown.is_some_and(|rest| rest.contains(&format!("rejected\n{CHECK_FINDING}")))
+            && !rounds[1].contains("thread"),
+        "round 2: {}",
+        rounds[1]
     );
     Ok(())
 }

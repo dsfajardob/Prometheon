@@ -1619,7 +1619,8 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
         (w) =>
           w.field === 'LoopPolicy' &&
           w.summary.includes('max_iterations: 5') &&
-          w.summary.includes('1 break predicate'),
+          // The loop ends on its `exit_when` since QA-07: no `until_data` predicate is left.
+          w.summary.includes('0 break predicates'),
       ),
     ).toBe(true);
 
