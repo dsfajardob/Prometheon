@@ -126,7 +126,7 @@ function pickBestSection(note, terms) {
 }
 
 /** Pure deterministic builder: ranks entry points + 1-hop linked sections and cuts strictly to budget_tokens. */
-export function buildGroundPack(notes, rawQuery, rawBudgetTokens = DEFAULT_GROUND_BUDGET_TOKENS) {
+export function buildGroundPack(notes, rawQuery, rawBudgetTokens) {
   const query = String(rawQuery ?? '').trim();
   const parsed = Number(rawBudgetTokens ?? DEFAULT_GROUND_BUDGET_TOKENS);
   const budgetTokens = Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : DEFAULT_GROUND_BUDGET_TOKENS;
