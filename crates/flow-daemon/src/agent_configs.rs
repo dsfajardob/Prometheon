@@ -41,7 +41,7 @@ use crate::{
         typed_fallback_id_errors, validate_definition_source, write_legacy_export_file,
     },
     error::{DaemonError, Spec002ApiError},
-    flow_configs::detect_raw_command_nodes_in_json,
+    flow_configs::{detect_raw_command_nodes_in_json, stored_definition_version},
     plugin_definitions,
     projects_db::ProjectsDbError,
     routes::AppState,
@@ -178,6 +178,8 @@ pub fn export_agent_config_file(
         declared_inputs: None,
         declared_outputs: None,
         loop_guard: profile.loop_guard,
+        // The profile does not carry it: a write keeps the stored file's.
+        definition_version: None,
     })
 }
 
@@ -252,6 +254,8 @@ pub fn export_custom_program_config_file(profile: &AgentProfile) -> Option<Agent
         declared_inputs: declared_inputs.clone(),
         declared_outputs: declared_outputs.clone(),
         loop_guard: profile.loop_guard,
+        // The profile does not carry it: a write keeps the stored file's.
+        definition_version: None,
     })
 }
 
@@ -509,6 +513,12 @@ pub(crate) async fn persist_global_agent_config_file_first(
 ) -> Result<(AgentProfile, u32), Spec002ApiError> {
     let path = agent_config_path(data_dir, &profile.id);
     let previous = tokio::fs::read_to_string(&path).await.ok();
+    // A config without a definition version (one built from a profile) keeps the stored file's.
+    let mut config = config.clone();
+    config.definition_version = config
+        .definition_version
+        .or_else(|| stored_definition_version(previous.as_deref()));
+    let config = &config;
     let (_, hash) = write_agent_config_struct(data_dir, config)
         .await
         .map_err(|err| {
@@ -717,6 +727,7 @@ pub async fn load_agent_config_document(
                     file_path: None,
                     config: None,
                     raw_json,
+                    update_available_version: None,
                 });
             }
 
@@ -747,6 +758,7 @@ pub async fn load_agent_config_document(
                 file_path,
                 config,
                 raw_json,
+                update_available_version: None,
             })
         }
         AgentRuntimeConfig::CustomProgram { .. } => {
@@ -771,6 +783,7 @@ pub async fn load_agent_config_document(
                 file_path,
                 config,
                 raw_json,
+                update_available_version: None,
             })
         }
     }
@@ -1047,6 +1060,8 @@ pub fn preconfigured_flow_template_configs_from(
                     let mut normalized = engine.extract_config_file(&graph, true)?;
                     normalized.sort_index = config.sort_index;
                     normalized.settings = config.settings;
+                    normalized.appetite = config.appetite;
+                    normalized.definition_version = config.definition_version;
                     Ok((normalized, graph))
                 })
                 .map_err(|err| err.to_string())
@@ -1222,7 +1237,7 @@ async fn export_agent_config(
         )));
     };
 
-    let Some(cfg) = export_agent_config_file(&agent, state.harness_registry.as_ref()) else {
+    let Some(mut cfg) = export_agent_config_file(&agent, state.harness_registry.as_ref()) else {
         return Err(Spec002ApiError::unprocessable(
             "Agent cannot be exported as AgentConfigFile",
             vec![FieldValidationError {
@@ -1233,6 +1248,11 @@ async fn export_agent_config(
             }],
         ));
     };
+    // The profile does not carry the definition version; the agent's file does.
+    let stored = tokio::fs::read_to_string(agent_config_path(&state.data_dir, &agent_id))
+        .await
+        .ok();
+    cfg.definition_version = stored_definition_version(stored.as_deref());
 
     Ok(Json(cfg))
 }

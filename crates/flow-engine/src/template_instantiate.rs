@@ -413,6 +413,7 @@ mod tests {
 
     fn starter_agent(id: &str, name: &str, provider: &str, model: &str) -> AgentConfigFile {
         AgentConfigFile {
+            definition_version: None,
             extra: Default::default(),
             plugins: None,
             schema_version: 1,
@@ -466,6 +467,7 @@ mod tests {
     fn sample_template() -> FlowConfigFile {
         FlowConfigFile {
             appetite: None,
+            definition_version: None,
             extra: Default::default(),
             schema_version: 1,
             flow_id: FlowId::new("tpl_sample"),

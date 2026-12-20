@@ -34,6 +34,20 @@ function validateOptionalSortIndex(fileName, data, errors) {
   }
 }
 
+// `definition_version` of an agent or flow file (not `schema_version`): missing or null means
+// version 1, anything else must be an integer of 1 or more, as in the daemon and the UI.
+function validateOptionalDefinitionVersion(fileName, data, errors) {
+  const version = data.definition_version;
+  if (version === undefined || version === null) {
+    return;
+  }
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_U32) {
+    errors.push(
+      `${fileName}: definition_version must be an integer of 1 or more when present (got ${JSON.stringify(version)})`,
+    );
+  }
+}
+
 function getDefinitionNodeDimensions(node, role) {
   if (role === 'endpoint') {
     return { width: 96, height: 38 };
@@ -108,6 +122,7 @@ function validateAgents(agentEntries, errors) {
       );
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
   }
   return knownAgentIds;
 }
@@ -315,6 +330,7 @@ function validateFlows(flowEntries, knownAgentIds, agentContracts, errors) {
       knownFlowById.set(data.flow_id, data);
     }
     validateOptionalSortIndex(fileName, data, errors);
+    validateOptionalDefinitionVersion(fileName, data, errors);
 
     const rounds = Array.isArray(data.rounds) ? data.rounds : [];
     const turns = Array.isArray(data.turns) ? data.turns : [];

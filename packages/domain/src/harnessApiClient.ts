@@ -445,6 +445,14 @@ export function parseAgentConfigFile(
           ),
         }
       : {}),
+    ...(rec['definition_version'] !== undefined
+      ? {
+          definition_version: expectNullableNumber(
+            rec['definition_version'],
+            `${field}.definition_version`,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -467,6 +475,14 @@ function parseAgentConfigFileDocument(
         ? null
         : parseAgentConfigFile(rawConfig, `${field}.config`),
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
+    ...(rec['update_available_version'] !== undefined
+      ? {
+          update_available_version: expectNullableNumber(
+            rec['update_available_version'],
+            `${field}.update_available_version`,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -848,6 +864,9 @@ export function parseFlowConfigFile(
     ...(rawSettings !== undefined
       ? { settings: rawSettings === null ? null : parseFlowSettings(rawSettings, `${field}.settings`) }
       : {}),
+    ...(rec['definition_version'] !== undefined
+      ? { definition_version: expectNullableNumber(rec['definition_version'], `${field}.definition_version`) }
+      : {}),
   };
 }
 
@@ -1013,6 +1032,9 @@ export function parseFlowConfigFileDocument(
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
     ...(rawWarnings !== undefined && rawWarnings !== null
       ? { secret_warnings: expectArray(rawWarnings, `${field}.secret_warnings`).map((item, idx) => parseExportSecretWarning(item, `${field}.secret_warnings[${String(idx)}]`)) }
+      : {}),
+    ...(rec['update_available_version'] !== undefined
+      ? { update_available_version: expectNullableNumber(rec['update_available_version'], `${field}.update_available_version`) }
       : {}),
   };
 }

@@ -1076,24 +1076,33 @@ async fn restoring_a_flow_version_brings_back_every_setting_it_had() -> TestResu
     Ok(())
 }
 
-/// The appetite policy travels with the flow file like its settings: an import takes the
-/// imported file's, a canvas save keeps the stored file's, a duplicate copies the source's and a
-/// restored version brings back the one it had.
+/// The appetite policy and the definition version travel with the flow file like its settings:
+/// an import takes the imported file's, a canvas save keeps the stored file's, a duplicate copies
+/// the source's and a restored version brings back the one it had. `update_available_version` is
+/// never written to the file.
 #[tokio::test]
 async fn the_appetite_policy_survives_every_flow_write() -> TestResult {
     let data_dir = TempDir::new()?;
     let daemon = start_spec005_daemon(data_dir.path()).await?;
-    let policy = serde_json::json!({"small_minutes": 20, "medium_minutes": 90,
-        "large_minutes": 480, "overflow_ratio": 1.25});
-    let later = serde_json::json!({"small_minutes": 30, "medium_minutes": 120,
-        "large_minutes": 600, "overflow_ratio": 2.0});
+    let policy = serde_json::json!([{"small_minutes": 20, "medium_minutes": 90,
+        "large_minutes": 480, "overflow_ratio": 1.25}, 2]);
+    let later = serde_json::json!([{"small_minutes": 30, "medium_minutes": 120,
+        "large_minutes": 600, "overflow_ratio": 2.0}, 3]);
+    // The appetite policy and the definition version of the stored file.
     let saved_appetite = |id: &FlowId| -> TestResult<serde_json::Value> {
         let text = std::fs::read_to_string(flow_config_path(data_dir.path(), id))?;
         let file: serde_json::Value = serde_json::from_str(&text)?;
-        Ok(file.get("appetite").cloned().unwrap_or_default())
+        assert_eq!(file.get("update_available_version"), None, "{text}");
+        let field = |key: &str| file.get(key).cloned().unwrap_or_default();
+        Ok(serde_json::json!([
+            field("appetite"),
+            field("definition_version")
+        ]))
     };
     let mut file = settings_flow_file("flw_appetite", &serde_json::json!({"max_rounds": 2}));
-    file["appetite"] = policy.clone();
+    file["appetite"] = policy[0].clone();
+    file["definition_version"] = policy[1].clone();
+    file["update_available_version"] = serde_json::json!(9);
 
     let (status, imported): (_, FlowGraph) = send_json(
         &daemon,
@@ -1127,7 +1136,8 @@ async fn the_appetite_policy_survives_every_flow_write() -> TestResult {
     checks.push(("duplicate", saved_appetite(&copy.id)?, policy.clone()));
 
     // The file gets another policy, a canvas save keeps it; then version 1 comes back.
-    file["appetite"] = later.clone();
+    file["appetite"] = later[0].clone();
+    file["definition_version"] = later[1].clone();
     let path = flow_config_path(data_dir.path(), &imported.id);
     std::fs::write(&path, serde_json::to_string_pretty(&file)?)?;
     let (status, _) =
@@ -1167,6 +1177,7 @@ async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestR
     let mut template: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(shipped)?)?;
     template["flow_id"] = serde_json::json!("tpl_settings");
     template["settings"] = settings.clone();
+    template["definition_version"] = serde_json::json!(4);
     std::fs::write(
         flow_template_config_path(data_dir.path(), &FlowId::from("tpl_settings")),
         serde_json::to_string_pretty(&template)?,
@@ -1185,6 +1196,9 @@ async fn instantiating_a_template_keeps_every_setting_of_the_template() -> TestR
         saved_settings(data_dir.path(), &FlowId::from(flow_id))?,
         settings
     );
+    let path = flow_config_path(data_dir.path(), &FlowId::from(flow_id));
+    let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    assert_eq!(file["definition_version"], serde_json::json!(4));
     daemon.shutdown().await;
     Ok(())
 }
