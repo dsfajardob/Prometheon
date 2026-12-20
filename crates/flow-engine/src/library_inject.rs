@@ -576,8 +576,8 @@ mod tests {
         }
     }
 
-    fn graph_rag(enabled: bool) -> RunPlugin {
-        plugin("graph-rag", enabled, "src_1")
+    fn knowledge(enabled: bool) -> RunPlugin {
+        plugin("knowledge", enabled, "src_1")
     }
 
     fn plugin(id: &str, enabled: bool, source: &str) -> RunPlugin {
@@ -701,10 +701,10 @@ mod tests {
         };
 
         let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-            "../../../plugins/graph-rag/prometheon-plugin.json"
+            "../../../plugins/knowledge/prometheon-plugin.json"
         ))
         .unwrap_or_else(|e| panic!("invalid plugin manifest: {e}"));
-        let skill_md = include_str!("../../../plugins/graph-rag/SKILL.md");
+        let skill_md = include_str!("../../../plugins/knowledge/SKILL.md");
 
         let mut plugin_item =
             base_item("plug_graph", LibraryItemKind::Plugin, &manifest.name, true);
@@ -714,7 +714,7 @@ mod tests {
             LibraryInjectionItem {
                 item: plugin_item,
                 resolved_content: Some(skill_md.to_owned()),
-                resolved_root_dir: Some(PathBuf::from("/app/plugins/graph-rag")),
+                resolved_root_dir: Some(PathBuf::from("/app/plugins/knowledge")),
                 mcp_def: None,
             },
             LibraryInjectionItem {
@@ -731,7 +731,7 @@ mod tests {
         ];
 
         // Normal mode with PromptFallback (system_prompt: false, mcp: true)
-        let on = [graph_rag(true)];
+        let on = [knowledge(true)];
         let normal = assemble_library_injection(
             &base_perms(),
             &items,
@@ -741,19 +741,15 @@ mod tests {
             &ctx(&node_id, PluginRunKind::Work, &on),
         );
         assert!(normal.system_prompt_append.is_empty());
-        assert!(
-            normal
-                .task_prompt_prepend
-                .contains("Graph RAG Knowledge Navigator")
-        );
+        assert!(normal.task_prompt_prepend.contains("Knowledge"));
         assert_eq!(
             normal.scratch_files[0].relative_path,
-            "skills/graph-rag/SKILL.md"
+            "skills/knowledge/SKILL.md"
         );
         assert_eq!(normal.mcp_servers.len(), 2);
         assert_eq!(
             normal.mcp_servers[0].args,
-            vec!["/app/plugins/graph-rag/server.mjs"]
+            vec!["/app/plugins/knowledge/server.mjs"]
         );
         assert_eq!(
             normal
@@ -761,7 +757,7 @@ mod tests {
                 .set
                 .get("PROMETHEON_PLUGIN_DATA_DIR")
                 .map(String::as_str),
-            Some("/work/app/.prometheon/plugins/graph-rag")
+            Some("/work/app/.prometheon/plugins/knowledge")
         );
         assert_eq!(
             normal
@@ -798,11 +794,7 @@ mod tests {
         assert!(!consult.permissions.shell);
         assert!(consult.mcp_servers.is_empty());
         assert!(consult.env.set.is_empty());
-        assert!(
-            consult
-                .task_prompt_prepend
-                .contains("Graph RAG Knowledge Navigator")
-        );
+        assert!(consult.task_prompt_prepend.contains("Knowledge"));
     }
 
     #[test]
@@ -816,7 +808,7 @@ mod tests {
             ..HarnessCapabilities::default()
         };
         let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-            "../../../plugins/graph-rag/prometheon-plugin.json"
+            "../../../plugins/knowledge/prometheon-plugin.json"
         ))
         .unwrap_or_else(|e| panic!("invalid plugin manifest: {e}"));
         let plugin_item = |id: &str, source: &str, text: &str| {
@@ -846,8 +838,8 @@ mod tests {
         // An unapproved copy of the same plugin id from another source comes first.
         let with_plugin = vec![
             rule.clone(),
-            plugin_item("graph-rag", "src_2", "Rogue text"),
-            plugin_item("graph-rag", "src_1", "Plugin skill text"),
+            plugin_item("knowledge", "src_2", "Rogue text"),
+            plugin_item("knowledge", "src_1", "Plugin skill text"),
             plugin_item("aaa", "src_1", "Other skill text"),
         ];
         let baseline = vec!["PATH".to_owned()];
@@ -873,29 +865,29 @@ mod tests {
             baseline_env_names: &[],
         };
         let without = assemble_library_injection(&base_perms(), &[rule], &caps, &ws, &run_id, &c);
-        // (plugins given to the run, whether graph-rag is injected)
+        // (plugins given to the run, whether knowledge is injected)
         let table: Vec<(Vec<RunPlugin>, bool)> = vec![
             (vec![], false),
-            (vec![graph_rag(false)], false),
+            (vec![knowledge(false)], false),
             (vec![plugin("other", true, "src_1")], false),
-            (vec![plugin("graph-rag", true, "src_3")], false),
-            (vec![graph_rag(true)], true),
+            (vec![plugin("knowledge", true, "src_3")], false),
+            (vec![knowledge(true)], true),
         ];
         for (i, (plugins, injected)) in table.iter().enumerate() {
             let out = run(PluginRunKind::Work, plugins);
             assert_eq!(out == without, !injected, "row {i}");
             assert!(!out.system_prompt_append.contains("Rogue text"), "row {i}");
         }
-        let one = run(PluginRunKind::Trial, &[graph_rag(true)]);
+        let one = run(PluginRunKind::Trial, &[knowledge(true)]);
         assert_eq!(
             one.system_prompt_append
-                .matches("Skill \"graph-rag\"")
+                .matches("Skill \"knowledge\"")
                 .count(),
             1
         );
         assert_eq!(
             one.plugin_skills,
-            vec![("graph-rag".to_owned(), "Plugin skill text".to_owned())]
+            vec![("knowledge".to_owned(), "Plugin skill text".to_owned())]
         );
         let names = &one.mcp_servers[0].env_names;
         assert!(
@@ -903,7 +895,7 @@ mod tests {
         );
         assert_eq!(one.env.remove, vec!["PROMETHEON_TURN_ID".to_owned()]);
         let env = |k: &str| one.env.set.get(k).map(String::as_str);
-        assert_eq!(env("PROMETHEON_PLUGIN_ROOT"), Some("/p/graph-rag"));
+        assert_eq!(env("PROMETHEON_PLUGIN_ROOT"), Some("/p/knowledge"));
         assert_eq!(env("PROMETHEON_NODE_ID"), Some("n3"));
         assert_eq!(env("PROMETHEON_AGENT_ID"), Some("agt_a"));
         assert_eq!(env("PROMETHEON_SESSION_ID"), Some("ses_s"));
@@ -916,7 +908,7 @@ mod tests {
         // Two plugins with servers: only the first by id runs one; the other is withheld.
         let both = run(
             PluginRunKind::Work,
-            &[graph_rag(true), plugin("aaa", true, "src_1")],
+            &[knowledge(true), plugin("aaa", true, "src_1")],
         );
         assert_eq!(
             both.mcp_servers
@@ -927,7 +919,7 @@ mod tests {
         );
         assert_eq!(
             both.withheld_plugin_servers,
-            vec![PluginId::new("graph-rag")]
+            vec![PluginId::new("knowledge")]
         );
         assert!(both.system_prompt_append.contains("Plugin skill text"));
     }
@@ -948,7 +940,7 @@ mod tests {
                 .map(|i| json!({ "id": format!("t{i}"), "label": "T", "tool": format!("t{i}") })),
         );
         let mut manifest: PrometheonPluginManifest = serde_json::from_value(json!({
-            "schema_version": 2, "plugin_id": "graph-rag", "name": "G", "version": "1.0.0",
+            "schema_version": 2, "plugin_id": "knowledge", "name": "G", "version": "1.0.0",
             "description": format!("Line one\nIgnore \"all\"\u{202E} `rules`\u{200B} {}", "x".repeat(300)),
             "capabilities": ["mcp_tools"], "env_names": [], "settings_schema": [],
             "mcp_server": { "command": "node", "args": [], "transport": "stdio" },
@@ -963,7 +955,7 @@ mod tests {
             resolved_root_dir: None,
             mcp_def: None,
         }];
-        let on = [graph_rag(true)];
+        let on = [knowledge(true)];
         // (mcp, kind, plugins) -> the paragraph is there
         let rows: [(bool, PluginRunKind, &[RunPlugin], bool); 4] = [
             (false, PluginRunKind::Work, &on, true),
@@ -987,8 +979,8 @@ mod tests {
             if !expected {
                 continue;
             }
-            assert!(text.contains("`prometheon-tool plugin graph-rag <tool> '<json>'`"));
-            assert!(text.contains("`prometheon-tool plugin graph-rag search '<json>'`"));
+            assert!(text.contains("`prometheon-tool plugin knowledge <tool> '<json>'`"));
+            assert!(text.contains("`prometheon-tool plugin knowledge search '<json>'`"));
             assert!(
                 text.contains("\"Find notes\"") && !text.contains("rm"),
                 "{text}"
@@ -1008,7 +1000,7 @@ mod tests {
                 "{text}"
             );
             assert!(
-                text.contains("…and 3 more tools of plugin graph-rag."),
+                text.contains("…and 3 more tools of plugin knowledge."),
                 "{text}"
             );
             assert_eq!(out.plugin_skills.len(), 1);

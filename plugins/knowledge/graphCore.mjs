@@ -205,10 +205,10 @@ function buildExcerpt(note, terms) {
 
 const summarizeNote = (n, extra = {}) => ({ id: n.id, title: n.title, path: n.path, ...extra, in_links: n.backlinks.length, out_links: n.outgoing_links.length, is_index: n.is_index });
 
-export function createGraphRagSession({ workspaceRoot, pluginDataDir, runId = 'default', settings = {} }) {
+export function createKnowledgeSession({ workspaceRoot, pluginDataDir, runId = 'default', settings = {} }) {
   if (!workspaceRoot) throw new Error('PROMETHEON_WORKSPACE_ROOT is required.');
   const workspaceRootReal = fs.realpathSync(workspaceRoot);
-  const resolvedDataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'graph-rag');
+  const resolvedDataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
   const { noteLimit, notesSubdir } = parseSettings(settings);
   const safeRunId = sanitizeRunId(runId);
   const [indexFile, pathFile] = [path.join(resolvedDataDir, 'index.json'), path.join(resolvedDataDir, 'paths', `${safeRunId}.json`)];
@@ -309,7 +309,7 @@ export function createGraphRagSession({ workspaceRoot, pluginDataDir, runId = 'd
       openedSet.add(target.id);
       knowledgePath.push({ step: knowledgePath.length + 1, note_id: target.id, title: target.title, path: target.path, via_note: viaNote, via_link: viaLink, opened_at_utc_ms: Date.now() });
       writeJsonAtomic(pathFile, {
-        schema_version: 1, plugin_id: 'graph-rag', run_id: safeRunId, note_limit: noteLimit,
+        schema_version: 1, plugin_id: 'knowledge', run_id: safeRunId, note_limit: noteLimit,
         notes_opened: openedSet.size, notes_left: notesLeft(), updated_at_utc_ms: Date.now(), steps: knowledgePath,
       });
       return formatOpen();

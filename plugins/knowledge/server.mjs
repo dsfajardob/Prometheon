@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { createGraphRagSession } from './graphRagCore.mjs';
+import { createKnowledgeSession } from './graphCore.mjs';
 
-const SERVER_INFO = { name: 'prometheon-graph-rag', version: '1.0.0' };
+const SERVER_INFO = { name: 'prometheon-knowledge', version: '1.0.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
 const defineTool = (name, description, properties, required = []) => ({
   name,
@@ -20,7 +20,7 @@ export const MCP_TOOLS = [
 export function createMcpDispatcher(env = process.env) {
   let session = null;
   const getSession = () =>
-    (session ??= createGraphRagSession({
+    (session ??= createKnowledgeSession({
       workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
       pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
       runId: env.PROMETHEON_RUN_ID || 'default',

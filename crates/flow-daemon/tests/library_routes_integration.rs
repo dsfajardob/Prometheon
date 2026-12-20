@@ -171,7 +171,7 @@ fn sample_agent_req(
 }
 
 #[tokio::test]
-async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() -> TestResult {
+async fn builtin_knowledge_appears_and_plugin_settings_validate_and_persist() -> TestResult {
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
     let ws_dir = tmp.path().join("workspace");
@@ -185,22 +185,22 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
         sources
             .iter()
             .any(|s| s.kind == LibrarySourceKind::BuiltinPlugin
-                && s.id.as_str() == "src_builtin_graph-rag")
+                && s.id.as_str() == "src_builtin_knowledge")
     );
 
     let (st, items): (_, Vec<LibraryScannedItem>) =
         send_json(&daemon, Method::GET, "/api/library/items", &[], None).await?;
     assert_eq!(st, StatusCode::OK);
-    let graph_rag = items
+    let knowledge = items
         .iter()
         .find(|i| {
             i.kind == LibraryItemKind::Plugin
                 && i.plugin_manifest
                     .as_ref()
-                    .is_some_and(|m| m.plugin_id == "graph-rag")
+                    .is_some_and(|m| m.plugin_id == "knowledge")
         })
-        .ok_or("missing builtin graph-rag plugin item")?;
-    assert!(!graph_rag.enabled);
+        .ok_or("missing builtin knowledge plugin item")?;
+    assert!(!knowledge.enabled);
     assert!(!ws_dir.join(".prometheon").exists());
     assert!(!data_dir.join("library").exists());
 
@@ -208,7 +208,7 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
     let (st, err): (_, ApiErrorResponse) = send_json(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/graph-rag/settings",
+        "/api/library/plugins/knowledge/settings",
         &[],
         Some(json!({
             "enabled": true,
@@ -223,7 +223,7 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
     let (st, _, _) = send_req(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/graph-rag/settings",
+        "/api/library/plugins/knowledge/settings",
         &[],
         Some(json!({ "enabled": true, "settings": { "note_limit": 20 } })),
     )
@@ -232,7 +232,7 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
 
     let saved = LibraryConfigStore::new(&data_dir).load()?;
     assert_eq!(
-        saved.plugin_settings.get("graph-rag"),
+        saved.plugin_settings.get("knowledge"),
         Some(&json!({ "note_limit": 20 }))
     );
 
@@ -250,7 +250,7 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
     let (st, _, _) = send_req(
         &daemon,
         Method::PUT,
-        "/api/library/plugins/graph-rag/settings",
+        "/api/library/plugins/knowledge/settings",
         &[],
         Some(json!({
             "enabled": true,
@@ -264,9 +264,9 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
     let ps_raw = std::fs::read_to_string(WorkspacePaths::of(&ws_dir).settings_file)?;
     let ps: ProjectSettingsFile = serde_json::from_str(&ps_raw)?;
     // Not installed: `enabled` is kept as a legacy entry; settings go to the project's layer.
-    assert!(ps.enabled_plugins.contains(&"graph-rag".to_owned()));
+    assert!(ps.enabled_plugins.contains(&"knowledge".to_owned()));
     let saved = serde_json::to_value(&ps.plugins)?;
-    assert_eq!(saved["graph-rag"]["settings"], json!({ "note_limit": 35 }));
+    assert_eq!(saved["knowledge"]["settings"], json!({ "note_limit": 35 }));
 
     let (st, items_proj): (_, Vec<LibraryScannedItem>) = send_json(
         &daemon,
@@ -279,8 +279,8 @@ async fn builtin_graph_rag_appears_and_plugin_settings_validate_and_persist() ->
     assert_eq!(st, StatusCode::OK);
     let gr_proj = items_proj
         .iter()
-        .find(|i| i.id == graph_rag.id)
-        .ok_or("missing graph-rag in project items")?;
+        .find(|i| i.id == knowledge.id)
+        .ok_or("missing knowledge in project items")?;
     assert!(gr_proj.enabled);
 
     daemon.shutdown().await;

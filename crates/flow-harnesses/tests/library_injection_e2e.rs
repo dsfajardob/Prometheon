@@ -158,9 +158,9 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         .ok_or("invalid scratch dir")?;
 
     let manifest: PrometheonPluginManifest = serde_json::from_str(include_str!(
-        "../../../plugins/graph-rag/prometheon-plugin.json"
+        "../../../plugins/knowledge/prometheon-plugin.json"
     ))?;
-    let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/graph-rag");
+    let plugin_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/knowledge");
     let plugin_mcp = manifest.mcp_server.as_ref().ok_or("missing mcp_server")?;
     let resolved_args: Vec<String> = plugin_mcp
         .args
@@ -180,7 +180,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         read_only_dirs: None,
         model: None,
         effort: None,
-        system_prompt: include_str!("../../../plugins/graph-rag/SKILL.md").to_owned(),
+        system_prompt: include_str!("../../../plugins/knowledge/SKILL.md").to_owned(),
         prompt: "Inspect knowledge graph.".to_owned(),
         conversation: ConversationMode::Fresh,
         permissions: ToolPermissions {
@@ -188,7 +188,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             edit: true,
             shell: false,
             web: false,
-            library_item_ids: vec!["graph-rag".to_owned()],
+            library_item_ids: vec!["knowledge".to_owned()],
         },
         working_dir: ws_root.clone(),
         extra_dirs: Vec::new(),
@@ -196,7 +196,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
             name: manifest.plugin_id.clone(),
             command: plugin_mcp.command.clone(),
             args: resolved_args,
-            env_names: vec!["GRAPH_RAG_DEBUG".to_owned()],
+            env_names: vec!["KNOWLEDGE_DEBUG".to_owned()],
         }],
         scratch_dir: scratch_dir.clone(),
         resume_session_id: None,
@@ -207,7 +207,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
     cmd.program = fake_cli.to_string_lossy().into_owned();
     cmd.scratch_files.push(ScratchFile {
         relative_path: format!("skills/{}/SKILL.md", manifest.plugin_id),
-        contents: include_str!("../../../plugins/graph-rag/SKILL.md").to_owned(),
+        contents: include_str!("../../../plugins/knowledge/SKILL.md").to_owned(),
     });
     cmd.env = EnvChanges {
         set: BTreeMap::from([
@@ -272,22 +272,22 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
 
     // Scratch files staged strictly under <workspace>/.prometheon/runs/<run_id>/scratch/<node_id>/
     let mcp_json_path = scratch_dir.join("mcp.json");
-    let skill_md_path = scratch_dir.join("skills/graph-rag/SKILL.md");
+    let skill_md_path = scratch_dir.join("skills/knowledge/SKILL.md");
     assert!(mcp_json_path.is_file(), "mcp.json missing from scratch_dir");
     assert!(skill_md_path.is_file(), "SKILL.md missing from scratch_dir");
     let mcp_doc: Value = serde_json::from_str(&tokio::fs::read_to_string(&mcp_json_path).await?)?;
-    let mcp_args = mcp_doc["mcpServers"]["graph-rag"]["args"]
+    let mcp_args = mcp_doc["mcpServers"]["knowledge"]["args"]
         .as_array()
         .ok_or("missing mcp args")?;
     assert!(
         mcp_args[0]
             .as_str()
-            .is_some_and(|s| s.ends_with("plugins/graph-rag/server.mjs")),
+            .is_some_and(|s| s.ends_with("plugins/knowledge/server.mjs")),
         "expected resolved server.mjs path in mcp.json: {mcp_doc}"
     );
     assert_eq!(
-        mcp_doc["mcpServers"]["graph-rag"]["env"]["GRAPH_RAG_DEBUG"],
-        "${GRAPH_RAG_DEBUG}"
+        mcp_doc["mcpServers"]["knowledge"]["env"]["KNOWLEDGE_DEBUG"],
+        "${KNOWLEDGE_DEBUG}"
     );
 
     // User working tree stays 100% clean (only README.md and .prometheon exist; zero mcp.json or skills/ in workdir)
@@ -327,7 +327,7 @@ async fn e2e_stages_mcp_and_skills_strictly_in_scratch_dir_keeping_workdir_clean
         working_dir: ws_root.clone(),
         extra_dirs: Vec::new(),
         mcp_servers: vec![McpServerSpec {
-            name: "graph-rag".to_owned(),
+            name: "knowledge".to_owned(),
             command: "node".to_owned(),
             args: vec!["server.mjs".to_owned()],
             env_names: Vec::new(),

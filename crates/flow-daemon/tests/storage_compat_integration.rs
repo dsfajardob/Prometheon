@@ -614,7 +614,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
             send(
                 &daemon,
                 Method::PUT,
-                "/api/library/plugins/graph-rag/settings",
+                "/api/library/plugins/knowledge/settings",
                 Some(toggle.clone()),
             ),
         )
@@ -641,7 +641,7 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
         send(
             &daemon,
             Method::PUT,
-            "/api/library/plugins/graph-rag/settings",
+            "/api/library/plugins/knowledge/settings",
             Some(toggle)
         ),
         send(&daemon, Method::PUT, &uri, Some(more)),
@@ -650,11 +650,11 @@ async fn a_broken_or_newer_project_settings_file_is_never_written_over() -> Test
     assert!(plugin_status.is_success(), "{plugin_status} {plugin_body}");
     assert_eq!(overrides_status, StatusCode::OK, "{overrides_body}");
     let saved = read_json(&settings)?;
-    // The bundled graph-rag plugin is not installed: `enabled` stays a legacy entry and the
+    // The bundled knowledge plugin is not installed: `enabled` stays a legacy entry and the
     // settings go to the project's layer for it (EPC-024).
-    assert_eq!(saved["enabled_plugins"], json!(["graph-rag"]), "{saved}");
+    assert_eq!(saved["enabled_plugins"], json!(["knowledge"]), "{saved}");
     assert_eq!(
-        saved["plugins"]["graph-rag"]["settings"],
+        saved["plugins"]["knowledge"]["settings"],
         json!({ "note_limit": 35 })
     );
     assert_eq!(

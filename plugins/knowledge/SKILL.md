@@ -1,4 +1,4 @@
-# Graph RAG Knowledge Navigator (`graph-rag`)
+# Knowledge (`knowledge`)
 
 Navigate linked Markdown notes and project specifications by following explicit wiki links, relative Markdown links, and incoming backlinks instead of dumping whole directories into context.
 
