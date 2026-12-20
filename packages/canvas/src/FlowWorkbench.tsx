@@ -1284,6 +1284,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 spec002Client={resolvedSpec002Client}
                 spec003Client={resolvedSpec003Client}
                 identityClient={resolvedIdentityClient}
+                estimateClient={estimateClient}
                 harnessClient={resolvedHarnessClient}
                 catalogClient={catalogClient}
                 workerClient={workerClient ?? undefined}

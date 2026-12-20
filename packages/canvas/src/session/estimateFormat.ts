@@ -1,7 +1,7 @@
 import type {
   CardActual, CardEstimate, EstimateProvenance, EstimateRange, SessionEstimate, UsdMissing, UsdRange,
 } from '@prometheon/contracts';
-import { formatDurationCompact, formatTokensCompact, formatUsd } from './sessionFormatters';
+import { formatTokensCompact, formatUsd } from './sessionFormatters';
 
 /** "min to max", or one value when both ends read the same. */
 function formatSpan(range: EstimateRange | UsdRange, format: (n: number) => string): string {
@@ -10,9 +10,21 @@ function formatSpan(range: EstimateRange | UsdRange, format: (n: number) => stri
   return min === max ? min : `${min} to ${max}`;
 }
 
-/** Active work or time left, in whole minutes: "4 to 12 min". */
+const minutes = (secs: number): string => String(Math.round(secs / 60));
+
+/**
+ * Active work or time left, in whole minutes: "4 to 12 min". Never "0 min": "under 1 min" when
+ * both ends are below a minute, "up to 3 min" when only the low end is.
+ */
 export function formatMinutesRange(secs: EstimateRange): string {
-  return `${formatSpan(secs, (s) => String(Math.round(s / 60)))} min`;
+  if (secs.max < 60) return 'under 1 min';
+  if (secs.min < 60) return `up to ${minutes(secs.max)} min`;
+  return `${formatSpan(secs, minutes)} min`;
+}
+
+/** One span of time worded like the ranges: "7 min", or "under 1 min". */
+export function formatMinutes(secs: number): string {
+  return formatMinutesRange({ min: secs, max: secs });
 }
 
 /** "20k to 80k tokens". */
@@ -41,6 +53,7 @@ export function provenanceLabel(provenance: EstimateProvenance): string {
 }
 
 const NO_PRICE_LABEL = 'No price';
+const USD_USAGE_MISSING_LABEL = 'No USD: usage missing';
 
 /** Why there is no USD range. */
 export function usdMissingLabel(missing: UsdMissing): string {
@@ -73,7 +86,7 @@ export function isPartial(estimate: SessionEstimate): boolean {
 export function usdText(estimate: CardEstimate | SessionEstimate): string {
   if (estimate.usd != null) return formatUsdRange(estimate.usd);
   if ('provenance' in estimate && estimate.usd_missing != null) return usdMissingLabel(estimate.usd_missing);
-  return estimate.tokens == null ? 'No USD: usage missing' : NO_PRICE_LABEL;
+  return estimate.tokens == null ? USD_USAGE_MISSING_LABEL : NO_PRICE_LABEL;
 }
 
 /** The token text of a card or session estimate: the range, or why it is missing. */
@@ -84,14 +97,18 @@ export function tokensText(estimate: CardEstimate | SessionEstimate): string {
 /** Said once wherever actuals are shown: active work leaves out Human Review and gate waits. */
 export const GATE_WAITS_NOTE = 'Waits at gates are not counted';
 
-/** What a card took: "7 min 3 s · 42k tokens · $0.80", never 0 tokens when no run reported usage. */
+/**
+ * What a card took: "7 min · 42k tokens · $0.80". Never 0 tokens when no run reported usage, and
+ * "at least 42k tokens" when only some did.
+ */
 export function actualText(actual: CardActual): string {
   const tokens = actual.input_tokens + actual.output_tokens + actual.cache_read_tokens;
-  const missingRuns = actual.runs_missing_usage ?? [];
-  const tokensPart = tokens === 0 && missingRuns.length > 0 ? TOKENS_MISSING_LABEL : `${formatTokensCompact(tokens)} tokens`;
+  const someMissing = (actual.runs_missing_usage ?? []).length > 0;
+  const tokensPart = !someMissing ? `${formatTokensCompact(tokens)} tokens`
+    : tokens === 0 ? TOKENS_MISSING_LABEL : `at least ${formatTokensCompact(tokens)} tokens`;
   const usdPart = actual.usd != null ? formatUsd(actual.usd)
     : actual.usd_missing != null ? usdMissingLabel(actual.usd_missing) : NO_PRICE_LABEL;
-  return `${formatDurationCompact(actual.active_secs * 1000)} · ${tokensPart} · ${usdPart}`;
+  return `${formatMinutes(actual.active_secs)} · ${tokensPart} · ${usdPart}`;
 }
 
 /** "2 runs reported no usage", or null when every run did. */
@@ -100,13 +117,16 @@ export function missingUsageText(runIds: readonly string[]): string | null {
   return n === 0 ? null : `${String(n)} run${n === 1 ? '' : 's'} reported no usage`;
 }
 
+const MIXED_SOURCES_LABEL = 'mixed sources';
+
 /** The selection gate's total over the chosen cards' estimates (undefined: a card with none). */
 export interface SelectedTotal { readonly text: string; readonly partial: boolean }
 
 /**
- * Tokens and USD are the sums of the cards' ranges, or say why they are missing. Time is not a
- * sum, as cards run side by side: `durationSecs` is the session's own, given only when it covers
- * exactly the chosen cards. Null when no chosen card has an estimate.
+ * Tokens and USD are the sums of the cards' ranges, or say why they are missing (for the whole
+ * total, not one card's runs). Time is not a sum, as cards run side by side: `durationSecs` is
+ * the session's own, given only when it covers exactly the chosen cards. The source is named when
+ * all cards share it, else "mixed sources". Null when no chosen card has an estimate.
  */
 export function selectedTotal(
   estimates: readonly (CardEstimate | undefined)[], durationSecs: EstimateRange | null, unestimated: boolean,
@@ -116,14 +136,16 @@ export function selectedTotal(
   const sum = (ranges: readonly EstimateRange[]): EstimateRange =>
     ranges.reduce((a, r) => ({ min: a.min + r.min, max: a.max + r.max }), { min: 0, max: 0 });
   const noTokens = known.find((e) => e.tokens == null);
-  const noUsd = known.find((e) => e.usd == null);
+  const noUsd = known.filter((e) => e.usd == null);
+  const usageMissing = noUsd.some((e) => e.tokens == null || e.usd_missing?.reason === 'usage_missing');
+  const sources = new Set(known.map((e) => provenanceLabel(e.provenance)));
+  const [source] = sources;
   const parts = [
     ...(durationSecs !== null ? [formatMinutesRange(durationSecs)] : []),
     noTokens !== undefined ? TOKENS_MISSING_LABEL : formatTokenRange(sum(known.flatMap((e) => e.tokens ?? []))),
-    noUsd !== undefined ? usdText(noUsd) : formatUsdRange(sum(known.flatMap((e) => e.usd ?? []))),
+    noUsd.length === 0 ? formatUsdRange(sum(known.flatMap((e) => e.usd ?? [])))
+      : usageMissing ? USD_USAGE_MISSING_LABEL : NO_PRICE_LABEL,
+    sources.size === 1 && source !== undefined ? source : MIXED_SOURCES_LABEL,
   ];
-  const sources = new Set(known.map((e) => provenanceLabel(e.provenance)));
-  const [source] = sources;
-  if (sources.size === 1 && source !== undefined) parts.push(source);
   return { text: parts.join(' · '), partial: unestimated || known.length < estimates.length };
 }

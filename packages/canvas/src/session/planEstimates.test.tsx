@@ -8,7 +8,7 @@ import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { PlanView } from './PlanView';
 import { SummaryView } from './SummaryView';
 import { EstimateClientContext } from './EstimateRanges';
-import { selectedTotal } from './estimateFormat';
+import { actualText, selectedTotal } from './estimateFormat';
 
 const S = 'ses_est';
 const est = (over: Partial<CardEstimate> = {}): CardEstimate => ({
@@ -33,10 +33,12 @@ const PLAN: SessionPlanResponse = {
   later_codes: [], waiting_on_blocked_codes: [], preselected_codes: ['C-2'],
 };
 const GATE: OpenGate = { gate_id: 'gt_sel', session_id: S, kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 };
+// The views call only these; the rest of the client is never reached (and `fetch` is faked anyway).
 const store = {
-  ...createSpec003ApiClient('http://daemon'),
+  ...createSpec003ApiClient('http://127.0.0.1:1'),
   listAttention: vi.fn(async () => { throw new Error('offline'); }),
   getSessionPlan: vi.fn(async () => PLAN),
+  getSessionRoutes: vi.fn(async () => { throw new Error('offline'); }),
 };
 const fake = (fails = false) => ({
   preRun: vi.fn(() => Promise.reject(new Error('unused'))),
@@ -45,23 +47,27 @@ const fake = (fails = false) => ({
 const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'summary'], onAddTurn: () => {} });
 const view = (client: EstimateApiClient, el: ReactElement): ReactElement => <EstimateClientContext value={client}>{el}</EstimateClientContext>;
 const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
-const TOOK = 'Took 7 min 0 s · 42k tokens · No USD: 2 runs reported no usage';
-const RANGES = '2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults';
+const TOOK = 'Took 7 min · at least 42k tokens · No USD: 2 runs reported no usage';
+const SOURCE = 'Rough, from the harness defaults';
+const RANGES = `2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · ${SOURCE}`;
 
 beforeEach(() => {
   window.innerWidth = 1440;
   window.innerHeight = 900;
   vi.clearAllMocks();
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('no network in tests'))));
   useSessionStore.getState().reset();
   useSessionStore.setState({ sessions: [SESSION], client: store, gates: [GATE] });
 });
-afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
 
 describe('Plan estimates (1440x900)', () => {
-  it('shows each card\'s ranges with provenance, a Done card\'s actual beside its first estimate, and the selected total', async () => {
+  it('shows each card\'s ranges on one line with the provenance in a title, a Done card\'s actual beside its first estimate, and the selected total', async () => {
     render(view(fake(), <PlanView {...props(SESSION)} />));
     await screen.findByTestId('plan-lane-wave-1');
-    expect(screen.getByTestId('plan-card-C-2').querySelector('[data-testid="estimate-ranges"]')?.textContent).toBe(RANGES);
+    const ranges = screen.getByTestId('plan-card-C-2').querySelector('[data-testid="estimate-ranges"]');
+    expect(ranges?.textContent).toBe('2 to 6 min · 20k to 80k tokens · $0.40 to $1.20');
+    expect(ranges?.getAttribute('title')).toBe(SOURCE);
     expect(text('card-no-estimate-C-3')).toBe('No estimate');
     expect(await screen.findByTestId('card-actual-C-1')).toHaveProperty('textContent', `${TOOK} · first said 2 to 6 min`);
     // C-2 alone: tokens and USD summed, no time (cards run side by side), partial since C-3 has no estimate.
@@ -74,14 +80,23 @@ describe('Plan estimates (1440x900)', () => {
   it.each([
     ['sums tokens and USD', [est(), est({ tokens: { min: 10_000, max: 20_000 }, usd: { min: 1, max: 2 } })], false,
       { text: '30k to 100k tokens · $1.40 to $3.20 · Rough, from the harness defaults', partial: false }],
-    ['names why USD is missing', [est(), est({ usd: null, usd_missing: { reason: 'no_price', model: 'm' }, provenance: { source: 'history', sample_count: 3 } })], false,
-      { text: '40k to 160k tokens · No price', partial: false }],
+    ['says No price and mixed sources', [est(), est({ usd: null, usd_missing: { reason: 'no_price', model: 'm' }, provenance: { source: 'history', sample_count: 3 } })], false,
+      { text: '40k to 160k tokens · No price · mixed sources', partial: false }],
+    ['says usage is missing for the whole total, not one card\'s runs', [est({ usd: null, usd_missing: { reason: 'usage_missing', run_ids: ['run_a'] } }), est()], false,
+      { text: `40k to 160k tokens · No USD: usage missing · ${SOURCE}`, partial: false }],
     ['is partial when a card has no estimate', [est(), undefined], false, { text: `20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults`, partial: true }],
     ['is partial when the session has unestimated cards', [est()], true, { text: '20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults', partial: true }],
     ['says nothing without any estimate', [undefined], false, null],
   ])('selected total %s', (_name, estimates, unestimated, want) => {
     expect(selectedTotal(estimates, null, unestimated)).toEqual(want);
   });
+
+  it.each([
+    ['a lower bound when some runs reported no usage', ACTUAL, '7 min · at least 42k tokens · No USD: 2 runs reported no usage'],
+    ['no tokens when no run did, under 1 min below a minute', { ...ACTUAL, active_secs: 40, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 },
+      'under 1 min · No tokens: usage missing · No USD: 2 runs reported no usage'],
+    ['whole minutes and exact tokens when every run did', { ...ACTUAL, active_secs: 125, usd: 0.8, usd_missing: null, runs_missing_usage: [] }, '2 min · 42k tokens · $0.80'],
+  ])('an actual reads %s', (_name, actual, want) => { expect(actualText(actual)).toBe(want); });
 });
 
 describe('first estimate, forecast and actuals', () => {

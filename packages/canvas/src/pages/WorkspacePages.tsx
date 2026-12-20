@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   AgentId,
@@ -52,6 +52,7 @@ import type {
   AppPage,
   AttentionResolutionDecision,
   CatalogApiClient,
+  EstimateApiClient,
   FlowApiClient,
   GitDeliveryApiClient,
   HarnessConfigApiClient,
@@ -94,6 +95,7 @@ export interface WorkspacePagesProps {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
@@ -132,6 +134,7 @@ function HomePage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
   readonly identityClient?: GitDeliveryApiClient | undefined;
+  readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly onOpenWatch: () => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
@@ -162,6 +165,7 @@ function HomePage(props: {
     spec002Client,
     spec003Client,
     identityClient,
+    estimateClient,
     harnessClient,
     onOpenWatch,
     onSelectWorkspaceProject,
@@ -412,6 +416,7 @@ function HomePage(props: {
           apiClient={apiClient}
           spec003Client={spec003Client}
           identityClient={identityClient}
+          estimateClient={estimateClient}
           harnessClient={harnessClient}
         />
       </div>
@@ -564,7 +569,7 @@ function DashboardPage(props: {
   const sessions = useSessionStore((state) => state.sessions);
   const harnesses = useAgentRosterStore((state) => state.harnesses);
   const agents = useAgentRosterStore((state) => state.agents);
-  const priceOf = buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents);
+  const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
   const overview = computeLast30DaysOverview(sessions, undefined, priceOf);
   const totalTokens = overview.totalInputTokens + overview.totalOutputTokens;
 
@@ -1066,6 +1071,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     spec002Client,
     spec003Client,
     identityClient,
+    estimateClient,
     harnessClient,
     workerClient,
     registry,
@@ -1093,6 +1099,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           spec002Client={spec002Client}
           spec003Client={spec003Client}
           identityClient={identityClient}
+          estimateClient={estimateClient}
           harnessClient={harnessClient}
           onOpenWatch={onOpenWatch}
           onSelectWorkspaceProject={onSelectWorkspaceProject}

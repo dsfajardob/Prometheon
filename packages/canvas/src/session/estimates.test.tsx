@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CardEstimate, FlowGraph, PreRunEstimateResponse, Project, SessionEstimate } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
@@ -25,6 +25,8 @@ describe('estimate formatting (1440x900)', () => {
   it.each([
     ['a range', formatMinutesRange({ min: 120, max: 720 }), '2 to 12 min'],
     ['one value when both ends match', formatMinutesRange({ min: 300, max: 300 }), '5 min'],
+    ['never 0 min: both ends under a minute', formatMinutesRange({ min: 10, max: 50 }), 'under 1 min'],
+    ['never 0 min: only the low end under a minute', formatMinutesRange({ min: 20, max: 170 }), 'up to 3 min'],
     ['compact tokens', formatTokenRange({ min: 20_000, max: 80_000 }), '20k to 80k tokens'],
     ['USD', formatUsdRange({ min: 0.4, max: 1.2 }), '$0.40 to $1.20'],
     ['harness defaults', provenanceLabel({ source: 'harness_defaults', harness_id: 'Codex' }), 'Rough, from the harness defaults'],
@@ -52,11 +54,15 @@ describe('new-session dialog pre-run estimate', () => {
     id: 'prj_e', name: 'E', description: '', root_path: '/e', asset_output_subdir: 'assets', linked_folders: [],
     core_instruction: '', created_at_utc_ms: 0, updated_at_utc_ms: 0,
   };
-  function open(answer: PreRunEstimateResponse): ReturnType<typeof vi.fn> {
-    vi.stubGlobal('fetch', () => Promise.resolve(new Response('[]')));
-    const preRun = vi.fn(() => Promise.resolve(answer));
-    const client: EstimateApiClient = { preRun, session: () => Promise.reject(new Error('unused')) };
+  const fetchSpy = vi.fn((_url: string) => Promise.resolve(new Response('[]')));
+  function mount(preRun: EstimateApiClient['preRun'] | null): void {
+    vi.stubGlobal('fetch', fetchSpy);
+    const client: EstimateApiClient | undefined = preRun === null ? undefined : { preRun, session: () => Promise.reject(new Error('unused')) };
     render(<NewSessionModal isOpen projects={[project]} defaultProjectId="prj_e" agents={[]} flows={[flow]} estimateClient={client} onClose={vi.fn()} onCreated={vi.fn()} />);
+  }
+  function open(answer: PreRunEstimateResponse): ReturnType<typeof vi.fn> {
+    const preRun = vi.fn(() => Promise.resolve(answer));
+    mount(preRun);
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_e' } });
     return preRun;
   }
@@ -76,6 +82,33 @@ describe('new-session dialog pre-run estimate', () => {
   it('says the cards are known after Planning when the daemon returns no sizes', async () => {
     open({ sizes: [] });
     expect((await screen.findByTestId('new-session-estimate')).textContent).toBe('The cards are known after Planning');
+  });
+
+  it('reads nothing without a client of its own', () => {
+    fetchSpy.mockClear();
+    mount(null);
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_e' } });
+    expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull();
+    expect(fetchSpy.mock.calls.some(([url]) => url.includes('estimate'))).toBe(false);
+  });
+
+  it('shows the estimate of the flow a template names', async () => {
+    const preRun = vi.fn(() => Promise.resolve({ sizes: [card()] }));
+    mount(preRun);
+    fireEvent.change(screen.getByTestId('new-session-template-select'), { target: { value: 'tpl_session_software_factory' } });
+    expect(await screen.findByTestId('new-session-estimate')).toBeTruthy();
+    expect(preRun).toHaveBeenCalledWith('tpl_software_factory', 'prj_e');
+  });
+
+  it('holds its lines\' height while the read is out, and collapses when it fails', async () => {
+    let fail: (e: Error) => void = () => {};
+    const preRun = vi.fn(() => new Promise<PreRunEstimateResponse>((_resolve, reject) => { fail = reject; }));
+    mount(preRun);
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_e' } });
+    expect(screen.getByTestId('new-session-estimate-loading').className).toContain('min-h-13');
+    fail(new Error('down'));
+    await waitFor(() => { expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull(); });
+    expect(screen.queryByTestId('new-session-estimate')).toBeNull();
   });
 });
 
