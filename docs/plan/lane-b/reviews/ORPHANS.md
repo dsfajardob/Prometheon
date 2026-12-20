@@ -26,6 +26,11 @@
   4. `mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events`
 - **Review & Gate:** Fresh-context review (`c62b2e06`) `FIX` -> fix re-review **`PASS`**; `gate.sh --rust` on `lane-b@1382f1ba` exit **0** (`vitest 1125/1125`, `cargo test ok`).
 
+## Post-M1 JOB 2 Module Cleanup (`b8113de9`: `ea0ce490` + `1c117cf4`)
+- Extracted all 7 process-registry / crashed-run methods and `tracked_process_state_to_str` out of `crates/flow-daemon/src/db.rs` (`-184` lines) into `crates/flow-daemon/src/processes_db.rs` (`257` lines, `pub mod processes_db;` in `lib.rs`).
+- Fixed `upsert_tracked_process` (`session_id = excluded.session_id` instead of `COALESCE`) and cached `(WorkspaceDb, Option<SessionId>)` in `WorkspaceProcessRegistry` across `Launching -> Running` upserts (`upsert_tracked_process_clears_session_id_column_to_null`, `workspace_process_registry_preserves_session_id_across_launching_to_running_upserts`).
+- Fresh-context review (`673aaa7f`) `FIX` -> fix re-review **`PASS`**; `gate.sh --fast` exit **0**.
+
 ## Non-Blocking Follow-Ups
 - `crates/flow-daemon/src/workspace_stores.rs:803-806` (out of scope): outdated v30 workspaces skipped by boot `OrphanReaper` still run `fail_orphaned_runs` (`Failed`) in `open_writable` instead of `interrupt_crashed_runs` (`Interrupted`).
 - `packages/canvas/src/plugins/AgentPluginsSection.tsx:94` & `packages/canvas/src/workspace/FlowsTab.tsx:244`: non-exhaustive `===` terminal checks omit `'Interrupted'`.
@@ -33,6 +38,6 @@
 - `crates/flow-daemon/src/orphan_reaper.rs:282-291`: WAL-safe short-lived sweep writes persist to SQLite without pushing to `ro.event_store()`'s in-memory broadcast channel.
 - ~~`crates/flow-daemon/src/orphan_reaper.rs:473-482`: `interrupt_crashed_runs` marks a run `Interrupted` even if `terminate_process_group` returned `Err`.~~ *(Fixed in `M1 FIX-1` `1382f1ba`.)*
 - `crates/flow-harnesses/src/platform.rs:590`: Windows `inspect_process_identity` returns `pgid: None`, failing closed to `RetireIdentityMismatch` (Job Objects handle crash teardown on Windows; revisit in EPC-020).
-- `crates/flow-daemon/src/db.rs:692-702`: `COALESCE(excluded.session_id, processes.session_id)` can desync column vs `record_json` if a caller ever cleared `session_id`.
+- ~~`crates/flow-daemon/src/db.rs:692-702`: `COALESCE(excluded.session_id, processes.session_id)` can desync column vs `record_json` if a caller ever cleared `session_id`.~~ *(Fixed in JOB 2 `b8113de9`.)*
 - `packages/canvas/src/session/TimelineView.tsx:30-38`: exported `formatOrphanProcessTerminatedActivity` unused in production (Rust formats persisted `turn.activity` entries).
 - `crates/flow-daemon/tests/daemon_integration.rs:5537`: stale test name `orphaned_run_marked_failed_...` now asserts `RunStatus::Interrupted`.

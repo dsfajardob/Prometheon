@@ -1,11 +1,10 @@
 # Line B status
 
-Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch `lane-b`; the copy
-on `dev` is what Line A last merged. Under 6 KB.
+Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
 - **JOB 1 (`M1 FIX-1`) DONE & READY FOR LINE A REVIEW** (code merge `1382f1ba`, M1 checkpoint commit `a45cc491`, `gate.sh --rust` exit 0).
-- **JOB 2 (post-M1 module cleanups):** running Task 1 (`ORPHANS-03` cleanup: extract `processes_db.rs` from `db.rs` + fix `upsert_tracked_process` `session_id`), then Task 2 (`PINS-03` cleanup).
+- **JOB 2 (post-M1 module cleanups):** Task 1 (`ORPHANS` `processes_db.rs` extraction) merged (`b8113de9`); running Task 2 (`PINS` cleanup: extract `dashboard_recorder.rs`, scoped round event query, `PINS.md` follow-ups).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -29,9 +28,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
 
 ## Follow-ups
-- `library_db.rs::resolve_plugins_dir` prefers `exe.ancestors()` over `CARGO_MANIFEST_DIR`; worktree tests need `FLOW_PLUGINS_DIR="$WT/plugins"`.
-- `project_rules.rs:1329` keeps retrieval-mode id `graph_rag` (not a plugin id).
-- `workspace_stores.rs:803-806` still runs `fail_orphaned_runs` on outdated v30 workspaces skipped by boot `OrphanReaper` (see `reviews/ORPHANS.md`).
+- `library_db.rs::resolve_plugins_dir`: worktree tests need `FLOW_PLUGINS_DIR="$WT/plugins"`.
+- `project_rules.rs:1329`: keeps retrieval-mode id `graph_rag`.
+- `workspace_stores.rs:803-806`: runs `fail_orphaned_runs` on v30 stores (`reviews/ORPHANS.md`).
 
 ## Line B features (`PROGRESS.md` §4)
 
@@ -59,8 +58,9 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba` / `a45cc491`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
-| JOB2-ORPHANS (ORPHANS-03) | B | fixing | PASS (`--fast`) | FIX | task/ORPHANS-03 | 2026-12-20 |
+| JOB2-ORPHANS (ORPHANS-03) | B | merged (`b8113de9`) | PASS (`--fast`) | PASS | lane-b | 2026-12-20 |
+| JOB2-PINS (PINS-03) | B | implementing | — | — | task/PINS-03 | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 15:37 -05 (`agy usage`): Gemini W 89%, 5h 91%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 3 (incl. M1 FIX-1); `BACKUP-01..04`, `PINS-01..04` 1 ea.
+- 2026-12-20 15:48 -05 (`agy usage`): Gemini W 88%, 5h 89%; Claude/GPT W 96%, 5h 100%.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 5; `BACKUP-01..04` 1 ea; `PINS-01..02,04` 1 ea, `PINS-03` 3.
