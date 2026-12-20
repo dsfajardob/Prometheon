@@ -1,4 +1,5 @@
 import type {
+  ActiveNodeState,
   SessionEvent,
   GitIdentitySource,
   AfterRestartPolicy,
@@ -11,6 +12,9 @@ import type {
   BreakpointActionRequest,
   BreakpointTarget,
   BrowseDirectoryResponse,
+  CardDiffFile,
+  CardDiffResponse,
+  CardFolderCommits,
   CardId,
   CardMoveReason,
   CardsBy,
@@ -26,6 +30,9 @@ import type {
   DeliveryOutcome,
   DeliveryPolicy,
   DeliveryWaitInfo,
+  DiffHunk,
+  DiffLinesResponse,
+  DiffSummary,
   EmergencyStopReport,
   FolderDeliveryStatus,
   FsDirectoryEntry,
@@ -67,6 +74,7 @@ import type {
   SelectCardsRequest,
   SetBreakpointsRequest,
   SpecCheckAttempt,
+  SpecDiffLine,
   SyncTurnCardsRequest,
   TimelineSpanKind,
   TokenUsage,
@@ -81,6 +89,7 @@ import type {
   SessionToTriggerRequest,
   TurnActivityItem,
   TurnAgentExecution,
+  TurnCardProgress,
   TurnConversationItem,
   TurnId,
   TurnOutputRecord,
@@ -91,6 +100,7 @@ import type {
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
+  ViewedFile,
   Weekday,
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
@@ -99,6 +109,7 @@ import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryAp
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
 import { parseSessionTemplateDocument } from './definitionRegistry';
+import { parseDiffKind, parseDiffStatus } from './spec002ApiClient';
 import { parseFlowConfigFile, parseFlowInputBindingDef } from './harnessApiClient';
 import type { WebSocketConnectionState } from './runTelemetryStore';
 import {
@@ -147,7 +158,7 @@ export interface CardMove {
 
 const CARD_MOVED = 'card_moved' satisfies SessionEvent['type'];
 
-function parseCardMoveReason(value: unknown): CardMoveReason | null {
+function parseCardMoveReason(value: unknown, field: string): CardMoveReason | null {
   switch (value) {
     case undefined:
     case null:
@@ -158,6 +169,7 @@ function parseCardMoveReason(value: unknown): CardMoveReason | null {
       return value;
     default:
       // A reason this build does not know has no words yet; the move itself still counts.
+      expectString(value, field);
       return null;
   }
 }
@@ -169,7 +181,7 @@ function parseCardMoved(type: string, event: Record<string, unknown>, ts: unknow
     cardId: expectString(event['card_id'], `${at}.card_id`),
     from: parseBoardColumn(event['from'], `${at}.from`),
     to: parseBoardColumn(event['to'], `${at}.to`),
-    reason: parseCardMoveReason(event['reason']),
+    reason: parseCardMoveReason(event['reason'], `${at}.reason`),
     comment: expectNullableString(event['comment'], `${at}.comment`),
     atUtcMs: expectNumber(ts, 'StoredEvent.ts_utc_ms'),
   };
@@ -343,6 +355,133 @@ export interface Spec003ApiClient {
   listHeldBreakpoints?: (sessionId: SessionId) => Promise<HeldBreakpoint[]>;
   /** Decides at a held breakpoint; 409 when it no longer waits, 422 when the decision is refused. */
   resolveBreakpoint?: (sessionId: SessionId, breakpointId: string, action: BreakpointActionRequest) => Promise<void>;
+  /** A card's diff in one linked folder (`GET …/cards/{card_id}/diff`). */
+  getCardDiff?: (sessionId: SessionId, cardId: CardId, query: CardDiffQuery) => Promise<CardDiffResponse>;
+  /** Unchanged lines of a file of the diff on screen (`GET …/diff/lines`); 409 `diff_changed` once that diff is gone. */
+  getCardDiffLines?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number) => Promise<DiffLinesResponse>;
+  /** One file of the diff on screen with its hunks, large or generated (`GET …/diff?path=&commit=<head_sha>`); 409 `diff_changed` once that diff is gone, 409 `diff_unavailable` with a sentence above the cap or for a binary file. */
+  getCardDiffFile?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery) => Promise<CardDiffFile>;
+  /** The URL of a file's raw bytes (`GET …/diff/raw`), for an image or a link: nothing is fetched. */
+  cardDiffRawUrl?: (sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery) => string;
+  /** Sets or clears viewed marks (`PUT …/viewed-files`); 409 `diff_changed` when a patch changed. */
+  setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
+}
+
+/** Which diff of a card: `folder: null` lets the daemon pick the card's own folder. */
+export interface CardDiffQuery {
+  readonly folder: string | null;
+  readonly sinceLastReview: boolean;
+}
+
+/** A file of the diff on screen; `commit` is that diff's `base_sha` or `head_sha`. */
+export interface CardDiffFileQuery {
+  readonly folder: string | null;
+  readonly path: string;
+  readonly commit: string;
+}
+
+/** A refused diff route: its code (`diff_changed`, `no_session_branch`, …; null for a 404) and its sentence. */
+export interface DiffRefusal {
+  readonly code: string | null;
+  readonly sentence: string;
+}
+
+export function diffRefusal(err: unknown): DiffRefusal {
+  if (err instanceof Spec002ApiError) return { code: err.fields[0]?.code ?? null, sentence: err.detail };
+  return { code: null, sentence: err instanceof Error ? err.message : 'The diff could not be read.' };
+}
+
+/** `?k=v&…` with every value through `encodeURIComponent`; null values are left out. */
+function queryOf(pairs: readonly (readonly [string, string | null])[]): string {
+  const kept = pairs.filter((p): p is readonly [string, string] => p[1] !== null);
+  return kept.length === 0 ? '' : `?${kept.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`;
+}
+
+function parseDiffLine(value: unknown, field: string): SpecDiffLine {
+  const rec = expectRecord(value, field);
+  return {
+    kind: parseDiffKind(rec['kind'], `${field}.kind`),
+    text: expectString(rec['text'], `${field}.text`),
+    old_line: expectNullableNumber(rec['old_line'], `${field}.old_line`),
+    new_line: expectNullableNumber(rec['new_line'], `${field}.new_line`),
+  };
+}
+
+const parseDiffLines = (value: unknown, field: string): SpecDiffLine[] =>
+  expectArray(value, field).map((l, i) => parseDiffLine(l, `${field}[${String(i)}]`));
+
+function parseDiffHunk(value: unknown, field: string): DiffHunk {
+  const rec = expectRecord(value, field);
+  return {
+    old_start: expectNumber(rec['old_start'], `${field}.old_start`),
+    old_lines: expectNumber(rec['old_lines'], `${field}.old_lines`),
+    new_start: expectNumber(rec['new_start'], `${field}.new_start`),
+    new_lines: expectNumber(rec['new_lines'], `${field}.new_lines`),
+    header: expectString(rec['header'], `${field}.header`),
+    lines: parseDiffLines(rec['lines'], `${field}.lines`),
+  };
+}
+
+function parseCardDiffFile(value: unknown, field: string): CardDiffFile {
+  const rec = expectRecord(value, field);
+  const hunks = rec['hunks'];
+  return {
+    path: expectString(rec['path'], `${field}.path`),
+    old_path: expectNullableString(rec['old_path'], `${field}.old_path`),
+    status: parseDiffStatus(rec['status'], `${field}.status`),
+    insertions: expectNumber(rec['insertions'], `${field}.insertions`),
+    deletions: expectNumber(rec['deletions'], `${field}.deletions`),
+    is_binary: expectBoolean(rec['is_binary'], `${field}.is_binary`),
+    is_image: expectBoolean(rec['is_image'], `${field}.is_image`),
+    is_large_or_generated: expectBoolean(rec['is_large_or_generated'], `${field}.is_large_or_generated`),
+    patch_hash: expectString(rec['patch_hash'], `${field}.patch_hash`),
+    viewed: expectBoolean(rec['viewed'], `${field}.viewed`),
+    hunks: hunks == null ? null : expectArray(hunks, `${field}.hunks`).map((h, i) => parseDiffHunk(h, `${field}.hunks[${String(i)}]`)),
+  };
+}
+
+function parseDiffSummary(value: unknown, field: string): DiffSummary {
+  const rec = expectRecord(value, field);
+  return {
+    files: expectArray(rec['files'], `${field}.files`).map((v, i) => {
+      const f = expectRecord(v, `${field}.files[${String(i)}]`);
+      const at = `${field}.files[${String(i)}]`;
+      return { path: expectString(f['path'], `${at}.path`), status: parseDiffStatus(f['status'], `${at}.status`), insertions: expectNumber(f['insertions'], `${at}.insertions`), deletions: expectNumber(f['deletions'], `${at}.deletions`) };
+    }),
+    insertions: expectNumber(rec['insertions'], `${field}.insertions`),
+    deletions: expectNumber(rec['deletions'], `${field}.deletions`),
+  };
+}
+
+function parseCardDiffResponse(value: unknown, field: string = 'CardDiffResponse'): CardDiffResponse {
+  const rec = expectRecord(value, field);
+  return {
+    base_sha: expectString(rec['base_sha'], `${field}.base_sha`),
+    head_sha: expectString(rec['head_sha'], `${field}.head_sha`),
+    since_last_review: expectBoolean(rec['since_last_review'], `${field}.since_last_review`),
+    from_saved_artifact: expectBoolean(rec['from_saved_artifact'], `${field}.from_saved_artifact`),
+    summary: parseDiffSummary(rec['summary'], `${field}.summary`),
+    files: expectArray(rec['files'], `${field}.files`).map((f, i) => parseCardDiffFile(f, `${field}.files[${String(i)}]`)),
+  };
+}
+
+function parseDiffLinesResponse(value: unknown, field: string): DiffLinesResponse {
+  const rec = expectRecord(value, field);
+  return {
+    path: expectString(rec['path'], `${field}.path`),
+    start_line: expectNumber(rec['start_line'], `${field}.start_line`),
+    lines: parseDiffLines(rec['lines'], `${field}.lines`),
+  };
+}
+
+function parseCardFolderCommits(value: unknown, field: string): CardFolderCommits {
+  const rec = expectRecord(value, field);
+  return {
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    reviewed_sha: expectNullableString(rec['reviewed_sha'], `${field}.reviewed_sha`),
+    merged_base_sha: expectNullableString(rec['merged_base_sha'], `${field}.merged_base_sha`),
+    merged_head_sha: expectNullableString(rec['merged_head_sha'], `${field}.merged_head_sha`),
+  };
 }
 
 const RECONNECT_BASE_MS = 250;
@@ -829,6 +968,21 @@ function parseSessionTurn(value: unknown, field: string): SessionTurn {
     ...parseStoppedBy(rec['stopped_by'], `${field}.stopped_by`),
     ...(Array.isArray(rec['spec_checks']) ? { spec_checks: rec['spec_checks'].map((c, i) => parseSpecCheckAttempt(c, `${field}.spec_checks[${String(i)}]`)) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+    ...(rec['card_progress'] != null ? { card_progress: parseTurnCardProgress(rec['card_progress'], `${field}.card_progress`) } : {}),
+  };
+}
+
+function parseTurnCardProgress(value: unknown, field: string): TurnCardProgress {
+  const rec = expectRecord(value, field);
+  return { moved_on: expectNumber(rec['moved_on'], `${field}.moved_on`), selected: expectNumber(rec['selected'], `${field}.selected`) };
+}
+
+function parseActiveNodeState(value: unknown, field: string): ActiveNodeState {
+  const rec = expectRecord(value, field);
+  return {
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    card_ids: expectStringArray(rec['card_ids'], `${field}.card_ids`),
+    active_count: expectNumber(rec['active_count'], `${field}.active_count`),
   };
 }
 
@@ -912,6 +1066,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['preselected'] !== undefined ? { preselected: parseNullableBoolean(rec['preselected'], `${field}.preselected`) } : {}),
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
+    ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
+    ...(rec['folder_commits'] != null ? { folder_commits: expectArray(rec['folder_commits'], `${field}.folder_commits`).map((c, i) => parseCardFolderCommits(c, `${field}.folder_commits[${String(i)}]`)) } : {}),
   };
 }
 
@@ -1336,6 +1492,7 @@ export function parseSession(
     ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
+    ...(rec['active_nodes'] != null ? { active_nodes: expectArray(rec['active_nodes'], `${field}.active_nodes`).map((n, i) => parseActiveNodeState(n, `${field}.active_nodes[${String(i)}]`)) } : {}),
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTurn(item, `${field}.turns[${String(idx)}]`),
     ),
@@ -1649,6 +1806,8 @@ export function createSpec003ApiClient(
   const wsBase = toWebSocketBaseUrl(normalizedBase);
   const socketFactory =
     options?.webSocketFactory ?? ((url: string): BuilderWebSocketLike => new WebSocket(url));
+  const cardUrl = (sessionId: SessionId, cardId: CardId): string =>
+    `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/cards/${encodeURIComponent(cardId)}`;
 
   return {
     browseDirectory(
@@ -1854,6 +2013,37 @@ export function createSpec003ApiClient(
         { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(comment === null ? {} : { comment }) },
         (raw) => parseSession(raw, 'Session'),
       );
+    },
+
+    getCardDiff(sessionId: SessionId, cardId: CardId, query: CardDiffQuery): Promise<CardDiffResponse> {
+      const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null]]);
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+    },
+
+    getCardDiffFile(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery & CardDiffQuery): Promise<CardDiffFile> {
+      const qs = queryOf([['folder', query.folder], ['since', query.sinceLastReview ? 'last_review' : null], ['path', query.path], ['commit', query.commit]]);
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff${qs}`, { method: 'GET' }, (raw) => {
+        const file = parseCardDiffResponse(raw).files.find((f) => f.path === query.path);
+        if (file === undefined) throw new Error(`The daemon did not answer the file '${query.path}'.`);
+        return file;
+      });
+    },
+
+    getCardDiffLines(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery, start: number, count: number): Promise<DiffLinesResponse> {
+      const qs = queryOf([['folder', query.folder], ['path', query.path], ['commit', query.commit], ['start', String(start)], ['count', String(count)]]);
+      return fetchJson(`${cardUrl(sessionId, cardId)}/diff/lines${qs}`, { method: 'GET' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
+    },
+
+    cardDiffRawUrl(sessionId: SessionId, cardId: CardId, query: CardDiffFileQuery): string {
+      return `${cardUrl(sessionId, cardId)}/diff/raw${queryOf([['folder', query.folder], ['path', query.path], ['commit', query.commit]])}`;
+    },
+
+    setCardViewedFiles(sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]): Promise<void> {
+      return fetchVoid(`${cardUrl(sessionId, cardId)}/viewed-files${queryOf([['folder', folder]])}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files }),
+      });
     },
 
     retryCardMerge(sessionId: SessionId, cardId: CardId): Promise<Session> {

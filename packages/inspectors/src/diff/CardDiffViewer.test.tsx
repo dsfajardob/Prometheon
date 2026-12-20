@@ -157,6 +157,10 @@ describe('CardDiffViewer', () => {
     expect(onLoadFileDiff).toHaveBeenCalledWith('big.lock');
     expect(screen.queryByRole('button', { name: 'Load diff' })).toBeNull();
     expect(screen.getByText(CHANGE.header)).toBeTruthy();
+    cleanup();
+    mount([file('big.lock', { is_large_or_generated: true, hunks: null })], { onLoadFileDiff: undefined });
+    expect(screen.getByText('Large or generated file')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Load diff' })).toBeNull();
   });
 
   it('shows the since-last-review switch only after an earlier review', () => {

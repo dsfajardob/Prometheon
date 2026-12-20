@@ -1366,7 +1366,8 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
 /// A person returns K-1 to the Backlog, with a comment, while its fake CLI works on it: the
 /// CLI's process is gone, the card is on the Backlog with the move logged as the person's
 /// return, its branch and worktree stay, and the round goes on without it: K-2 is merged and
-/// Done, the step completes and K-1 never runs again in it.
+/// Done, the step completes and K-1 never runs again in it. A returned card is left for the
+/// next round (WORK-06), so with one round the session stops at its limit.
 #[tokio::test]
 async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it() -> TestResult {
     if !isolated_git("a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it")? {
@@ -1381,7 +1382,8 @@ async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it()
         pid_file.display(),
         go.display()
     );
-    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], json!({})).await?;
+    let one_round = json!({"max_rounds": 1});
+    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], one_round).await?;
     let mut pid = String::new();
     for _ in 0..300 {
         pid = std::fs::read_to_string(&pid_file)
@@ -1415,7 +1417,7 @@ async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it()
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(gone, "K-1's CLI {pid} outlived the return");
-    let done = completed(&d, &s).await?;
+    let done = ended(&d, &s, SessionStatus::StoppedAtLimit).await?;
     let column = |code: &str| {
         (done.cards.iter())
             .find(|c| c.code == code)
@@ -1539,15 +1541,20 @@ async fn deleting_the_session_removes_its_clean_card_worktrees(
 
 /// The session once its driver finished it (deliveries after a card's merge come before).
 async fn completed(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    ended(d, s, SessionStatus::Completed).await
+}
+
+/// Polls the session until it has the `status` it ends with.
+async fn ended(d: &RunningDaemon, s: &Session, status: SessionStatus) -> TestResult<Session> {
     let uri = format!("/api/sessions/{}", s.id);
     for _ in 0..300 {
         let session: Session = serde_json::from_value(send(d, Method::GET, &uri, None).await?.1)?;
-        if session.status == SessionStatus::Completed {
+        if session.status == status {
             return Ok(session);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err("the session did not complete".into())
+    Err(format!("the session did not end {status:?}").into())
 }
 
 /// The session's logged events.

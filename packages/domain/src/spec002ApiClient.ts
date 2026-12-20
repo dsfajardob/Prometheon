@@ -535,8 +535,8 @@ function parseProjectSpecVersion(value: unknown, field: string): ProjectSpecVers
   };
 }
 
-const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
-const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
+export const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
+export const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
 const parseSessStatus = (v: unknown, f: string): SessionStatus => { if (v === 'Running' || v === 'NeedsYou' || v === 'BlockedNeedsYou' || v === 'Paused' || v === 'Completed' || v === 'Failed' || v === 'Stopped' || v === 'StoppedAtLimit' || v === 'Pausing' || v === 'Cancelled') return v; throw new Error(`Invalid SessionStatus for ${f}`); };
 const parseCardCounts = (v: unknown, f: string): SpecCardColumnCounts => {
   const r = expectRecord(v, f);
