@@ -28,18 +28,34 @@ pub fn verdict_approval(value: &FlowValue) -> Option<bool> {
     }
 }
 
-/// Whether a node's answer approves, as a loop or router condition reads it (`approved`):
-/// the answer `text` first (its leading word, or a JSON verdict when the whole text is
-/// JSON), else a JSON `result` that is not a CLI's raw result envelope. `None` cannot be read.
+/// Whether a node's answer approves, as a loop or router condition and a session's verdict
+/// check read it (`approved`): [`verdict_approval`] of [`answer_verdict`]. `None` cannot be read.
 #[must_use]
 pub fn answer_approval(text: Option<&FlowValue>, result: Option<&FlowValue>) -> Option<bool> {
-    let read = |value: &FlowValue| match value {
-        FlowValue::Text(s) => serde_json::from_str::<Value>(s.trim())
-            .map_or_else(|_| word_approval(s), |json| answer_json_approval(&json)),
-        FlowValue::Json(json) => answer_json_approval(json),
-        FlowValue::Skip | FlowValue::Asset(_) | FlowValue::Workspace(_) => None,
+    answer_verdict(text, result)
+        .as_ref()
+        .and_then(verdict_approval)
+}
+
+/// The part of a node's answer that holds its verdict: the answer `text` when it is not blank
+/// (as JSON when the whole text is JSON), else a JSON `result`. A text that cannot be read is
+/// still the answer: the `result` port, which in a loop can be another node's, is read only
+/// when the text is blank. A CLI's raw result envelope is no answer unless it carries a
+/// `verdict` field.
+#[must_use]
+pub fn answer_verdict(text: Option<&FlowValue>, result: Option<&FlowValue>) -> Option<FlowValue> {
+    let answer = |value: &FlowValue| match value {
+        FlowValue::Text(s) if s.trim().is_empty() => None,
+        FlowValue::Text(s) => Some(match serde_json::from_str::<Value>(s.trim()) {
+            Ok(json) if !is_bare_envelope(&json) => FlowValue::Json(json),
+            Ok(_) | Err(_) => value.clone(),
+        }),
+        FlowValue::Json(json) if !is_bare_envelope(json) => Some(value.clone()),
+        FlowValue::Json(_) | FlowValue::Skip | FlowValue::Asset(_) | FlowValue::Workspace(_) => {
+            None
+        }
     };
-    text.and_then(read).or_else(|| result.and_then(read))
+    text.and_then(answer).or_else(|| result.and_then(answer))
 }
 
 /// Whether `json` is a CLI's raw result envelope (an object whose `type` is `result`) rather
@@ -49,12 +65,8 @@ pub fn is_result_envelope(json: &Value) -> bool {
     json.get("type").and_then(Value::as_str) == Some("result")
 }
 
-fn answer_json_approval(json: &Value) -> Option<bool> {
-    if is_result_envelope(json) {
-        None
-    } else {
-        json_approval(json)
-    }
+fn is_bare_envelope(json: &Value) -> bool {
+    is_result_envelope(json) && json.get("verdict").is_none()
 }
 
 fn json_approval(json: &Value) -> Option<bool> {
@@ -111,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn answer_approval_reads_the_text_first_and_never_an_envelope() {
+    fn answer_approval_reads_the_text_first_never_a_bare_envelope_nor_a_result_behind_text() {
         let text = |s: &str| Some(FlowValue::Text(s.to_owned()));
         let envelope = Some(FlowValue::Json(
             json!({"type": "result", "result": "approved", "is_error": false}),
@@ -134,6 +146,16 @@ mod tests {
                 text(&json!({"type": "result", "result": "approved"}).to_string()),
                 None,
                 None,
+            ),
+            (
+                text("Looks fine"),
+                Some(FlowValue::Json(json!({"verdict": "approved"}))),
+                None,
+            ),
+            (
+                text(" "),
+                Some(FlowValue::Json(json!({"verdict": "approved"}))),
+                Some(true),
             ),
         ] {
             assert_eq!(

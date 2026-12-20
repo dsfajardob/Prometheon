@@ -3516,10 +3516,12 @@ impl Driver {
         let label = step.output_name.clone().unwrap_or(step.title.clone());
         let card_code = &card_code;
         self.edit_turn(&turn_id, |t, now| {
-            let text = if let FlowValue::Text(text) = &value {
-                text.clone()
-            } else {
-                format!("{value:?}")
+            let text = match &value {
+                FlowValue::Text(text) => text.clone(),
+                FlowValue::Asset(file) => file.filename.clone(),
+                FlowValue::Json(_) | FlowValue::Skip | FlowValue::Workspace(_) => {
+                    format!("{value:?}")
+                }
             };
             let summary = text.chars().take(280).collect();
             let id = generate_prefixed_ulid("out");
