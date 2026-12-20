@@ -1,4 +1,5 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import type { SpecDiffLineKind } from '@prometheon/contracts';
 import { Badge } from '@prometheon/ui';
 
 export interface DiffStatSummary {
@@ -52,6 +53,37 @@ export function summarizeUnifiedDiff(patchText: string): DiffStatSummary {
   };
 }
 
+/** The colour of an added, removed or unchanged line, shared by every diff viewer. */
+export const DIFF_LINE_CLASS: Readonly<Record<SpecDiffLineKind, string>> = {
+  added: 'bg-status-success/12 text-status-success',
+  removed: 'bg-status-error/12 text-status-error',
+  context: 'text-card-foreground',
+};
+
+export interface DiffLineRowProps {
+  readonly className: string;
+  /** Line number gutters (old and new, or one side); none for a raw patch line. */
+  readonly numbers?: readonly (number | null | undefined)[] | undefined;
+  readonly sign?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** One line of a diff: its number gutters, its sign and its text. */
+export function DiffLineRow(props: DiffLineRowProps): ReactElement {
+  const { className, numbers, sign, children } = props;
+  return (
+    <div className={className}>
+      {numbers?.map((n, i) => (
+        <span key={i} className="inline-block w-10 select-none pr-2 text-right tabular-nums text-muted-foreground">
+          {n ?? ''}
+        </span>
+      ))}
+      {sign !== undefined ? <span className="select-none pr-1">{sign}</span> : null}
+      {children}
+    </div>
+  );
+}
+
 function getDiffLineClass(line: string): string {
   if (line.startsWith('diff --git ') || line.startsWith('index ')) {
     return 'font-semibold text-foreground';
@@ -63,12 +95,12 @@ function getDiffLineClass(line: string): string {
     return 'text-muted-foreground';
   }
   if (line.startsWith('+')) {
-    return 'bg-status-success/12 text-status-success';
+    return DIFF_LINE_CLASS.added;
   }
   if (line.startsWith('-')) {
-    return 'bg-status-error/12 text-status-error';
+    return DIFF_LINE_CLASS.removed;
   }
-  return 'text-card-foreground';
+  return DIFF_LINE_CLASS.context;
 }
 
 /** A unified diff with its file and line counts, shared by snapshots and `code_diff` artifacts. */
@@ -109,9 +141,9 @@ export function UnifiedDiffViewer(props: UnifiedDiffViewerProps): ReactElement {
         className="max-h-96 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] leading-5"
       >
         {previewLines.map((line, index) => (
-          <div key={`${testIdSuffix}-line-${String(index)}`} className={getDiffLineClass(line)}>
+          <DiffLineRow key={`${testIdSuffix}-line-${String(index)}`} className={getDiffLineClass(line)}>
             {line.length > 0 ? line : ' '}
-          </div>
+          </DiffLineRow>
         ))}
       </pre>
       {truncated ? (
