@@ -2435,7 +2435,9 @@ export type GateConflictReason =
 /**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
 "wrong_kind" | 
 /**  A turn change that would pass the turn's open gate (decide the gate first). */
-"gate_open";
+"gate_open" | 
+/**  The card still has open inline review comments; confirm approval to continue anyway. */
+"open_comments";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
@@ -2462,6 +2464,7 @@ export type GateDecisionRecord = {
 export type GateDecisionRequest = {
 	expected_version: number,
 	decision: GateDecision,
+	confirm_open_comments?: boolean | null,
 };
 
 export type GateId = string;

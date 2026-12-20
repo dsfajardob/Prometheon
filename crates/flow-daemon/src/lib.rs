@@ -21,6 +21,7 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub mod card_comments_routes;
 pub(crate) mod card_git;
 pub mod card_reviews_routes;
 pub mod catalog_routes;

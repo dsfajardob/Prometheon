@@ -205,6 +205,8 @@ pub enum GateConflictReason {
     WrongKind,
     /// A turn change that would pass the turn's open gate (decide the gate first).
     GateOpen,
+    /// The card still has open inline review comments; confirm approval to continue anyway.
+    OpenComments,
 }
 
 /// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
@@ -235,6 +237,8 @@ pub struct GateDecisionRecord {
 pub struct GateDecisionRequest {
     pub expected_version: NonZeroU32,
     pub decision: GateDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_open_comments: Option<bool>,
 }
 
 /// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
