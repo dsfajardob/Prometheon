@@ -24,6 +24,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   evaluateNodeReplacements,
+  mayCarryStopsYolo,
   selectNodeLogs,
   selectNodeRuntime,
   useAgentRosterStore,
@@ -527,6 +528,17 @@ export function LazyInspectorHost(
                 node={node}
                 onChange={onUpdateNode}
                 rosterAgents={resolvedRosterAgents}
+                isReviewAdviser={mayCarryStopsYolo(resolvedGraph, node)}
+                onStopsYoloChange={(stops): void => {
+                  if (graph === undefined) {
+                    useFlowGraphStore.getState().setNodeStopsYolo(node.id, stops);
+                  } else {
+                    onUpdateNode({
+                      ...node,
+                      ui_meta: { ...(node.ui_meta ?? {}), stops_yolo: stops },
+                    });
+                  }
+                }}
               />
             </FlowStepsProvider>
           </DrawerShell>
