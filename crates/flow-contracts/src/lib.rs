@@ -1090,11 +1090,28 @@ impl FlowAppetitePolicy {
 
 impl<'de> Deserialize<'de> for FlowAppetitePolicy {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A key left out takes its default; the whole policy is checked after.
+        fn small() -> u32 {
+            FlowAppetitePolicy::default().small_minutes
+        }
+        fn medium() -> u32 {
+            FlowAppetitePolicy::default().medium_minutes
+        }
+        fn large() -> u32 {
+            FlowAppetitePolicy::default().large_minutes
+        }
+        fn ratio() -> f64 {
+            FlowAppetitePolicy::default().overflow_ratio
+        }
         #[derive(Deserialize)]
         struct Raw {
+            #[serde(default = "small")]
             small_minutes: u32,
+            #[serde(default = "medium")]
             medium_minutes: u32,
+            #[serde(default = "large")]
             large_minutes: u32,
+            #[serde(default = "ratio")]
             overflow_ratio: f64,
         }
         let raw = Raw::deserialize(deserializer)?;
