@@ -34,6 +34,7 @@ use flow_contracts::{
 use flow_engine::{
     CodeOutputCheck, PathChange,
     coordinator::continuations_restarting_with_loop,
+    dashboard_pins::{RoundExtractionInput, RoundOutputSample, extract_round_dashboard_points},
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
         decide::{EngineCommand, HoldReason, decide},
@@ -1575,6 +1576,7 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
+            self.record_round_dashboard(round.saturating_sub(1)).await;
             self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
                 .await;
         }
@@ -1820,6 +1822,7 @@ impl Driver {
                         }
                     })
                     .await?;
+                    self.record_round_dashboard(self.state.round).await;
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
@@ -1830,6 +1833,124 @@ impl Driver {
             }
         }
         Ok(true)
+    }
+
+    /// Extracts and persists Round Dashboard pin snapshots and unpinned KPIs when `round` ends.
+    /// A failure is logged and never stops the session driver.
+    async fn record_round_dashboard(&self, round: u32) {
+        if let Err(err) = self.try_record_round_dashboard(round).await {
+            tracing::warn!(
+                session = %self.sid,
+                round,
+                error = %err,
+                "round dashboard snapshot not recorded"
+            );
+        }
+    }
+
+    async fn try_record_round_dashboard(&self, round: u32) -> Result<(), DaemonError> {
+        if round == 0 {
+            return Ok(());
+        }
+        let db = self.store.db();
+        let session = self.session().await?;
+        let default_pins = session
+            .launch_snapshot
+            .as_ref()
+            .and_then(|snap| snap.flow.default_pins.as_deref())
+            .unwrap_or(&[]);
+        let flow_version_id = session
+            .launch_snapshot
+            .as_ref()
+            .and_then(|snap| snap.flow.definition_version)
+            .map(|v| format!("v{v}"));
+        let recorded_at_utc_ms = now_utc_ms();
+
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let mut event_round: u32 = 1;
+        let mut round_start_ms: Option<i64> = None;
+        let mut round_runs: Vec<(TurnId, RunId)> = Vec::new();
+        for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
+            if let EventPayload::Session(event) = stored.payload {
+                if let SessionEvent::RoundStarted { round: r } = event {
+                    event_round = r;
+                    if r == round {
+                        round_start_ms = Some(stored.ts_utc_ms);
+                    }
+                } else if let SessionEvent::StepRunStarted { turn_id, run_id } = event
+                    && event_round == round
+                {
+                    round_runs.push((turn_id, run_id));
+                }
+            }
+        }
+        let started_ms = round_start_ms.unwrap_or(session.created_at_utc_ms);
+        let round_duration_ms =
+            u64::try_from(recorded_at_utc_ms.saturating_sub(started_ms).max(0)).unwrap_or(0);
+
+        let mut round_tokens = TokenUsage::default();
+        let mut outputs = Vec::new();
+        for (turn_id, run_id) in round_runs {
+            let Some(details) = db.get_run_details(&run_id).await? else {
+                continue;
+            };
+            round_tokens = round_tokens.saturating_add(&details.summary.total_tokens);
+            let turn_step = self.state.turn(&turn_id).map(|t| &t.step);
+            for node in &details.nodes {
+                if node.outputs.is_empty() {
+                    continue;
+                }
+                let step_id = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.id == node.node_id)
+                    .and_then(|n| n.ui_meta.as_ref())
+                    .and_then(|m| m.turn_id.clone())
+                    .or_else(|| turn_step.map(|s| s.id.clone()));
+                let output_kind = step_id
+                    .as_ref()
+                    .and_then(|sid| self.state.turns.iter().find(|t| &t.step.id == sid))
+                    .map(|t| &t.step)
+                    .or(turn_step)
+                    .and_then(|s| s.output_kind);
+                let kind = output_kind.unwrap_or(OutputKind::Any);
+                let value = match step_value(kind, &node.outputs) {
+                    Some(FlowValue::Json(v)) => Some(v),
+                    Some(FlowValue::Text(s)) => serde_json::from_str::<serde_json::Value>(&s)
+                        .ok()
+                        .or(Some(serde_json::Value::String(s))),
+                    Some(FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip)
+                    | None => None,
+                };
+                if let Some(value) = value {
+                    outputs.push(RoundOutputSample {
+                        step_id,
+                        node_id: Some(node.node_id.clone()),
+                        contract: output_kind.map(contract_for),
+                        value,
+                    });
+                }
+            }
+        }
+
+        let reported_kpis = db.list_round_reported_kpis(&self.sid, round).await?;
+        let extracted = extract_round_dashboard_points(&RoundExtractionInput {
+            session_id: &self.sid,
+            round,
+            flow_version_id: flow_version_id.as_deref(),
+            recorded_at_utc_ms,
+            round_tokens,
+            round_duration_ms,
+            default_pins,
+            outputs: &outputs,
+            reported_kpis: &reported_kpis,
+        });
+        db.record_round_dashboard_points(&self.sid, round, &extracted)
+            .await
     }
 
     /// Delivers each writable Git folder whose timing calls for it after `triggers`

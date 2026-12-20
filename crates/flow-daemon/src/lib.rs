@@ -31,6 +31,8 @@ pub mod consultations;
 pub mod conversations_db;
 pub mod conversations_routes;
 pub mod custom_agents_routes;
+pub mod dashboard_db;
+pub mod dashboard_routes;
 pub mod db;
 pub mod definition_history;
 pub mod definition_trash;
