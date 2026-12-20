@@ -70,6 +70,7 @@ import {
 } from 'lucide-react';
 import { resolveApiBaseUrl } from '../origin';
 import { FlowTemplateGallery } from '../flows/FlowTemplateGallery';
+import { useDefinitionUpdates } from '../flows/useDefinitionUpdates';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { CommitIdentityChip, ProjectIdentityNote, useIdentityOverviews } from './CommitIdentityChip';
 import {
@@ -121,6 +122,8 @@ export interface HomeOverviewPageProps {
     | undefined;
   readonly templates?: readonly FlowGraph[] | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  /** Reads the offers of newer shipped templates; without it none are read. */
+  readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
   /** Reads the commit identity; without one nothing is read and no chip shows. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
@@ -293,6 +296,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onCreateDirectory,
     templates,
     harnessClient,
+    definitionUpdatesClient,
     builderClient,
     identityClient,
     onOpenBuilder,
@@ -304,6 +308,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const identity = useIdentityOverviews(identityClient, identityProjectIds);
 
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
+  const definitionUpdates = useDefinitionUpdates(definitionUpdatesClient);
   const [builderPrompt, setBuilderPrompt] = useState<string>('');
   const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
   const [showNewProjectForm, setShowNewProjectForm] = useState<boolean>(false);
@@ -1446,6 +1451,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
             compact
             pendingTemplateId={pendingTemplateId}
             onUseTemplate={handleUseStarterTemplate}
+            updates={definitionUpdates.updates?.flow_templates}
+            onInstallUpdate={(tpl, offer): Promise<void> => definitionUpdates.install('flow_template', offer, tpl.name)}
           />
         </section>
       </PageContainer>

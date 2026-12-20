@@ -747,6 +747,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     [resolvedHarnessClient],
   );
 
+  const handleReloadTemplates = useCallback(async (): Promise<void> => {
+    setFlowTemplates((await resolvedHarnessClient.listFlowGraphTemplates()).map(normalizeLoadedFlowLayout));
+  }, [resolvedHarnessClient]);
+
   const handleDeleteTemplate = useCallback(
     async (templateId: FlowId): Promise<void> => {
       if (resolvedHarnessClient.deleteFlowTemplate !== undefined) {
@@ -1233,6 +1237,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                   apiBaseUrl={resolvedApiBaseUrl}
                   versionsClient={resolvedVersionsClient}
                   onDeletedItemRestored={handleDeletedItemRestored}
+                  definitionUpdatesClient={resolvedHarnessClient}
+                  onTemplatesChanged={handleReloadTemplates}
                 />
               ) : (
                 <DedicatedFlowGraphView
