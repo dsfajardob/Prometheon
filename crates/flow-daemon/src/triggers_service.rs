@@ -21,9 +21,10 @@ use flow_contracts::{
     session_runtime::PauseReason, traits::EmergencyStopHook,
 };
 use flow_engine::{
-    MAX_MISSED_SLOTS, TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
+    TriggerFireDecision, TriggerFireFacts, TriggerRenderContext, ZoneOffsets,
     compute_next_fire_times, detect_missed_runs, evaluate_trigger_fire, render_trigger_input,
     render_trigger_launch, schedule_idempotency_key, session_engine::lifecycle::is_ended,
+    triggers::MAX_MISSED_SLOTS,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
