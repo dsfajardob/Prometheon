@@ -293,8 +293,7 @@ export function specCheckWaits(turn: SessionTurn | undefined): boolean {
 export type AttentionResolutionDecision =
   | 'approve'
   | 'retry'
-  | 'continue'
-  | 'unblock';
+  | 'continue';
 
 export interface SessionStoreState extends SessionStoreData {
   readonly setClient: (client: Spec003ApiClient | null) => void;
@@ -1548,19 +1547,6 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           if (item.card_code !== null && item.card_code !== undefined) set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
           return;
         }
-        case 'BlockedCard': {
-          if (item.card_code !== null && item.card_code !== undefined) {
-            const card = session.cards.find(
-              (c) => c.code === item.card_code,
-            );
-            // A person never moves a card on; what they can try again is a merge that failed.
-            if (card !== undefined && (decision === 'unblock' || decision === 'retry' || decision === 'continue')) {
-              const refused = await get().retryCardMerge(session.id, card.id, client);
-              if (refused !== null) set({ errorMessage: refused });
-            }
-          }
-          return;
-        }
         case 'FailedTurn': {
           if (item.turn_id !== null && item.turn_id !== undefined) {
             if (decision === 'retry' || decision === 'continue') {
@@ -1592,6 +1578,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }
           return;
         }
+        // A blocked card is answered on the Board, which knows why it is blocked.
+        case 'BlockedCard':
         case 'QuotaWarning':
         case 'ModelRemoved':
         case 'BreakpointReached':

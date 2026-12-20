@@ -1100,11 +1100,17 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     expect(light.className).not.toContain('animate-pulse');
     cleanup();
     vi.useFakeTimers({ now: NOW_MS });
-    show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS })]);
+    show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS, total_tokens: 12_300 })]);
     expect(screen.getByTestId('board-card-light-C-5').className).toContain('animate-pulse');
-    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for under 1m');
+    // The column is the heading: the line shows the loop and the time alone; its title adds the tokens.
+    const line = (): readonly [string, string, string] => {
+      const el = screen.getByTestId('board-card-line-C-5');
+      const shown = Array.from(el.childNodes).filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only')));
+      return [shown.map((n) => n.textContent).join(''), el.querySelector('.sr-only')?.textContent ?? '', el.title];
+    };
+    expect(line()).toEqual(['Loop 1/3 · under 1m', 'In progress for under 1m', 'In progress for under 1m · 12.3k tok']);
     act(() => { vi.advanceTimersByTime(120_000); });
-    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for 2m');
+    expect(line()).toEqual(['Loop 1/3 · 2m', 'In progress for 2m', 'In progress for 2m · 12.3k tok']);
   });
 
   it('says why a merge blocked a card and tries the merge again through its route', async () => {

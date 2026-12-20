@@ -1561,8 +1561,9 @@ describe('Summary: first version and the cards an ended session left', () => {
   const start = Date.UTC(2026, 11, 18, 9, 0);
   const cardU = makeCard({ id: 'crd_u', session_id: 'ses_fv', code: 'U-1', column: 'InProgress', commits_count: 0 });
   const cardC = makeCard({ id: 'crd_c', session_id: 'ses_fv', code: 'U-2', column: 'Backlog', commits_count: 2 });
+  const cardB = makeCard({ id: 'crd_b', session_id: 'ses_fv', code: 'U-3', column: 'Backlog', commits_count: 0 });
   const base = (over: Partial<Session> = {}): Session => makeSession({
-    id: 'ses_fv', status: 'Completed', created_at_utc_ms: start, cards: [cardU, cardC], ...over,
+    id: 'ses_fv', status: 'Completed', created_at_utc_ms: start, cards: [cardU, cardC, cardB], ...over,
   });
   const props = { agents: [], flows: [], selectedTurnId: null, visibleViewIds: ['summary', 'timeline'] as const, onSelectTurn: (): void => undefined, onAddTurn: (): void => undefined, onOpenView: (): void => undefined };
   function Live(): ReactElement | null {
@@ -1594,23 +1595,40 @@ describe('Summary: first version and the cards an ended session left', () => {
     ['Running', false], ['Paused', false], ['Failed', true], ['Completed', true], ['Stopped', true], ['Cancelled', true],
   ] as const)('shows Keep and Delete for unfinished cards only once the session ended (%s)', (status, shown) => {
     render(<SummaryView session={base({ status })} {...props} visibleViewIds={['summary']} />);
-    expect(screen.queryByTestId('summary-keep-card-U-1') !== null).toBe(shown);
-    expect(screen.queryByTestId('summary-card-menu-U-1') !== null).toBe(shown);
+    expect(screen.queryByTestId('summary-keep-card-U-2') !== null).toBe(shown);
+    expect(screen.queryByTestId('summary-card-menu-U-2') !== null).toBe(shown);
+  });
+
+  it('offers Keep only on a Backlog card and Delete only on one no card waits for; any other card says to return it first', () => {
+    const waiting = { ...cardB, depends_on_codes: ['U-2'] };
+    render(<SummaryView session={base({ cards: [cardU, cardC, waiting] })} {...props} visibleViewIds={['summary']} />);
+    expect(['U-1', 'U-2', 'U-3'].map((code) => [
+      screen.queryByTestId(`summary-keep-card-${code}`) !== null,
+      screen.queryByTestId(`summary-card-menu-${code}`) !== null,
+      screen.queryByTestId(`summary-return-first-${code}`)?.textContent ?? null,
+    ])).toEqual([
+      [false, false, 'To keep its branch or delete it, return it to the Backlog on the Board first.'],
+      [true, false, null],
+      [true, true, null],
+    ]);
+    cleanup();
+    render(<SummaryView session={base({ cards: [{ ...cardU, keep_unfinished_branch: true }] })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.getByTestId('summary-return-first-U-1').textContent).toBe('To delete it, return it to the Backlog on the Board first.');
   });
 
   it('Keep is saved on the daemon and the card then shows its branch kept', async () => {
-    const spy = stub((_url, init) => json(init?.method === 'PATCH' ? base({ cards: [{ ...cardU, keep_unfinished_branch: true }, cardC] }) : []));
+    const spy = stub((_url, init) => json(init?.method === 'PATCH' ? base({ cards: [cardU, cardC, { ...cardB, keep_unfinished_branch: true }] }) : []));
     useSessionStore.getState().setSessions([base()]);
     render(<Live />);
-    fireEvent.click(screen.getByTestId('summary-keep-card-U-1'));
-    expect(await screen.findByTestId('summary-kept-U-1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('summary-keep-card-U-3'));
+    expect(await screen.findByTestId('summary-kept-U-3')).toBeTruthy();
     const patch = spy.mock.calls.find(([, init]) => init?.method === 'PATCH');
-    expect(patch === undefined ? '' : urlOf(patch[0])).toContain('/api/sessions/ses_fv/cards/crd_u');
+    expect(patch === undefined ? '' : urlOf(patch[0])).toContain('/api/sessions/ses_fv/cards/crd_b');
     expect(JSON.parse(typeof patch?.[1]?.body === 'string' ? patch[1].body : '{}')).toEqual({ keep_unfinished_branch: true });
   });
 
   it('asks before deleting a card with commits and confirms the loss only after the user agrees', async () => {
-    const spy = stub((url) => json(url.includes('confirm_delete_commits=true') ? base({ cards: [cardU] }) : []));
+    const spy = stub((url) => json(url.includes('confirm_delete_commits=true') ? base({ cards: [cardU, cardB] }) : []));
     useSessionStore.getState().setSessions([base()]);
     render(<Live />);
     fireEvent.click(screen.getByTestId('summary-card-menu-U-2'));
@@ -1630,18 +1648,18 @@ describe('Summary: first version and the cards an ended session left', () => {
     stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code, message: 'refused' }] }, 409));
     useSessionStore.getState().setSessions([base()]);
     render(<Live />);
-    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
-    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-3'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-3'));
     expect((await screen.findByTestId('summary-unfinished-error')).textContent).toBe(sentence);
-    expect(screen.getByTestId('summary-unfinished-U-1')).toBeTruthy();
+    expect(screen.getByTestId('summary-unfinished-U-3')).toBeTruthy();
   });
 
   it('uncommitted work found by the daemon asks the same question before deleting', async () => {
     stub(() => json({ status: 409, detail: 'refused', fields: [{ field: 'card_id', code: 'uncommitted_changes_would_be_lost', message: 'refused' }] }, 409));
     useSessionStore.getState().setSessions([base()]);
     render(<Live />);
-    fireEvent.click(screen.getByTestId('summary-card-menu-U-1'));
-    fireEvent.click(screen.getByTestId('summary-delete-card-U-1'));
+    fireEvent.click(screen.getByTestId('summary-card-menu-U-3'));
+    fireEvent.click(screen.getByTestId('summary-delete-card-U-3'));
     expect((await screen.findByTestId('summary-delete-card-dialog')).textContent).toContain('uncommitted changes will be lost');
   });
 });

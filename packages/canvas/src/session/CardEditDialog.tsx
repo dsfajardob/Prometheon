@@ -149,12 +149,12 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
             </div>
             <div className="col-span-2">
               <Row label="Brief">
-                <textarea rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder="What the card asks for" className={FIELD_CLASS} />
+                <textarea rows={3} value={brief} onChange={(e) => { setBrief(e.target.value); }} placeholder="What the card asks for" className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
             <div className="col-span-2">
               <Row label="Acceptance criteria">
-                <textarea rows={2} data-testid="board-add-card-ac" value={criteria} onChange={(e) => { setCriteria(e.target.value); }} className={FIELD_CLASS} />
+                <textarea rows={3} data-testid="board-add-card-ac" value={criteria} onChange={(e) => { setCriteria(e.target.value); }} className={`${FIELD_CLASS} min-h-16 py-1.5`} />
               </Row>
             </div>
             <Row label="Tags">
