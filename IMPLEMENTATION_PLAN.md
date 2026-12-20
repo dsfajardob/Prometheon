@@ -3130,7 +3130,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 **EPC-008**
 - BOARD: [x]BOARD-01 [x]BOARD-02 [x]BOARD-02B [x]BOARD-02C [ ]BOARD-02D [x]BOARD-03 [x]BOARD-04
 - WORK: [x]WORK-01 [x]WORK-02 [x]WORK-03 [x]WORK-04 [ ]WORK-05 [x]WORK-06 [x]WORK-07 [x]WORK-08 [x]WORK-09 [x]WORK-10
-- QA: [x]QA-01 [x]QA-02 [x]QA-03 [x]QA-04 [x]QA-05 [x]QA-06 [ ]QA-07 [ ]QA-08
+- QA: [x]QA-01 [x]QA-02 [x]QA-03 [x]QA-04 [x]QA-05 [x]QA-06 [x]QA-07 [ ]QA-08
 - DIFF: [x]DIFF-01 [x]DIFF-02 [x]DIFF-03 [x]DIFF-04 [x]DIFF-05 [ ]DIFF-05B [ ]DIFF-06
 - REVIEW: [x]REVIEW-01 [x]REVIEW-01B [x]REVIEW-01C [x]REVIEW-02 [ ]REVIEW-02B [ ]REVIEW-02C [x]REVIEW-03 [ ]REVIEW-04 [ ]REVIEW-05
 - COMMENT: [ ]COMMENT-01 [ ]COMMENT-02 [ ]COMMENT-03
