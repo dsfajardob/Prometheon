@@ -22,24 +22,23 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   checker node inside Spec, loops end on `approved == true`, Integration is an Any step (a
   Verdict step again is carried to EPC-008). A locked document is put back on every finding,
   and a check that cannot be made fails the unit.
-- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`; nothing is
-  merged into it yet). **Its data model is ruled** (plan §5.1 row EPC-008, inlined in every
-  brief): a card's state stays in the session record; one driver method moves a card and writes
-  the card and `CardMoved` in one transaction; the event log is the move history; only
-  `card_file_views` and `review_comments` become tables. The rows of BOARD, WORK, QA, REVIEW and
-  DIFF are rewritten to it (the order is in FTR-WORK's paragraph); COMMENT, ADVICE and
-  INTEGRATION still name old ids and files: rewrite them when they open.
+- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`). **Its data
+  model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a card's state stays in the
+  session record; one driver method moves a card and writes the card and `CardMoved` in one
+  transaction; the event log is the move history; only `card_file_views` and `review_comments`
+  become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
+  paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
+  they open.
 - **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
   the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
   WORK has 01, 07, 08, 09 on the epic; after its full gate this part goes into the epic and
-  opens DIFF-03 and QA-01. WORK-10 (box the driver's large futures: a test overflowed its
-  stack) goes before WORK-02. DIFF has 01, 02, 04 (schema 32). QA has 03, 04. No full
-  gate while a task's fast gate tests the daemon (two Git isolation tests fail under that load).
+  opens DIFF-03 and QA-01. WORK-10 goes before WORK-02. DIFF has 01, 02, 04 (schema 32). QA
+  has 03, 04.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
-  (QA-01, QA-02, REVIEW-01); a text handed over on a connection is dropped when the prompt
-  names the brief (QA-04); the trigger tick holds a folder's lock for the daemon's life
-  (WORK-08).
+  (QA-01, QA-02, REVIEW-01). The driver's futures nearly fill a 2 MiB stack in a debug build
+  (WORK-10). Two Git isolation tests fail beside a full gate (carried row of the trigger tick):
+  no full gate while a task's fast gate tests the daemon; read the next failure's two values.
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
   (`task-open.sh <id> --note`) are in the session scratchpad only.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
