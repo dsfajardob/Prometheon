@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 9 | 82% | in progress | feature/EPC-007-TEAM (holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 9 | 82% | in progress | feature/EPC-007-TEAM (392d67ad, holds the whole epic) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -134,7 +134,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-05 | A | merged | green (fast, run by the orchestrator: +36 non-test lines, +398 test lines) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
 | SIZE-04 | A | merged | green (fast, third run by the orchestrator: +183 non-test lines, +332 test lines; two runs before it failed only on the load-sensitive trigger test that `dev` already fixed) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-SIZE (b0e19756) | 2026-12-19 |
 | SIZE (feature) | A | merged into the epic | green (full, with Rust, on b0e19756; after the review's TypeScript fix green again without the Rust part: 945 UI tests) | FIX: a flow imported through the UI lost its own minutes per size (the UI's parser dropped the field); fixed by the orchestrator (01d06757, 3 files, one test). Hard constraints held; screenshots of the new-session dialog in both themes | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| TEAM-SYNC | A | the epic (with SIZE) merged into a copy of the TEAM feature, one conflict resolved; tests running | format, clippy (workspace), Specta, definitions and tsc green | — | task/TEAM-SYNC, .worktrees/TEAM-SYNC (392d67ad) | 2026-12-19 |
+| TEAM-SYNC | A | merged: the TEAM feature now holds the whole epic (ESTIMATE and SIZE complete); one conflict resolved by the orchestrator (both fields kept in the flow-file parser) | green: format, clippy (workspace), Specta, definitions, tsc, oxlint, 953 UI tests, engine, Git, contracts, the daemon's library and 11 daemon test files | — | feature/EPC-007-TEAM (392d67ad) | 2026-12-19 |
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
 | TEAM-02B | A | merged | green (fast, second run; the first was red on one owner-routing test that passes alone; +449 non-test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM (96bb71b5) | 2026-12-19 |
 | TEAM-05 | A | merged | green (fast; +312 non-test lines, +216 test lines) | FIX, then the fix checked by the orchestrator against each finding | feature/EPC-007-TEAM | 2026-12-19 |

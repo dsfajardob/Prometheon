@@ -22,8 +22,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   Medium; a stale `Size:` line never decides on a step's branch. SIZE-05: a step's value
   follows its output kind (it was the first output port in name order; the same fault is on
   `dev` until this epic merges).
-- **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. The epic (with SIZE) is being
-  merged in (`task/TEAM-SYNC`). TEAM-07 (the flow: version 2, "Standard product team") is in
+- **feature/EPC-007-TEAM**: TEAM-01 to 06, 02B, 07A, 07B done. It holds the whole epic
+  (392d67ad). TEAM-07 (the flow: version 2, "Standard product team") is in
   review; rulings: one node per role per step, a QA checker node inside Spec, no architect
   route in Implementation, loops end on `approved == true`. Then TEAM-08 (fake-CLI suite),
   the full gate, the feature review with screenshots.
