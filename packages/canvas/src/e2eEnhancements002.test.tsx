@@ -1026,6 +1026,12 @@ function buildCustomCardsFactoryFlowConfig(): FlowConfigFile {
 
 describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)', () => {
   beforeEach(() => {
+    // The workbench builds its own git identity, estimate and disclaimer clients from
+    // apiBaseUrl (FlowWorkbench.tsx), which no test passes: with no daemon in a unit test each
+    // request fails at once, as a refused connection would, and never reaches the network.
+    vi.stubGlobal('fetch', (input: RequestInfo | URL): Promise<Response> =>
+      Promise.reject(new TypeError(`no daemon in this test: ${input instanceof Request ? input.url : String(input)}`)),
+    );
     defaultDefinitionRegistry.reset();
     useNavigationStore.getState().resetNavigation();
     useProjectStore.getState().reset();
@@ -1038,6 +1044,7 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     defaultDefinitionRegistry.reset();
     useNavigationStore.getState().resetNavigation();
     useProjectStore.getState().reset();
