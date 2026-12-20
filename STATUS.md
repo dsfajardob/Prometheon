@@ -29,10 +29,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
   paragraph); COMMENT, ADVICE and INTEGRATION still name old ids and files: rewrite them when
   they open.
-- **Feature branches** (each from the epic): in the epic (49726c02, full gates green) are
-  BOARD 01, 02, 02B; WORK 01, 07, 08, 09, 10; QA 01, 03, 04. Merged on their branches and
-  under one full gate now (tree of b5845f5b): BOARD-02C and DIFF 01 to 04 (schema 32). In
-  flight: REVIEW-01 (in review), WORK-03. WORK-02 starts once BOARD-02C is in the epic.
+- **Feature branches** (each from the epic): in the epic (7d3464cb, full gates green) are
+  BOARD 01, 02, 02B, 02C; WORK 01, 07, 08, 09, 10; QA 01, 03, 04; DIFF 01 to 04 (schema 32).
+  In flight: REVIEW-01 (fix run after its review), WORK-02, WORK-03.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's deepest call needs 1.44 of a 2 MiB stack in a debug
