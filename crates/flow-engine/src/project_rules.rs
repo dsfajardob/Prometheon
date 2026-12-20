@@ -1236,7 +1236,8 @@ pub fn bind_flow_config(
                 | ValidationError::InvalidEndConnection { .. }
                 | ValidationError::UnguardedCycle { .. }
                 | ValidationError::RawCommandNode { .. }
-                | ValidationError::InvalidOutputGlob { .. } => FieldValidationError {
+                | ValidationError::InvalidOutputGlob { .. }
+                | ValidationError::InvalidStopsYolo { .. } => FieldValidationError {
                     field: "flow".to_owned(),
                     code: "validation_failed".to_owned(),
                     message: format!("{err:?}"),

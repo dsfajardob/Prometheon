@@ -420,6 +420,9 @@ function isErrorForReplacedNodeOrEdges(
   if ('InvalidOutputGlob' in error) {
     return error.InvalidOutputGlob.node_id === nodeId;
   }
+  if ('InvalidStopsYolo' in error) {
+    return error.InvalidStopsYolo.node_id === nodeId;
+  }
   return error satisfies never;
 }
 

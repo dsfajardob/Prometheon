@@ -641,6 +641,11 @@ pub struct FlowNodeUiMeta {
     /// it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// Whether a rejection from this adviser stops YOLO from approving the card.
+    /// Absent (`None`) means `true`. Valid only on an adviser (an enabled agent node with a
+    /// `Verdict` output inside a step that gates each card with `GateKind::ApproveCard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_yolo: Option<bool>,
 }
 
 fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>
@@ -1412,6 +1417,9 @@ pub enum ValidationError {
     InvalidOutputGlob {
         node_id: NodeId,
         pattern: String,
+    },
+    InvalidStopsYolo {
+        node_id: NodeId,
     },
 }
 

@@ -275,7 +275,8 @@ function isErrorForProposedEdge(
     'UnknownAgent' in error ||
     'AgentNotRunnable' in error ||
     'RawCommandNode' in error ||
-    'InvalidOutputGlob' in error
+    'InvalidOutputGlob' in error ||
+    'InvalidStopsYolo' in error
   ) {
     return false;
   }
@@ -361,6 +362,12 @@ export function formatValidationError(
     const label = matched?.label.trim() || nodeId;
     return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
+  if ('InvalidStopsYolo' in error) {
+    const nodeId = error.InvalidStopsYolo.node_id;
+    const matched = graph?.nodes.find((n) => n.id === nodeId);
+    const label = matched?.label.trim() || nodeId;
+    return `${label}: stops_yolo is only valid on an adviser node`;
+  }
   return error satisfies never;
 }
 
@@ -390,6 +397,7 @@ function mapBaseError(err: ValidationError, graph: FlowGraph): ValidationDiagnos
   if ('AgentNotRunnable' in err) return { severity: 'error', code: 'agent_not_runnable', message, node_id: err.AgentNotRunnable.node_id };
   if ('RawCommandNode' in err) return { severity: 'error', code: 'raw_command_node', message, node_id: err.RawCommandNode.node_id };
   if ('InvalidOutputGlob' in err) return { severity: 'error', code: 'invalid_output_glob', message, node_id: err.InvalidOutputGlob.node_id };
+  if ('InvalidStopsYolo' in err) return { severity: 'error', code: 'invalid_stops_yolo', message, node_id: err.InvalidStopsYolo.node_id };
   return err satisfies never;
 }
 
