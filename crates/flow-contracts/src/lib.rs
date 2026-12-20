@@ -122,14 +122,15 @@ pub use projects_agents::{
 pub use prompt_lab::*;
 pub use session_runtime::{
     Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, AvailableRoutesResponse,
-    CardDependencyEdge, CheckCommandEvidence, ConversationRecord, ConversationsResponse,
-    CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport,
-    EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
-    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
-    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    PlanWave, QuestionId, QuestionTarget, RoundRosterNode, RoundTeamMember, RoundTeamRole,
-    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
+    CardDependencyEdge, CardMoveReason, CheckCommandEvidence, ConversationRecord,
+    ConversationsResponse, CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts,
+    EmergencyStopReport, EventFilter, EventPayload, FindingSeverity, GateConflict,
+    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
+    GitEvidence, LimitKind, NewEvent, OpenGate, OutputCheckContext, OutputCheckResult,
+    OutputEvidence, OutputFinding, PauseReason, PlanWave, QuestionId, QuestionTarget,
+    ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse, StepId,
+    StepMode, StepSkipCondition, StoredEvent,
 };
 pub use sessions_turns::{
     AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,

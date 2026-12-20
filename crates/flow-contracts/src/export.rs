@@ -340,6 +340,8 @@ pub fn collect_types() -> Types {
         .register::<GateDecisionRecord>()
         .register::<crate::session_runtime::GateDecisionRequest>()
         .register::<crate::session_runtime::SelectCardsRequest>()
+        .register::<crate::session_runtime::CardMoveReason>()
+        .register::<crate::session_runtime::ReturnCardRequest>()
         .register::<crate::session_runtime::GateConflict>()
         .register::<crate::session_runtime::GateConflictReason>()
         .register::<crate::session_runtime::SessionGuardLimits>()
