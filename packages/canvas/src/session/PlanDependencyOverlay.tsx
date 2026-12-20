@@ -81,6 +81,7 @@ export function PlanDependencyOverlay(props: PlanDependencyOverlayProps): ReactE
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return (): void => { observer.disconnect(); };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- measured again when the cards are laid out another way
   }, [containerRef, edges, layoutKey]);
 
   return (

@@ -217,8 +217,8 @@ function isSafeRelativePath(raw) {
 }
 
 // One concrete file inside the documents folder: the rule of Rust `documents_of_record_paths`.
-function isDocumentOfRecordPath(path) {
-  return !/[*?[{]/.test(path) && isSafeRelativePath(path);
+function isDocumentOfRecordPath(docPath) {
+  return !/[*?[{]/.test(docPath) && isSafeRelativePath(docPath);
 }
 
 // A protected document is a safe relative file path that an agent bound to the step declares
@@ -262,11 +262,11 @@ function validateStepCheckFields(fileName, turns, agents, agentContracts, errors
     } else if (Array.isArray(docs)) {
       const declared = stepProtectableDocuments(turn.id, agents, agentContracts);
       for (const doc of docs) {
-        const path = typeof doc === 'string' ? doc.trim() : null;
-        if (path === null || !isDocumentOfRecordPath(path)) {
+        const docPath = typeof doc === 'string' ? doc.trim() : null;
+        if (docPath === null || !isDocumentOfRecordPath(docPath)) {
           errors.push(`${fileName}: turn '${id}' protected_documents path '${String(doc)}' must name one file inside the documents folder, not a pattern`);
-        } else if (!declared.has(path)) {
-          errors.push(`${fileName}: turn '${id}' protected_documents path '${path}' is not a document of record this step declares or captures by an exact path`);
+        } else if (!declared.has(docPath)) {
+          errors.push(`${fileName}: turn '${id}' protected_documents path '${docPath}' is not a document of record this step declares or captures by an exact path`);
         }
       }
     }
