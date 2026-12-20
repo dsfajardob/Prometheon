@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -266,6 +267,18 @@ export interface DialogContentProps {
   readonly children: ReactNode;
 }
 
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusablesIn(panel: HTMLElement): readonly HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+}
+
+/**
+ * The open dialog keeps the focus: it starts where the caller put it (`autoFocus`) or on the
+ * first control, Tab and Shift+Tab go round inside, and on close it goes back to the control
+ * that had it before the dialog opened, while that control is still in the document.
+ */
 export function DialogContent(props: DialogContentProps): ReactElement {
   const {
     role = 'dialog',
@@ -276,6 +289,38 @@ export function DialogContent(props: DialogContentProps): ReactElement {
     children,
   } = props;
   const ctx = useContext(DialogContext);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Read while the dialog first renders, before any control of it takes the focus.
+  const [opener] = useState<Element | null>(() => (typeof document === 'undefined' ? null : document.activeElement));
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel !== null && !panel.contains(document.activeElement)) (focusablesIn(panel)[0] ?? panel).focus();
+    return (): void => {
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || (panel?.contains(active) ?? false);
+      if (lost && opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [opener]);
+
+  const keepFocusInside = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const panel = panelRef.current;
+    if (event.key !== 'Tab' || panel === null) return;
+    // A dialog opened inside this one keeps its own Tab.
+    event.stopPropagation();
+    const controls = focusablesIn(panel);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (first === undefined || last === undefined) {
+      event.preventDefault();
+      return;
+    }
+    const active = document.activeElement;
+    if (event.shiftKey ? active === first || !panel.contains(active) : active === last || !panel.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+  };
 
   return (
     <div
@@ -287,8 +332,11 @@ export function DialogContent(props: DialogContentProps): ReactElement {
       }}
     >
       <div
+        ref={panelRef}
         role={role}
         aria-modal="true"
+        tabIndex={-1}
+        onKeyDown={keepFocusInside}
         {...(ariaLabel !== undefined
           ? { 'aria-label': ariaLabel }
           : ctx !== null
@@ -296,7 +344,7 @@ export function DialogContent(props: DialogContentProps): ReactElement {
             : {})}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         className={cn(
-          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop',
+          'relative flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-pop outline-none',
           className,
         )}
       >

@@ -1102,9 +1102,11 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     vi.useFakeTimers({ now: NOW_MS });
     show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS })]);
     expect(screen.getByTestId('board-card-light-C-5').className).toContain('animate-pulse');
-    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for under 1m');
+    // The column is the heading: the line shows the time alone, the full sentence is its title and name.
+    const age = (): HTMLElement => screen.getByTestId('board-card-age-C-5');
+    expect([age().querySelector('[aria-hidden="true"]')?.textContent, age().title]).toEqual(['under 1m', 'In progress for under 1m']);
     act(() => { vi.advanceTimersByTime(120_000); });
-    expect(screen.getByTestId('board-card-facts-C-5').textContent).toContain('In progress for 2m');
+    expect([age().querySelector('[aria-hidden="true"]')?.textContent, age().title]).toEqual(['2m', 'In progress for 2m']);
   });
 
   it('says why a merge blocked a card and tries the merge again through its route', async () => {

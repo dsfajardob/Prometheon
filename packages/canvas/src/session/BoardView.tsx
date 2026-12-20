@@ -16,6 +16,7 @@ import type {
   SessionViewProps,
 } from '@prometheon/contracts';
 import {
+  cardDeletable,
   computeCardWaves,
   getUnmetCardDependencies,
   hasRoundLeft,
@@ -179,7 +180,7 @@ function ReturnDialog(props: { readonly session: Session; readonly card: Session
             <DialogDescription>Any work under way on it stops, and the round goes on without it.</DialogDescription>
           </DialogHeader>
           <div className="space-y-2 px-5 py-4">
-            <textarea aria-label="Comment" data-testid="board-return-comment" rows={3} autoFocus value={comment} onChange={(e) => { setComment(e.target.value); }} placeholder="Why it goes back (optional)" className={`${FIELD_CLASS} w-full`} />
+            <textarea aria-label="Comment" data-testid="board-return-comment" rows={3} autoFocus value={comment} onChange={(e) => { setComment(e.target.value); }} placeholder="Why it goes back (optional)" className={`${FIELD_CLASS} min-h-16 w-full py-1.5`} />
             {error !== null ? <p role="alert" data-testid="board-return-error" className="text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>
@@ -565,7 +566,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {/* Lanes */}
-      <div className="grid grid-cols-6 gap-2.5 overflow-x-auto">
+      <div className="grid grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
         {ALL_BOARD_COLUMNS.map((column) => {
           const columnCards = filteredCards.filter(
             (card) => card.column === column,
@@ -578,7 +579,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
               data-testid={`board-col-${column}`}
               onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
               onDrop={(e) => { e.preventDefault(); dropOn(column); }}
-              className={`flex min-w-[200px] flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
+              className={`flex min-w-0 flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
             >
               <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
                 <span className="text-xs font-medium text-foreground">
@@ -604,14 +605,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   // The reason and comment of the card's last move stay while it went back for something.
                   const reason = move?.to === card.column ? (move.reason ?? null) : null;
                   const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
-                  const waitedFor = session.cards.some((c) => c.id !== card.id && c.depends_on_codes.includes(card.code));
                   // Each fact shows once there is something to show: a card that never ran shows none.
                   const ran = card.column !== 'Backlog' || card.iteration > 1 || card.total_tokens > 0;
                   const entered = card.column_entered_at_utc_ms ?? null;
+                  // The column is the heading already: the line shows the time alone, the sentence is its name.
+                  const age = entered === null ? null : columnAge(entered, nowMs);
+                  const label = formatBoardColumnLabel(card.column);
+                  const ageSentence = `${label.startsWith('In ') ? '' : 'In '}${label} for ${age ?? ''}`;
                   const facts = [
                     ...(ran ? [`Loop ${String(card.iteration)}/${String(card.max_iterations)}`] : []),
                     ...(card.total_tokens > 0 ? [`${formatTokensCompact(card.total_tokens)} tok`] : []),
-                    ...(entered !== null ? [`${formatBoardColumnLabel(card.column)} for ${columnAge(entered, nowMs)}`] : []),
                   ];
                   return (
                     <div
@@ -725,10 +728,18 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         </div>
                       ) : null}
 
-                      {facts.length > 0 || card.assigned_agent_name != null ? (
+                      {facts.length > 0 || age !== null || card.assigned_agent_name != null ? (
                         <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                          <span className="truncate">{card.assigned_agent_name ?? ''}</span>
-                          <span className="shrink-0 tabular-nums">{facts.join(' · ')}</span>
+                          <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
+                          <span className="min-w-0 truncate tabular-nums">
+                            {[...facts, ...(age === null ? [] : [''])].join(' · ')}
+                            {age === null ? null : (
+                              <span data-testid={`board-card-age-${card.code}`} title={ageSentence}>
+                                <span aria-hidden="true">{age}</span>
+                                <span className="sr-only">{ageSentence}</span>
+                              </span>
+                            )}
+                          </span>
                         </div>
                       ) : null}
 
@@ -796,7 +807,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         {card.column === 'Backlog' && !isChosen ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
                             <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem>
-                            {waitedFor ? null : <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem>}
+                            {cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
                           </ActionMenu>
                         ) : card.column !== 'Backlog' && card.column !== 'Done' ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>

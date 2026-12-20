@@ -175,7 +175,6 @@ function getAttentionDecision(
     case 'FailedTurn':
       return { decision: 'retry', label: 'Retry' };
     case 'BlockedCard':
-      return { decision: 'unblock', label: 'Unblock' };
     case 'QuotaWarning':
     case 'ModelRemoved':
     case 'BreakpointReached':
@@ -370,8 +369,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
-    [sessions, agents, daemonAttention],
+    () => [...computeAttentionItems(sessions, agents, gates ?? []), ...daemonAttention],
+    [sessions, agents, gates, daemonAttention],
   );
   // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
   const daemonNotices = useSessionStore((state) => state.daemonNotices);
@@ -940,9 +939,11 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               {listedItems.map((item) => {
                 const notice = item.kind === 'AppetiteExceeded';
                 const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
+                // A card is decided only at its open gate; without one its row only opens the board.
+                const cardItem = (item.card_code ?? null) !== null;
                 const resolution =
                   gate === null
-                    ? getAttentionDecision(item.kind)
+                    ? cardItem ? null : getAttentionDecision(item.kind)
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
@@ -1005,7 +1006,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                             );
                           }}
                         >
-                          Open session
+                          {cardItem ? 'Open the board' : 'Open session'}
                         </Button>
                       ) : null}
 

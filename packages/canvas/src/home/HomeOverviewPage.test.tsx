@@ -18,6 +18,7 @@ import type {
   GeneralSettings,
   CreateProjectRequest,
   LinkedFolder,
+  OpenGate,
   Project,
   Session,
   UpdateProjectRequest,
@@ -641,5 +642,44 @@ describe('Trigger starts: session action, attribution, Needs you and keeping awa
     fireEvent.click(toggle);
     await waitFor(() => { expect(patchSettings).toHaveBeenCalledWith({ keep_awake_while_running: true }); });
     await waitFor(() => { expect(toggle.checked).toBe(true); });
+  });
+});
+
+describe('Needs you offers for a card only what the daemon does', () => {
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+  const review = makeTurn({ id: 'trn_rev', session_id: 'ses_c', title: 'Review', status: 'WaitingForYou' });
+  const session = makeSession({
+    id: 'ses_c', status: 'NeedsYou', turns: [review],
+    cards: [
+      makeCard({ id: 'crd_b', session_id: 'ses_c', code: 'C-1', column: 'Blocked' }),
+      makeCard({ id: 'crd_r', session_id: 'ses_c', code: 'C-2', column: 'HumanReview' }),
+    ],
+  });
+  const gate = (over: Partial<OpenGate>): OpenGate => ({ gate_id: 'gat_1', session_id: 'ses_c', kind: 'approve_card', version: 1, prompt: 'Approve C-2', turn_id: 'trn_rev', card_id: 'crd_r', opened_at_utc_ms: 1, ...over });
+  function show(gates: readonly OpenGate[]): { readonly onOpenSession: ReturnType<typeof vi.fn>; readonly onResolveAttention: ReturnType<typeof vi.fn> } {
+    useSessionStore.setState({ gates: [...gates] });
+    const onOpenSession = vi.fn();
+    const onResolveAttention = vi.fn().mockResolvedValue(undefined);
+    render(<HomeOverviewPage sessions={[session]} agents={[]} projects={[]} onOpenSession={onOpenSession} onResolveAttention={onResolveAttention} onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn()} />);
+    return { onOpenSession, onResolveAttention };
+  }
+
+  it('a Blocked card only opens the board and calls no route', () => {
+    const { onOpenSession, onResolveAttention } = show([]);
+    const row = screen.getByTestId('attention-item-attn-blocked-ses_c-crd_b');
+    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open the board']);
+    fireEvent.click(within(row).getByText('Open the board'));
+    expect(onOpenSession).toHaveBeenCalledWith('ses_c', 'board');
+    expect(onResolveAttention).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its own gate', [gate({})], ['Open the board', 'Approve']],
+    ['a review gate of the session', [gate({ kind: 'approve_output', card_id: null })], null],
+    ['no gate', [], ['Open the board']],
+  ] as const)('a card in Human review with %s', (_name, gates, buttons) => {
+    show(gates);
+    const row = screen.queryByTestId('attention-item-attn-review-ses_c-crd_r');
+    expect(row === null ? null : within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(buttons);
   });
 });
