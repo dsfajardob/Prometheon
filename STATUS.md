@@ -31,7 +31,7 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic): in the epic (ce38a1c1, gates green) are
   BOARD 01 to 04 but 02D; WORK 01, 02, 03, 07 to 10; QA 01 to 05; DIFF 01 to 04 (schema 32);
-  REVIEW 01, 01B, 01C, 03. Merged on its branch: QA-06. In flight: REVIEW-02, WORK-06, WORK-04.
+  REVIEW 01, 01B, 01C, 03. Merged on its branch: QA-06. In flight: REVIEW-02 (review), WORK-06, WORK-04.
   Next: QA-07. The gate fails on a lint warning since 1be985a0 (it missed them under an agent).
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
