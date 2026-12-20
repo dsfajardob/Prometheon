@@ -525,6 +525,14 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/flows/{id}/pre-run-estimate",
+            format!(
+                "/api/flows/flw_get_audit/pre-run-estimate?project_id={}",
+                project.id
+            ),
+            StatusCode::OK,
+        ),
+        (
             "/api/flows/{id}/config-file",
             "/api/flows/flw_get_audit/config-file".to_owned(),
             StatusCode::OK,
@@ -816,6 +824,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/plan",
             format!("/api/sessions/{}/plan", session.id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/estimate",
+            format!("/api/sessions/{}/estimate", session.id),
             StatusCode::OK,
         ),
         (
