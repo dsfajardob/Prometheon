@@ -194,11 +194,12 @@ fn parse_codex_json(
             if is_error {
                 events.extend(error_events(map, trimmed));
             } else if source == StreamSource::Stdout {
+                // The turn's end carries usage and no answer: never the `result` port's value.
                 events.push(HarnessStreamEvent::Final {
                     text: first_non_empty_str(map, &["result", "text"])
                         .unwrap_or_default()
                         .to_owned(),
-                    json: Some(Value::Object(map.clone())),
+                    json: None,
                 });
             }
             events
@@ -423,6 +424,25 @@ mod tests {
                 kind: "codex.ping".to_owned(),
                 raw: Some(r#"{"type":"codex.ping"}"#.to_owned()),
             }]
+        );
+    }
+
+    #[test]
+    fn codex_recorded_stream_gives_its_answer_and_no_result_object() {
+        let mut summary = crate::runner::StreamSummary::default();
+        for line in include_str!("../../../../tests/fixtures/streams/codex.jsonl").lines() {
+            summary.fold_events(
+                StreamSource::Stdout,
+                CodexHarness.parse_stream_line(line, StreamSource::Stdout),
+            );
+        }
+        assert_eq!(
+            (
+                summary.text.as_str(),
+                summary.result_json,
+                summary.stream_error
+            ),
+            ("All tests green.", None, None)
         );
     }
 }

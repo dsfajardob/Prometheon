@@ -301,10 +301,8 @@ fn parse_opencode_json(
                     .or_else(|| first_non_empty_str(map, &["text"]))
                     .unwrap_or_default()
                     .to_owned();
-                events.push(HarnessStreamEvent::Final {
-                    text,
-                    json: Some(Value::Object(map.clone())),
-                });
+                // The step's end carries usage and no answer: never the `result` port's value.
+                events.push(HarnessStreamEvent::Final { text, json: None });
             }
             events
         }
@@ -463,6 +461,25 @@ mod tests {
                 kind: "telemetry_heartbeat".to_owned(),
                 raw: Some(r#"{"type":"telemetry_heartbeat","sessionID":"ses_oc_1"}"#.to_owned()),
             }]
+        );
+    }
+
+    #[test]
+    fn opencode_recorded_stream_gives_its_answer_and_no_result_object() {
+        let mut summary = crate::runner::StreamSummary::default();
+        for line in include_str!("../../../../tests/fixtures/streams/opencode.jsonl").lines() {
+            summary.fold_events(
+                StreamSource::Stdout,
+                OpenCodeHarness.parse_stream_line(line, StreamSource::Stdout),
+            );
+        }
+        assert_eq!(
+            (
+                summary.text.as_str(),
+                summary.result_json,
+                summary.stream_error
+            ),
+            ("OpenCode stream parsed.", None, None)
         );
     }
 }
