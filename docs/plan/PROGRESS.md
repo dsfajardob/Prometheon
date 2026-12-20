@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 633 | 339 | **54%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 183 | 24 | 13% | A1 EPC-007: ESTIMATE and SIZE on the epic; TEAM-07 (the reshaped team flow) in its fix run, two engine rows from its review (07C, 07D) in work, then TEAM-08, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 637 | 339 | **53%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 187 | 24 | 13% | A1 EPC-007: ESTIMATE and SIZE on the epic; TEAM-07 (the reshaped team flow) in its fix run, two engine rows from its review (07C, 07D) in work, then TEAM-08, the TEAM feature gate and the epic merge | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 42 | 38 | 90% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for) |
+| 007 Spec and planning | 46 | 38 | 83% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three, plus two engine rows its review asked for; four cleanup rows from the reviews, TEAM-09 to 12) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -62,7 +62,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | done, on the epic | epic/EPC-007-specification-and-planning (8e3459a9) | 2026-12-19 |
-| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07D, 07, 08) | 13 | 9 | 69% | in progress | feature/EPC-007-TEAM (392d67ad, holds the whole epic) | 2026-12-19 |
+| A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07D, 07, 08, cleanup 09-12) | 17 | 9 | 53% | in progress | feature/EPC-007-TEAM (392d67ad, holds the whole epic) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
 | A2 | 008 | QA | 4 | 0 | 0% | queued | — | |
@@ -163,3 +163,4 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | 1 | Merge `dev` into `main` (nothing pushed; about 1900 commits ahead) | 2026-12-18 | release only |
 | 2 | Commit identity fallback when no Git identity is set (IDENTITY-FALLBACK) | 2026-12-18 | nothing now |
 | 3 | Close the Emergency Stop window gap (flow and trial runs started in the 5 s before a stop takes hold) | 2026-12-19 | nothing now |
+| 4 | The word for a session's size: the dialog, Home and the Turn note say "Appetite"; a reviewer proposed "Size" (the options already read "Small 15 min") | 2026-12-19 | nothing now (TEAM-11 keeps "Appetite") |

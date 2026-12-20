@@ -28,16 +28,17 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   architect route in Implementation, loops end on `approved == true`, Integration is an Any
   step (a Verdict step after the per-card step reviews the whole round). Its review added
   07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
-  Then TEAM-08 (fake-CLI suite), the full gate, the feature review with screenshots.
+  Then TEAM-08 (fake-CLI suite), the cleanup rows TEAM-09 to 12 (every review leftover is a
+  row or a "Carried over" line of epics 008, 013, 016), the full gate, the feature review.
 - **Known load-sensitive tests on EPC-007 branches** (fixed on `dev` by POOL-01 or to look at
   in the cleanup row): `triggers_integration::queued_launches_survive_a_restart...`, two in
   `owner_routing_integration`. A gate that fails only there is run again, never merged on.
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
-- **Left over (one cleanup row before the epic closes; the list is `epic-cleanup-notes.txt`
-  in the scratchpad until the row is written):** the UI's flow-file parser drops `code_nodes`
-  on import; Codex and OpenCode put a protocol object on the result port; Home draws the
-  bundled templates, not the daemon's; a verdict's follow-ups become no cards.
+- **Left over from the reviews:** nothing lives only in the scratchpad now. In the epic:
+  rows TEAM-09 (one reading of an answer), TEAM-10 (locked documents, templates), TEAM-11 (UI
+  import and size wording), TEAM-12 (tests that fail under load). Later: the "Carried over"
+  lines of EPC-008 (QA loop, Integration, whole-flow runs), EPC-013 (prices), EPC-016 (Home).
 - **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
   step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
 - **Next after EPC-007:** EPC-008 (A2).
@@ -72,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-339 of 633 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+339 of 637 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
