@@ -1922,18 +1922,10 @@ mod tests {
         // WORK-01: the card's new marks and the read-only views are absent, and stay unwritten.
         assert_eq!(session.active_nodes, None);
         for card in &session.cards {
-            let marks = (
-                card.conflict_retry_used,
-                &card.last_review_sha,
-                &card.review_diff_asset,
-            );
-            assert_eq!(marks, (None, &None, &None));
+            let marks = (card.conflict_retry_used, &card.folder_commits);
+            assert_eq!(marks, (None, &None));
             let json = serde_json::to_string(card)?;
-            for key in [
-                "conflict_retry_used",
-                "last_review_sha",
-                "review_diff_asset",
-            ] {
+            for key in ["conflict_retry_used", "folder_commits"] {
                 assert!(!json.contains(key), "{key} in {json}");
             }
         }

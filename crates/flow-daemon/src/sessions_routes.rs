@@ -3181,8 +3181,7 @@ async fn create_session_card_once(
         updated_at_utc_ms: now,
         stopped_by: None,
         conflict_retry_used: None,
-        last_review_sha: None,
-        review_diff_asset: None,
+        folder_commits: None,
     };
 
     let code = card.code.clone();
@@ -4177,8 +4176,7 @@ pub(crate) fn apply_card_drafts(
             updated_at_utc_ms: now,
             stopped_by: None,
             conflict_retry_used: None,
-            last_review_sha: None,
-            review_diff_asset: None,
+            folder_commits: None,
         });
     }
 

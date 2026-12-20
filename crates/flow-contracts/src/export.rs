@@ -233,6 +233,7 @@ pub fn collect_types() -> Types {
         .register::<BoardColumn>()
         .register::<CardSize>()
         .register::<SessionCard>()
+        .register::<crate::sessions_turns::CardFolderCommits>()
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
         .register::<SessionAssetRecord>()

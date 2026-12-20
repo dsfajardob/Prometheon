@@ -411,21 +411,38 @@ pub struct SessionCard {
     pub owner_tag: Option<String>,
     /// When the card entered its current column. Written by two paths only: the driver's move
     /// path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
-    /// driver, `sessions_routes.rs`);
-    /// absent on a card that has not moved since this field exists.
+    /// driver, `sessions_routes.rs`); absent on a card that has not moved since this field
+    /// exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub column_entered_at_utc_ms: Option<i64>,
     /// The card's one retry after a merge that conflicted is used. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_retry_used: Option<bool>,
-    /// The commit of the card's branch a person last reviewed. Kept in the workspace store.
+    /// The commits of the card's work in each linked folder, at most one entry per folder.
+    /// Written only by the driver, by later tasks; kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_review_sha: Option<String>,
-    /// The saved diff of the card as it entered Human review, by the hash that addresses it
-    /// in the workspace's asset store. Kept in the workspace store.
+    pub folder_commits: Option<Vec<CardFolderCommits>>,
+}
+
+/// The commits of a card's work in one linked folder of its session
+/// (`SessionCard::folder_commits`). Written only by the driver, by later tasks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardFolderCommits {
+    /// A linked folder of the session (`SessionFolderBinding::folder_id`).
+    pub folder_id: String,
+    /// The head of the card's branch in that folder when a person last decided at the card's
+    /// gate: the diff "since the last review" starts there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review_diff_asset: Option<Blake3Hash>,
+    pub reviewed_sha: Option<String>,
+    /// The base commit of the card's diff as it was merged into the session branch. After the
+    /// merge the card's branch no longer differs from the session branch, so the diff is read
+    /// between `merged_base_sha` and `merged_head_sha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base_sha: Option<String>,
+    /// The head commit of the card's diff as it was merged into the session branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_head_sha: Option<String>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card

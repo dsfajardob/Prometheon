@@ -861,6 +861,28 @@ export type CardExecutionState = "pending" | "running" |
 /**  The attempt ended without a passing output; a retry is the next attempt. */
 "failed" | "skipped";
 
+/**
+ *  The commits of a card's work in one linked folder of its session
+ *  (`SessionCard::folder_commits`). Written only by the driver, by later tasks.
+ */
+export type CardFolderCommits = {
+	/**  A linked folder of the session (`SessionFolderBinding::folder_id`). */
+	folder_id: string,
+	/**
+	 *  The head of the card's branch in that folder when a person last decided at the card's
+	 *  gate: the diff "since the last review" starts there.
+	 */
+	reviewed_sha?: string | null,
+	/**
+	 *  The base commit of the card's diff as it was merged into the session branch. After the
+	 *  merge the card's branch no longer differs from the session branch, so the diff is read
+	 *  between `merged_base_sha` and `merged_head_sha`.
+	 */
+	merged_base_sha?: string | null,
+	/**  The head commit of the card's diff as it was merged into the session branch. */
+	merged_head_sha?: string | null,
+};
+
 export type CardId = string;
 
 /**  Why a card changed column (`SessionEvent::CardMoved`). */
@@ -5235,19 +5257,17 @@ export type SessionCard = {
 	/**
 	 *  When the card entered its current column. Written by two paths only: the driver's move
 	 *  path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
-	 *  driver, `sessions_routes.rs`);
-	 *  absent on a card that has not moved since this field exists.
+	 *  driver, `sessions_routes.rs`); absent on a card that has not moved since this field
+	 *  exists.
 	 */
 	column_entered_at_utc_ms?: number | null,
 	/**  The card's one retry after a merge that conflicted is used. Kept in the workspace store. */
 	conflict_retry_used?: boolean | null,
-	/**  The commit of the card's branch a person last reviewed. Kept in the workspace store. */
-	last_review_sha?: string | null,
 	/**
-	 *  The saved diff of the card as it entered Human review, by the hash that addresses it
-	 *  in the workspace's asset store. Kept in the workspace store.
+	 *  The commits of the card's work in each linked folder, at most one entry per folder.
+	 *  Written only by the driver, by later tasks; kept in the workspace store.
 	 */
-	review_diff_asset?: Blake3Hash | null,
+	folder_commits?: CardFolderCommits[] | null,
 };
 
 /**
