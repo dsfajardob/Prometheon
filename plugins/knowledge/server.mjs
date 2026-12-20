@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { BRAIN_NOTE_TOOLS, createBrainNoteToolHandlers, visibleBrainNoteTools } from './brainNotes.mjs';
 import { BRAIN_STATE_TOOLS, createBrainToolHandlers, visibleBrainTools } from './brainTools.mjs';
+import { CHECK_TOOLS, keepAsCheck, runChecks } from './checks.mjs';
 import { createKnowledgeSession } from './graphCore.mjs';
 import { DEFAULT_GROUND_BUDGET_TOKENS, groundKnowledge } from './ground.mjs';
 import { buildVectorIndex, parseVectorSettings, searchWithVectors } from './vectorSync.mjs';
@@ -30,6 +31,7 @@ const BASE_MCP_TOOLS = [
   defineTool('brain_open', 'Open a note (or a single section via Note#Heading or section) by id, path, title, or alias. Returns content, outline of remaining headings when reading a section, links, notes_left, tokens_left (estimated), and Knowledge Path. Reopening costs 0.', { note: { type: 'string', description: 'Note id, path, title, alias, or Note#Heading.' }, section: { type: 'string', description: 'Optional heading title or slug to read only that section plus an outline of the rest.' } }, ['note']),
   defineTool('brain_neighbors', 'Preview 1-hop and optional 2-hop linked neighbors ordered by how many already-read notes link to each candidate (with overlap_count and reason) without spending budgets.', { note: { type: 'string', description: 'Center note id, path, title, or alias.' }, depth: { type: 'integer', enum: [1, 2] } }, ['note']),
   defineTool('brain_trace', 'Return up to 3 shortest link paths (deterministic BFS) between two notes without spending budgets.', { from: { type: 'string', description: 'Starting note id, path, title, or alias.' }, to: { type: 'string', description: 'Target note id, path, title, or alias.' } }, ['from', 'to']),
+  ...CHECK_TOOLS,
 ];
 
 export const MCP_TOOLS = [...BASE_MCP_TOOLS, ...BRAIN_STATE_TOOLS, ...BRAIN_NOTE_TOOLS];
@@ -135,6 +137,20 @@ export function createMcpDispatcher(env = process.env) {
           brain_clear: () => brainTools.brain_clear(args),
           brain_write: () => brainNoteTools.brain_write(args),
           brain_undo_note: () => brainNoteTools.brain_undo_note(args),
+          keep_as_check: () =>
+            keepAsCheck({
+              workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
+              pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
+              runId: env.PROMETHEON_RUN_ID || 'default',
+              args,
+            }),
+          run_checks: () =>
+            runChecks({
+              workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
+              pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
+              settings: rawSettingsJson,
+              args,
+            }),
         };
         if (!Object.hasOwn(handlers, toolName)) return fail(-32602, `Unknown tool "${String(toolName ?? '')}".`);
         const resultOrPromise = handlers[toolName]();

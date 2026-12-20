@@ -133,13 +133,15 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
       contributes: {
-        data_globs: ['status.json', 'paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json'],
+        data_globs: ['status.json', 'paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json', 'checks/*.json'],
         actions: [
           { id: 'reindex', tool: 'knowledge_reindex' },
           { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
           { id: 'brain_undo', tool: 'brain_undo' },
           { id: 'brain_clear', tool: 'brain_clear' },
           { id: 'brain_undo_note', tool: 'brain_undo_note' },
+          { id: 'keep_as_check', tool: 'keep_as_check' },
+          { id: 'run_checks', tool: 'run_checks' },
         ],
         agents: ['definitions/agents/agt_knowledge_writer.json'],
         flows: ['definitions/flows/tpl_knowledge_notes.json'],
