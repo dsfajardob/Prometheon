@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
@@ -1810,13 +1811,13 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
   const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
   const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const refusal = (status: number, code: string | null, detail: string): Response => json({ status, detail, fields: code === null ? [] : [{ field: 'commit', code, message: detail }] }, status);
-  const diffOf = (head: string): unknown => ({
+  const diffOf = (head: string, extra: readonly unknown[] = []): unknown => ({
     base_sha: 'base1', head_sha: head, since_last_review: false, from_saved_artifact: false,
     summary: { files: [{ path: 'src/a.ts', status: 'modified', insertions: 1, deletions: 1 }], insertions: 1, deletions: 1 },
     files: [{
       path: 'src/a.ts', old_path: null, status: 'modified', insertions: 1, deletions: 1, is_binary: false, is_image: false, is_large_or_generated: false, patch_hash: 'hash1', viewed: false,
       hunks: [{ old_start: 3, old_lines: 1, new_start: 3, new_lines: 1, header: '@@ -3,1 +3,1 @@', lines: [{ kind: 'removed', text: 'old', old_line: 3, new_line: null }, { kind: 'added', text: 'new', old_line: null, new_line: 3 }] }],
-    }],
+    }, ...extra],
   });
   const folderOf = (id: string, label: string): LinkedFolder => ({ id, path: `/repo/${id}`, label, is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, description: label, is_git_repo: true, link_status: 'Ready' });
   const sessionWith = (bindings: readonly string[]): Session => makeSession({
@@ -2002,6 +2003,36 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     fireEvent.change(folder, { target: { value: 'fld_web' } });
     await screen.findByLabelText('Viewed src/a.ts');
     expect(sent(spy, 'GET').filter((c) => c.includes('/diff?'))).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?folder=fld_web']);
+  });
+
+  it('Load diff fetches a large or generated file with the head on screen and shows it in place; a refusal shows the daemon sentence once', async () => {
+    const large = (path: string, hunks: unknown = null): unknown => ({
+      path, old_path: null, status: 'added', insertions: 1500, deletions: 0, is_binary: false, is_image: false, is_large_or_generated: true, patch_hash: `h-${path}`, viewed: false, hunks,
+    });
+    const loaded = [{ old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, header: '@@ -0,0 +1 @@', lines: [{ kind: 'added', text: 'generated line', old_line: null, new_line: 1 }] }];
+    const tooLarge = "This file's changes are too large to show here.";
+    const spy = stubDaemon({
+      'GET diff': [
+        () => json(diffOf('head1', [large('gen/b.ts'), large('gen/c.ts')])),
+        () => json(diffOf('head1', [large('gen/b.ts', loaded)])),
+        () => refusal(409, 'diff_unavailable', tooLarge),
+      ],
+    });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
+    render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    await openDiff();
+    const region = (path: string): ReturnType<typeof within> => within(screen.getByRole('region', { name: path }));
+    fireEvent.click(region('gen/b.ts').getByRole('button', { name: 'Load diff' }));
+    // The file's hunks replace the button in place (its lines draw once scrolled near).
+    expect(await region('gen/b.ts').findByText('@@ -0,0 +1 @@')).toBeTruthy();
+    expect(region('gen/b.ts').queryByRole('button', { name: 'Load diff' })).toBeNull();
+    expect(sent(spy, 'path=')).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?path=gen%2Fb.ts&commit=head1']);
+    expect(screen.queryByTestId('card-diff-notice')).toBeNull();
+    fireEvent.click(region('gen/c.ts').getByRole('button', { name: 'Load diff' }));
+    expect((await screen.findByTestId('card-diff-notice')).textContent).toBe(tooLarge);
+    expect(screen.getAllByText(tooLarge)).toHaveLength(1);
+    // A refusal other than diff_changed does not read the whole diff again.
+    expect(sent(spy, '/diff').filter((c) => !c.includes('path='))).toHaveLength(1);
   });
 
   it('closes the open diff when the workspace shows another session', async () => {
