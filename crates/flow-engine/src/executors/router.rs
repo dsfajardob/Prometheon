@@ -107,14 +107,10 @@ pub(crate) fn taken_routes<E>(
     }
     // A pair on the answer's approval with no default takes its false route when the answer
     // cannot be read.
-    let unread = if any_conditional_matched || routes.iter().any(|r| r.is_default) {
-        vec![false; routes.len()]
-    } else {
-        let whens: Vec<Option<&str>> = (routes.iter())
-            .map(|r| r.when.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-            .collect();
-        crate::expr::unread_approval_branches(&whens)
-    };
+    let whens: Vec<Option<&str>> = routes.iter().map(|r| r.when.as_deref()).collect();
+    let any_default = routes.iter().any(|r| r.is_default);
+    let unread =
+        crate::expr::unread_approval_branches(&whens, any_conditional_matched, any_default);
     Ok((routes.iter().zip(matched).zip(unread))
         .map(|((rule, m), u)| m || u || (rule.is_default && !any_conditional_matched))
         .collect())

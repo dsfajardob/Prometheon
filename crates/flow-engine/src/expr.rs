@@ -645,12 +645,21 @@ fn approval_test(left: &Expr, right: &Expr) -> Option<bool> {
     read(left, right).or_else(|| read(right, left))
 }
 
-/// Which branches of a group take their value when none of their conditions held (`whens`,
-/// `None` for a branch with no condition). Only a pair whose every condition asks the answer's
-/// approval ([`approval_test`]) and that asks both answers takes one: its false branches, as an
-/// answer that cannot be read is never an approval. Any other group takes none.
+/// Which branches of a group take their value although none of their conditions held (`whens`;
+/// `None` or blank for a branch with no condition, or one with nothing to hand on). Only a group
+/// with no default (`any_default`) and no condition that held (`any_held`), whose every
+/// condition asks the answer's approval ([`approval_test`]) and that asks both answers takes
+/// one: its false branches, as an answer that cannot be read is never an approval. Any other
+/// group takes none.
 #[must_use]
-pub(crate) fn unread_approval_branches(whens: &[Option<&str>]) -> Vec<bool> {
+pub(crate) fn unread_approval_branches(
+    whens: &[Option<&str>],
+    any_held: bool,
+    any_default: bool,
+) -> Vec<bool> {
+    if any_held || any_default {
+        return vec![false; whens.len()];
+    }
     let read = |raw: &str| match parse_expr(raw) {
         Ok(Expr::Binary {
             op: BinaryOp::Eq,
@@ -659,7 +668,9 @@ pub(crate) fn unread_approval_branches(whens: &[Option<&str>]) -> Vec<bool> {
         }) => approval_test(&left, &right),
         Ok(_) | Err(_) => None,
     };
-    let reads: Vec<Option<Option<bool>>> = whens.iter().map(|w| w.map(read)).collect();
+    let reads: Vec<Option<Option<bool>>> = (whens.iter())
+        .map(|w| w.map(str::trim).filter(|w| !w.is_empty()).map(read))
+        .collect();
     let asked: Vec<Option<bool>> = reads.iter().flatten().copied().collect();
     let pair = asked.iter().all(Option::is_some)
         && asked.contains(&Some(true))
@@ -991,7 +1002,11 @@ mod tests {
                 &[false, false],
             ),
         ] {
-            assert_eq!(unread_approval_branches(whens), want, "{whens:?}");
+            assert_eq!(
+                unread_approval_branches(whens, false, false),
+                want,
+                "{whens:?}"
+            );
         }
         Ok(())
     }

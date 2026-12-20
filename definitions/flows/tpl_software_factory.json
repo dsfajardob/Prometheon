@@ -232,6 +232,9 @@
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe developer's report:\n{{prompt}}"
+      },
       "turn_id": "turn_3_impl",
       "round_id": null,
       "parent_loop_id": "dev-loop",
