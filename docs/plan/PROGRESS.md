@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 623 | 321 | **52%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 173 | 6 | 3% | A1 EPC-007: ESTIMATE-03 fix in re-review; SIZE-01 merged, SIZE-02 being split | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 624 | 321 | **51%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 174 | 6 | 3% | A1 EPC-007: ESTIMATE-03 fix in re-review; SIZE-02 split in two (02, 02B), their contract commit in its gate | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 32 | 20 | 63% | Line A, in progress (ESTIMATE-03 and 04 split into five rows, plus a cleanup row) |
+| 007 Spec and planning | 33 | 20 | 61% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row; SIZE-02 split in two) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -61,7 +61,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06) | 7 | 5 | 71% | in progress | feature/EPC-007-ESTIMATE | 2026-12-19 |
-| A1 | 007 | SIZE | 3 | 1 | 33% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03) | 4 | 1 | 25% | in progress | feature/EPC-007-SIZE (cut from ESTIMATE at 8e296556) | 2026-12-19 |
 | A1 | 007 | TEAM | 8 | 0 | 0% | queued | — | |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
