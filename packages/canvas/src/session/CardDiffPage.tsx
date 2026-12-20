@@ -1,6 +1,18 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
+import type {
+  Blake3Hash,
+  CardDiffFile,
+  CardDiffResponse,
+  DiffLinesResponse,
+  LinkedFolder,
+  NewReviewComment,
+  ReviewComment,
+  ReviewCommentId,
+  ReviewCommentPatch,
+  Session,
+  SessionCard,
+} from '@prometheon/contracts';
 import { diffRefusal, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
@@ -24,23 +36,43 @@ export interface CardDiffPageProps {
   readonly expanded: boolean;
   /** Optional review bar rendered above the diff. */
   readonly topBar?: ReactNode;
+  /** Called whenever the card's comments load or change. */
+  readonly onCommentsChange?: ((comments: readonly ReviewComment[]) => void) | undefined;
+  /** Bump to reload comments from the daemon (e.g. after a send back promotes drafts). */
+  readonly commentsVersion?: number | undefined;
 }
 
 /** A card's diff in the drawer or as the full page; the parent keeps it at one place, so a switch keeps the loaded diff. */
 export function CardDiffPage(props: CardDiffPageProps): ReactElement {
-  const { session, card, folders, client, expanded, topBar } = props;
+  const { session, card, folders, client, expanded, topBar, onCommentsChange, commentsVersion } = props;
   const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
   const [since, setSince] = useState(false);
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
+  const [comments, setComments] = useState<readonly ReviewComment[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   // A `diff_changed` loads the diff again once; a second before a read succeeds shows its sentence.
   const changedInRow = useRef(false);
   // Only the latest read lands: an older answer (another folder, a closed view) is dropped.
   const request = useRef(0);
+  const commentsReq = useRef(0);
+  const onCommentsChangeRef = useRef(onCommentsChange);
+  useEffect(() => { onCommentsChangeRef.current = onCommentsChange; }, [onCommentsChange]);
   const expandCardDiff = useSessionStore((s) => s.expandCardDiff);
   const closeCardDiff = useSessionStore((s) => s.closeCardDiff);
   // Per path, the last mark the daemon confirmed (or loaded): a failed change goes back to it.
   const confirmed = useRef(new Map<string, boolean>());
+
+  const fetchComments = useCallback((): Promise<void> => {
+    const list = client?.listCardComments;
+    if (list === undefined) return Promise.resolve();
+    commentsReq.current += 1;
+    const asked = commentsReq.current;
+    return list(session.id, card.id).then((items) => {
+      if (asked !== commentsReq.current) return;
+      setComments(items);
+      onCommentsChangeRef.current?.(items);
+    }).catch(() => undefined);
+  }, [client, session.id, card.id]);
 
   const fetchDiff = useCallback((): void => {
     const get = client?.getCardDiff;
@@ -61,8 +93,13 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
 
   useEffect(() => {
     fetchDiff();
-    return (): void => { request.current += 1; };
-  }, [fetchDiff]);
+    void fetchComments();
+    return (): void => { request.current += 1; commentsReq.current += 1; };
+  }, [fetchDiff, fetchComments]);
+
+  useEffect(() => {
+    if (commentsVersion !== undefined && commentsVersion > 0) void fetchComments();
+  }, [commentsVersion, fetchComments]);
 
   useEffect(() => {
     if (!expanded) return undefined;
@@ -82,6 +119,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     changedInRow.current = true;
     setNotice(null);
     fetchDiff();
+    void fetchComments();
     return true;
   };
 
@@ -131,6 +169,31 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     return asked;
   };
 
+  const createComment = async (draft: NewReviewComment): Promise<void> => {
+    const create = client?.createCardComment;
+    if (create === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    await create(session.id, card.id, { ...draft, folder_id: shownFolder });
+    await fetchComments();
+  };
+
+  const updateComment = async (commentId: ReviewCommentId, patch: ReviewCommentPatch): Promise<void> => {
+    const update = client?.updateCardComment;
+    if (update === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    await update(session.id, card.id, commentId, patch);
+    await fetchComments();
+  };
+
+  const deleteComment = async (commentId: ReviewCommentId): Promise<void> => {
+    const remove = client?.deleteCardComment;
+    if (remove === undefined) throw new Error('Inline comments need the Prometheon daemon.');
+    await remove(session.id, card.id, commentId);
+    await fetchComments();
+  };
+
+  const folderComments = folders.length > 1 && shownFolder !== null
+    ? comments.filter((c) => c.folder_id === shownFolder)
+    : comments;
+
   const controls = (
     <>
       {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">QA not passed</Badge>
@@ -163,6 +226,10 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 onSinceLastReviewChange={(next) => { switchTo({ since: next }); }}
                 hasEarlierReview={hasEarlierReview}
                 storageKey={CARD_DIFF_LAYOUT_KEY}
+                comments={folderComments}
+                onCreateComment={client?.createCardComment === undefined ? undefined : createComment}
+                onUpdateComment={client?.updateCardComment === undefined ? undefined : updateComment}
+                onDeleteComment={client?.deleteCardComment === undefined ? undefined : deleteComment}
               />
             </Suspense>
           </div>

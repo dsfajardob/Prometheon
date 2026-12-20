@@ -820,6 +820,17 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             format!("/api/sessions/{}/cards/{}/reviews", session.id, card_id),
             StatusCode::OK,
         ),
+        // A card with no comment: the list is read from the store and no Git is asked.
+        (
+            "/api/sessions/{id}/cards/{card_id}/comments",
+            format!("/api/sessions/{}/cards/{}/comments", session.id, card_id),
+            StatusCode::OK,
+        ),
+        (
+            "/api/sessions/{id}/cards/{card_id}/advice",
+            format!("/api/sessions/{}/cards/{}/advice", session.id, card_id),
+            StatusCode::OK,
+        ),
         (
             "/api/sessions/{id}/breakpoints/held",
             format!("/api/sessions/{}/breakpoints/held", session.id),

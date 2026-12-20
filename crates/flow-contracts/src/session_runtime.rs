@@ -205,6 +205,8 @@ pub enum GateConflictReason {
     WrongKind,
     /// A turn change that would pass the turn's open gate (decide the gate first).
     GateOpen,
+    /// The card still has open inline review comments; confirm approval to continue anyway.
+    OpenComments,
 }
 
 /// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
@@ -235,6 +237,8 @@ pub struct GateDecisionRecord {
 pub struct GateDecisionRequest {
     pub expected_version: NonZeroU32,
     pub decision: GateDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_open_comments: Option<bool>,
 }
 
 /// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
@@ -316,6 +320,20 @@ pub struct CardReviewEntry {
     /// The commit that merged the card after an approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_commit: Option<String>,
+}
+
+/// One review adviser's verdict for a card in a card-gating step, computed from the latest
+/// run of the card's unit there when read and never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardAdvice {
+    pub step_id: StepId,
+    pub node_id: NodeId,
+    pub agent_label: String,
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+    pub stops_yolo: bool,
+    pub attempt: NonZeroU32,
 }
 
 /// The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with

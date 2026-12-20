@@ -972,6 +972,7 @@ mod tests {
                 enabled: None,
                 turn_tasks: None,
                 owned_paths: None,
+                stops_yolo: None,
             }],
             loops: Vec::new(),
             routers: None,

@@ -15,7 +15,9 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   MergeOutcome,
+  GateConflictReason,
   GateDecision,
+  GateDecisionRequest,
   HeldBreakpoint,
   OpenGate,
   ProjectId,
@@ -80,6 +82,8 @@ interface SessionStoreData {
   readonly gateNotice: GateNotice | null;
   /** The daemon's own sentence when the last gate decision was refused (including 409 conflicts). */
   readonly lastGateError: string | null;
+  /** The conflict reason when the last gate decision answered 409; null otherwise. */
+  readonly lastGateConflictReason: GateConflictReason | null;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
   /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
@@ -438,7 +442,12 @@ export interface SessionStoreState extends SessionStoreData {
    * Sends a decision (a selection goes to select-cards) against the gate's version. On a 409 the
    * gates are read again: a stale gate shows its newer version, a closed one leaves the view.
    */
-  readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
+  readonly decideGate: (
+    gate: OpenGate,
+    decision: GateDecision,
+    client?: Spec003ApiClient,
+    options?: { readonly confirmOpenComments?: boolean | undefined },
+  ) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
   /** Opens the card's diff in the drawer. */
@@ -565,6 +574,7 @@ function createInitialData(): SessionStoreData {
     gatesReadFailed: false,
     gateNotice: null,
     lastGateError: null,
+    lastGateConflictReason: null,
     recoveryBanner: null,
     emergencyStopReport: null,
     yoloFlips: {},
@@ -1846,37 +1856,51 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
-    async decideGate(gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient): Promise<boolean> {
+    async decideGate(
+      gate: OpenGate,
+      decision: GateDecision,
+      client?: Spec003ApiClient,
+      options?: { readonly confirmOpenComments?: boolean | undefined },
+    ): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient?.decideGate === undefined || activeClient.selectGateCards === undefined) {
         const msg = 'Deciding a gate needs the Prometheon daemon.';
-        set({ errorMessage: msg, lastGateError: msg });
+        set({ errorMessage: msg, lastGateError: msg, lastGateConflictReason: null });
         return false;
       }
-      set({ errorMessage: null, gateNotice: null, lastGateError: null });
+      set({ errorMessage: null, gateNotice: null, lastGateError: null, lastGateConflictReason: null });
       const expected_version = gate.version;
       let ok = true;
-      let stale = false;
+      let keepOpen = false;
       try {
         if (decision.decision === 'select') {
           await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids });
         } else {
-          await activeClient.decideGate(gate.session_id, gate.gate_id, { expected_version, decision });
+          const req: GateDecisionRequest = options?.confirmOpenComments === true
+            ? { expected_version, decision, confirm_open_comments: true }
+            : { expected_version, decision };
+          await activeClient.decideGate(gate.session_id, gate.gate_id, req);
         }
       } catch (err: unknown) {
         ok = false;
         if (!(err instanceof GateConflictError) || err.conflict.reason === 'wrong_kind') {
           const msg = extractErrorMessage(err);
-          set({ errorMessage: msg, lastGateError: msg });
+          set({
+            errorMessage: msg,
+            lastGateError: msg,
+            lastGateConflictReason: err instanceof GateConflictError ? err.conflict.reason : null,
+          });
           return false;
         }
-        stale = err.conflict.reason === 'stale';
+        const stale = err.conflict.reason === 'stale';
+        keepOpen = stale || err.conflict.reason === 'open_comments';
         set({
           lastGateError: err.conflict.error,
+          lastGateConflictReason: err.conflict.reason,
           ...(stale ? { gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } } : {}),
         });
       }
-      if (!stale) set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
+      if (!keepOpen) set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
       await get().loadGates(activeClient);
       try {
         const fresh = await activeClient.getSession(gate.session_id);

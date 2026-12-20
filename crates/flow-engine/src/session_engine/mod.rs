@@ -5,6 +5,7 @@
 //! session estimates, the plan's card waves, owner routing along the flow's router edges, and
 //! the graph a session runs (HC7, zero I/O).
 
+pub mod advice;
 pub mod appetite;
 pub mod appetite_plan;
 pub mod breakpoints;

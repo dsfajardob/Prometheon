@@ -156,6 +156,7 @@ export function extractAgentBindingDef(node: FlowNode): FlowAgentBindingDef {
     ...(node.ui_meta?.owned_paths !== undefined
       ? { owned_paths: node.ui_meta.owned_paths !== null ? [...node.ui_meta.owned_paths] : null }
       : {}),
+    ...(node.ui_meta?.stops_yolo !== undefined ? { stops_yolo: node.ui_meta.stops_yolo } : {}),
     position: { ...node.position },
   };
 }
@@ -191,6 +192,7 @@ export function compileAgentBindingToNode(agentDef: FlowAgentBindingDef, emptyUi
       ...(agentDef.owned_paths !== undefined
         ? { owned_paths: agentDef.owned_paths !== null ? [...agentDef.owned_paths] : null }
         : {}),
+      ...(agentDef.stops_yolo !== undefined ? { stops_yolo: agentDef.stops_yolo } : {}),
     },
   };
 }

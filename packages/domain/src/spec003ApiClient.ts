@@ -49,11 +49,18 @@ import type {
   IdentityOverview,
   LimitKind,
   MergeOutcome,
+  NewReviewComment,
   NodeId,
   OpenGate,
   PauseReason,
   ProjectId,
   RecoveryBannerSummary,
+  ReviewComment,
+  ReviewCommentAnchorStatus,
+  ReviewCommentId,
+  ReviewCommentPatch,
+  ReviewCommentSide,
+  ReviewCommentState,
   ReviseSessionSpecRequest,
   RoundTeamSummary,
   RoundTeamRole,
@@ -373,6 +380,14 @@ export interface Spec003ApiClient {
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
   /** A card's review history, oldest first (`GET …/cards/{card_id}/reviews`). */
   getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
+  /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), already re-anchored. */
+  listCardComments?: (sessionId: SessionId, cardId: CardId) => Promise<ReviewComment[]>;
+  /** Adds a new Draft inline review comment (`POST …/cards/{card_id}/comments`). */
+  createCardComment?: (sessionId: SessionId, cardId: CardId, comment: NewReviewComment) => Promise<ReviewComment>;
+  /** Edits a comment's body or toggles Open/Resolved (`PATCH …/cards/{card_id}/comments/{comment_id}`). */
+  updateCardComment?: (sessionId: SessionId, cardId: CardId, commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<ReviewComment>;
+  /** Deletes one inline review comment (`DELETE …/cards/{card_id}/comments/{comment_id}`). */
+  deleteCardComment?: (sessionId: SessionId, cardId: CardId, commentId: ReviewCommentId) => Promise<void>;
   /** Global Git identity and, with `projectId`, each linked Git folder's identity (`GET /api/git/identity`). */
   getGitIdentity?: (projectId?: ProjectId | null) => Promise<IdentityOverview>;
 }
@@ -431,6 +446,38 @@ function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
     decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
     decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
     ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+const REVIEW_COMMENT_SIDES: readonly ReviewCommentSide[] = ['Old', 'New'];
+const REVIEW_COMMENT_STATES: readonly ReviewCommentState[] = ['Draft', 'Open', 'Resolved'];
+const REVIEW_COMMENT_ANCHOR_STATUSES: readonly ReviewCommentAnchorStatus[] = ['Anchored', 'LineChanged'];
+
+function parseReviewComment(value: unknown, field: string): ReviewComment {
+  const rec = expectRecord(value, field);
+  const side = REVIEW_COMMENT_SIDES.find((s) => s === rec['side']);
+  if (side === undefined) throw new Error(`${field}.side must be Old or New`);
+  const state = REVIEW_COMMENT_STATES.find((s) => s === rec['state']);
+  if (state === undefined) throw new Error(`${field}.state must be Draft, Open or Resolved`);
+  const anchor_status = REVIEW_COMMENT_ANCHOR_STATUSES.find((s) => s === rec['anchor_status']);
+  if (anchor_status === undefined) throw new Error(`${field}.anchor_status must be Anchored or LineChanged`);
+  return {
+    id: expectString(rec['id'], `${field}.id`),
+    session_id: expectString(rec['session_id'], `${field}.session_id`),
+    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    commit_sha: expectString(rec['commit_sha'], `${field}.commit_sha`),
+    path: expectString(rec['path'], `${field}.path`),
+    side,
+    start_line: expectNumber(rec['start_line'], `${field}.start_line`),
+    end_line: expectNumber(rec['end_line'], `${field}.end_line`),
+    line_text: expectString(rec['line_text'], `${field}.line_text`),
+    body: expectString(rec['body'], `${field}.body`),
+    state,
+    ...(rec['developer_answer'] !== undefined ? { developer_answer: expectNullableString(rec['developer_answer'], `${field}.developer_answer`) } : {}),
+    anchor_status,
+    created_at_ms: expectNumber(rec['created_at_ms'], `${field}.created_at_ms`),
+    updated_at_ms: expectNumber(rec['updated_at_ms'], `${field}.updated_at_ms`),
   };
 }
 
@@ -1797,7 +1844,7 @@ function parseGateConflict(value: unknown): GateConflict | null {
   const reason = value['reason'];
   const version = value['current_version'];
   const error = value['error'];
-  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind') || typeof version !== 'number' || typeof error !== 'string') {
+  if ((reason !== 'stale' && reason !== 'closed' && reason !== 'wrong_kind' && reason !== 'open_comments') || typeof version !== 'number' || typeof error !== 'string') {
     return null;
   }
   return { error, reason, current_version: version };
@@ -2120,6 +2167,32 @@ export function createSpec003ApiClient(
       return fetchJson(`${cardUrl(sessionId, cardId)}/reviews`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'CardReviewEntry[]').map((e, i) => parseCardReviewEntry(e, `CardReviewEntry[${String(i)}]`)),
       );
+    },
+
+    listCardComments(sessionId: SessionId, cardId: CardId): Promise<ReviewComment[]> {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/comments`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'ReviewComment[]').map((c, i) => parseReviewComment(c, `ReviewComment[${String(i)}]`)),
+      );
+    },
+
+    createCardComment(sessionId: SessionId, cardId: CardId, comment: NewReviewComment): Promise<ReviewComment> {
+      return fetchJson(
+        `${cardUrl(sessionId, cardId)}/comments`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(comment) },
+        (raw) => parseReviewComment(raw, 'ReviewComment'),
+      );
+    },
+
+    updateCardComment(sessionId: SessionId, cardId: CardId, commentId: ReviewCommentId, patch: ReviewCommentPatch): Promise<ReviewComment> {
+      return fetchJson(
+        `${cardUrl(sessionId, cardId)}/comments/${encodeURIComponent(commentId)}`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) },
+        (raw) => parseReviewComment(raw, 'ReviewComment'),
+      );
+    },
+
+    deleteCardComment(sessionId: SessionId, cardId: CardId, commentId: ReviewCommentId): Promise<void> {
+      return fetchVoid(`${cardUrl(sessionId, cardId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
     },
 
     getGitIdentity(projectId?: ProjectId | null): Promise<IdentityOverview> {
