@@ -19,7 +19,7 @@ const readJsonOrUndefined = (filePath) => {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch (err) {
     if (err && typeof err === 'object' && err.code === 'ENOENT') return undefined;
-    throw new Error(`Failed to read JSON file ${path.basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`Failed to read JSON file ${path.basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 };
 const dedupeStrings = (items) => [...new Set(items.map(trimStr).filter(Boolean))];
