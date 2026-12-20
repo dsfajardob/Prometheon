@@ -1274,7 +1274,10 @@ impl WorkspaceDb {
         comment: &ReviewComment,
         max_per_card: u64,
     ) -> Result<bool, DaemonError> {
-        let mut tx = self.pool().begin().await?;
+        // The count is read before the insert, so the write lock is taken first: a deferred
+        // transaction that reads and then writes fails with SQLITE_BUSY_SNAPSHOT when another
+        // writer (a running session) commits in between.
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
         )
