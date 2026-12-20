@@ -17,8 +17,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **EPC-007** (epic/EPC-007-specification-and-planning, 6a94831d): CHECKED, PLAN, OWNER and
   ESTIMATE are on the epic. Two features are open, TEAM cut from SIZE (merge SIZE first).
   Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
-- **feature/EPC-007-SIZE** (127f786a; the merge of all of ESTIMATE waits verified in
-  `.worktrees/SIZE-SYNC`): SIZE-01, 02, 02B merged. Rulings: warn at 1.0 times the appetite;
+- **feature/EPC-007-SIZE** (f90dc25f, holds all of ESTIMATE; both estimate reads carry
+  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B merged. Rulings: warn at 1.0 times the appetite;
   Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
   step. Open: SIZE-03 (UI: its own write path for the policy; parse `appetite` and the session
   fields in TS, `parseFlowConfigFile` drops `appetite`; let `AppetiteExceeded` through the
@@ -26,10 +26,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   step's value is the first output port in name order, so with a CLI that reports a JSON
   result an "approved" answer and a `Size:` line cannot be read, on `dev` too: choose the
   value by the step's kind).
-- **feature/EPC-007-TEAM** (5240d19f, holds SIZE up to 127f786a): TEAM-01, 03, 04, 06 done.
-  TEAM-02 (lists newer shipped definitions at `GET /api/definition-updates`; `.seeded` stays
-  the one record, no `seed_templates` switch) is fixed and waits for a gate rerun; TEAM-02B
-  holds the two install routes; TEAM-07 raises the flow's `definition_version` to 2 and names
+- **feature/EPC-007-TEAM** (764ca153, holds SIZE up to 127f786a): TEAM-01, 02, 03, 04, 06
+  done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
+  record, no `seed_templates` switch). TEAM-02B holds the two install routes; TEAM-07 raises the flow's `definition_version` to 2 and names
   it "Standard product team"; TEAM-08 also needs SIZE-03 and SIZE-05.
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
@@ -71,6 +70,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-331 of 629 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+332 of 629 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
