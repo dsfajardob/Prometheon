@@ -84,6 +84,9 @@
     "data_globs": ["paths/*.json", "index/*.json"],
     "actions": [
       { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] }
+    ],
+    "context_providers": [
+      { "id": "pinned_knowledge", "label": "Pinned knowledge", "tool": "knowledge_ground", "max_tokens": 2000 }
     ]
   },
   "skill_file": "SKILL.md",

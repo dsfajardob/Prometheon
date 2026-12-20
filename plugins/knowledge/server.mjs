@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { createKnowledgeSession } from './graphCore.mjs';
+import { DEFAULT_GROUND_BUDGET_TOKENS, groundKnowledge } from './ground.mjs';
 
 const SERVER_INFO = { name: 'prometheon-knowledge', version: '1.0.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -12,6 +13,12 @@ const defineTool = (name, description, properties, required = []) => ({
 
 export const MCP_TOOLS = [
   defineTool('knowledge_reindex', 'Rebuild the knowledge index from scratch (Markdown notes, .prometheon/documents/, file pointers) and return counts, duration_ms and any limits_hit.', {}),
+  defineTool('knowledge_ground', 'Build a deterministic pinned context pack by code (no model): top ranked entry points and 1-hop linked sections cut to budget_tokens, every line citing its note path and marking stale notes [stale]. Writes the pack and selection reasons to the run trace.', {
+    query: { type: 'string', description: 'Question, brief, or keywords to ground from the knowledge index.' },
+    budget_tokens: { type: 'integer', minimum: 1, description: 'Maximum estimated tokens for the context pack (default 2000).' },
+    token_budget: { type: 'integer', minimum: 1, description: 'Host alias for budget_tokens.' },
+    workspace: { type: 'string', description: 'Optional workspace path passed by the context provider host.' },
+  }, ['query']),
   defineTool('brain_overview', 'Summarize the workspace Markdown knowledge graph: total notes/links, index hubs, most-linked notes, top folders, and top tags.', {}),
   defineTool('brain_search', 'Find up to 8 ranked entry points (source, location, excerpt, how_reached, score) using title, alias, tag, rare-word IDF, identifier-splitting keywords, and small hub/index boosts. Never returns full note bodies.', { query: { type: 'string', description: 'Search keywords or phrase.' } }, ['query']),
   defineTool('brain_open', 'Open a note (or a single section via Note#Heading or section) by id, path, title, or alias. Returns content, outline of remaining headings when reading a section, links, notes_left, tokens_left (estimated), and Knowledge Path. Reopening costs 0.', { note: { type: 'string', description: 'Note id, path, title, alias, or Note#Heading.' }, section: { type: 'string', description: 'Optional heading title or slug to read only that section plus an outline of the rest.' } }, ['note']),
@@ -46,18 +53,29 @@ export function createMcpDispatcher(env = process.env) {
     if (msg.method === 'tools/call') {
       const [toolName, args] = [msg.params?.name, msg.params?.arguments ?? {}];
       try {
-        const active = getSession();
         const handlers = {
-          knowledge_reindex: () => active.reindex(),
-          brain_overview: () => active.overview(),
-          brain_search: () => active.search(args),
-          brain_open: () => active.open(args),
-          brain_neighbors: () => active.neighbors(args),
-          brain_trace: () => active.trace(args),
+          knowledge_reindex: () => getSession().reindex(),
+          knowledge_ground: () =>
+            groundKnowledge({
+              workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT || (typeof args.workspace === 'string' ? args.workspace : undefined),
+              pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
+              runId: env.PROMETHEON_RUN_ID || 'default',
+              settings: env.PROMETHEON_PLUGIN_SETTINGS_JSON || '{}',
+              query: args.query,
+              budgetTokens: args.budget_tokens ?? args.token_budget ?? DEFAULT_GROUND_BUDGET_TOKENS,
+            }),
+          brain_overview: () => getSession().overview(),
+          brain_search: () => getSession().search(args),
+          brain_open: () => getSession().open(args),
+          brain_neighbors: () => getSession().neighbors(args),
+          brain_trace: () => getSession().trace(args),
         };
         if (!Object.hasOwn(handlers, toolName)) return fail(-32602, `Unknown tool "${String(toolName ?? '')}".`);
         const payload = handlers[toolName]();
-        return reply({ content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }], structuredContent: payload, isError: payload?.error === 'note_not_found' || payload?.error === 'section_not_found' });
+        const text = toolName === 'knowledge_ground' && typeof payload?.pack === 'string'
+          ? payload.pack
+          : JSON.stringify(payload, null, 2);
+        return reply({ content: [{ type: 'text', text }], structuredContent: payload, isError: payload?.error === 'note_not_found' || payload?.error === 'section_not_found' });
       } catch (err) {
         if (err?.unavailable) return reply({ content: [{ type: 'text', text: err.message }], structuredContent: { status: 'unavailable', message: err.message }, isError: false });
         return reply({ content: [{ type: 'text', text: JSON.stringify({ error: 'tool_execution_failed', message: err instanceof Error ? err.message : String(err) }) }], isError: true });

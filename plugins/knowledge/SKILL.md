@@ -2,7 +2,16 @@
 
 Navigate linked Markdown notes and project specifications by following explicit wiki links, relative Markdown links, and incoming backlinks instead of dumping whole directories into context.
 
-## 5-Step Traversal Workflow
+## Pinned Context Mode (`Pinned knowledge`)
+
+When this agent or step runs in **Pinned context** mode, the host has already called `knowledge_ground` before your turn and injected the relevant context pack directly into your prompt (default budget: 2,000 estimated tokens).
+
+- **Use the given context first:** Treat the pinned context pack as already provided — do not repeat broad discovery searches unless a specific detail is missing and tools are also available.
+- **Cite and respect staleness:** Every line in the pinned pack cites its source `[path]` (or `[path#Section]`), and notes whose referenced workspace files changed more recently are marked `[stale]`. Carry those citations into your answer, call out any `[stale]` facts, and if the pack is a single line saying nothing relevant was found, state clearly that no matching knowledge note was found rather than guessing.
+
+## Tools Mode (5-Step Traversal Workflow)
+
+When this agent or step runs in **Tools** mode, search and traverse the knowledge graph actively using the MCP tools:
 
 1. **Orient (`brain_overview`):**
    Call `brain_overview` once at the start of an unfamiliar question to inspect `total_notes`, `total_links`, `index_notes` (Maps of Content / hubs such as `Home`, `Index`, `README`, `MOC`, or notes tagged `#index` / `#moc` / `#hub`), `most_linked_notes`, `top_folders`, and `top_tags`.
