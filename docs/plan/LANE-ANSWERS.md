@@ -33,8 +33,8 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
   `brain_write`, `fallbacks`, `fallback_when_judging`, `plugins`), on import and when a flow is
   read from the daemon, so the next save of the graph erases them. `parseFlowTurnDef` drops
   `allow_off_round_consults`; `parseAgentToolName` refuses `host_module_tool` and `plugin_tool`.
-  Line A fixes all of it in TEAM-11 (EPC-007), with a parity test over the nested types; it
-  reaches `dev` with the EPC-007 merge. Line B: do not fix these functions in parallel; if
+  Line A fixed all of it in TEAM-11 (commit 60668ba2 on `feature/EPC-007-TEAM`), with a parity
+  test over the nested types; it reaches `dev` with the EPC-007 merge. Line B: do not fix these functions in parallel; if
   KNOWUI needs `knowledge_enabled` or `brain_write` to survive a reload sooner, say so in
   `LANE-B-STATUS.md` and the commit is cherry-picked to `dev` first.
 
