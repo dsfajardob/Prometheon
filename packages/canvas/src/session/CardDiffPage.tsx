@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { Blake3Hash, CardDiffResponse, DiffLinesResponse, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
+import type { Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder, Session, SessionCard } from '@prometheon/contracts';
 import { diffRefusal, useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
@@ -119,6 +119,16 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     return asked;
   };
 
+  const loadFileDiff = (shown: CardDiffResponse, path: string): Promise<CardDiffFile> => {
+    const get = client?.getCardDiffFile;
+    if (get === undefined) return Promise.reject(new Error('Card diffs need the Prometheon daemon.'));
+    setNotice(null);
+    const asked = get(session.id, card.id, { folder, sinceLastReview: since, path, commit: shown.head_sha });
+    // The viewer only says it could not load; the daemon's sentence (too large, binary) shows here once.
+    void asked.catch((err: unknown) => { if (!reloadOnce(err)) setNotice(diffRefusal(err).sentence); });
+    return asked;
+  };
+
   const controls = (
     <>
       {card.qa_not_passed_flag === true ? <Badge tone="danger" testId="card-diff-verdict">QA not passed</Badge>
@@ -143,6 +153,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
               <CardDiffViewer
                 diff={diff}
                 onLoadLines={(path, start, count) => loadLines(diff, path, start, count)}
+                onLoadFileDiff={client?.getCardDiffFile === undefined ? undefined : (path) => loadFileDiff(diff, path)}
                 rawUrl={(path: string, side: DiffSide) => client?.cardDiffRawUrl?.(session.id, card.id, { folder, path, commit: side === 'base' ? diff.base_sha : diff.head_sha }) ?? ''}
                 onViewedChange={setViewed}
                 sinceLastReview={since}

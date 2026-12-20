@@ -23,6 +23,10 @@ pub const LARGE_PATCH_BYTES: usize = 256 * 1024;
 /// The most bytes one git of [`card_diff`] may print (the whole patch above all); past it the
 /// diff is refused as too large to show.
 pub const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
+/// The longest patch (bytes) of the one file [`card_diff_of_file`] answers with its hunks; a
+/// larger one is refused as too large to show here. It is the patch text in memory, so the hunks
+/// sent stay a few times this size at most.
+pub const MAX_FILE_PATCH_BYTES: usize = 4 * 1024 * 1024;
 /// The most lines one [`file_lines`] window holds.
 pub const MAX_WINDOW_LINES: u32 = 500;
 /// The largest file (bytes) [`file_raw`] and [`file_lines`] read.
@@ -138,7 +142,41 @@ pub async fn card_diff(
     from: DiffFrom<'_>,
     head: &str,
 ) -> ContractResult<CardDiffFiles> {
-    card_diff_within(repo, from, head, MAX_PATCH_BYTES).await
+    card_diff_within(repo, from, head, MAX_PATCH_BYTES, None).await
+}
+
+/// [`card_diff`] in which the file `path`, when its patch is at most [`MAX_FILE_PATCH_BYTES`],
+/// keeps its hunks even when it is large or generated; pick it with [`one_file`].
+///
+/// # Errors
+/// As [`card_diff`], and a `path` that is not a path inside the repository.
+pub async fn card_diff_of_file(
+    repo: &Path,
+    from: DiffFrom<'_>,
+    head: &str,
+    path: &str,
+) -> ContractResult<CardDiffFiles> {
+    let path = check_path(path)?;
+    card_diff_within(repo, from, head, MAX_PATCH_BYTES, Some(path)).await
+}
+
+/// The file `path` of `files` with its hunks; `None` when the diff has no such file.
+///
+/// # Errors
+/// A binary file, or a file whose patch is over [`MAX_FILE_PATCH_BYTES`] (no hunks kept), as
+/// [`ContractError::InvalidInput`] with a sentence for a person.
+pub fn one_file(files: Vec<CardDiffFile>, path: &str) -> ContractResult<Option<CardDiffFile>> {
+    let Some(file) = files.into_iter().find(|f| f.path == path) else {
+        return Ok(None);
+    };
+    let refused = |why: &str| Err(ContractError::InvalidInput(why.to_owned()));
+    if file.is_binary {
+        return refused("This is a binary file; its changes cannot be shown as text.");
+    }
+    if file.hunks.is_none() {
+        return refused("This file's changes are too large to show here.");
+    }
+    Ok(Some(file))
 }
 
 async fn card_diff_within(
@@ -146,6 +184,7 @@ async fn card_diff_within(
     from: DiffFrom<'_>,
     head: &str,
     cap: usize,
+    keep: Option<&str>,
 ) -> ContractResult<CardDiffFiles> {
     let head = commit_id(repo, head).await?;
     let base = match from {
@@ -210,8 +249,9 @@ async fn card_diff_within(
                 .extension()
                 .and_then(OsStr::to_str)
                 .is_some_and(|ext| IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+        let kept = keep == Some(entry.path.as_str()) && text.len() <= MAX_FILE_PATCH_BYTES;
         files.push(CardDiffFile {
-            hunks: (!is_binary && !is_large_or_generated)
+            hunks: (!is_binary && (!is_large_or_generated || kept))
                 .then(|| parse_hunks(&String::from_utf8_lossy(&text))),
             // The section holds the full blob ids and any mode lines, binary files included.
             patch_hash: Blake3Hash::new(blake3::hash(&text).to_hex().to_string()),
@@ -568,9 +608,10 @@ mod tests {
         let head = git(repo, &["rev-parse", "HEAD"])?;
         let too_large = |r: ContractResult<_>| matches!(r, Err(ContractError::InvalidInput(m)) if m.contains("too large to show"));
         assert!(too_large(
-            card_diff_within(repo, DiffFrom::Commit(&base), &head, 200).await
+            card_diff_within(repo, DiffFrom::Commit(&base), &head, 200, None).await
         ));
-        let whole = card_diff_within(repo, DiffFrom::Commit(&base), &head, MAX_PATCH_BYTES).await?;
+        let whole =
+            card_diff_within(repo, DiffFrom::Commit(&base), &head, MAX_PATCH_BYTES, None).await?;
         assert_eq!(whole.files.len(), 1);
         let refused = blob_within(repo, &head, "a.txt", 100).await;
         assert!(
