@@ -789,6 +789,17 @@ pub(crate) fn seeded_template_body(config: &FlowConfigFile) -> Result<String, se
     Ok(format!("{}\n", serde_json::to_string_pretty(config)?))
 }
 
+/// The one rule that tells an unedited copy of a shipped template: the hash of its parsed
+/// config as the seeding writes it ([`seeded_template_body`]), so any serialisation of the same
+/// config (key order, spacing, as a re-import writes it) has the hash `.seeded` keeps. `None`
+/// for a text that is not a flow config (an edited copy).
+pub(crate) fn template_content_hash(text: &str) -> Option<String> {
+    let config: FlowConfigFile = serde_json::from_str(text).ok()?;
+    seeded_template_body(&config)
+        .ok()
+        .map(|body| content_hash(&body))
+}
+
 /// Reconciles `{data_dir}/flow-templates/*.json` from `custom_definitions_root` (or the resolved
 /// definitions root / build-time embedded fallback). Records `(flow_id, seeded_hash)` in `.seeded`
 /// so user-deleted or user-edited templates win, while updated or newly added shipped templates in
@@ -842,7 +853,7 @@ pub async fn ensure_flow_templates_seeded_from(
             let path = flow_template_config_path(data_dir, &FlowId::new(id.clone()));
             if let Some(last_hash) = last_hash_opt {
                 if let Ok(disk_text) = tokio::fs::read_to_string(&path).await
-                    && content_hash(&disk_text) == last_hash
+                    && template_content_hash(&disk_text) == Some(last_hash)
                 {
                     let _ = tokio::fs::remove_file(&path).await;
                     seeded.remove(&id);
@@ -859,7 +870,7 @@ pub async fn ensure_flow_templates_seeded_from(
         let id_str = config.flow_id.as_str();
         let path = flow_template_config_path(data_dir, &config.flow_id);
         let body = seeded_template_body(config)?;
-        let shipped_hash = content_hash(&body);
+        let shipped_hash = template_content_hash(&body).unwrap_or_else(|| content_hash(&body));
 
         match seeded.get(id_str).cloned() {
             None => {
@@ -878,14 +889,17 @@ pub async fn ensure_flow_templates_seeded_from(
                     seeded.insert(id_str.to_owned(), Some(shipped_hash));
                     marker_dirty = true;
                 } else if let Ok(disk_text) = tokio::fs::read_to_string(&path).await {
-                    let disk_hash = content_hash(&disk_text);
-                    if last_seeded_hash.as_deref() == Some(disk_hash.as_str())
-                        && disk_hash != shipped_hash
+                    let disk_hash = template_content_hash(&disk_text);
+                    if disk_hash.is_some()
+                        && last_seeded_hash == disk_hash
+                        && disk_hash.as_ref() != Some(&shipped_hash)
                     {
                         atomic_write_file(&path, &body).await?;
                         seeded.insert(id_str.to_owned(), Some(shipped_hash));
                         marker_dirty = true;
-                    } else if last_seeded_hash.is_none() && disk_hash == shipped_hash {
+                    } else if last_seeded_hash.is_none()
+                        && disk_hash.as_ref() == Some(&shipped_hash)
+                    {
                         seeded.insert(id_str.to_owned(), Some(shipped_hash));
                         marker_dirty = true;
                     }
@@ -1447,7 +1461,6 @@ pub async fn delete_flow_template_on_disk(
     data_dir: &Path,
     template_id: &FlowId,
 ) -> Result<(), DaemonError> {
-    ensure_flow_templates_seeded(data_dir).await?;
     let _ = validate_safe_flow_id(template_id).map_err(map_safe_id_err)?;
     let path = flow_template_config_path(data_dir, template_id);
     match tokio::fs::remove_file(&path).await {

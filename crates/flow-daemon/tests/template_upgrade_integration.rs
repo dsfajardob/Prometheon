@@ -139,6 +139,49 @@ async fn flow_template_copies_follow_or_are_offered_the_shipped_version() -> Tes
     Ok(())
 }
 
+/// A copy is judged by its parsed config, not its bytes: rewritten with its keys in another
+/// order (as a re-import writes it) it is still unedited and follows the next shipped version;
+/// one changed value makes it the user's own, kept and offered the update.
+#[tokio::test]
+async fn a_template_copy_rewritten_with_its_keys_reordered_still_follows_the_shipped_one()
+-> TestResult {
+    let (data, v1, v2) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let ids = ["tpl_ro_reordered", "tpl_ro_changed"];
+    shipped_root(v1.path(), true, &ids, 1)?;
+    shipped_root(v2.path(), true, &ids, 2)?;
+    let file = |id: &str| {
+        data.path()
+            .join(FLOW_TEMPLATES_SUBDIR)
+            .join(format!("{id}.json"))
+    };
+    ensure_flow_templates_seeded_from(data.path(), Some(v1.path())).await?;
+    for (id, change) in [(ids[0], false), (ids[1], true)] {
+        let seeded = std::fs::read_to_string(file(id))?;
+        let mut value: Value = serde_json::from_str(&seeded)?;
+        if change {
+            value["description"] = json!("my own words");
+        }
+        // Keys sorted, on one line: other bytes than the seeding wrote.
+        let rewritten = value.to_string();
+        assert_ne!(rewritten, seeded);
+        std::fs::write(file(id), rewritten)?;
+    }
+    ensure_flow_templates_seeded_from(data.path(), Some(v2.path())).await?;
+    let updates = definition_updates(data.path(), Some(v2.path())).await;
+    assert_eq!(
+        version_of(&file(ids[0]))?,
+        json!(2),
+        "the unedited copy followed"
+    );
+    assert_eq!(
+        version_of(&file(ids[1]))?,
+        json!(1),
+        "the edited copy was kept"
+    );
+    assert_eq!(updates.flow_templates, vec![update(ids[1], 1, 2)?]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_agent_follows_the_shipped_version_unless_the_user_has_a_file() -> TestResult {
     let (data, v1, v2) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
@@ -446,9 +489,7 @@ async fn installing_a_shipped_template_keeps_the_copy_and_follows_later_versions
     ensure_flow_templates_seeded_from(data.path(), Some(v3.path())).await?;
     assert_eq!(version_of(&file)?, json!(3));
 
-    // A deleted template takes its kept revisions with it. (Edited first: the delete seeds from
-    // the daemon's own definitions, which would drop an unedited copy of a made-up id itself.)
-    std::fs::write(&file, edited.to_string())?;
+    // A deleted template takes its kept revisions with it.
     delete_flow_template_on_disk(data.path(), &FlowId::new(ids[0])).await?;
     assert!(
         !history.exists(),
