@@ -601,6 +601,7 @@ pub fn build_router(
         .merge(spec002_router())
         .merge(crate::git_identity_routes::git_identity_router())
         .merge(crate::delivery_routes::delivery_router())
+        .merge(crate::card_reviews_routes::card_reviews_router())
         .merge(harness_templates_router())
         .merge(flow_configs_router())
         .merge(code_routes_router())

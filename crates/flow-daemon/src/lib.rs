@@ -22,6 +22,7 @@ pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
 pub(crate) mod card_git;
+pub mod card_reviews_routes;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
