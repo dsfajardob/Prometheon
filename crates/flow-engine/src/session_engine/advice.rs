@@ -54,6 +54,12 @@ pub fn step_gates_cards(step: &FlowTurnDef) -> bool {
 }
 
 fn is_adviser_in_step(node: &FlowNode, step: &FlowTurnDef) -> bool {
+    !is_disabled(node) && has_adviser_shape(node, step)
+}
+
+/// An adviser's shape, switched on or off: an agent node of `step` with a `Verdict` output,
+/// where `step` holds each card at a card gate.
+fn has_adviser_shape(node: &FlowNode, step: &FlowTurnDef) -> bool {
     if !step_gates_cards(step) {
         return false;
     }
@@ -66,9 +72,6 @@ fn is_adviser_in_step(node: &FlowNode, step: &FlowTurnDef) -> bool {
     else {
         return false;
     };
-    if is_disabled(node) {
-        return false;
-    }
     let task_output = node
         .ui_meta
         .as_ref()
@@ -96,6 +99,16 @@ pub fn is_adviser(graph: &FlowGraph, node: &FlowNode) -> bool {
         return false;
     };
     find_step(graph, step_id).is_some_and(|step| is_adviser_in_step(node, step))
+}
+
+/// Whether `node` may carry `stops_yolo`: an adviser of `graph`, or a node switched off that
+/// would be one (turning an adviser off must not make its flow invalid).
+#[must_use]
+pub fn may_carry_stops_yolo(graph: &FlowGraph, node: &FlowNode) -> bool {
+    let Some(step_id) = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) else {
+        return false;
+    };
+    find_step(graph, step_id).is_some_and(|step| has_adviser_shape(node, step))
 }
 
 /// Lists every adviser of `step_id` in `graph` (in graph order), each with its `stops_yolo`

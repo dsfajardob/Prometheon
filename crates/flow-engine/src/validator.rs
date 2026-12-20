@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     conditions::{ConditionError, parse_condition},
-    session_engine::advice::is_adviser,
+    session_engine::advice::may_carry_stops_yolo,
 };
 use flow_contracts::{
     EdgeKind, FlowGraph, FlowNode, NodeId, NodeKind, PortDirection, ValidationError,
@@ -191,7 +191,7 @@ pub fn validate_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
 /// rejects any [`NodeKind::Harness`] raw command node with [`ValidationError::RawCommandNode`],
 /// rejects any agent `output_globs` entry or node `owned_paths` entry outside the
 /// workspace with [`ValidationError::InvalidOutputGlob`], and rejects `stops_yolo` on any node
-/// that is not an adviser with [`ValidationError::InvalidStopsYolo`].
+/// that is not an adviser, switched on or off, with [`ValidationError::InvalidStopsYolo`].
 pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
     for node in &graph.nodes {
@@ -209,7 +209,7 @@ pub fn validate_authored_flow(graph: &FlowGraph) -> Result<(), Vec<ValidationErr
             .ui_meta
             .as_ref()
             .is_some_and(|m| m.stops_yolo.is_some())
-            && !is_adviser(graph, node)
+            && !may_carry_stops_yolo(graph, node)
         {
             errors.push(ValidationError::InvalidStopsYolo {
                 node_id: node.id.clone(),
@@ -957,7 +957,7 @@ mod tests {
                 false,
             ),
             (
-                "disabled agent refused",
+                "adviser switched off keeps its switch",
                 mk_agent(
                     "a_off",
                     Some("s_gate"),
@@ -965,7 +965,7 @@ mod tests {
                     Some(false),
                     Some(false),
                 ),
-                false,
+                true,
             ),
             (
                 "ungated step refused",
