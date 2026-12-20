@@ -129,15 +129,15 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
 | SIZE-02 | A | merged | green (fast) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (127f786a) | 2026-12-19 |
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
-| TEAM-02 | A | implementing (re-scoped on the existing `.seeded` marker; no `seed_templates` switch; `GET /api/definition-updates`) | — | — | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
+| TEAM-02 | A | review | green (fast; +241 non-test lines) | running | task/TEAM-02, .worktrees/TEAM-02 | 2026-12-19 |
 | TEAM-03 | A | merged (orchestrator edit: the components were already declarative; only test names were left) | green (fast; +7 test lines) | quick look | feature/EPC-007-TEAM | 2026-12-19 |
 | TEAM-04 | A | done already (no legacy base flow left in any crate, in the bindings or in the definitions; checked by grep on the feature) | covered by the feature gate | — | feature/EPC-007-TEAM | 2026-12-19 |
-| TEAM-06 | A | implementing (feature/EPC-007-SIZE merged into the TEAM feature first: 119db08e, checks green) | — | — | task/TEAM-06, .worktrees/TEAM-06 | 2026-12-19 |
+| TEAM-06 | A | review | green (fast; definitions only) | running | task/TEAM-06, .worktrees/TEAM-06 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
 | SIZE-01 | A | merged | green (fast, after the fix) | FIX, one fix run, re-review SHIP | feature/EPC-007-SIZE (a7381382) | 2026-12-19 |
 | ESTIMATE-03B | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (d8ba8a03) | 2026-12-19 |
 | FTR-ESTIMATE (feature) | A | feature review done; fixes in ESTIMATE-07 and 08, then a second full gate | green (full --rust on d8ba8a03: tsc, oxlint, vitest 924, tokens, bundle, rustfmt, specta, clippy, cargo test) | FIX: the estimate is stale after most board writes; a project's agent swap is ignored | feature/EPC-007-ESTIMATE, .worktrees/ESTIMATE-GATE | 2026-12-19 |
-| ESTIMATE-07 | A | review | green (fast; +129 non-test lines) | running | task/ESTIMATE-07, .worktrees/ESTIMATE-07 | 2026-12-19 |
+| ESTIMATE-07 | A | fix by the orchestrator (a152f291: a conflict's fix card refreshes the estimate), fast gate rerun | first run red on one trigger test that passes 3/3 alone; rerun running | FIX (one small gap) | task/ESTIMATE-07, .worktrees/ESTIMATE-07 | 2026-12-19 |
 | ESTIMATE-08 | A | merged | green (fast) | FIX, then SHIP (the fix matches the two findings) | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
