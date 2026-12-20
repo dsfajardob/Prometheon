@@ -334,10 +334,13 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const sessionErrorMessage = useSessionStore((state) => state.errorMessage);
   const gates = useSessionStore((state) => state.gates);
   const gateNotice = useSessionStore((state) => state.gateNotice);
+  // On a cold start the workbench hands the daemon client to the store after this page's own
+  // effects ran: the gates are read when the client is there, not only when the page mounts.
+  const sessionClient = useSessionStore((state) => state.client);
   useEffect(() => {
-    void useSessionStore.getState().loadGates();
-    return (): void => { useSessionStore.getState().clearGateNotice(); };
-  }, []);
+    if (sessionClient !== null) void useSessionStore.getState().loadGates(sessionClient);
+  }, [sessionClient]);
+  useEffect(() => (): void => { useSessionStore.getState().clearGateNotice(); }, []);
 
   const sortedStarterTemplates = useMemo<readonly FlowGraph[]>(
     () => sortFlowTemplates(templates ?? listBuiltInFlowGraphTemplates()),

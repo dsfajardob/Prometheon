@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenGate, Session, SessionCard, SessionTurn } from '@prometheon/contracts';
 import { computeAttentionItems, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
@@ -185,6 +185,24 @@ describe('human gates in the session views', () => {
     expect(posts).toEqual([]);
     expect(patches).toEqual([]);
     expect(screen.queryByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeNull();
+  });
+
+  it('Home mounted before the daemon client arrives reads the gates when it does (a cold start)', async () => {
+    openGates = [gate('select_items', 1)];
+    useSessionStore.setState({ client: null });
+    render(
+      <HomeOverviewPage
+        sessions={[SESSION]} agents={[]} projects={[]} onOpenSession={vi.fn()}
+        onResolveAttention={(id, decision) => useSessionStore.getState().resolveAttentionItem(id, decision)}
+        onOpenProject={vi.fn()} onCreateProject={vi.fn().mockResolvedValue(null)} onDeleteProject={vi.fn().mockResolvedValue(true)}
+      />,
+    );
+    const [item] = computeAttentionItems([SESSION]);
+    // With no gates read the row offers the turn's own action.
+    expect(screen.getByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeTruthy();
+    act(() => { useSessionStore.getState().setClient(createSpec003ApiClient('http://daemon')); });
+    // A select-cards gate is never decided from Home: once it is read the action is gone.
+    await waitFor(() => { expect(screen.queryByTestId(`attention-resolve-${item?.id ?? ''}`)).toBeNull(); });
   });
 
   it('a failed gate read says so with Try again, and the last good list keeps the turn usable', async () => {

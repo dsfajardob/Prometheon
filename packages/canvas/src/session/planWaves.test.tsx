@@ -126,7 +126,7 @@ describe('Plan view', () => {
     fireEvent.click(screen.getByTestId('plan-card-select-C-2'));
     fireEvent.click(screen.getByTestId('plan-card-select-C-3'));
     expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-2').checked).toBe(true);
-    expect(screen.getByTestId('plan-card-later-C-7').textContent).toBe('Put off for later because you chose to.');
+    expect(screen.getByTestId('plan-card-later-C-7').textContent).toBe('Put off for later.');
     expect(screen.getByTestId('plan-card-later-C-8').textContent).toContain('because it waits for C-7');
     expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-8').disabled).toBe(true);
     fireEvent.click(cardEl('C-3'));
