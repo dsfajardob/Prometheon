@@ -940,12 +940,16 @@ impl Driver {
         let feeders = self.feeders(&gate);
         let round = self.state.round;
         let card = gate.card_id.as_ref();
+        // A card that is not open (Done, returned, deferred) does not run again.
+        let open =
+            |id: &CardId| (self.state.open_cards()).any(|o| &o.id == id && !self.state.deferred(o));
         let fed: Vec<UnitSlot> = (self.state.units.iter())
             .filter(|((t, c), u)| {
                 feeders.contains(t)
                     && u.round == round
                     && u.phase == UnitPhase::Succeeded
                     && card.is_none_or(|id| c.is_none() || c.as_ref() == Some(id))
+                    && c.as_ref().is_none_or(open)
             })
             .map(|(slot, _)| slot.clone())
             .collect();
@@ -1689,6 +1693,10 @@ impl Driver {
             }
             // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
+                // Completing a turn already completed changes nothing: never progress.
+                if self.state.completed_this_round(&turn_id) {
+                    return Ok(false);
+                }
                 let step = self.step(&turn_id)?;
                 if step.check_by.is_some() {
                     match self.check_phase(&turn_id, &step).await? {

@@ -238,19 +238,30 @@ impl SessionState {
 
     /// Whether the turn completed this round. A Cards (planning) step that completed once
     /// stays completed: later rounds work on its cards and do not plan them again. A per-card
-    /// turn with a unit to run again this round (a card sent back at its gate) is open again.
+    /// turn with a unit to run again this round (a card sent back at its gate) is open again,
+    /// unless that card is not open (Done, returned to the Backlog, deferred): it will not run.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
         let plans = turn.step.output_kind == Some(OutputKind::Cards);
         let reopened = turn.per_card()
-            && (self.units.iter()).any(|((t, _), u)| {
-                t == &turn.turn_id && u.round == self.round && u.phase == UnitPhase::Retry
+            && (self.units.iter()).any(|((t, c), u)| {
+                t == &turn.turn_id
+                    && u.round == self.round
+                    && u.phase == UnitPhase::Retry
+                    && (self.open_cards()).any(|o| c.as_ref() == Some(&o.id) && !self.deferred(o))
             });
         !reopened
             && self
                 .completed
                 .get(&turn.turn_id)
                 .is_some_and(|r| *r == self.round || plans)
+    }
+
+    /// Whether the turn's completion is already recorded this round: completing it again
+    /// changes nothing (the driver counts it as no progress), also while a unit reopens it.
+    #[must_use]
+    pub fn completed_this_round(&self, turn_id: &TurnId) -> bool {
+        self.completed.get(turn_id) == Some(&self.round)
     }
 
     /// The prerequisite outputs of `turn` that do not exist yet.
