@@ -122,7 +122,8 @@ pub(crate) enum Answer {
     CardDeleted(Result<(), DriverRefusal>),
     /// The delivery's record with its taken-back mark, or why nothing was changed.
     TakenBack(Result<DeliveryRecord, DriverRefusal>),
-    /// The cards went back to the Backlog, or why none did.
+    /// The cards went back to the Backlog (put back after a take-back, or returned by a
+    /// person), or why none did.
     Requeued(Result<(), DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
@@ -511,6 +512,9 @@ struct Driver {
     card_commits: CardCommitsCache,
     /// Runs, merges or deliveries may have moved card branches since they were last read.
     card_git_dirty: bool,
+    /// The runs cut because a person returned their card to the Backlog: their attempt is
+    /// already recorded, and when they end nothing more is.
+    returned_runs: BTreeSet<RunId>,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -544,6 +548,8 @@ const PAUSE_DRAINED: &str =
     "Paused before the step finished; it runs again when the session resumes";
 /// Why stop now cut a run: its next attempt takes over the review gates it waited at.
 const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resumes";
+/// Why a run ended when a person returned its card to the Backlog.
+const RETURNED_CUT: &str = "Stopped: the card was returned to the Backlog";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
 /// `true` when YOLO stopped on a plan limit.
@@ -631,6 +637,9 @@ impl Driver {
             // next start finds it interrupted, its review gates still waiting.
             if self.runs.stopping() {
                 return Ok(());
+            }
+            if self.let_go(&key).await? {
+                continue;
             }
             self.finishing = Some(key.clone());
             let turn_id = key.turn_id.clone();
@@ -1434,6 +1443,7 @@ impl Driver {
             checking: JoinSet::new(),
             card_commits: CardCommitsCache::new(),
             card_git_dirty: true,
+            returned_runs: BTreeSet::new(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1466,6 +1476,26 @@ impl Driver {
             .filter(|c| waiting.contains(&c.id))
         {
             card.column = BoardColumn::Done;
+        }
+        // Cards a person returned to the Backlog in this round stay out of it, as they do
+        // while the driver lives.
+        let mut returned = BTreeSet::new();
+        for event in &log {
+            if let SessionEvent::CardMoved {
+                card_id,
+                reason: Some(CardMoveReason::Returned),
+                ..
+            } = event
+            {
+                returned.insert(card_id.clone());
+            } else if let SessionEvent::RoundStarted { .. } = event {
+                returned.clear();
+            }
+        }
+        for card_id in returned {
+            if let Err(err) = driver.apply(EngineEvent::CardReturned { card_id }) {
+                tracing::warn!(session = %sid, error = %err, "a returned card was left out");
+            }
         }
         driver.recover_take_backs().await;
         driver.recover_deliveries().await;
@@ -1982,10 +2012,8 @@ impl Driver {
             Ok(Answer::TakenBack(self.take_back(&delivery_id).await?))
         } else if let SessionCommand::RequeueTakenBack { card_ids } = command {
             Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
-        } else if let SessionCommand::ReturnCard { .. } = command {
-            Err(DaemonError::BadRequest(
-                "Returning a card to the Backlog is not available yet".to_owned(),
-            ))
+        } else if let SessionCommand::ReturnCard { card_id, comment } = command {
+            Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
         } else if let SessionCommand::DeliveryTimingChanged = command {
             self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
                 .await;
@@ -1995,6 +2023,81 @@ impl Driver {
                 "{command:?} is not delivery work"
             )))
         }
+    }
+
+    /// A person returns the card to the Backlog ([`check_move`] from [`Self::ruled_column`]):
+    /// each run of it going is cut as a cancel cuts a run, its attempt recorded as stopped by
+    /// the return (never retried, holding nothing), then the card moves with its `CardMoved`
+    /// and the engine lets go of it for this round ([`EngineEvent::CardReturned`]). Its branch,
+    /// worktree and commits stay. Refused, with nothing changed, as the rule refuses.
+    async fn return_card(
+        &mut self,
+        card_id: &CardId,
+        comment: Option<String>,
+    ) -> Result<Result<(), DriverRefusal>, DaemonError> {
+        let session = self.session().await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
+        let returned = CardMoveReason::Returned;
+        let ruled = self.ruled_column(card_id, card.column);
+        if let Err(refused) = check_move(returned, Mover::Person, ruled) {
+            return Ok(Err(("card_not_returned", refused.to_string())));
+        }
+        let going: Vec<(UnitKey, RunId)> = (self.run_ids.iter())
+            .filter(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(*run))
+            .map(|(k, run)| (k.clone(), run.clone()))
+            .collect();
+        let mut cut = Vec::new();
+        for (key, run_id) in going {
+            let _ = self.runs.cancel_run(&run_id).await;
+            self.live.remove(&run_id);
+            let text = Some(RETURNED_CUT.to_owned());
+            self.save_attempt(&key, Cp::Failed, text, None).await?;
+            cut.push(run_id);
+        }
+        // Only a written return lets go of its cut runs; else they end as a cancelled run does.
+        let moved = self.move_card(card_id, returned, Mover::Person, comment, None, |_| {});
+        if let Err(refused) = moved.await? {
+            return Ok(Err(("card_not_returned", refused.to_string())));
+        }
+        self.returned_runs.extend(cut);
+        let card_id = card_id.clone();
+        self.apply(EngineEvent::CardReturned { card_id })?;
+        Ok(Ok(()))
+    }
+
+    /// The column the rule decides a person's move of the card from: the stored one, except
+    /// that a card the run works on this round is In progress, wherever the store keeps it
+    /// (the run moves a card only on to Done or Blocked).
+    fn ruled_column(&self, card_id: &CardId, stored: BoardColumn) -> BoardColumn {
+        let round = self.state.round;
+        let open = self.state.open_cards().any(|c| &c.id == card_id);
+        let worked = (self.state.units.iter())
+            .any(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
+        if stored == BoardColumn::Backlog && open && worked {
+            BoardColumn::InProgress
+        } else {
+            stored
+        }
+    }
+
+    /// When the run of `key` that ended was cut by a return to the Backlog: the review gates
+    /// and holds it waited at go with it, and nothing else is recorded. `false` for any other
+    /// run.
+    async fn let_go(&mut self, key: &UnitKey) -> Result<bool, DaemonError> {
+        let Some(run_id) = self.run_ids.get(key).cloned() else {
+            return Ok(false);
+        };
+        if !self.returned_runs.remove(&run_id) {
+            return Ok(false);
+        }
+        let _ = self.runs.attempt_end(&run_id).await;
+        release_run(&self.held, self.store.db(), &self.sid, &run_id).await;
+        self.close_run_gates(key).await?;
+        self.sync_node_gates().await?;
+        self.repairing.remove(key);
+        self.branches.remove(key);
+        Ok(true)
     }
 
     /// Whether the card runs now or is about to: a run of it is going, or its unit of this
@@ -3820,8 +3923,8 @@ impl Driver {
         let session = self.store.db().get_session(&self.sid, None).await?;
         let turn_id = session.and_then(|s| self.card_turn(card_id, &s));
         let text = format!(
-            "{why}. The card waits in Blocked; once that is fixed, the merge is tried again \
-             when the session goes on: then move the card back to In progress"
+            "{why}. The card waits in Blocked until that is fixed; its merge is tried again \
+             when the session goes on"
         );
         let blocked = CardMoveReason::MergeBlocked;
         let moved = self.move_card(card_id, blocked, Mover::Run, None, None, |s| {
@@ -4420,6 +4523,7 @@ impl Driver {
             Mover::Person => Actor::User,
         };
         let (sid, mut outcome) = (self.sid.clone(), None);
+        let in_run = self.ruled_column(card_id, BoardColumn::Backlog) == BoardColumn::InProgress;
         let written = edit_session_logged(
             self.store.db(),
             &self.sid,
@@ -4438,6 +4542,8 @@ impl Driver {
                     reason == CardMoveReason::Requeued && card.taken_back_delivery_id.is_none();
                 let moved = if unmarked {
                     Err(MoveRefused::WrongColumn { reason, from })
+                } else if by == Mover::Person && in_run && from == BoardColumn::Backlog {
+                    check_move(reason, by, BoardColumn::InProgress)
                 } else {
                     check_move(reason, by, from)
                 };

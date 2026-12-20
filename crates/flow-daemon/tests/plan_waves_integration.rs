@@ -25,8 +25,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionId, SessionPlanResponse, SessionStatus, TurnStatus,
+    AgentProfile, BoardColumn, CardId, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
+    HarnessDetection, HarnessId, LoginState, Session, SessionId, SessionPlanResponse,
+    SessionStatus, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -195,14 +196,8 @@ async fn boot(dirs: &Dirs) -> TestResult<(RunningDaemon, Value)> {
     Ok((d, project["id"].clone()))
 }
 
-async fn add_card(
-    d: &RunningDaemon,
-    sid: &str,
-    code: &str,
-    column: &str,
-    deps: &[&str],
-) -> TestResult<String> {
-    let body = json!({"code": code, "title": code, "brief": "", "column": column, "tags": [], "depends_on_codes": deps});
+async fn add_card(d: &RunningDaemon, sid: &str, code: &str, deps: &[&str]) -> TestResult<String> {
+    let body = json!({"code": code, "title": code, "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": deps});
     add_card_body(d, sid, code, body).await
 }
 
@@ -240,9 +235,13 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
     let sid = sid.to_owned();
     let sync = format!("/api/sessions/{sid}/turns/{tid}/sync-cards");
     let draft = |code: &str, dep: &str| json!({"code": code, "title": code, "brief": "", "tags": [], "depends_on_codes": [dep], "size": "M"});
-    add_card(&d, &sid, "A", "Done", &[]).await?;
-    let b = add_card(&d, &sid, "B", "Backlog", &["A"]).await?;
-    let c = add_card(&d, &sid, "C", "Backlog", &["B"]).await?;
+    // A is finished: its work took it to Done (no route moves a card there).
+    let a = CardId::new(add_card(&d, &sid, "A", &[]).await?);
+    let store = d.state().workspaces.open(dirs.1.path()).await?;
+    let session_id = SessionId::new(sid.as_str());
+    support::set_card_column(&store, &session_id, &a, BoardColumn::Done).await?;
+    let b = add_card(&d, &sid, "B", &["A"]).await?;
+    let c = add_card(&d, &sid, "C", &["B"]).await?;
     let card = |id: &str| format!("/api/sessions/{sid}/cards/{id}");
     let deps = |id: &str| format!("{}/dependencies", card(id));
     let cases = [
@@ -380,8 +379,8 @@ async fn dependency_edits_refuse_cycles_and_unknown_cards_and_the_plan_skips_don
         )
     );
     // A deleted card leaves no card waiting for it.
-    let e = add_card(&d, &sid, "E", "Backlog", &[]).await?;
-    add_card(&d, &sid, "F", "Backlog", &["E", "A"]).await?;
+    let e = add_card(&d, &sid, "E", &[]).await?;
+    add_card(&d, &sid, "F", &["E", "A"]).await?;
     let s = ok(&d, Method::DELETE, &card(&e), Value::Null).await?;
     let f = s["cards"]
         .as_array()
@@ -427,8 +426,8 @@ async fn user_cards_skip_the_cards_agent_and_yolo_stops_when_only_later_cards_ar
         .as_str()
         .ok_or("no id")?
         .to_owned();
-    add_card(&d, &sid, "A", "Backlog", &[]).await?;
-    add_card(&d, &sid, "B", "Backlog", &["A"]).await?;
+    add_card(&d, &sid, "A", &[]).await?;
+    add_card(&d, &sid, "B", &["A"]).await?;
     std::fs::write(state.join("go"), "")?;
     let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
     let plan = s
@@ -448,7 +447,7 @@ async fn user_cards_skip_the_cards_agent_and_yolo_stops_when_only_later_cards_ar
     std::fs::write(state.join("reject"), "")?;
     let rejected = ok(&d, Method::POST, "/api/sessions", launch(json!("user"))).await?;
     let rejected = rejected["id"].as_str().ok_or("no id")?;
-    add_card(&d, rejected, "A", "Backlog", &[]).await?;
+    add_card(&d, rejected, "A", &[]).await?;
     let s = wait_for(&d, rejected, |s| s.status == SessionStatus::NeedsYou).await?;
     let spec = s
         .turns

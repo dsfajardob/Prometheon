@@ -4,13 +4,18 @@
     clippy::expect_used,
     clippy::wildcard_enum_match_arm
 )]
+#![cfg(unix)]
 
 //! A card's moves over fake CLIs: the driver writes the card and its `CardMoved` together, the
 //! log is the card's history, and a move never claims a column the card was not in.
 
 mod support;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -20,7 +25,8 @@ use axum::{
 use flow_contracts::{
     Actor, AgentProfile, BoardColumn, CardMoveReason, CliProviderDetector, DeliveryId, EventFilter,
     EventPayload, EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId,
-    LoginState, Session, SessionEvent, SessionStatus,
+    LoginState, Session, SessionCard, SessionEvent, SessionStatus, session_branch_name,
+    session_runtime::OpenGate,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, agent_configs::persist_global_agent_profile_file_first,
@@ -33,17 +39,17 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct FakeHermes;
+/// Detects Hermes at the given script.
+struct FakeHermes(PathBuf);
 
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-harness");
         vec![HarnessDetection {
             harness_id: HarnessId::new("Hermes"),
             installed: true,
             version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(bin),
+            resolved_path: Some(self.0.clone()),
             login: LoginState::SignedIn,
             checked_versions: None,
             checked_version_notice: None,
@@ -73,20 +79,46 @@ async fn send(
     ))
 }
 
-/// A daemon with one flow (a per-card build step; with `held`, a second per-card step that
-/// waits for the user before it starts, so the card cannot pass until the test says so), a
-/// session of it with card C-1 on the Backlog, and the session.
+/// Git in `dir` with no global or system config.
+fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    out.status
+        .success()
+        .then_some(text)
+        .ok_or_else(|| err.into())
+}
+
+/// A daemon whose Hermes adds a line to `work.txt` on each run, with one flow (a per-card
+/// build step; with `held`, a second per-card step that waits for the user before it starts,
+/// so the card cannot pass until the test says so), a session of it with card C-1 on the
+/// Backlog, and the session.
 async fn session_with_a_card(
     data: &Path,
     ws: &Path,
     held: bool,
 ) -> TestResult<(RunningDaemon, Session)> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(data)?;
+    let cli = data.join("hermes");
+    std::fs::write(&cli, "#!/bin/sh\necho work >> work.txt\n")?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
+        git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes)).await?;
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     let agent: AgentProfile = serde_json::from_value(json!({
         "id": "agt_build", "project_id": null, "name": "agt_build", "role": "worker", "avatar_cas_hash": null,
         "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
@@ -225,6 +257,14 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
         "the card entered Done as its move was logged"
     );
 
+    // A Done card is not returned to the Backlog, and nothing is written.
+    let uri = format!("/api/sessions/{}/cards/{}/return", s.id, card.id);
+    let (st, body) = send(&d, Method::POST, &uri, json!({})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let refused = "A card in Done cannot be returned to the Backlog.";
+    assert_eq!(body["detail"], refused);
+    assert_eq!(moves(&d, ws.path(), &s).await?.len(), 1);
+
     // The delivery of its work was taken back: the person puts the card back on the Backlog.
     let store = d.state().workspaces.open(ws.path()).await?;
     let mut marked = store
@@ -256,48 +296,97 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
     Ok(())
 }
 
-/// A column a person changed in the store while the driver held the card is the `from` of the
-/// driver's next move of it, never the column the driver last wrote. (Here the driver's next
-/// pass reads the change before it decides; a change that lands between that read and the
-/// write is refused by the write's version check and decided again.)
+/// The open gate before the held card's second step, once the card's first step passed, and
+/// the card then (still on the Backlog: the run moves it only on to Done).
+async fn held_card(
+    d: &RunningDaemon,
+    ws: &Path,
+    s: &Session,
+) -> TestResult<(OpenGate, SessionCard)> {
+    let store = d.state().workspaces.open(ws).await?;
+    for _ in 0..600 {
+        let gates = store.db().list_gates(Some(&s.id)).await?;
+        if let Some(gate) = gates.into_iter().find_map(|(g, open)| open.then_some(g)) {
+            let read = store.db().get_session(&s.id, None).await?;
+            let card = read
+                .and_then(|r| r.cards.first().cloned())
+                .ok_or("no card")?;
+            assert_eq!(
+                card.column,
+                BoardColumn::Backlog,
+                "the card is held off Done"
+            );
+            return Ok((gate, card));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err("the wait-for-me gate never opened".into())
+}
+
+/// Lets the held card's second step start; the session then completes.
+async fn approve_and_complete(d: &RunningDaemon, s: &Session, gate: &OpenGate) -> TestResult {
+    let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
+    let approve = json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+    let (st, body) = send(d, Method::POST, &uri, approve).await?;
+    assert!(st.is_success(), "{body}");
+    wait_for(d, s, |r| r.status == SessionStatus::Completed).await?;
+    Ok(())
+}
+
+/// A column changed in the store while the driver held the card is the `from` of the driver's
+/// next move of it, never the column the driver last wrote. (Here the driver's next pass reads
+/// the change before it decides; a change that lands between that read and the write is
+/// refused by the write's version check and decided again.)
 #[tokio::test]
 async fn a_column_changed_in_the_store_is_the_from_of_the_drivers_next_move() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
     let (d, s) = session_with_a_card(data.path(), ws.path(), true).await?;
+    let (gate, card) = held_card(&d, ws.path(), &s).await?;
     let store = d.state().workspaces.open(ws.path()).await?;
-    // The card cannot pass its second step until the test approves the gate before it.
-    let mut gate = None;
-    for _ in 0..600 {
-        let gates = store.db().list_gates(Some(&s.id)).await?;
-        gate = gates.into_iter().find_map(|(g, open)| open.then_some(g));
-        if gate.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let gate = gate.ok_or("the wait-for-me gate never opened")?;
-    let read = store
-        .db()
-        .get_session(&s.id, None)
-        .await?
-        .ok_or("no session")?;
-    let card = read.cards.first().ok_or("no card")?;
-    assert_eq!(
-        card.column,
-        BoardColumn::Backlog,
-        "the card is held off Done"
-    );
-    let uri = format!("/api/sessions/{}/cards/{}", s.id, card.id);
-    let (st, body) = send(&d, Method::PATCH, &uri, json!({"column": "ToTest"})).await?;
-    assert!(st.is_success(), "{body}");
-    let uri = format!("/api/sessions/{}/gates/{}/decide", s.id, gate.gate_id);
-    let approve = json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
-    let (st, body) = send(&d, Method::POST, &uri, approve).await?;
-    assert!(st.is_success(), "{body}");
-    wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
+    support::set_card_column(&store, &s.id, &card.id, BoardColumn::ToTest).await?;
+    approve_and_complete(&d, &s, &gate).await?;
     let history = moves(&d, ws.path(), &s).await?;
     let froms: Vec<_> = history.iter().map(|m| (m.1, m.2)).collect();
     assert_eq!(froms, [(BoardColumn::ToTest, BoardColumn::Done)]);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A PATCH that sets a card Done while its work is under way is refused: the run does not drop
+/// the card, which ends merged and Done by its own work, with that one move in its history.
+#[tokio::test]
+async fn a_card_set_done_on_the_board_while_it_works_is_refused_and_finishes() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+        &["commit", "-q", "--allow-empty", "-m", "base"],
+    ] {
+        git(ws.path(), args)?;
+    }
+    let (d, s) = session_with_a_card(data.path(), ws.path(), true).await?;
+    let (gate, card) = held_card(&d, ws.path(), &s).await?;
+    let uri = format!("/api/sessions/{}/cards/{}", s.id, card.id);
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"column": "Done"})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let how = "A card moves when its work moves it; you can return it to the Backlog";
+    assert_eq!(body["detail"], how);
+    approve_and_complete(&d, &s, &gate).await?;
+    let history = moves(&d, ws.path(), &s).await?;
+    let moved: Vec<_> = history.iter().map(|m| (m.1, m.2, m.3)).collect();
+    let finished = Some(CardMoveReason::Finished);
+    assert_eq!(moved, [(BoardColumn::Backlog, BoardColumn::Done, finished)]);
+    let merges = git(
+        ws.path(),
+        &[
+            "log",
+            "--first-parent",
+            "--format=%s",
+            &session_branch_name(&s.id),
+        ],
+    )?;
+    assert!(merges.lines().any(|l| l.contains("C-1")), "{merges}");
     d.shutdown().await;
     Ok(())
 }
