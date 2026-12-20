@@ -7,10 +7,11 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AppetiteChoice, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowGraph,
-    FlowTurnDef, HarnessId, HarnessRegistry, NodeKind, Session, StepId, StepMode,
+    AppetiteChoice, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowGraph, FlowTurnDef,
+    HarnessRegistry, NodeKind, ProjectFlowBinding, Session, StepId, StepMode,
     is_safe_relative_path,
 };
+use flow_engine::project_rules::apply_slot_assignments;
 use flow_engine::session_engine::{
     appetite::{check_plan_fit, parse_size_header},
     appetite_plan::{
@@ -25,14 +26,14 @@ use glob::Pattern;
 
 use crate::{
     session_driver::git_text,
-    session_estimates::{estimate_cards, node_agent},
+    session_estimates::{AgentClis, estimate_cards, node_agent},
     session_storage::checked,
 };
 
 /// What the estimator reads, loaded before the session is edited.
 pub(crate) struct Estimator<'a> {
     pub history: &'a [DoneCardSample],
-    pub harness_of: &'a BTreeMap<AgentId, HarnessId>,
+    pub agents: (&'a AgentClis, &'a [ProjectFlowBinding]),
     pub registry: &'a dyn HarnessRegistry,
 }
 
@@ -58,7 +59,7 @@ pub(crate) fn step_appetite(
     session: &Session,
     step: &FlowTurnDef,
     graph: &FlowGraph,
-    harness_of: Option<&BTreeMap<AgentId, HarnessId>>,
+    agents: Option<(&AgentClis, &[ProjectFlowBinding])>,
     registry: &dyn HarnessRegistry,
 ) -> (Option<ComposedPromptPart>, Option<AppetiteChoice>) {
     let steps = steps_of(session);
@@ -70,6 +71,11 @@ pub(crate) fn step_appetite(
     let per_card = (steps.iter())
         .filter(|s| s.step_mode == Some(StepMode::PerCardLoop))
         .min_by_key(|s| s.order_index);
+    // The agents a run would start: the project's slot assignments are applied first.
+    let (none, mut assigned) = (AgentClis::new(), graph.clone());
+    let (clis, bindings) = agents.unwrap_or((&none, &[]));
+    apply_slot_assignments(&mut assigned, bindings);
+    let graph = &assigned;
     let owner = per_card.and_then(|s| route_of(graph, &s.id, None, None).into_iter().next());
     let own = |id: &StepId| {
         (graph.nodes.iter())
@@ -78,9 +84,7 @@ pub(crate) fn step_appetite(
             .map(|n| n.id.clone())
     };
     let node = owner.map(|o| o.node_id).or_else(|| own(&step.id));
-    let none = BTreeMap::new();
-    let harness =
-        node.and_then(|n| node_agent(session, graph, &n, harness_of.unwrap_or(&none)).harness_id);
+    let harness = node.and_then(|n| node_agent(Some(session), graph, &n, clis).harness_id);
     let defaults = harness.and_then(|h| registry.estimate_defaults(&h));
     let part = appetite_part(role, held.or(store), &policy_of(session), defaults.as_ref());
     (part, store)
@@ -228,8 +232,8 @@ pub(crate) fn fit_plan(
     let picked = order
         .iter()
         .filter_map(|id| session.cards.iter().find(|c| &c.id == id));
-    let (history, harness_of) = (estimator.history, estimator.harness_of);
-    let estimates = estimate_cards(session, picked, history, harness_of, estimator.registry);
+    let (history, agents) = (estimator.history, estimator.agents);
+    let estimates = estimate_cards(session, picked, history, agents, estimator.registry);
     let cards: Vec<_> = (order.iter())
         .filter_map(|id| estimates.get(id).map(|e| (id.clone(), e)))
         .collect();

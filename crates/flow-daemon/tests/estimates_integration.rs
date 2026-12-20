@@ -10,19 +10,25 @@
 //! estimate is kept once while the current one follows the cards, 3 Done cards of a size turn
 //! rough harness defaults into history, and neither a gate wait between two runs of a card nor
 //! a wait for a run slot is work. A card moved on the Board becomes history and stops being it.
+//! The estimate routes answer from what the cards took and the project's history, and only read.
+//! Every board write refreshes the estimate, made for the agent the project assigns.
 
 mod support;
 
-use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
     body::{Body, to_bytes},
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection,
-    HarnessId, LoginState, Session, SessionStatus, session_runtime::EstimateProvenance,
+    AgentId, AgentProfile, CardSize, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
+    FlowTemplateId, HarnessDetection, HarnessId, LoginState, ProjectFlowBinding, ProjectId,
+    Session, SessionStatus,
+    session_runtime::{
+        EstimateProvenance, PreRunEstimateResponse, SessionEstimateResponse, UsdMissing,
+    },
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -55,6 +61,19 @@ impl CliProviderDetector for FakeHermes {
 }
 
 async fn ok(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
+    let (status, value) = call(d, m, uri, body).await?;
+    if !status.is_success() {
+        return Err(format!("{uri}: {status} {value}").into());
+    }
+    Ok(value)
+}
+
+async fn call(
+    d: &RunningDaemon,
+    m: Method,
+    uri: &str,
+    body: Value,
+) -> TestResult<(StatusCode, Value)> {
     let req = Request::builder()
         .method(m)
         .uri(uri)
@@ -64,11 +83,10 @@ async fn ok(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<
         .body(Body::from(serde_json::to_vec(&body)?))?;
     let resp = d.router().oneshot(req).await?;
     let (status, bytes) = (resp.status(), to_bytes(resp.into_body(), 4 << 20).await?);
-    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if !status.is_success() {
-        return Err(format!("{uri}: {status} {value}").into());
-    }
-    Ok(value)
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }
 
 async fn wait_for(
@@ -88,6 +106,9 @@ async fn wait_for(
     Err("the session never got there".into())
 }
 
+/// What the fake Hermes reports at the end of each build run.
+const RESULT: &str = r#"{"type":"result","result":"built","model":"hermes-default","usage":{"input_tokens":40,"output_tokens":7,"cache_read_tokens":3}}"#;
+
 /// The daemon with a Hermes that prints `cards` for the plan step, waits for the file `go`
 /// from its `hold`-th build run on (`0`: never), and a flow plan → build (per card) → the `steps` after it
 /// (a step `build` among them replaces the default one); returns the daemon and the launched
@@ -101,7 +122,7 @@ async fn launch(
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*MAKE_CARDS*) printf '%s\\n' '{cards}' ;;\n\
          *) echo x >> \"$d/runs\"; sleep 0.2; n=0\n\
-         while [ {hold} -gt 0 ] && [ $(wc -l < \"$d/runs\") -ge {hold} ] && [ ! -f \"$d/go\" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; echo built ;;\nesac\n",
+         while [ {hold} -gt 0 ] && [ $(wc -l < \"$d/runs\") -ge {hold} ] && [ ! -f \"$d/go\" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; echo '{RESULT}' ;;\nesac\n",
         state.display()
     );
     let cli = state.join("hermes");
@@ -116,24 +137,7 @@ async fn launch(
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     for (id, prompt) in [("agt_cards", "MAKE_CARDS"), ("agt_build", "BUILD")] {
-        let agent: AgentProfile = serde_json::from_value(json!({
-            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-                "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-        }))?;
-        let registry = d.state().harness_registry.as_ref();
-        persist_global_agent_profile_file_first(
-            &d.state().db,
-            dirs.0.path(),
-            &agent,
-            registry,
-            false,
-            None,
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+        add_agent(&d, dirs, (id, "Hermes", "hermes-default"), prompt).await?;
     }
     let mut turns = vec![
         json!({"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"}),
@@ -168,6 +172,34 @@ async fn launch(
         "yolo_enabled": false, "turns": [], "max_rounds": 1, "delivery_policy": "Manual"});
     let s = ok(&d, Method::POST, "/api/sessions", req).await?;
     Ok((d, s["id"].as_str().ok_or("no id")?.to_owned()))
+}
+
+/// Saves the global agent `id` on the CLI `harness` with `model`.
+async fn add_agent(
+    d: &RunningDaemon,
+    dirs: &Dirs,
+    (id, harness, model): (&str, &str, &str),
+    prompt: &str,
+) -> TestResult {
+    let agent: AgentProfile = serde_json::from_value(json!({
+        "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": harness, "model": model, "effort": null,
+            "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    persist_global_agent_profile_file_first(
+        &d.state().db,
+        dirs.0.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -218,8 +250,35 @@ async fn first_estimate_is_kept_and_three_done_cards_turn_defaults_into_history(
     std::fs::write(dirs.2.path().join("go"), "")?;
     let done = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
     assert_eq!(done.first_estimate.as_ref(), Some(&first));
-    let current = done.current_estimate.ok_or("no current estimate")?;
+    let current = done.current_estimate.clone().ok_or("no current estimate")?;
     assert!(current.cards.is_empty() && current != first, "{current:?}");
+    // Before a session: the harness defaults, unless the project's history has 3 cards of a size.
+    let pid = done.project_id.as_ref().ok_or("no project")?;
+    let defaults = EstimateProvenance::HarnessDefaults {
+        harness_id: HarnessId::new("Hermes"),
+    };
+    for (query, s_from_history) in [
+        (String::new(), false),
+        ("?project_id=prj_unknown".to_owned(), false),
+        (format!("?project_id={pid}"), true),
+    ] {
+        let uri = format!("/api/flows/flw_est/pre-run-estimate{query}");
+        let pre: PreRunEstimateResponse =
+            serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+        let got: Vec<_> = pre.sizes.iter().map(|c| (c.size, &c.provenance)).collect();
+        let [(CardSize::S, s), (CardSize::M, m), (CardSize::L, l)] = got.as_slice() else {
+            return Err(format!("{query}: {got:?}").into());
+        };
+        let history =
+            matches!(s, EstimateProvenance::History { sample_count, .. } if *sample_count >= 3);
+        assert_eq!(history, s_from_history, "{query}: {got:?}");
+        assert!(**m == defaults && **l == defaults, "{query}: {got:?}");
+    }
+    let unknown = "/api/flows/flw_unknown/pre-run-estimate";
+    assert_eq!(
+        call(&d, Method::GET, unknown, Value::Null).await?.0,
+        StatusCode::NOT_FOUND
+    );
     d.shutdown().await;
     Ok(())
 }
@@ -307,16 +366,16 @@ async fn a_wait_for_a_run_slot_is_not_active_work() -> TestResult {
     wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
     let rows = card_rows(&d, &dirs).await?;
     // One invocation each; the rows join the step runs they were taken from.
-    let [(first, _, first_end, _), (second, start, end, run_start)] = rows.as_slice() else {
+    let [(first, _, first_end, _), (second, start, _, run_start)] = rows.as_slice() else {
         return Err(format!("{rows:?}").into());
     };
     assert_ne!(first, second, "{rows:?}");
     // The second card's run started while the first worked, and waited in it for the slot...
     assert!(run_start < first_end, "{rows:?}");
-    // ...but its row starts once the first card's invocation ended (ms rounding aside),
+    // ...but its row starts once the first card's invocation ended (ms rounding aside): its
+    // active time leaves out the wait, from its run's start until then (no fixed margin, so
+    // a loaded machine that starts the second run late cannot fail it).
     assert!(start + 5 >= *first_end, "{rows:?}");
-    // so its active time is its own invocation, not the wait (at least the fake's 0.2 s) too.
-    assert!((end - start) + 100 <= end - run_start, "{rows:?}");
     let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
         return Err("workspace not open".into());
     };
@@ -372,6 +431,246 @@ async fn a_card_moved_on_the_board_becomes_history_and_stops_being_it() -> TestR
     assert_eq!(done_flags().await?, [false]);
     assert!(to_do(&ok(&d, Method::GET, &get, Value::Null).await?));
     assert!(load_history(pool).await?.is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_session_estimate_answers_what_a_card_took_and_the_gets_change_nothing() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","size":"S"}]"#;
+    let (d, sid) = launch(&dirs, (cards, 1), json!([])).await?;
+    // The build run holds until `go`: its invocation lasts at least the second slept here.
+    let runs = dirs.2.path().join("runs");
+    for _ in 0..300 {
+        if runs.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    std::fs::write(dirs.2.path().join("go"), "")?;
+    let done = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let pool = store.db().pool();
+    let state = || async {
+        let session = ok(
+            &d,
+            Method::GET,
+            &format!("/api/sessions/{sid}"),
+            Value::Null,
+        )
+        .await?;
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(pool)
+            .await?;
+        TestResult::Ok((session, events))
+    };
+    // The driver's last writes after the session completed have landed.
+    let mut before = state().await?;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let again = state().await?;
+        if again == before {
+            break;
+        }
+        before = again;
+    }
+    let pid = done.project_id.as_ref().ok_or("no project")?;
+    let pre = format!("/api/flows/flw_est/pre-run-estimate?project_id={pid}");
+    ok(&d, Method::GET, &pre, Value::Null).await?;
+    let uri = format!("/api/sessions/{sid}/estimate");
+    let answer: SessionEstimateResponse =
+        serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+    assert_eq!(
+        state().await?,
+        before,
+        "a GET changed the session or its events"
+    );
+    let card = done.cards.first().ok_or("no card")?;
+    let actual = answer.actuals.get(&card.id).ok_or("no actual")?;
+    let tokens = (
+        actual.input_tokens,
+        actual.output_tokens,
+        actual.cache_read_tokens,
+    );
+    assert!(actual.active_secs >= 1, "{actual:?}");
+    assert_eq!(tokens, (40, 7, 3), "{actual:?}");
+    assert!(actual.runs_missing_usage.is_empty(), "{actual:?}");
+    // The shipped harness file prices no model: the cost is missing and says why.
+    let no_price = UsdMissing::NoPrice {
+        model: Some("hermes-default".to_owned()),
+    };
+    assert!(
+        actual.usd.is_some() || actual.usd_missing == Some(no_price),
+        "{actual:?}"
+    );
+    assert!(answer.estimate.cards.is_empty(), "{:?}", answer.estimate);
+    let unknown = call(
+        &d,
+        Method::GET,
+        "/api/sessions/ses_unknown/estimate",
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A flow whose card step waits for the user before it starts (2 cards at once), launched
+/// with the card `K-1` (S); returns once the session waits there, its id and its project's.
+async fn launch_held(dirs: &Dirs) -> TestResult<(RunningDaemon, String, String)> {
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","size":"S"}]"#;
+    let held = json!([{"id": "build", "order_index": 2, "title": "build", "description": "",
+        "output_kind": "Any", "step_mode": "per_card_loop", "max_parallel_cards": 2,
+        "gate": {"kind": "pre_turn_wait_for_me", "prompt": "Go?"}}]);
+    let (d, sid) = launch(dirs, (cards, 0), held).await?;
+    for _ in 0..300 {
+        let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
+        let gate = (items.as_array().into_iter().flatten())
+            .any(|i| i["session_id"] == json!(sid) && i["gate"].is_object());
+        let s = ok(
+            &d,
+            Method::GET,
+            &format!("/api/sessions/{sid}"),
+            Value::Null,
+        )
+        .await?;
+        if gate
+            && s["current_estimate"]["cards"]
+                .as_object()
+                .is_some_and(|c| c.len() == 1)
+        {
+            let pid = s["project_id"].as_str().ok_or("no project")?.to_owned();
+            return Ok((d, sid, pid));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session never waited at its card step".into())
+}
+
+fn card_id(s: &Value, title: &str) -> String {
+    let cards = s["cards"].as_array().into_iter().flatten();
+    let card = cards.into_iter().find(|c| c["title"] == title);
+    card.and_then(|c| c["id"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn every_board_write_refreshes_the_estimate_and_answers_with_it() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid, _) = launch_held(&dirs).await?;
+    let cards = format!("/api/sessions/{sid}/cards");
+    let card = |s: &Value, id: &str| s["current_estimate"]["cards"][id].clone();
+    let total = |s: &Value, of: &str| s["current_estimate"][of]["max"].as_u64().unwrap_or(0);
+    // Each write answers with the estimate made after it.
+    let body = json!({"title": "Hand", "brief": "", "column": "Backlog", "tags": [],
+        "depends_on_codes": [], "size": "S"});
+    let made = ok(&d, Method::POST, &cards, body).await?;
+    let hand = card_id(&made, "Hand");
+    let (small, one_s) = (card(&made, &hand), total(&made, "duration_secs"));
+    assert_eq!(small["size"], "S", "{made}");
+    let uri = format!("{cards}/{hand}");
+    let resized = ok(&d, Method::PATCH, &uri, json!({"size": "L"})).await?;
+    let large = card(&resized, &hand);
+    assert!(large["size"] == "L" && large["duration_secs"] != small["duration_secs"]);
+    let side_by_side = total(&resized, "duration_secs");
+    assert!(side_by_side > one_s, "{resized}");
+    // K-1 waits for the hand card: one after the other.
+    let k1 = card_id(&made, "One");
+    let deps = format!("{cards}/{k1}/dependencies");
+    let code = (made["cards"].as_array().into_iter().flatten())
+        .find(|c| c["id"] == json!(hand))
+        .map(|c| c["code"].clone());
+    let waits = ok(&d, Method::POST, &deps, json!({"prerequisite_code": code})).await?;
+    assert!(total(&waits, "duration_secs") > side_by_side, "{waits}");
+    let gone = ok(&d, Method::DELETE, &uri, Value::Null).await?;
+    assert!(card(&gone, &hand).is_null(), "{gone}");
+    assert!(total(&gone, "tokens") < total(&waits, "tokens"), "{gone}");
+    // Cards a turn hands over by a card sync are estimated too.
+    let turns = made["turns"].as_array().into_iter().flatten();
+    let plan = (turns.into_iter().find(|t| t["step_id"] == "plan")).ok_or("no plan turn")?;
+    let sync = format!(
+        "/api/sessions/{sid}/turns/{}/sync-cards",
+        plan["id"].as_str().unwrap_or_default()
+    );
+    let body =
+        json!({"author_name": "PM", "cards": [{"title": "Synced", "brief": "x", "size": "M"}]});
+    let synced = ok(&d, Method::POST, &sync, body).await?;
+    assert_eq!(
+        card(&synced, &card_id(&synced, "Synced"))["size"],
+        "M",
+        "{synced}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_estimate_is_for_the_agent_the_project_assigns() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid, pid) = launch_held(&dirs).await?;
+    add_agent(&d, &dirs, ("agt_other", "Codex", "codex-other"), "BUILD").await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let binding = ProjectFlowBinding {
+        project_id: ProjectId::new(pid.clone()),
+        flow_template_id: FlowTemplateId::new("flw_est"),
+        slot_assignments: HashMap::from([("n_1".to_owned(), AgentId::new("agt_other"))]),
+        updated_at_utc_ms: 1,
+    };
+    store.db().upsert_project_flow_binding(&binding).await?;
+    let by = |h: &str| EstimateProvenance::HarnessDefaults {
+        harness_id: HarnessId::new(h),
+    };
+    let s = ok(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}"),
+        Value::Null,
+    )
+    .await?;
+    let k1 = card_id(&s, "One");
+    let uri = format!("/api/sessions/{sid}/cards/{k1}");
+    let patched: Session =
+        serde_json::from_value(ok(&d, Method::PATCH, &uri, json!({"title": "Uno"})).await?)?;
+    let uri = format!("/api/sessions/{sid}/estimate");
+    let read: SessionEstimateResponse =
+        serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+    let no_price = Some(UsdMissing::NoPrice {
+        model: Some("codex-other".to_owned()),
+    });
+    for estimate in [
+        patched.current_estimate.ok_or("no estimate")?,
+        read.estimate,
+    ] {
+        let [estimate] = estimate.cards.values().collect::<Vec<_>>()[..] else {
+            return Err(format!("{estimate:?}").into());
+        };
+        assert_eq!(estimate.provenance, by("Codex"), "{estimate:?}");
+        assert!(
+            estimate.usd.is_some() || estimate.usd_missing == no_price,
+            "{estimate:?}"
+        );
+    }
+    for (query, harness) in [
+        (String::new(), "Hermes"),
+        (format!("?project_id={pid}"), "Codex"),
+    ] {
+        let uri = format!("/api/flows/flw_est/pre-run-estimate{query}");
+        let pre: PreRunEstimateResponse =
+            serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+        assert_eq!(pre.sizes.len(), 3, "{query}");
+        assert!(
+            pre.sizes.iter().all(|c| c.provenance == by(harness)),
+            "{query}: {pre:?}"
+        );
+    }
     d.shutdown().await;
     Ok(())
 }

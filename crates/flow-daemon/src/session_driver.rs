@@ -2826,7 +2826,10 @@ impl Driver {
         self.event(brought, None).await?;
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } => {
-                add_fix_card(self.store.db(), &session, &folder, files).await?
+                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // The fix card is new work: the estimate takes it in.
+                Box::pin(self.refresh_estimate()).await;
+                added
             }
             MergeOutcome::Merged { .. } | MergeOutcome::NothingToMerge => {
                 (CardId::generate(), String::new())
@@ -2954,13 +2957,12 @@ impl Driver {
             .collect();
         // A spec or planning step hears the appetite; a planning step of a session held to no
         // size yet takes Medium first (SIZE-02).
-        if self.harness_of.is_none() {
-            let root = &self.store.paths().workspace_root;
-            self.harness_of = Box::pin(self.runs.agent_harnesses(root)).await.ok();
-        }
+        let root = &self.store.paths().workspace_root;
+        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok();
         let (appetite, first_size) = (session.as_ref()).map_or((None, None), |s| {
-            let harnesses = (self.harness_of.as_ref(), self.runs.harnesses());
-            crate::appetite_planning::step_appetite(s, &step, &self.graph, harnesses.0, harnesses.1)
+            let agents = agents.as_ref().map(|(clis, b)| (clis, b.as_slice()));
+            let registry = self.runs.harnesses();
+            crate::appetite_planning::step_appetite(s, &step, &self.graph, agents, registry)
         });
         if let Some(size) = first_size {
             let stored = self.edit(|s| {
@@ -3881,23 +3883,13 @@ impl Driver {
             tracing::warn!(session = %self.sid, error = %err, "estimate history not read");
             Vec::new()
         });
-        let read = match self.harness_of {
-            Some(_) => None,
-            None => Box::pin(
-                self.runs
-                    .agent_harnesses(&self.store.paths().workspace_root),
-            )
-            .await
-            .ok(),
-        };
-        let none = BTreeMap::new();
-        let harness_of = (self.harness_of.as_ref())
-            .or(read.as_ref())
-            .unwrap_or(&none);
+        let root = &self.store.paths().workspace_root;
+        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await;
+        let (clis, bindings) = agents.ok().unwrap_or_default();
         let registry = self.runs.harnesses();
         let estimator = crate::appetite_planning::Estimator {
             history: &history,
-            harness_of,
+            agents: (&clis, &bindings),
             registry,
         };
         let (mut refused, mut note) = (None, None);
@@ -4348,8 +4340,7 @@ impl Driver {
         if let Err(err) = stored.await {
             tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
         }
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
         Box::pin(self.warn_appetite()).await;
     }
 
@@ -4385,9 +4376,7 @@ impl Driver {
     }
 
     async fn refresh_estimate(&self) {
-        let harness_of = self.harness_of.as_ref();
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, harness_of)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(
