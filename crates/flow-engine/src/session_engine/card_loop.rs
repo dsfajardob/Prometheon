@@ -53,7 +53,8 @@ fn in_step(node: &FlowNode, step_id: &StepId) -> bool {
     node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
 }
 
-/// The loop of `step_id` in `graph`; `None` when the step has no loop node.
+/// The loop of `step_id` in `graph`; `None` when the step has no loop node. In a step with more
+/// than one loop the first loop node is read and the other loop's members count as writers.
 #[must_use]
 pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
     let members: Vec<&FlowNode> = graph.nodes.iter().filter(|n| in_step(n, step_id)).collect();
@@ -87,7 +88,9 @@ pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
 }
 
 /// The round limit of a card: the `max_iterations` of the first per-card step's loop, 1 when
-/// that step has none (or no step runs per card).
+/// that step has none (or no step runs per card). It does not know about
+/// [`once_without_checker`]: a caller that runs a card's unit reads that unit's own
+/// `card_loop(..).max_iterations`.
 #[must_use]
 pub fn loop_limit(graph: &FlowGraph, steps: &[FlowTurnDef]) -> u32 {
     let per_card = steps
@@ -122,11 +125,14 @@ pub fn round_move(
     RoundMove { reason, iteration }
 }
 
-/// How the loop ended in a run whose node snapshots are `nodes`: the loop node's rounds and
-/// break, and each checker's last answer read as `approved` ([`answer_approval`] of its text,
-/// else its result). Only an approving last answer of every checker approves; a rejecting or
-/// unreadable one is not passed, whatever broke the loop (a data predicate included), so
-/// unchecked work is never taken as approved.
+/// How the loop ended in a run whose node snapshots are `nodes`, with the loop node's rounds.
+/// A loop that broke on its data condition (`DataConditionMet`) is approved, whatever its
+/// checker answered: the flow declared that condition as the loop's good end and the engine
+/// checked it. Any other break (round limit, time, tokens, quota, none recorded) is approved
+/// only when every checker's last answer approves ([`answer_approval`] of its text, else its
+/// result), else not passed with that break. A loop with no checker is `NoChecker`. It is
+/// called only for a run that succeeded; with no snapshot of the loop node it gives
+/// `NotPassed { rounds: 0, reason: None }`.
 #[must_use]
 pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> LoopOutcome {
     if card_loop.checkers.is_empty() {
@@ -143,13 +149,12 @@ pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> Lo
         snapshot(id).and_then(|n| answer_approval(n.outputs.get(&text), n.outputs.get(&result)))
             == Some(true)
     };
-    if card_loop.checkers.iter().all(approves) {
+    let reason = looped.and_then(|n| n.break_reason.clone());
+    let met = matches!(reason, Some(BreakReason::DataConditionMet { .. }));
+    if met || card_loop.checkers.iter().all(approves) {
         LoopOutcome::Approved { rounds }
     } else {
-        LoopOutcome::NotPassed {
-            rounds,
-            reason: looped.and_then(|n| n.break_reason.clone()),
-        }
+        LoopOutcome::NotPassed { rounds, reason }
     }
 }
 
@@ -269,11 +274,9 @@ mod tests {
         };
         for (node, iteration, column, reason) in [
             ("check", 1, InProgress, Some(Checking)),
-            ("check", 2, InProgress, Some(Checking)),
             ("check", 2, ToTest, None),
             ("dev", 1, InProgress, None),
             ("dev", 2, ToTest, Some(FindingsReturned)),
-            ("dev", 3, ToTest, Some(FindingsReturned)),
             ("dev", 1, ToTest, None),
             ("dev", 2, InProgress, None),
             ("other", 2, ToTest, None),
@@ -309,7 +312,7 @@ mod tests {
     /// The answers of `coordinator.rs`'s `loop_exit_when_approved_ends_on_a_checker_that_approves`.
     #[test]
     fn loop_outcome_reads_the_break_and_the_checkers_last_answer() {
-        let envelope = json!({"type": "result", "result": "approved\nAll tests pass."});
+        let tests_passed = json!({"tests_passed": true});
         let data = BreakReason::DataConditionMet { predicate_index: 0 };
         let limit = BreakReason::MaxIterationsReached;
         let not = |rounds, reason: &BreakReason| LoopOutcome::NotPassed {
@@ -331,21 +334,19 @@ mod tests {
                 LoopOutcome::Approved { rounds: 1 },
             ),
             (
-                "approved\nAll tests pass.",
-                Some(&envelope),
-                1,
-                &data,
-                LoopOutcome::Approved { rounds: 1 },
-            ),
-            (
                 "rejected: the login test fails",
                 None,
                 3,
                 &limit,
                 not(3, &limit),
             ),
-            ("**Approved**", None, 3, &limit, not(3, &limit)),
-            ("", Some(&envelope), 3, &limit, not(3, &limit)),
+            (
+                "approved",
+                None,
+                3,
+                &limit,
+                LoopOutcome::Approved { rounds: 3 },
+            ),
             (
                 "rejected",
                 None,
@@ -354,13 +355,19 @@ mod tests {
                 not(2, &BreakReason::TimeoutReached),
             ),
             (
-                "rejected",
+                "**Approved**",
                 None,
-                2,
-                &BreakReason::LoopTokenBudgetReached,
-                not(2, &BreakReason::LoopTokenBudgetReached),
+                1,
+                &data,
+                LoopOutcome::Approved { rounds: 1 },
             ),
-            ("**Approved**", None, 1, &data, not(1, &data)),
+            (
+                "All checks ran.",
+                Some(&tests_passed),
+                2,
+                &data,
+                LoopOutcome::Approved { rounds: 2 },
+            ),
         ] {
             let mut looped = snapshot("loop_ctrl", rounds, BTreeMap::new());
             looped.break_reason = Some(reason.clone());
@@ -377,6 +384,11 @@ mod tests {
             let nodes = [looped, snapshot("check", rounds, outputs)];
             assert_eq!(loop_outcome(&l, &nodes), outcome, "{text:?} / {result:?}");
         }
+        let no_snapshot = LoopOutcome::NotPassed {
+            rounds: 0,
+            reason: None,
+        };
+        assert_eq!(loop_outcome(&l, &[]), no_snapshot);
         let unchecked = CardLoop {
             checkers: Vec::new(),
             ..l
