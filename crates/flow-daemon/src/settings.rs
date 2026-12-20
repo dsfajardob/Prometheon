@@ -206,6 +206,13 @@ async fn read_settings_raw(path: &Path) -> Result<Option<String>, Spec002ApiErro
     }
 }
 
+fn corrupt_settings_error(path: &Path, err: &serde_json::Error) -> Spec002ApiError {
+    Spec002ApiError::internal(format!(
+        "Cannot read settings file '{}' because it is not valid JSON ({err}). Fix its JSON syntax or remove the file, then try again.",
+        path.display()
+    ))
+}
+
 /// The settings file as a JSON object, `None` when there is none. A file that does not parse is
 /// an error (it is never replaced), and one stamped with a newer `schema_version` than
 /// [`SETTINGS_SCHEMA_VERSION`] is refused (409) so this version never writes over it.
@@ -213,9 +220,8 @@ async fn read_settings_file(path: &Path) -> Result<Option<Map<String, Value>>, S
     let Some(text) = read_settings_raw(path).await? else {
         return Ok(None);
     };
-    let stored = serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
-        Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-    })?;
+    let stored = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(path, &err))?;
     refuse_newer_file(
         &stored,
         &path.display().to_string(),
@@ -231,11 +237,11 @@ async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettings>
 /// The user's settings as stored, read key by key; the defaults when no file exists. Writes
 /// nothing.
 pub(crate) async fn read_user_settings(data_dir: &Path) -> Result<AppSettings, Spec002ApiError> {
-    let Some(raw) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+    let path = settings_file_path(data_dir);
+    let Some(raw) = read_settings_raw(&path).await? else {
         return Ok(AppSettings::default());
     };
-    parse_settings_lenient(&raw)
-        .map_err(|err| Spec002ApiError::internal(format!("Failed to parse settings file: {err}")))
+    parse_settings_lenient(&raw).map_err(|err| corrupt_settings_error(&path, &err))
 }
 
 /// Reads the settings file key by key: a key whose value does not parse (an enum value a newer
@@ -427,12 +433,12 @@ fn held_in(file: &Map<String, Value>) -> Option<i64> {
 /// # Errors
 /// The settings file cannot be read or does not parse.
 pub(crate) async fn read_triggers_hold(data_dir: &Path) -> Result<Option<i64>, Spec002ApiError> {
-    let Some(text) = read_settings_raw(&settings_file_path(data_dir)).await? else {
+    let path = settings_file_path(data_dir);
+    let Some(text) = read_settings_raw(&path).await? else {
         return Ok(None);
     };
-    let file = serde_json::from_str::<Map<String, Value>>(&text).map_err(|err| {
-        Spec002ApiError::internal(format!("Failed to parse existing settings file: {err}"))
-    })?;
+    let file = serde_json::from_str::<Map<String, Value>>(&text)
+        .map_err(|err| corrupt_settings_error(&path, &err))?;
     Ok(held_in(&file))
 }
 

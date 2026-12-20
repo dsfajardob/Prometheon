@@ -4,12 +4,13 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 in progress (`B0-00`, `B0-01` done; `B0-06` gating; `B0-02`, `B0-04` queued; next: `B0-05`, `B0-03`, then B1 EPC-010).
+- B0 in progress (`B0-00`, `B0-01`, `B0-06` done; `B0-02` gating; `B0-04` queued; next: `dev` sync, `B0-05`, `B0-03`, then B1 EPC-010).
 - No sub-agents running.
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint 1.97.0` warnings on `dev@52294eaa` (`--fast` gate exit 0; `7ecf11c7`).
-- `B0-01` — Dropped unconfirmed `--allowed-tools` from `AntigravityHarness`, set `checked_versions: "1.6.1"` (`--fast` gate exit 0; merged in this commit).
+- `B0-01` — Dropped unconfirmed `--allowed-tools` from `AntigravityHarness`, set `checked_versions: "1.6.1"` (`--fast` gate exit 0; `ffafd716`).
+- `B0-06` — Clear error naming `settings.json` path and recovery steps when corrupt on resume (`--fast` gate exit 0; merged in this commit).
 
 ## Ready for Line A review
 - `B0-00` (pre-existing `oxlint 1.97.0` fixes, 1 line each): `packages/canvas/src/session/{sessionBreakpoints.test.tsx,SessionGraphView.tsx,NewSessionModal.tsx}`, `packages/domain/src/desktopNotifications.test.ts`.
@@ -26,7 +27,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | ~11 | 2 | 18% | in progress | now | 2026-12-19 |
+| B0 | — | Setup, flaky tests, backlog | ~11 | 3 | 27% | in progress | now | 2026-12-19 |
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | queued | now | 2026-12-19 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
@@ -47,8 +48,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| B0-02 | B | implementing | — | — | task/B0-02 | 2026-12-19 |
-| B0-06 | B | gate | — | — | task/B0-06 | 2026-12-19 |
+| B0-02 | B | gate | — | — | task/B0-02 | 2026-12-19 |
 | B0-04 | B | queued | — | — | task/B0-04 | 2026-12-19 |
 
 ## Ledger
