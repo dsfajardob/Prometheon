@@ -263,7 +263,8 @@ impl SessionState {
     }
 
     /// Whether the unit passed and, for a reviewing turn, its verdict approved it. Passing
-    /// the output check alone is no approval.
+    /// the output check alone is no approval. A per-card unit of a turn that hands in no
+    /// verdict is approved unless a verdict on it rejected (its loop ended not passed).
     #[must_use]
     pub fn approved(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
         self.current_unit(&turn.turn_id, card_id).is_some_and(|u| {
@@ -272,8 +273,14 @@ impl SessionState {
                 card_id: card_id.cloned(),
                 attempt: u.attempt,
             };
+            let verdict = self.verdicts.get(&key).copied();
+            let rejected = card_id.is_some() && verdict == Some(false);
             u.phase == UnitPhase::Succeeded
-                && (!turn.reviews() || self.verdicts.get(&key) == Some(&true))
+                && if turn.reviews() {
+                    verdict == Some(true)
+                } else {
+                    !rejected
+                }
         })
     }
 
@@ -648,6 +655,39 @@ mod tests {
             }
         };
         commands.filter_map(start).collect()
+    }
+
+    /// A rejecting verdict on a per-card unit of a step that hands in no verdict (its loop
+    /// ended not passed) is no approval: the card is sent back and never moved to Done. An
+    /// approving verdict, or none, approves it as a passing output check does.
+    #[test]
+    fn a_rejecting_verdict_on_a_code_card_is_no_approval() -> Res<()> {
+        let code = json!({"step_mode": "per_card_loop", "output_kind": "Code"});
+        for verdict in [Some(false), Some(true), None] {
+            let rounds = NonZeroU32::MIN;
+            let s = SessionState::new(vec![turn("build", 1, code.clone())?], rounds);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let k = key("build", Some("A"), 1)?;
+            let mut s = pass(s, &k)?;
+            if let Some(approved) = verdict {
+                s = run(
+                    s,
+                    &[EngineEvent::VerdictGiven {
+                        key: k.clone(),
+                        approved,
+                    }],
+                )?;
+            }
+            let card_id = k.card_id.clone().ok_or("A")?;
+            let to_done = EngineCommand::MoveCard {
+                card_id: card_id.clone(),
+                to: BoardColumn::Done,
+            };
+            let approves = verdict != Some(false);
+            assert_eq!(s.sent_back(&card_id, u32::MAX), !approves, "{verdict:?}");
+            assert_eq!(decide(&s).contains(&to_done), approves, "{verdict:?}");
+        }
+        Ok(())
     }
 
     /// A card returned while its unit runs leaves the round: its place goes to the next card,

@@ -755,7 +755,7 @@ impl Lab {
         for step in steps {
             self.may_go_on(&mut p).await;
             match step {
-                LabPlanStep::Cell(planned) => self.cell(planned, &mut p).await,
+                LabPlanStep::Cell(planned) => Box::pin(self.cell(planned, &mut p)).await,
                 LabPlanStep::Judge { case_id, compared } => {
                     self.judge(case_id, compared, &mut p).await;
                 }

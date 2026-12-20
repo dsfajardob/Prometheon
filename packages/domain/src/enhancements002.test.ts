@@ -1326,7 +1326,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     // - Systems Dev (Code) is compatible and preserves node ID, position, turn_id, round_id, parent_loop_id, consult_agent_names, and edges!
     // - Input candidates are incompatible because agent-backend-dev has upstream edges (and Input has no inputs).
     // - Upstream: the router's backend route, the PM's workspace and the loop's continue;
-    //   downstream: its workspace to QA.
+    //   downstream: its workspace and its report to QA.
     const backendEval = evaluateNodeReplacements({
       graph,
       targetNodeId: 'agent-backend-dev',
@@ -1339,7 +1339,7 @@ describe('D. Agent & Node Replacement Compatibility Engine', () => {
     );
     expect(systemsCandidate).toBeDefined();
     expect(systemsCandidate?.preservedUpstreamCount).toBe(3);
-    expect(systemsCandidate?.preservedDownstreamCount).toBe(1);
+    expect(systemsCandidate?.preservedDownstreamCount).toBe(2);
     expect(systemsCandidate?.replacementNode.id).toBe('agent-backend-dev');
     expect(systemsCandidate?.replacementNode.ui_meta?.turn_id).toBe('turn_3_impl');
     expect(systemsCandidate?.replacementNode.ui_meta?.parent_loop_id).toBe('dev-loop');

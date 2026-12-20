@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -27,9 +28,9 @@ use flow_contracts::{
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
     SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
     TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, YoloConfig, card_branch_name, documents_of_record_paths,
-    generate_prefixed_ulid, now_utc_ms, session_branch_name,
-    session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
+    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
+    documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
+    session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
@@ -37,7 +38,7 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
-        cards::{MoveRefused, Mover, check_move},
+        cards::{CardLocked, MoveRefused, Mover, check_delete, check_move, in_work},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
             BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -62,7 +63,6 @@ use flow_engine::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
         },
         take_back::cards_to_mark,
-        waves::remove_card,
         yolo::{YoloContext, auto_decide, delivery_waits},
     },
 };
@@ -90,7 +90,10 @@ use crate::{
         apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
         make_turn_activity_item, next_card_code,
     },
-    sessions_routes::{apply_card_drafts, card_routing, load_probed_project_folders, owner_routes},
+    sessions_routes::{
+        apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
+        owner_routes, update_session_card_once,
+    },
     trial_runs::{extract_value_and_cards, step_value},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
 };
@@ -127,6 +130,8 @@ pub(crate) enum Answer {
     Requeued(Result<(), DriverRefusal>),
     /// The folders the new timing made due were delivered; a failure was said on the session.
     TimingApplied,
+    /// A person's change of a card (an edit, a merge tried again) was made, or why not.
+    CardChanged(Result<(), Spec002ApiError>),
 }
 
 /// Why the driver changed nothing: a refusal code (a route answers it as 409) and its reason.
@@ -211,7 +216,15 @@ impl SessionDrivers {
                     false
                 } else {
                     let held = &drivers.held;
-                    match drive(&store, (&runs, held, asks), &sid, &control, &mut ready).await {
+                    match Box::pin(drive(
+                        &store,
+                        (&runs, held, asks),
+                        &sid,
+                        &control,
+                        &mut ready,
+                    ))
+                    .await
+                    {
                         Ok(held) => held && !drivers.park(&sid, (&store, &runs), cleared),
                         Err(err) => {
                             tracing::warn!(session = %sid, error = %err, "session driver stopped");
@@ -560,11 +573,12 @@ async fn drive(
     control: &Arc<tokio::sync::Mutex<()>>,
     ready: &mut Option<oneshot::Sender<()>>,
 ) -> Result<bool, DaemonError> {
-    let Some(mut d) = Driver::rebuild(store, (runs, held, asks), sid, control).await? else {
+    let Some(mut d) = Box::pin(Driver::rebuild(store, (runs, held, asks), sid, control)).await?
+    else {
         asks.refuse("this session has no flow to drive");
         return Ok(false);
     };
-    let passed = d.pass(ready).await;
+    let passed = Box::pin(d.pass(ready)).await;
     if let Err(err) = &passed {
         let finishing = d.finishing.take();
         d.stop_runs(&err.to_string(), finishing).await;
@@ -575,7 +589,7 @@ async fn drive(
 impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
-            self.serve().await;
+            Box::pin(self.serve()).await;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
@@ -597,7 +611,7 @@ impl Driver {
                 if self.merge_held && closes_round(&command) {
                     continue;
                 }
-                progressed |= self.exec(command).await?;
+                progressed |= Box::pin(self.exec(command)).await?;
                 if self.replan {
                     break;
                 }
@@ -623,7 +637,7 @@ impl Driver {
                 joined = self.running.join_next(), if !waits_check => joined,
                 Some(checked) = self.checking.join_next() => {
                     let checked = checked.map_err(|err| DaemonError::Internal(err.to_string()))?;
-                    self.checked(checked).await?;
+                    Box::pin(self.checked(checked)).await?;
                     continue;
                 }
                 () = self.asks.wake.notified() => continue,
@@ -659,7 +673,7 @@ impl Driver {
                     let db = self.store.db();
                     release_run(&self.held, db, &self.sid, run_id).await;
                 }
-                self.finish_run(key.clone(), result).await?;
+                Box::pin(self.finish_run(key.clone(), result)).await?;
                 // Paused before its output passed: the unit runs again once resumed.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
                 let open = unit
@@ -1607,7 +1621,7 @@ impl Driver {
     /// Starts `round`; cards put back on the Backlog after a take-back join it.
     async fn start_round(&mut self, round: u32) -> Result<(), DaemonError> {
         if round > 1 {
-            self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }])
+            Box::pin(self.deliver_when_due(&[DeliveryTrigger::RoundIntegrated { clean: true }]))
                 .await;
         }
         self.pick_up_requeued().await?;
@@ -1631,7 +1645,7 @@ impl Driver {
 
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
         match command {
-            EngineCommand::StartRound { round } => self.start_round(round).await?,
+            EngineCommand::StartRound { round } => Box::pin(self.start_round(round)).await?,
             EngineCommand::StartTurn {
                 key,
                 step_id,
@@ -1660,7 +1674,7 @@ impl Driver {
                     Some(repair) => Some(repair),
                     None => self.revision(&key).await?,
                 };
-                self.start_run(key, repair).await?;
+                Box::pin(self.start_run(key, repair)).await?;
             }
             // The driver checks an output as soon as its run ends (`finish_run`).
             EngineCommand::CheckOutput { .. } => return Ok(false),
@@ -1676,7 +1690,7 @@ impl Driver {
                     t.activity.push(make_turn_activity_item(text.clone(), now))
                 })
                 .await?;
-                self.start_run(key, Some(message)).await?;
+                Box::pin(self.start_run(key, Some(message))).await?;
             }
             // A checked step completes only once its check passed or a person let it through.
             EngineCommand::CompleteTurn { turn_id } => {
@@ -1687,7 +1701,7 @@ impl Driver {
                         // A paused session starts no checker: it runs once the session resumes.
                         CheckPhase::Writing { .. } => {
                             if self.sync().await? != Some(Halt::Paused) {
-                                self.fold_check(&turn_id, CheckEvent::WritersFinished)
+                                Box::pin(self.fold_check(&turn_id, CheckEvent::WritersFinished))
                                     .await?;
                             }
                             return Ok(false);
@@ -1729,7 +1743,7 @@ impl Driver {
                 let moved = self.move_card(&card_id, finished, Mover::Run, None, None, |_| {});
                 if moved.await?.is_ok() {
                     let merged = DeliveryTrigger::CardMerged { regression: false };
-                    self.deliver_when_due(&[merged]).await;
+                    Box::pin(self.deliver_when_due(&[merged])).await;
                 }
             }
             EngineCommand::Hold { turn_id, reason } => {
@@ -1816,7 +1830,7 @@ impl Driver {
                 // (putting them back is refused once no round is left).
                 let more = round_left(&self.state);
                 if !self.finished && more && self.pick_up_requeued().await? {
-                    self.start_round(self.state.round.saturating_add(1)).await?;
+                    Box::pin(self.start_round(self.state.round.saturating_add(1))).await?;
                     return Ok(true);
                 }
                 if !std::mem::replace(&mut self.finished, true) {
@@ -1837,8 +1851,10 @@ impl Driver {
                     self.event(SessionEvent::SessionFinished { status }, None)
                         .await?;
                     let round_end = DeliveryTrigger::RoundIntegrated { clean: true };
-                    self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted])
-                        .await;
+                    Box::pin(
+                        self.deliver_when_due(&[round_end, DeliveryTrigger::SessionCompleted]),
+                    )
+                    .await;
                 }
                 return Ok(false);
             }
@@ -1850,7 +1866,7 @@ impl Driver {
     /// (DELIVERY-02 rules). Until the flows have an Integration step, no card is a regression or
     /// verified. A failure is noted on the session and never stops the driver.
     async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
-        if let Err(err) = self.try_deliver_when_due(triggers).await {
+        if let Err(err) = Box::pin(self.try_deliver_when_due(triggers)).await {
             self.note(format!("The delivery could not be carried out: {err}"))
                 .await;
         }
@@ -1935,7 +1951,7 @@ impl Driver {
             if ask.reply.is_closed() {
                 continue;
             }
-            let answer = self.carry_out(ask.command).await;
+            let answer = Box::pin(self.carry_out(ask.command)).await;
             answered.push((ask.reply, answer));
         }
         if answered.is_empty() {
@@ -1989,7 +2005,9 @@ impl Driver {
                 self.deliver_folder(delivery_id, &folder_id).await?,
             ))
         } else if let SessionCommand::BringTargetIn { folder_id } = command {
-            Ok(Answer::BroughtIn(self.bring_target_in(&folder_id).await?))
+            Ok(Answer::BroughtIn(
+                Box::pin(self.bring_target_in(&folder_id)).await?,
+            ))
         } else if let SessionCommand::TidyBranches { folder_id } = command {
             let session = self.session().await?;
             let folder = delivery_folder(&self.store, &session, &folder_id).await?;
@@ -2014,9 +2032,10 @@ impl Driver {
             Ok(Answer::Requeued(self.requeue_taken_back(card_ids).await?))
         } else if let SessionCommand::ReturnCard { card_id, comment } = command {
             Ok(Answer::Requeued(self.return_card(&card_id, comment).await?))
+        } else if let SessionCommand::EditCard { .. } | SessionCommand::MergeCard { .. } = command {
+            self.change_card(command).await
         } else if let SessionCommand::DeliveryTimingChanged = command {
-            self.deliver_when_due(&[DeliveryTrigger::TimingChanged])
-                .await;
+            Box::pin(self.deliver_when_due(&[DeliveryTrigger::TimingChanged])).await;
             Ok(Answer::TimingApplied)
         } else {
             Err(DaemonError::BadRequest(format!(
@@ -2070,15 +2089,102 @@ impl Driver {
     /// that a card the run works on this round is In progress, wherever the store keeps it
     /// (the run moves a card only on to Done or Blocked).
     fn ruled_column(&self, card_id: &CardId, stored: BoardColumn) -> BoardColumn {
-        let round = self.state.round;
-        let open = self.state.open_cards().any(|c| &c.id == card_id);
-        let worked = (self.state.units.iter())
-            .any(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
-        if stored == BoardColumn::Backlog && open && worked {
+        if stored == BoardColumn::Backlog && in_work(&self.state, card_id) {
             BoardColumn::InProgress
         } else {
             stored
         }
+    }
+
+    /// A person's change of a card ([`Self::edit_card`], [`Self::retry_merge`]), boxed apart so
+    /// that the driver's futures stay as small as before.
+    fn change_card(
+        &mut self,
+        command: SessionCommand,
+    ) -> Pin<Box<dyn Future<Output = Result<Answer, DaemonError>> + Send + '_>> {
+        Box::pin(async move {
+            let changed = if let SessionCommand::EditCard {
+                card_id,
+                edit,
+                dependency,
+            } = &command
+            {
+                self.edit_card(card_id, edit, dependency.as_ref()).await?
+            } else if let SessionCommand::MergeCard { card_id } = &command {
+                Box::pin(self.retry_merge(card_id)).await?
+            } else {
+                let why = format!("{command:?} is not a change of a card");
+                return Err(DaemonError::BadRequest(why));
+            };
+            Ok(Answer::CardChanged(changed))
+        })
+    }
+
+    /// A person's edit of the card ([`update_session_card_once`]), decided on this driver's
+    /// engine state (nothing held once the session ended) and written under the version read:
+    /// the run cannot take the card between the check and the write.
+    async fn edit_card(
+        &self,
+        card_id: &CardId,
+        edit: &UpdateSessionCardRequest,
+        dependency: Option<&CardDependencyEdit>,
+    ) -> Result<Result<(), Spec002ApiError>, DaemonError> {
+        for _ in 0..EDIT_TRIES {
+            let session = self.session().await?;
+            let run = (!is_ended(session.status)).then_some(&self.state);
+            let (edit, store) = (edit.clone(), &self.store);
+            let edited = update_session_card_once(store, session, card_id, edit, dependency, run);
+            match edited.await {
+                Ok(None) => {}
+                Ok(Some(_)) => return Ok(Ok(())),
+                Err(refused) => return Ok(Err(refused)),
+            }
+        }
+        Err(DaemonError::Internal(format!(
+            "Card '{card_id}' was not edited: the session kept changing"
+        )))
+    }
+
+    /// Tries the merge of a card that a failed merge left in Blocked again, as a pass does
+    /// ([`EngineCommand::MoveCard`]): Done once its work is in the session branch, else still
+    /// Blocked. Refused when the session has ended, or the card is not Blocked with its last
+    /// `CardMoved` in the log a `merge_blocked` one.
+    async fn retry_merge(
+        &mut self,
+        card_id: &CardId,
+    ) -> Result<Result<(), Spec002ApiError>, DaemonError> {
+        let session = self.session().await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        let card = card.ok_or_else(|| DaemonError::NotFound(format!("Card '{card_id}'")))?;
+        let refused = |why: &str| Ok(Err(card_refused("not_blocked_by_merge", why.to_owned())));
+        if is_ended(session.status) {
+            return refused("The session has ended; it merges no more cards.");
+        }
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self.store.db().event_store().replay(&filter, 0, u32::MAX);
+        let last = log.await?.into_iter().rev().find_map(|e| {
+            if let EventPayload::Session(SessionEvent::CardMoved {
+                card_id: moved,
+                reason,
+                ..
+            }) = e.payload
+                && &moved == card_id
+            {
+                Some(reason)
+            } else {
+                None
+            }
+        });
+        let merge_blocked = last == Some(Some(CardMoveReason::MergeBlocked));
+        if card.column != BoardColumn::Blocked || !merge_blocked {
+            return refused("The card is not blocked by a merge; there is no merge to try again.");
+        }
+        let (card_id, to) = (card_id.clone(), BoardColumn::Done);
+        Box::pin(self.exec(EngineCommand::MoveCard { card_id, to })).await?;
+        Ok(Ok(()))
     }
 
     /// When the run of `key` that ended was cut by a return to the Backlog: the review gates
@@ -2132,8 +2238,14 @@ impl Driver {
         };
         let code = card.code.as_str();
         if self.card_busy(card_id) {
-            let why = format!("Card {code} is running in a step; stop it before deleting it");
+            let why = format!(
+                "Card {code} is running in a step; return it to the Backlog before deleting it"
+            );
             return Ok(Err(("card_running", why)));
+        }
+        let run = (!is_ended(session.status)).then_some(&self.state);
+        if let Err(locked) = check_delete(&card, &session.cards, run) {
+            return Ok(Err((locked_code(&locked), locked.to_string())));
         }
         let delivery = self.runs.delivery_driver();
         // (repo, the card's checkout there, whether it exists, the branch head counted)
@@ -2204,16 +2316,28 @@ impl Driver {
                 }
             }
         }
-        // No card is left waiting for the card that is gone.
-        let mut gone = None;
-        self.edit(|s| gone = remove_card(&mut s.cards, card_id))
-            .await?;
-        self.state.cards.retain(|c| &c.id != card_id);
-        if let Some(gone) = gone {
-            for card in &mut self.state.cards {
-                card.depends_on_codes.retain(|code| code != &gone);
+        // No card waits for it ([`check_delete`]), on the board as this write reads it too: a
+        // card added meanwhile that waits for it keeps it.
+        let mut waited_for = None;
+        self.try_edit(|s| {
+            let card = s.cards.iter().find(|c| &c.id == card_id);
+            waited_for = card.and_then(|c| match check_delete(c, &s.cards, None) {
+                Err(locked @ CardLocked::DependedOn(_)) => Some(locked),
+                Ok(())
+                | Err(CardLocked::NotInBacklog(_) | CardLocked::Working | CardLocked::Chosen) => {
+                    None
+                }
+            });
+            if waited_for.is_none() {
+                s.cards.retain(|c| &c.id != card_id);
             }
+            Ok(waited_for.is_none())
+        })
+        .await?;
+        if let Some(locked) = waited_for {
+            return Ok(Err((locked_code(&locked), locked.to_string())));
         }
+        self.state.cards.retain(|c| &c.id != card_id);
         (self.state.units).retain(|(_, card), _| card.as_ref() != Some(card_id));
         Ok(Ok(()))
     }
@@ -3069,8 +3193,9 @@ impl Driver {
         self.event(SessionEvent::RoundStarted { round }, None)
             .await?;
         for command in decide(&self.state) {
-            // Boxed: a reopen runs inside another command's `exec`, and two nested `exec`
-            // futures on one stack overflow a debug test thread.
+            // Boxed: a reopen runs inside a route's command (`serve` -> `carry_out`), not inside
+            // another `exec`; there is one `exec` on this path, but a debug build keeps a copy of
+            // a callee's future in each caller above it, so it is kept on the heap.
             Box::pin(self.exec(command)).await?;
         }
         Ok(())
@@ -4074,7 +4199,8 @@ impl Driver {
                     return Ok(false);
                 }
                 let author = "Agent";
-                let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now, issued);
+                let (state, drafts) = (Some(&self.state), drafts.clone());
+                let put = apply_card_drafts(s, idx, drafts, author, &folders, now, issued, state);
                 refused = put.err().map(|e| e.0.detail);
                 if refused.is_none() {
                     match crate::appetite_planning::fit_plan(s, &estimator, attempt) {
@@ -4470,14 +4596,17 @@ impl Driver {
     }
 
     /// Cards put on the board since the driver last looked join the engine state, and a known
-    /// card takes the column the store holds ([`Self::align_card`]). Answers why the session
-    /// is halted, `None` when it goes on.
+    /// card takes the column ([`Self::align_card`]) and the dependencies the store holds (a
+    /// person's edit of a card the run does not hold). Answers why the session is halted,
+    /// `None` when it goes on.
     async fn sync(&mut self) -> Result<Option<Halt>, DaemonError> {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             return Ok(None);
         };
         for card in &session.cards {
-            if self.state.cards.iter().any(|c| c.id == card.id) {
+            let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
+            if let Some(known) = known {
+                known.depends_on_codes.clone_from(&card.depends_on_codes);
                 self.align_card(&card.id, card.column)?;
             } else {
                 self.apply(EngineEvent::CardAdded {
@@ -4510,7 +4639,9 @@ impl Driver {
     /// `CardMoved` in one transaction under the version read (a write that lost the race reads
     /// and decides again). Only then does the engine follow the store, and the event is
     /// broadcast after the commit. A refused move writes nothing and only brings the engine in
-    /// line with the stored column. Answers the column the card left, or the refusal.
+    /// line with the stored column. Answers the column the card left, or the refusal. The return
+    /// route of a session with no flow (`return_session_card`) repeats this body: the two change
+    /// together.
     async fn move_card(
         &mut self,
         card_id: &CardId,
@@ -4836,7 +4967,7 @@ impl Driver {
                 ..
             } => {
                 let started = self.start_checker(turn_id, &step, &checker_node_id, grants);
-                let (run_id, failed) = match started.await {
+                let (run_id, failed) = match Box::pin(started).await {
                     Ok(run_id) => (Some(run_id), String::new()),
                     Err(reason) => (None, reason),
                 };
@@ -5042,7 +5173,7 @@ impl Driver {
                 reason: clip_reason(reason),
             },
         };
-        self.fold_check(&turn_id, event).await
+        Box::pin(self.fold_check(&turn_id, event)).await
     }
 
     /// What a revised step's writers are asked to change, when no comment is waiting for

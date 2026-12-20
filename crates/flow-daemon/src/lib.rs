@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::large_futures)]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,

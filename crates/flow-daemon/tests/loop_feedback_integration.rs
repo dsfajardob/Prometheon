@@ -204,3 +204,72 @@ async fn a_checkers_rejection_reaches_the_owner_in_the_next_round_of_a_per_card_
     );
     Ok(())
 }
+
+/// In a session, an agent whose prompt ends in `{{brief}}` is given the answer of the agent
+/// connected to its prompt port as well as the session's brief, each once.
+#[tokio::test]
+async fn a_connected_answer_reaches_a_prompt_that_names_the_brief_in_a_session() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = root.join("ws");
+    std::fs::create_dir_all(&ws)?;
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let cli = root.join("hermes");
+    let r = root.display();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n\
+         *CHECK_SPEC*) printf '%s' \"$*\" > '{r}'/checker.txt; echo approved ;;\n\
+         *WRITE_SPEC*) echo 'ARCH-5518 use one table' ;;\n\
+         esac\n"
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
+    let req = json!({"name": "P", "description": "", "root_path": ws});
+    let project = send(&d, Method::POST, "/api/projects", req).await?;
+    let mut agents = Vec::new();
+    for (node, prompt) in [("arch", "WRITE_SPEC"), ("checker", "CHECK_SPEC {{brief}}")] {
+        let tools = json!({"read": true, "edit": false, "shell": false, "web": false, "library_item_ids": []});
+        let profile = json!({"project_id": null, "name": format!("Brief test {node}"), "role": "Worker", "avatar_cas_hash": null,
+            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
+            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+        let body = send(&d, Method::POST, "/api/agents", profile).await?;
+        agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": "spec", "parent_loop_id": null, "position": {"x": 1, "y": 0}}));
+    }
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_brief", "name": "brief", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "spec", "order_index": 1, "title": "spec", "description": ""}],
+        "routers": [], "loops": [], "agents": agents, "inputs": [], "code_nodes": [],
+        "connections": [
+            link("e_arch", ("start", "out"), ("arch", "prompt"), "Forward"),
+            link("e_check", ("arch", "text"), ("checker", "prompt"), "Forward"),
+        ],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    send(&d, Method::POST, "/api/flows", graph).await?;
+    let brief = "BRIEF-2290 add a login page";
+    let req = json!({"project_id": project["id"], "flow_id": "flw_brief", "title": "b", "brief": brief, "yolo_enabled": false, "turns": [], "delivery_policy": "Manual"});
+    send(&d, Method::POST, "/api/sessions", req).await?;
+    let given = root.join("checker.txt");
+    for _ in 0..300 {
+        if given.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    let prompt = std::fs::read_to_string(&given).unwrap_or_default();
+    assert_eq!(prompt.matches("ARCH-5518").count(), 1, "{prompt}");
+    assert_eq!(prompt.matches("BRIEF-2290").count(), 1, "{prompt}");
+    Ok(())
+}
