@@ -467,7 +467,16 @@ async fn brief_card_repair_and_project_instruction_reach_the_prompt() -> TestRes
     )
     .await?;
     assert!(st.is_success(), "{body}");
-    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Failed]).await?;
+    // The card's repair fails too: the card is Blocked and holds no step, and with nothing
+    // else left the session waits for the person on the build step, naming it (WORK-06).
+    let held = wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::WaitingForYou]).await?;
+    assert_eq!(held.status, SessionStatus::NeedsYou);
+    let build = held.turns.last().ok_or("no build turn")?;
+    assert!(
+        (build.activity.iter()).any(|i| i.text.contains("cannot go on: C-1")),
+        "{:?}",
+        build.activity
+    );
     let runs = run_texts(&d, ws.path(), &s).await?;
     assert_eq!(runs.len(), 3, "plan, build and its repair");
     for (_, text) in &runs {

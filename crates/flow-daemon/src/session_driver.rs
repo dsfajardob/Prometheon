@@ -596,6 +596,8 @@ const PAUSE_DRAINED: &str =
 const STOP_NOW_CUT: &str = "Cut by stop now; it runs again when the session resumes";
 /// Why a run ended when a person returned its card to the Backlog.
 const RETURNED_CUT: &str = "Stopped: the card was returned to the Backlog";
+/// Why a run ended when its card's prerequisite could no longer be finished.
+const PREREQUISITE_CUT: &str = "Stopped: a prerequisite of the card can no longer be finished";
 
 /// One pass over a session: runs until nothing can start and no run is left to wait for;
 /// `true` when YOLO stopped on a plan limit.
@@ -1748,6 +1750,13 @@ impl Driver {
     }
 
     async fn exec(&mut self, command: EngineCommand) -> Result<bool, DaemonError> {
+        if let EngineCommand::MoveCard {
+            card_id,
+            to: BoardColumn::Blocked,
+        } = command
+        {
+            return Box::pin(self.block_waiting(card_id)).await;
+        }
         match command {
             EngineCommand::StartRound { round } => Box::pin(self.start_round(round)).await?,
             EngineCommand::StartTurn {
@@ -2176,19 +2185,7 @@ impl Driver {
         if let Err(refused) = check_move(returned, Mover::Person, ruled) {
             return Ok(Err(("card_not_returned", refused.to_string())));
         }
-        let going: Vec<(UnitKey, RunId)> = (self.run_ids.iter())
-            .filter(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(*run))
-            .map(|(k, run)| (k.clone(), run.clone()))
-            .collect();
-        let mut cut = Vec::new();
-        for (key, run_id) in going {
-            let _ = self.runs.cancel_run(&run_id).await;
-            self.live.remove(&run_id);
-            self.card_runs.remove(&run_id);
-            let text = Some(RETURNED_CUT.to_owned());
-            self.save_attempt(&key, Cp::Failed, text, None).await?;
-            cut.push(run_id);
-        }
+        let cut = Box::pin(self.cut_card_runs(card_id, RETURNED_CUT)).await?;
         // Only a written return lets go of its cut runs; else they end as a cancelled run does.
         let moved = self.move_card(card_id, returned, Mover::Person, comment, None, |_| {});
         if let Err(refused) = moved.await? {
@@ -2198,6 +2195,55 @@ impl Driver {
         let card_id = card_id.clone();
         self.apply(EngineEvent::CardReturned { card_id })?;
         Ok(Ok(()))
+    }
+
+    /// Cuts each run of the card going as a cancel cuts a run, its attempt recorded as stopped
+    /// with `text` (never retried, holding nothing). Answers the runs cut: added to
+    /// `returned_runs`, they let go of the card once they end.
+    async fn cut_card_runs(
+        &mut self,
+        card_id: &CardId,
+        text: &str,
+    ) -> Result<Vec<RunId>, DaemonError> {
+        let going: Vec<(UnitKey, RunId)> = (self.run_ids.iter())
+            .filter(|(k, run)| k.card_id.as_ref() == Some(card_id) && self.live.contains(*run))
+            .map(|(k, run)| (k.clone(), run.clone()))
+            .collect();
+        let mut cut = Vec::new();
+        for (key, run_id) in going {
+            let _ = self.runs.cancel_run(&run_id).await;
+            self.live.remove(&run_id);
+            self.card_runs.remove(&run_id);
+            self.save_attempt(&key, Cp::Failed, Some(text.to_owned()), None)
+                .await?;
+            cut.push(run_id);
+        }
+        Ok(cut)
+    }
+
+    /// A chosen card whose prerequisite can no longer finish
+    /// ([`SessionState::prerequisites_lost`]) goes to Blocked (`prerequisite_blocked`, by the
+    /// run) with a comment naming the card it waited for. A run of it going is cut first, as a
+    /// return cuts one, and the engine lets go of its work this round. Nothing takes it out of
+    /// Blocked but a person's return to the Backlog. A card gone from the store moves nothing.
+    async fn block_waiting(&mut self, card_id: CardId) -> Result<bool, DaemonError> {
+        let mut lost = self.state.prerequisites_lost().into_iter();
+        let Some((_, code)) = lost.find(|(c, _)| c == &card_id) else {
+            return Ok(false);
+        };
+        let session = self.session().await?;
+        let waited = session.cards.iter().find(|c| c.code == code);
+        let comment = waiting_comment(&code, waited.map(|w| w.title.as_str()));
+        let cut = Box::pin(self.cut_card_runs(&card_id, PREREQUISITE_CUT)).await?;
+        if !cut.is_empty() {
+            let card_id = card_id.clone();
+            self.apply(EngineEvent::CardReturned { card_id })?;
+        }
+        let reason = CardMoveReason::PrerequisiteBlocked;
+        let moved = self.move_card(&card_id, reason, Mover::Run, Some(comment), None, |_| {});
+        let moved = moved_or_gone(Box::pin(moved).await)?;
+        self.returned_runs.extend(cut);
+        Ok(moved == Some(true))
     }
 
     /// The column the rule decides a person's move of the card from: the stored one, except
@@ -3703,20 +3749,29 @@ impl Driver {
         Ok(())
     }
 
-    /// A per-card unit's attempt failed for good: its card goes to Blocked (`failed`) with why,
-    /// from the check's messages (a failed run's or a guard's reason, a failed repair, a card no
-    /// agent takes any more).
+    /// A per-card unit's attempt failed for good: its card goes to Blocked (`failed`) with one
+    /// plain sentence on what happened, from how its run `ended` (`None`: it ended as no run).
+    /// The engine's own words stay in the attempt's error.
     async fn card_failed(
         &mut self,
-        card_id: &CardId,
-        messages: &[String],
+        key: &UnitKey,
+        ran: Option<RunStatus>,
+        saved: bool,
     ) -> Result<(), DaemonError> {
-        let why = match messages {
-            [] => "Its step's work did not pass its check.".to_owned(),
-            _ => clip_reason(messages.join("; ")),
+        let Some(card_id) = key.card_id.as_ref() else {
+            return Ok(());
         };
-        let failed = CardMoveReason::Failed;
-        let moved = self.move_card(card_id, failed, Mover::Run, Some(why), None, |_| {});
+        let step = self.step(&key.turn_id)?;
+        let session = self.session().await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        let unrouted = card.is_some_and(|c| {
+            let (tag, folder) = (c.owner_tag.as_deref(), c.folder_id.as_deref());
+            checks_owners(&self.graph, &step.id)
+                && route_of(&self.graph, &step.id, tag, folder).is_empty()
+        });
+        let why = failed_sentence(unrouted, ran, saved);
+        let (failed, why) = (CardMoveReason::Failed, Some(why.to_owned()));
+        let moved = self.move_card(card_id, failed, Mover::Run, why, None, |_| {});
         // A card already Blocked or Done stays (the refusal is logged by `move_card`), and one
         // removed from the store meanwhile has nothing to move.
         moved_or_gone(moved.await).map(drop)
@@ -3922,6 +3977,7 @@ impl Driver {
             let snaps = d.result_branches.iter().flatten();
             unit_branch.is_some_and(|b| snaps.clone().any(|s| s.commit != b.base))
         });
+        let ran = result.as_ref().ok().map(|d| d.summary.status);
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -4124,8 +4180,8 @@ impl Driver {
             (state == Cp::Failed).then(|| messages.join("; ")),
         )
         .await?;
-        if let Some(card_id) = key.card_id.as_ref().filter(|_| state == Cp::Failed) {
-            Box::pin(self.card_failed(card_id, &messages)).await?;
+        if state == Cp::Failed {
+            Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
             Box::pin(self.end_card_loop(&key, ended)).await?;
@@ -7696,9 +7752,101 @@ pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
 }
 
+/// Why a card waiting on `code` is Blocked: its prerequisite, named with its `title` when a
+/// card of the board has that code, can no longer be finished, or is not on the board.
+fn waiting_comment(code: &str, title: Option<&str>) -> String {
+    let then = "it stays Blocked until you return it to the Backlog.";
+    match title {
+        Some(title) => format!(
+            "It waits for {code} '{title}', which can no longer be finished in this round; {then}"
+        ),
+        None => format!("It waits for {code}, which is not on the board; {then}"),
+    }
+}
+
+/// The one plain sentence a failed card's move carries: `unrouted` when no agent of its step
+/// takes it any more, `ran` how its run itself ended (`None` when it never ran), `saved` whether
+/// the work of a run that succeeded reached its branch.
+fn failed_sentence(unrouted: bool, ran: Option<RunStatus>, saved: bool) -> &'static str {
+    let succeeded = ran == Some(RunStatus::Succeeded);
+    if unrouted {
+        "No agent of its step takes this card any more."
+    } else if succeeded && !saved {
+        "Its work could not be saved to its branch."
+    } else if succeeded {
+        "Its output did not pass the check."
+    } else if ran == Some(RunStatus::Cancelled) {
+        "Its run was cancelled."
+    } else {
+        "Its agent's run ended with an error."
+    }
+}
+
 #[cfg(test)]
 mod card_write_tests {
     use super::*;
+
+    /// Each way a run can end gives its own sentence; a card no agent takes says so first.
+    #[test]
+    fn a_failed_card_says_in_one_sentence_how_its_run_ended() {
+        let ok = Some(RunStatus::Succeeded);
+        let cases = [
+            (
+                true,
+                ok,
+                true,
+                "No agent of its step takes this card any more.",
+            ),
+            (
+                false,
+                ok,
+                false,
+                "Its work could not be saved to its branch.",
+            ),
+            (false, ok, true, "Its output did not pass the check."),
+            (
+                false,
+                Some(RunStatus::Cancelled),
+                false,
+                "Its run was cancelled.",
+            ),
+            (
+                false,
+                Some(RunStatus::Failed),
+                true,
+                "Its agent's run ended with an error.",
+            ),
+            (false, None, false, "Its agent's run ended with an error."),
+        ];
+        for (unrouted, ran, saved, want) in cases {
+            assert_eq!(
+                failed_sentence(unrouted, ran, saved),
+                want,
+                "{ran:?} {saved}"
+            );
+        }
+    }
+
+    /// The prerequisite is named with its title, or said to be off the board.
+    #[test]
+    fn a_blocked_waiting_card_names_its_prerequisite() {
+        let then = "it stays Blocked until you return it to the Backlog.";
+        let cases = [
+            (
+                Some("Login"),
+                format!(
+                    "It waits for C-1 'Login', which can no longer be finished in this round; {then}"
+                ),
+            ),
+            (
+                None,
+                format!("It waits for C-1, which is not on the board; {then}"),
+            ),
+        ];
+        for (title, want) in cases {
+            assert_eq!(waiting_comment("C-1", title), want);
+        }
+    }
 
     /// A failed unit whose card was removed from the store meanwhile moves nothing and lets
     /// the driver go on; any other error still stops it.

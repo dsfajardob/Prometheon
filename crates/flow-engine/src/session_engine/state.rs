@@ -411,11 +411,13 @@ impl SessionState {
 
     /// The cards a whole review that approved still waits for before it completes: those in
     /// the per-card line, about to start it, or passed it since the review's attempt started.
+    /// A Blocked card is awaited by no step.
     #[must_use]
     pub fn awaited_by_review(&self, review: &PlannedTurn) -> Vec<&EngineCard> {
         let line = self.card_line();
         let first = line.first().map(|t| &t.turn_id);
         self.open_cards()
+            .filter(|c| !self.blocked_out(c))
             .filter(|c| {
                 let ran = first.and_then(|t| self.current_unit(t, Some(&c.id)));
                 let ready = c.depends_on_codes.iter().all(|code| self.code_done(code));
@@ -477,6 +479,52 @@ impl SessionState {
         })
     }
 
+    /// The selected cards to move to Blocked, each with the code of the prerequisite it waits
+    /// for, in card order: a card not Done, not Blocked and not returned whose prerequisite can
+    /// no longer finish this round. That is a prerequisite not Done whose every card on the board
+    /// is [`Self::blocked_out`] (not one whose merge only waits), was returned to the Backlog
+    /// this round or is named here (each card waiting on a named card, in turn), or a code no
+    /// card on the board has any more (deleted).
+    #[must_use]
+    pub fn prerequisites_lost(&self) -> Vec<(CardId, String)> {
+        let mut named: Vec<(CardId, String)> = Vec::new();
+        loop {
+            let is_named = |id: &CardId| named.iter().any(|(n, _)| n == id);
+            let lost = |code: &String| {
+                let blocked = |d: &EngineCard| self.blocked_out(d) && !self.card_approved(&d.id);
+                let mut holders = self.cards.iter().filter(|d| &d.code == code);
+                !self.code_done(code)
+                    && holders
+                        .all(|d| blocked(d) || self.returned.contains(&d.id) || is_named(&d.id))
+            };
+            let waiting = self
+                .open_cards()
+                .filter(|c| c.column != BoardColumn::Blocked);
+            let more: Vec<_> = (waiting.filter(|c| !is_named(&c.id)))
+                .filter_map(|c| Some((c.id.clone(), c.depends_on_codes.iter().find(|d| lost(d))?)))
+                .map(|(id, code)| (id, code.clone()))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            named.extend(more);
+        }
+        let at = |id: &CardId| self.cards.iter().position(|c| &c.id == id);
+        named.sort_by_key(|(id, _)| at(id));
+        named
+    }
+
+    /// Whether the card is Blocked and none of its units is asked to run again this round (a
+    /// person's retry, a send back at a review node): it holds no step and is left for no
+    /// round; it waits for the person, who takes it up again by returning it to the Backlog.
+    #[must_use]
+    pub fn blocked_out(&self, card: &EngineCard) -> bool {
+        card.column == BoardColumn::Blocked
+            && !(self.units.iter()).any(|((_, c), u)| {
+                c.as_ref() == Some(&card.id) && u.round == self.round && u.phase == UnitPhase::Retry
+            })
+    }
+
     /// Whether the user picked any card for the per-card steps.
     #[must_use]
     pub fn has_cards(&self) -> bool {
@@ -521,13 +569,16 @@ impl SessionState {
             if !self.has_cards() {
                 return self.selected_nothing();
             }
-            // A step that holds each card at a gate is done with a card once it approved it.
+            // A step that holds each card at a gate is done with a card once it approved it. A
+            // card Blocked for good (its unit failed, its prerequisite can no longer finish, and
+            // nothing of it runs again this round) holds no step: it waits for the person.
             self.open_cards().all(|c| {
                 (if turn.gates_cards() {
                     self.approved(turn, Some(&c.id))
                 } else {
                     self.succeeded(&turn.turn_id, Some(&c.id))
-                }) || self.sent_back(&c.id, order)
+                }) || self.blocked_out(c)
+                    || self.sent_back(&c.id, order)
                     || self.deferred(c)
             })
         } else {
@@ -713,7 +764,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::decide::{
-        EngineCommand, decide,
+        EngineCommand, HoldReason, decide,
         tests::{Res, card, key, pass, run, turn},
     };
     use super::*;
@@ -827,17 +878,90 @@ mod tests {
         Ok(())
     }
 
-    /// A card waiting on a returned card cannot run this round: the per-card steps complete
-    /// without both (nothing stalls on the returned card), every attempt of the returned card
-    /// leaves the round, and the next round has both open again.
+    /// The rule names each chosen card whose prerequisite can no longer finish (Blocked,
+    /// returned, deleted) and each card waiting on it in turn, with the code it waits for; a
+    /// prerequisite still to do, Done or Blocked only for its merge names none. `decide` asks
+    /// for each named card's move to Blocked.
     #[test]
-    fn a_card_waiting_on_a_returned_card_waits_for_the_next_round() -> Res<()> {
+    fn a_chosen_card_whose_prerequisite_can_no_longer_finish_is_blocked() -> Res<()> {
+        let moved = |code: &str, to| EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_{code}")),
+            to,
+        };
+        let returned = EngineEvent::CardReturned {
+            card_id: CardId::new("crd_P"),
+        };
+        let chain = vec![("A", "P"), ("B", "A")];
+        // (the prerequisite P on the board, what happens to it, the cards named)
+        for (on_board, events, merged, want) in [
+            (
+                true,
+                vec![moved("P", BoardColumn::Blocked)],
+                false,
+                chain.clone(),
+            ),
+            (true, vec![returned], false, chain.clone()),
+            (false, vec![], false, chain.clone()),
+            (true, vec![], false, vec![]),
+            (true, vec![moved("P", BoardColumn::Done)], false, vec![]),
+            (true, vec![moved("P", BoardColumn::Blocked)], true, vec![]),
+            (
+                true,
+                vec![moved("A", BoardColumn::Blocked)],
+                false,
+                vec![("B", "A")],
+            ),
+        ] {
+            let build = turn("build", 1, json!({"step_mode": "per_card_loop"}))?;
+            let mut cards = vec![card("A", &["P"]), card("B", &["A"]), card("C", &[])];
+            if on_board {
+                cards.insert(0, card("P", &[]));
+            }
+            cards.push(EngineEvent::RoundStarted { round: 1 });
+            let s = run(SessionState::new(vec![build], NonZeroU32::MIN), &cards)?;
+            let s = if merged {
+                pass(s, &key("build", Some("P"), 1)?)?
+            } else {
+                s
+            };
+            let s = run(s, &events)?;
+            let got: Vec<(String, String)> = (s.prerequisites_lost().into_iter())
+                .map(|(id, code)| (id.0, code))
+                .collect();
+            let want: Vec<(String, String)> = (want.iter())
+                .map(|(c, p)| (format!("crd_{c}"), (*p).to_owned()))
+                .collect();
+            assert_eq!(got, want, "{on_board} {events:?} {merged}");
+            let blocks = decide(&s).into_iter().filter_map(|c| {
+                let EngineCommand::MoveCard {
+                    card_id,
+                    to: BoardColumn::Blocked,
+                } = c
+                else {
+                    return None;
+                };
+                Some(card_id.0)
+            });
+            let named: Vec<String> = want.into_iter().map(|(id, _)| id).collect();
+            assert_eq!(blocks.collect::<Vec<_>>(), named);
+        }
+        Ok(())
+    }
+
+    /// A card waiting on a returned card cannot run this round: it is Blocked with its
+    /// prerequisite named (WORK-06) and the per-card steps complete without both (nothing stalls
+    /// on the returned card), every attempt of the returned card leaves the round, and the next
+    /// round takes the returned card up again while the Blocked one waits for the person: once
+    /// nothing else is left the session waits naming it, and after the person returns it the
+    /// following round builds it.
+    #[test]
+    fn a_card_waiting_on_a_returned_card_is_blocked_and_the_round_goes_on() -> Res<()> {
         let per_card = json!({"step_mode": "per_card_loop"});
         let turns = vec![
             turn("build", 1, per_card.clone())?,
             turn("check", 2, per_card)?,
         ];
-        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let rounds = NonZeroU32::new(3).ok_or("three rounds")?;
         let started = [
             card("A", &[]),
             card("B", &["A"]),
@@ -867,10 +991,22 @@ mod tests {
         let complete = |t: &UnitKey| EngineCommand::CompleteTurn {
             turn_id: t.turn_id.clone(),
         };
-        assert_eq!(decide(&s), [complete(&build_a), complete(&check_a)]);
+        let (b_id, blocked) = (CardId::new("crd_B"), BoardColumn::Blocked);
+        let block_b = EngineCommand::MoveCard {
+            card_id: b_id.clone(),
+            to: blocked,
+        };
+        assert_eq!(
+            decide(&s),
+            [block_b, complete(&build_a), complete(&check_a)]
+        );
         let s = run(
             s,
             &[
+                EngineEvent::CardMoved {
+                    card_id: b_id.clone(),
+                    to: blocked,
+                },
                 EngineEvent::TurnCompleted {
                     turn_id: build_a.turn_id.clone(),
                 },
@@ -880,9 +1016,42 @@ mod tests {
                 EngineEvent::RoundStarted { round: 2 },
             ],
         )?;
-        let open: Vec<_> = s.open_cards().map(|c| c.code.as_str()).collect();
-        assert_eq!(open, ["A", "B"]);
+        let open: Vec<_> = s
+            .open_cards()
+            .map(|c| (c.code.as_str(), c.column))
+            .collect();
+        assert_eq!(open, [("A", BoardColumn::Backlog), ("B", blocked)]);
         assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
+        // B stays Blocked: nothing names or starts it again once A is Done.
+        let s = pass(s, &key("build", Some("A"), 2)?)?;
+        let s = run(
+            s,
+            &[EngineEvent::CardMoved {
+                card_id: a_id,
+                to: BoardColumn::Done,
+            }],
+        )?;
+        assert!(s.prerequisites_lost().is_empty() && starts(&s).is_empty());
+        let s = run(
+            s,
+            &[
+                EngineEvent::TurnCompleted {
+                    turn_id: build_a.turn_id.clone(),
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: check_a.turn_id.clone(),
+                },
+            ],
+        )?;
+        let held = EngineCommand::Hold {
+            turn_id: Some(check_a.turn_id.clone()),
+            reason: HoldReason::BlockedCards(vec!["B".into()]),
+        };
+        assert_eq!(decide(&s), [held]);
+        let s = run(s, &[EngineEvent::CardReturned { card_id: b_id }])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 3 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 3 }])?;
+        assert_eq!(starts(&s), [key("build", Some("B"), 1)?]);
         Ok(())
     }
 }
