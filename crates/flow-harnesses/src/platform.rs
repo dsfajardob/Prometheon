@@ -742,6 +742,7 @@ mod tests {
         configure_process_group(&mut cmd);
 
         let mut child = cmd.spawn()?;
+        let mut _guard = ProcessTreeGuard::attach(&child)?;
         let leader_pid = child.id().ok_or("missing spawned child pid")?;
 
         let mut descendant_pid = None;
@@ -795,20 +796,31 @@ mod tests {
                 identity.executable
             );
             if let Some(sub_pid) = descendant_pid {
-                let sub_id =
-                    inspect_process_identity(sub_pid).ok_or("expected descendant identity")?;
+                let exec_deadline = Instant::now() + Duration::from_secs(2);
+                let sub_id = loop {
+                    let current =
+                        inspect_process_identity(sub_pid).ok_or("expected descendant identity")?;
+                    if current.executable.as_deref() == Some("sleep")
+                        || Instant::now() >= exec_deadline
+                    {
+                        break current;
+                    }
+                    sleep(Duration::from_millis(10)).await;
+                };
                 assert_eq!(sub_id.pgid, Some(leader_pid));
                 assert_ne!(sub_id.pgid, Some(sub_pid));
                 assert_eq!(sub_id.executable.as_deref(), Some("sleep"));
             }
             assert!(terminate_process_group(0, 50).await.is_err());
             assert!(terminate_process_group(1, 50).await.is_err());
+            // SAFETY: getpgrp has no preconditions and always succeeds on Unix.
             let own_pgrp = u32::try_from(unsafe { libc::getpgrp() })?;
             assert!(terminate_process_group(own_pgrp, 50).await.is_err());
         }
 
         terminate_process_group(leader_pid, 100).await?;
         let _ = child.wait().await;
+        _guard.disarm();
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while is_process_alive(leader_pid) && Instant::now() < deadline {
