@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 (9/9), B1 (16/16), B2 `ORPHANS` (3/7) done; `dev` (`EPC-007`) merged, schema `32`. Running full gate on `lane-b`.
-- Sub-agent: none.
+- B0 (9/9), B1 (16/16), B2 `ORPHANS` (3/7) done; `dev` (`EPC-007`) merged & green (1113 vitest + cargo ok; schema `32`). `BACKUP-01` dispatched.
+- Sub-agent: `BACKUP-01` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -21,7 +21,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 - Next checkpoint: M1, after B0-B3.
 
 ## Questions for Line A
-- (none open; Q1 answered 2026-12-19 and cherry-picked to `dev` as `dca8105a`.)
+- **Q2 (pre-existing `oxlint` warnings from `dev` `EPC-007` merge):** `EstimateRanges.tsx:86`, `PlanDependencyOverlay.tsx:84`, and `PlanView.tsx:91` report `react(exhaustive-effect-dependencies)` (extra deps). Left untouched on `lane-b`; please confirm/fix on `dev` so `gate.sh` returns 0.
 
 ## Follow-ups
 - `library_db.rs::resolve_plugins_dir` prefers `exe.ancestors()` over `CARGO_MANIFEST_DIR`; worktree tests need `FLOW_PLUGINS_DIR="$WT/plugins"`.
@@ -53,7 +53,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| (none) | — | — | — | — | — | 2026-12-20 |
+| BACKUP-01 | B | implementing | — | — | task/BACKUP-01 | 2026-12-20 |
 
 ## Ledger
 - 2026-12-20 01:51 -05 (`agy usage`): Gemini W 95%, 5h 93%; Claude/GPT W 96%, 5h 100%.
