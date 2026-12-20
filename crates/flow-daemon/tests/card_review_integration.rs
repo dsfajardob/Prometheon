@@ -30,8 +30,8 @@ use axum::{
 use flow_contracts::{
     BoardColumn, CardMoveReason, CardReviewEntry, CliProviderDetector, DeliveryOutcome,
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _, GateDecision,
-    HarnessDetection, HarnessId, LoginState, MergeOutcome, Session, SessionCard, SessionEvent,
-    session_branch_name, session_runtime::OpenGate,
+    GateKind, HarnessDetection, HarnessId, LoginState, MergeOutcome, Session, SessionCard,
+    SessionEvent, card_branch_name, session_branch_name, session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ const WAIT: Duration = Duration::from_secs(90);
 /// The fake's texts (see its header).
 const REJECT_ONCE: &str = "QA sends this card back once.";
 const REJECT_ALWAYS: &str = "QA rejects this card every round.";
+const KEEP_CONFLICT: &str = "Never resolve a merge conflict.";
 const NOTE: &str = "NOTE-4417: the empty state needs a sentence.";
 
 struct FakeTeam(PathBuf);
@@ -473,6 +474,206 @@ async fn a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_bu
         // The build's developer, a step before the gate, and the checker at the gate.
         let noted = noted(&b.root)?;
         assert!(noted.contains(&false) && noted.contains(&true), "{noted:?}");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+fn conflict_events(log: &[SessionEvent], c: &SessionCard) -> Vec<Vec<String>> {
+    (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardMerged {
+                card_id,
+                outcome: MergeOutcome::Conflict { files },
+            } = e
+            else {
+                return None;
+            };
+            (card_id == &c.id).then(|| files.clone())
+        })
+        .collect()
+}
+
+/// Starts a gated team with cards A and B writing `shared.txt`, approves A to Done, and
+/// returns the bench, B, and B's open gate.
+async fn conflict_bench(b_criteria: &str) -> TestResult<(Bench, SessionCard, OpenGate)> {
+    let no_review = |f: &mut Value| f["turns"][3]["output_kind"] = json!("Any");
+    let cards = [("A", "Write shared.txt with: from A."), ("B", b_criteria)];
+    let b = bench(no_review, &cards).await?;
+    let both = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+    let (s, gates) = b.wait(false, both).await?;
+    let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+    b.decide(
+        gate_of(&gates, &a).ok_or("no gate A")?,
+        GateDecision::Approve,
+    )
+    .await?;
+    let a_done =
+        |s: &Session, _: &[OpenGate]| card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done);
+    let (_, gates) = b.wait(false, a_done).await?;
+    let g1 = gate_of(&gates, &bc).ok_or("no gate B")?.clone();
+    Ok((b, bc, g1))
+}
+
+/// First conflict at approval moves the card back to In progress (`sent_back_to_fix`) with
+/// `conflict_retry_used` set and a single Conflict event, gives its builder the session branch
+/// and conflicting file, waits at a new gate once resolved, and merges on the second approval.
+#[tokio::test]
+async fn a_conflict_at_approval_retries_once_and_merges_on_second_approval() -> TestResult {
+    let (b, _, g1) = conflict_bench("Write shared.txt with: from B.").await?;
+    let outcome = async {
+        b.decide(&g1, GateDecision::Approve).await?;
+        let g2_open = |s: &Session, g: &[OpenGate]| {
+            card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != g1.gate_id))
+        };
+        let (s, gates) = b.wait(false, g2_open).await?;
+        let bc = card(&s, "B")?.clone();
+        assert_eq!(
+            (bc.column, bc.conflict_retry_used, bc.sent_back_count),
+            (BoardColumn::HumanReview, Some(true), 0)
+        );
+        let log = b.events().await?;
+        assert_eq!(conflict_events(&log, &bc), [vec!["shared.txt".to_owned()]]);
+        let fix = (
+            BoardColumn::HumanReview,
+            BoardColumn::InProgress,
+            Some(CardMoveReason::SentBackToFix),
+        );
+        assert!(
+            moves(&log, &bc).iter().any(|m| (m.0, m.1, m.2) == fix),
+            "{:?}",
+            moves(&log, &bc)
+        );
+        let branch = session_branch_name(&s.id);
+        let briefed = std::fs::read_dir(b.root.join("prompts"))?.any(|entry| {
+            entry.ok().is_some_and(|e| {
+                std::fs::read_to_string(e.path()).is_ok_and(|t| {
+                    !t.contains("You are the QA reviewer")
+                        && t.contains(&branch)
+                        && t.contains("shared.txt")
+                })
+            })
+        });
+        assert!(
+            briefed,
+            "builder prompt never named {branch} and shared.txt"
+        );
+        let g2 = gate_of(&gates, &bc).ok_or("no second gate B")?.clone();
+        b.decide(&g2, GateDecision::Approve).await?;
+        let b_done =
+            |s: &Session, _: &[OpenGate]| card(s, "B").is_ok_and(|c| c.column == BoardColumn::Done);
+        let (s, _) = b.wait(false, b_done).await?;
+        let log = b.events().await?;
+        assert_eq!(conflict_events(&log, &bc).len(), 1);
+        let commit = (log.iter())
+            .find_map(|e| {
+                let SessionEvent::CardMerged {
+                    card_id,
+                    outcome: MergeOutcome::Merged { commit },
+                } = e
+                else {
+                    return None;
+                };
+                (card_id == &bc.id).then(|| commit.clone())
+            })
+            .ok_or("no CardMerged of B")?;
+        git(&b.ws, &["merge-base", "--is-ancestor", &commit, &branch])?;
+        assert_eq!(card(&s, "B")?.column, BoardColumn::Done);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// A second conflict after the retry moves the card to Blocked (`merge_blocked`) with one
+/// sentence naming the file and next steps; two more passes add no event; a person's send back
+/// clears `conflict_retry_used` so a later conflict gets its retry again.
+#[tokio::test]
+async fn a_second_conflict_blocks_without_repeat_events_and_send_back_clears_retry() -> TestResult {
+    let keep = format!("Write shared.txt with: from B. {KEEP_CONFLICT}");
+    let (b, bc, g1) = conflict_bench(&keep).await?;
+    let outcome = async {
+        let after = |id: &flow_contracts::GateId| {
+            let id = id.clone();
+            move |s: &Session, g: &[OpenGate]| {
+                card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != id))
+            }
+        };
+        // 1st conflict -> retry -> g2 (mark set); person send back -> g3 (mark cleared).
+        b.decide(&g1, GateDecision::Approve).await?;
+        let (s, gates) = b.wait(false, after(&g1.gate_id)).await?;
+        assert_eq!(card(&s, "B")?.conflict_retry_used, Some(true));
+        let g2 = gate_of(&gates, &bc).ok_or("no g2")?.clone();
+        b.decide(
+            &g2,
+            GateDecision::SendBack {
+                note: NOTE.to_owned(),
+            },
+        )
+        .await?;
+        let (s, gates) = b.wait(false, after(&g2.gate_id)).await?;
+        assert_eq!(card(&s, "B")?.conflict_retry_used, None);
+        // Approving g3 gets its one retry again (g4); approving g4 conflicts again -> Blocked.
+        let g3 = gate_of(&gates, &bc).ok_or("no g3")?.clone();
+        b.decide(&g3, GateDecision::Approve).await?;
+        let (s, gates) = b.wait(false, after(&g3.gate_id)).await?;
+        assert_eq!(card(&s, "B")?.conflict_retry_used, Some(true));
+        let g4 = gate_of(&gates, &bc).ok_or("no g4")?.clone();
+        b.decide(&g4, GateDecision::Approve).await?;
+        let blocked = |s: &Session, g: &[OpenGate]| {
+            card(s, "B").is_ok_and(|c| c.column == BoardColumn::Blocked)
+                && g.iter().any(|g| g.kind == GateKind::NodeHumanReview)
+        };
+        let (s, _) = b.wait(false, blocked).await?;
+        let log = b.events().await?;
+        let last_move = moves(&log, &bc).pop().ok_or("no CardMoved")?;
+        assert_eq!(
+            (last_move.0, last_move.1, last_move.2),
+            (
+                BoardColumn::HumanReview,
+                BoardColumn::Blocked,
+                Some(CardMoveReason::MergeBlocked),
+            )
+        );
+        let sentence = last_move.3.ok_or("no merge_blocked sentence")?;
+        assert!(
+            sentence.contains("shared.txt")
+                && sentence.contains("Backlog")
+                && sentence.contains("try the merge again"),
+            "{sentence}"
+        );
+        let (conflicts_before, events_before) = (conflict_events(&log, &bc).len(), log.len());
+        assert_eq!(conflicts_before, 3);
+        // Two more passes finding the same conflict add no event.
+        let retry = format!("/api/sessions/{}/cards/{}/retry-merge", b.sid, bc.id);
+        for _ in 0..2 {
+            let after: Session =
+                serde_json::from_value(send(&b.d, Method::POST, &retry, json!({})).await?)?;
+            assert_eq!(card(&after, "B")?.column, BoardColumn::Blocked);
+        }
+        let log_after = b.events().await?;
+        assert_eq!(conflict_events(&log_after, &bc).len(), conflicts_before);
+        assert_eq!(log_after.len(), events_before);
+        // Once the branch is fixed, the same retry-merge action merges it and moves it to Done.
+        let branch = session_branch_name(&s.id);
+        let card_branch = card_branch_name(&s.id, "B").ok_or("no card branch")?;
+        let wt = git(&b.ws, &["worktree", "list", "--porcelain"])?
+            .split("\n\n")
+            .find(|blk| blk.contains(&card_branch))
+            .and_then(|blk| blk.lines().find_map(|l| l.strip_prefix("worktree ")))
+            .ok_or("no card worktree")?
+            .to_owned();
+        let wt = Path::new(&wt);
+        let _ = git(wt, &["merge", "--no-commit", "--no-ff", &branch]);
+        std::fs::write(wt.join("shared.txt"), "resolved by user\n")?;
+        git(wt, &["add", "-A"])?;
+        git(wt, &["commit", "-q", "-m", "resolve"])?;
+        let after: Session =
+            serde_json::from_value(send(&b.d, Method::POST, &retry, json!({})).await?)?;
+        assert_eq!(card(&after, "B")?.column, BoardColumn::Done);
         Ok(())
     }
     .await;
