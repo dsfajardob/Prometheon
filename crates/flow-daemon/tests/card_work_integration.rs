@@ -397,18 +397,19 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
             );
         } else {
             let why = moves.last().and_then(|m| m.3.clone()).unwrap_or_default();
-            // The comment is the failed attempt's reason: the failed node's own words.
+            // The comment is one plain sentence (WORK-06); the failed attempt's error keeps the
+            // failed node's own words.
             let cps = store.db().list_checkpoints(&s.id).await?;
             let failed = cps
                 .iter()
                 .find(|cp| cp.card_id.as_ref() == Some(&card.id) && cp.error.is_some());
-            assert_eq!(
-                Some(why.as_str()),
-                failed.and_then(|cp| cp.error.as_deref())
-            );
+            assert_eq!(why, "Its agent's run ended with an error.");
+            let error = failed
+                .and_then(|cp| cp.error.as_deref())
+                .unwrap_or_default();
             assert!(
-                why.contains("agent-backend-dev exited with status 1"),
-                "{why}"
+                error.contains("agent-backend-dev exited with status 1"),
+                "{error}"
             );
         }
     }

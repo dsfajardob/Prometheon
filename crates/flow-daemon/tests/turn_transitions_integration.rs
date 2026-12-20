@@ -467,7 +467,8 @@ async fn brief_card_repair_and_project_instruction_reach_the_prompt() -> TestRes
     )
     .await?;
     assert!(st.is_success(), "{body}");
-    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Failed]).await?;
+    // The card's repair fails too: the card is Blocked and holds no step (WORK-06).
+    wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
     let runs = run_texts(&d, ws.path(), &s).await?;
     assert_eq!(runs.len(), 3, "plan, build and its repair");
     for (_, text) in &runs {
