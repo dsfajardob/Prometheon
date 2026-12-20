@@ -3091,7 +3091,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - BOARD: [x]BOARD-01 [ ]BOARD-02 [ ]BOARD-02B [ ]BOARD-02C [ ]BOARD-03
 - WORK: [ ]WORK-01 [ ]WORK-02 [ ]WORK-03 [ ]WORK-04 [ ]WORK-05 [ ]WORK-06 [x]WORK-07
 - QA: [ ]QA-01 [ ]QA-02 [ ]QA-03
-- DIFF: [x]DIFF-01 [x]DIFF-02 [ ]DIFF-03 [ ]DIFF-04 [ ]DIFF-05
+- DIFF: [x]DIFF-01 [x]DIFF-02 [ ]DIFF-03 [x]DIFF-04 [ ]DIFF-05
 - REVIEW: [ ]REVIEW-01 [ ]REVIEW-02 [ ]REVIEW-03 [ ]REVIEW-04 [ ]REVIEW-05
 - COMMENT: [ ]COMMENT-01 [ ]COMMENT-02 [ ]COMMENT-03
 - ADVICE: [ ]ADVICE-01 [ ]ADVICE-02 [ ]ADVICE-03
