@@ -5545,7 +5545,8 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
     let daemon2 = start_test_daemon(&data_dir, None).await?;
     let ws_paths = WorkspacePaths::of(&ws_root);
 
-    // GET never reconciles orphaned runs or takes the exclusive workspace lock.
+    // Startup OrphanReaper already marked crashed runs Interrupted and released the workspace lock;
+    // GET never mutates state or acquires the exclusive workspace lock.
     let (get_st, before_write): (_, RunDetailsResponse) = send_json(
         &daemon2,
         Method::GET,
@@ -5555,11 +5556,11 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
     .await?;
     assert_eq!(
         (get_st, before_write.summary.status),
-        (StatusCode::OK, RunStatus::Running)
+        (StatusCode::OK, RunStatus::Interrupted)
     );
     assert!(!ws_paths.root.join(LOCK_OWNER_FILE_NAME).exists());
 
-    // Opening the store for writing (starting another run) reconciles both orphaned runs once.
+    // Starting another run succeeds and keeps both crashed runs Interrupted with their terminal event.
     let (st2, started2): (_, StartRunResponse) = send_json(
         &daemon2,
         Method::POST,
@@ -5585,7 +5586,7 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
             None,
         )
         .await?;
-        assert_eq!(details.summary.status, RunStatus::Failed);
+        assert_eq!(details.summary.status, RunStatus::Interrupted);
         assert!(details.summary.finished_at_ms.is_some());
         let db_error: Option<String> = sqlx::query_scalar("SELECT error FROM runs WHERE id = ?1")
             .bind(orphan_id.as_str())
@@ -5601,9 +5602,9 @@ async fn orphaned_run_marked_failed_with_terminal_event_on_first_write_open() ->
         assert!(
             matches!(
                 events.last(),
-                Some(RunEvent::RunStateChanged { status: RunStatus::Failed, error: Some(msg), .. }) if msg == expected
+                Some(RunEvent::RunStateChanged { status: RunStatus::Interrupted, error: Some(msg), .. }) if msg == expected
             ),
-            "missing terminal Failed event for {orphan_id}: {events:?}"
+            "missing terminal Interrupted event for {orphan_id}: {events:?}"
         );
     }
     daemon2.shutdown().await;

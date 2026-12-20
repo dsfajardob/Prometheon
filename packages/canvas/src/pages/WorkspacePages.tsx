@@ -60,6 +60,7 @@ import type {
   ProjectWorkspaceTab,
   Spec002ApiClient,
   Spec003ApiClient,
+  StorageApiClient,
   UpdateAgentRequestOptions,
   WorkerApiClient,
 } from '@prometheon/domain';
@@ -98,6 +99,7 @@ export interface WorkspacePagesProps {
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly workerClient?: WorkerApiClient | undefined;
+  readonly storageClient?: StorageApiClient | null | undefined;
   readonly libraryClient?: LibraryApiClient | undefined;
   /** The model catalog, loaded once so removed-model warnings can show on every page. */
   readonly catalogClient?: CatalogApiClient | null | undefined;
@@ -1075,6 +1077,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     estimateClient,
     harnessClient,
     workerClient,
+    storageClient,
     registry,
     onOpenFlows,
     onOpenWatch,
@@ -1156,6 +1159,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       return (
         <SettingsPage
           workerClient={workerClient}
+          storageClient={storageClient}
           catalogClient={catalogClient}
           harnessClient={harnessClient}
           onBrowseDirectory={onBrowseDirectory}

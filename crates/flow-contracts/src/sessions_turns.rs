@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, AgentOverride, AssetKind, Blake3Hash, FlowConfigFile, FlowId, FlowInputBindingDef,
-    FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind, OutputValidationRecord,
-    PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId, TokenUsage,
-    generate_prefixed_ulid,
+    AgentId, AgentOverride, AssetKind, Blake3Hash, DashboardValueKind, FlowConfigFile, FlowId,
+    FlowInputBindingDef, FolderPreflightStatus, GateKind, NodeId, OutputFinding, OutputKind,
+    OutputValidationRecord, PauseReason, PluginId, ProjectId, RunId, SpecDocument, SpecId, StepId,
+    TokenUsage, generate_prefixed_ulid,
     session_runtime::{AfterRestartPolicy, BreakpointTarget, RunOverrideAudit, SessionGuardLimits},
     triggers::TriggerAttribution,
 };
@@ -1097,6 +1097,59 @@ pub struct ReviseSessionSpecResponse {
     pub replaced_card_ids: Vec<CardId>,
 }
 
+// ─── 7. ROUND DASHBOARD PINS & POINTS ───────────────────────────────────────
+
+/// One persisted round dashboard observation for a session (workspace store `dashboard_points`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DashboardPointRecord {
+    pub session_id: SessionId,
+    pub round: u32,
+    pub pin_name: String,
+    pub value_json: String,
+    pub value_kind: DashboardValueKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_version_id: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub recorded_at_utc_ms: i64,
+}
+
+/// One active pin displayed on a session's Round Dashboard (from the flow's `default_pins`
+/// or pinned interactively by the user).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionDashboardPin {
+    pub pin_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub is_default: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub pinned_at_utc_ms: i64,
+}
+
+/// Round Dashboard payload for a session: active pins, recorded points across rounds, and
+/// unpinned KPI names retained in the recent backfill window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionDashboardResponse {
+    pub session_id: SessionId,
+    pub pins: Vec<SessionDashboardPin>,
+    pub points: Vec<DashboardPointRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_unpinned_kpis: Vec<String>,
+}
+
+/// Request body to pin a KPI or metric on a session's Round Dashboard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PinDashboardMetricRequest {
+    pub pin_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1612,6 +1665,64 @@ mod tests {
         assert_eq!(wire["type"], "spec_checked");
         assert_eq!(wire["locked"][0]["path"], "docs/spec.md");
         assert_eq!(serde_json::from_value::<crate::SessionEvent>(wire)?, event);
+        Ok(())
+    }
+
+    #[test]
+    fn dashboard_point_and_pin_contracts_round_trip() -> Result<(), serde_json::Error> {
+        let minimal = DashboardPointRecord {
+            session_id: SessionId::new("ses_1"),
+            round: 1,
+            pin_name: "coverage".to_owned(),
+            value_json: "91.2".to_owned(),
+            value_kind: DashboardValueKind::Number,
+            unit: None,
+            flow_version_id: None,
+            recorded_at_utc_ms: 1_700_000_000_000,
+        };
+        let full = DashboardPointRecord {
+            unit: Some("%".to_owned()),
+            flow_version_id: Some("v3".to_owned()),
+            ..minimal.clone()
+        };
+        let list_point = DashboardPointRecord {
+            round: 2,
+            pin_name: "top_risks".to_owned(),
+            value_json: r#"["flake","latency"]"#.to_owned(),
+            value_kind: DashboardValueKind::List,
+            ..minimal.clone()
+        };
+        for (point, has_optional) in [(&minimal, false), (&full, true), (&list_point, false)] {
+            let json = serde_json::to_string(point)?;
+            assert_eq!(json.contains("\"unit\""), has_optional);
+            assert_eq!(json.contains("\"flow_version_id\""), has_optional);
+            assert_eq!(serde_json::from_str::<DashboardPointRecord>(&json)?, *point);
+        }
+        let resp = SessionDashboardResponse {
+            session_id: SessionId::new("ses_1"),
+            pins: vec![SessionDashboardPin {
+                pin_name: "coverage".to_owned(),
+                label: Some("Test Coverage".to_owned()),
+                unit: Some("%".to_owned()),
+                is_default: true,
+                pinned_at_utc_ms: 1_700_000_000_000,
+            }],
+            points: vec![full, list_point],
+            available_unpinned_kpis: vec!["build_secs".to_owned()],
+        };
+        assert_eq!(
+            serde_json::from_str::<SessionDashboardResponse>(&serde_json::to_string(&resp)?)?,
+            resp
+        );
+        let req = PinDashboardMetricRequest {
+            pin_name: "build_secs".to_owned(),
+            label: None,
+            unit: Some("s".to_owned()),
+        };
+        assert_eq!(
+            serde_json::from_str::<PinDashboardMetricRequest>(&serde_json::to_string(&req)?)?,
+            req
+        );
         Ok(())
     }
 }

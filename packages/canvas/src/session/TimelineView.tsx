@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   RunOverrideKind,
+  Session,
+  SessionEvent,
   SessionTimelineSpan,
   SessionViewProps,
   TimelineSpanKind,
@@ -16,6 +18,42 @@ import {
 } from './sessionFormatters';
 
 const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
+
+export interface TimelineActivityEntry {
+  readonly id: string;
+  readonly text: string;
+  readonly timestamp_utc_ms: number;
+  readonly turnTitle: string | null;
+  readonly isProcessCleanup: boolean;
+}
+
+export function formatOrphanProcessTerminatedActivity(
+  event: Extract<SessionEvent, { readonly type: 'orphan_process_terminated' }>,
+): string {
+  const proc =
+    event.pgid !== null && event.pgid !== undefined
+      ? `${event.executable} (pid ${String(event.pid)}, pgid ${String(event.pgid)})`
+      : `${event.executable} (pid ${String(event.pid)})`;
+  return `Process cleanup: terminated leftover ${proc} — ${event.reason}`;
+}
+
+export function collectTimelineActivityEntries(session: Session): readonly TimelineActivityEntry[] {
+  const entries: TimelineActivityEntry[] = [];
+  for (const turn of session.turns) {
+    for (const item of turn.activity) {
+      entries.push({
+        id: item.id,
+        text: item.text,
+        timestamp_utc_ms: item.timestamp_utc_ms,
+        turnTitle: turn.title,
+        isProcessCleanup:
+          item.id.startsWith('act_orphan_') || item.text.startsWith('Process cleanup:'),
+      });
+    }
+  }
+  entries.sort((a, b) => a.timestamp_utc_ms - b.timestamp_utc_ms || a.id.localeCompare(b.id));
+  return entries;
+}
 
 const LEGEND_KINDS: readonly TimelineSpanKind[] = [
   'Work', 'QuestionAnswer', 'Retry', 'FallbackModel', 'Stuck', 'CodeNode', 'GateWait', 'InstructionUpdated', 'QueueWait',
@@ -152,6 +190,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
   );
   const isAutoApproved = (span: SessionTimelineSpan): boolean =>
     span.kind === 'GateWait' && span.card_code !== null && span.card_code !== undefined && autoApprovedCodes.has(span.card_code);
+  const activityEntries = useMemo(
+    () => collectTimelineActivityEntries(session),
+    [session],
+  );
 
   return (
     <div
@@ -343,6 +385,35 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             </Button>
           ) : null}
         </div>
+      ) : null}
+
+      {activityEntries.length > 0 ? (
+        <section data-testid="timeline-activity-section" className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className="text-xs font-medium text-foreground">Activity</h3>
+            <span className="text-[11px] tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
+          </div>
+          <ul className="divide-y divide-border text-xs">
+            {activityEntries.map((entry) => (
+              <li
+                key={entry.id}
+                data-testid={`timeline-activity-${entry.id}`}
+                data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : 'turn_activity'}
+                className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {entry.isProcessCleanup ? (
+                    <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>Process cleanup</Badge>
+                  ) : entry.turnTitle !== null ? (
+                    <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
+                  ) : null}
+                  <span className="text-foreground">{entry.text}</span>
+                </div>
+                <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       {/* Collapsible table */}

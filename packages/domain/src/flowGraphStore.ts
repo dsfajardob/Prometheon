@@ -11,6 +11,7 @@ import type {
   AgentProfile,
   EdgeInteraction,
   EdgeKind,
+  FlowDefaultPinDef,
   FlowEdge,
   FlowGraph,
   FlowGraphUiMeta,
@@ -159,6 +160,7 @@ export interface FlowGraphStoreState {
   readonly loadFlow: (graph: FlowGraph, revision?: number | null) => void;
   readonly setFlowRevision: (flowId: FlowId, revision: number | null) => void;
   readonly setMetadata: (name: string, description: string) => void;
+  readonly setDefaultPins: (pins: readonly FlowDefaultPinDef[] | null) => void;
   readonly addFlowTurn: (title: string, description?: string) => FlowTurnDef;
   readonly renameFlowTurn: (turnId: string, title: string) => void;
   readonly updateFlowStep: (stepId: string, patch: FlowStepPatch) => void;
@@ -733,6 +735,31 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
       });
     },
 
+    setDefaultPins(pins: readonly FlowDefaultPinDef[] | null): void {
+      const state = get();
+      const snapshot = buildFlowGraph(state);
+      const nextMeta: FlowGraphUiMeta = {
+        ...(cloneFlowUiMeta(state.flowUiMeta) ?? { turns: [], is_template: false, template_badge: null, rounds: null, active_round_id: null, engine_class: null, config_file_path: null }),
+      };
+      if (pins !== null && pins.length > 0) {
+        nextMeta.default_pins = pins.map((pin) => ({
+          name: pin.name.trim(),
+          ...(pin.label?.trim() ? { label: pin.label.trim() } : {}),
+          source:
+            pin.source.kind === 'kpi'
+              ? { kind: 'kpi', kpi_name: pin.source.kpi_name.trim() }
+              : pin.source.kind === 'step_output'
+                ? { kind: 'step_output', step_id: pin.source.step_id, field_path: pin.source.field_path.trim() }
+                : { kind: 'node_output', node_id: pin.source.node_id, field_path: pin.source.field_path.trim() },
+          ...(pin.value_kind != null ? { value_kind: pin.value_kind } : {}),
+          ...(pin.unit?.trim() ? { unit: pin.unit.trim() } : {}),
+        }));
+      } else {
+        delete nextMeta.default_pins;
+      }
+      set({ flowUiMeta: nextMeta, isDirty: true, undoStack: [...state.undoStack.slice(-14), snapshot], redoStack: [] });
+    },
+
     addFlowTurn(title: string, description?: string): FlowTurnDef {
       const state = get();
       const existingTurns = state.flowUiMeta?.turns ?? [];
@@ -776,6 +803,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         active_round_id: state.flowUiMeta?.active_round_id ?? null,
         engine_class: state.flowUiMeta?.engine_class ?? null,
         config_file_path: state.flowUiMeta?.config_file_path ?? null,
+        ...extractGraphMetaExtras(state.flowUiMeta),
       };
       set({
         flowUiMeta: nextMeta,

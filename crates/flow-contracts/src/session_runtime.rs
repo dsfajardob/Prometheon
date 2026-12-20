@@ -1342,6 +1342,26 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         released: Option<BreakpointRelease>,
     },
+    /// A verified leftover work process or process group from a stopped or crashed run was
+    /// terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
+    OrphanProcessTerminated {
+        process_id: String,
+        pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pgid: Option<u32>,
+        executable: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<NodeId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentId>,
+    },
 }
 
 /// What the session engine wants done next. The engine only decides; the driver

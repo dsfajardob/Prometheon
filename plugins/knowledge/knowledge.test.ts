@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createGraphRagSession, scanWorkspaceFiles, validateNotesSubdir } from './graphRagCore.mjs';
+import { createKnowledgeSession, scanWorkspaceFiles, validateNotesSubdir } from './graphCore.mjs';
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_PATH = path.join(PLUGIN_DIR, 'server.mjs');
@@ -32,8 +32,8 @@ afterEach(() => {
 });
 
 function seedThreeHopWorkspace(): { workspaceRoot: string; pluginDataDir: string } {
-  const workspaceRoot = makeTempDir('prometheon-graph-rag-ws-');
-  const pluginDataDir = path.join(workspaceRoot, '.prometheon', 'plugins', 'graph-rag');
+  const workspaceRoot = makeTempDir('prometheon-knowledge-ws-');
+  const pluginDataDir = path.join(workspaceRoot, '.prometheon', 'plugins', 'knowledge');
 
   writeNote(
     workspaceRoot,
@@ -100,15 +100,54 @@ function seedThreeHopWorkspace(): { workspaceRoot: string; pluginDataDir: string
   return { workspaceRoot, pluginDataDir };
 }
 
-describe('graph-rag plugin manifest, core traversal, budgets, and safety boundaries', () => {
-  it('ships a valid v1 prometheon-plugin.json manifest and SKILL.md', () => {
+describe('knowledge plugin manifest, core traversal, budgets, and safety boundaries', () => {
+  it('ships a valid v2 prometheon-plugin.json manifest and SKILL.md', () => {
     const manifestRaw = fs.readFileSync(path.join(PLUGIN_DIR, 'prometheon-plugin.json'), 'utf8');
     const manifest: unknown = JSON.parse(manifestRaw);
     expect(manifest).toMatchObject({
-      schema_version: 1,
-      plugin_id: 'graph-rag',
+      schema_version: 2,
+      plugin_id: 'knowledge',
+      name: 'Knowledge',
+      host_api: { min: 1, max: 1 },
+      ui_module: 'knowledge',
+      permissions: {
+        runs: ['node'],
+        reads_env: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
+        writes: ['.prometheon/plugins/knowledge', '.prometheon/plugins/knowledge/notes', '${brain_notes_dir}'],
+        network_hosts: [],
+        uses_grants: ['brain_write', 'knowledge_enabled'],
+      },
+      settings_schema: [
+        { key: 'note_limit', scopes: ['app', 'project', 'agent'] },
+        { key: 'token_budget', scopes: ['app', 'project', 'agent'] },
+        { key: 'notes_subdir', scopes: ['project'] },
+        { key: 'brain_notes_dir', field_type: 'string', default_value: '', permission: true, scopes: ['app', 'project'] },
+        { key: 'ignore_globs', scopes: ['app', 'project'] },
+        { key: 'max_files', scopes: ['app', 'project'] },
+        { key: 'max_file_kb', scopes: ['app', 'project'] },
+        { key: 'vector_store', field_type: 'enum', options: ['none', 'qdrant', 'chroma'], default_value: 'none', scopes: ['app', 'project'] },
+        { key: 'embeddings_url_env', default_value: 'KNOWLEDGE_EMBEDDINGS_URL', scopes: ['app', 'project'] },
+        { key: 'embeddings_model_env', default_value: 'KNOWLEDGE_EMBEDDINGS_MODEL', scopes: ['app', 'project'] },
+        { key: 'embeddings_api_key_env', default_value: 'KNOWLEDGE_EMBEDDINGS_API_KEY', scopes: ['app', 'project'] },
+        { key: 'vector_url_env', default_value: 'KNOWLEDGE_VECTOR_URL', scopes: ['app', 'project'] },
+        { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
+      ],
+      contributes: {
+        data_globs: ['status.json', 'paths/*.json', 'index/*.json', 'vectors/*.json', 'brain/*.json', 'notes/*.json', 'checks/*.json'],
+        actions: [
+          { id: 'reindex', tool: 'knowledge_reindex' },
+          { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
+          { id: 'brain_undo', tool: 'brain_undo' },
+          { id: 'brain_clear', tool: 'brain_clear' },
+          { id: 'brain_undo_note', tool: 'brain_undo_note' },
+          { id: 'keep_as_check', tool: 'keep_as_check' },
+          { id: 'run_checks', tool: 'run_checks' },
+        ],
+        agents: ['definitions/agents/agt_knowledge_writer.json'],
+        flows: ['definitions/flows/tpl_knowledge_notes.json'],
+      },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
-      env_names: [],
+      env_names: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
       skill_file: 'SKILL.md',
       inspector_trace: { label: 'Knowledge path', relative_glob: 'paths/*.json' },
     });
@@ -121,7 +160,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
 
   it('traverses a 3-note chain where the answer sits 2 links away, enforcing note_limit and recording Knowledge Path', () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
-    const session = createGraphRagSession({
+    const session = createKnowledgeSession({
       workspaceRoot,
       pluginDataDir,
       runId: 'run-3hop',
@@ -200,7 +239,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
     const savedTrace: unknown = JSON.parse(fs.readFileSync(savedTracePath, 'utf8'));
     expect(savedTrace).toMatchObject({
       schema_version: 1,
-      plugin_id: 'graph-rag',
+      plugin_id: 'knowledge',
       run_id: 'run-3hop',
       note_limit: 3,
       notes_opened: 3,
@@ -210,7 +249,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
 
   it('reuses cached index.json until workspace signature changes mid-session and rejects escaping symlinks or unsafe notes_subdir', () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
-    const outsideDir = makeTempDir('prometheon-graph-rag-outside-');
+    const outsideDir = makeTempDir('prometheon-knowledge-outside-');
     writeNote(outsideDir, 'outside-secret.md', '# Outside Secret\nForbidden external token phrase.');
     fs.symlinkSync(path.join(outsideDir, 'outside-secret.md'), path.join(workspaceRoot, 'escaped-note.md'));
 
@@ -221,7 +260,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
     const scan = scanWorkspaceFiles(realRoot, '.');
     expect(scan.rejectedSymlinks).toContain('escaped-note.md');
 
-    const session = createGraphRagSession({ workspaceRoot, pluginDataDir, runId: 'run-sig' });
+    const session = createKnowledgeSession({ workspaceRoot, pluginDataDir, runId: 'run-sig' });
     session.overview();
     expect(session.getStats().rebuildCount).toBe(1);
 
@@ -237,7 +276,7 @@ describe('graph-rag plugin manifest, core traversal, budgets, and safety boundar
   });
 });
 
-describe('graph-rag MCP stdio server end-to-end (newline JSON-RPC and Content-Length framing)', () => {
+describe('knowledge MCP stdio server end-to-end (newline JSON-RPC and Content-Length framing)', () => {
   it('completes initialize -> tools/list -> tools/call over live child process stdio', async () => {
     const { workspaceRoot, pluginDataDir } = seedThreeHopWorkspace();
     const child = spawn(process.execPath, [SERVER_PATH], {
@@ -307,7 +346,7 @@ describe('graph-rag MCP stdio server end-to-end (newline JSON-RPC and Content-Le
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })}\n`);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       const initRes = await waitForId(1);
-      expect(initRes.result).toMatchObject({ protocolVersion: '2024-11-05', serverInfo: { name: 'prometheon-graph-rag' } });
+      expect(initRes.result).toMatchObject({ protocolVersion: '2024-11-05', serverInfo: { name: 'prometheon-knowledge' } });
 
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
       const listRes = await waitForId(2);
@@ -335,5 +374,113 @@ describe('graph-rag MCP stdio server end-to-end (newline JSON-RPC and Content-Le
     } finally {
       child.kill();
     }
+  });
+});
+
+describe('knowledge plugin contributed Brain writer agent and optional closing-step flow template', () => {
+  const asRecord = (value: unknown): Record<string, unknown> => {
+    expect(typeof value === 'object' && value !== null && !Array.isArray(value)).toBe(true);
+    return Object.assign({}, value);
+  };
+
+  it('loads and validates contributed agent and flow definitions with zero hardcoded ids in Rust or TS source', () => {
+    const repoRoot = path.resolve(PLUGIN_DIR, '..', '..');
+    const manifest = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'prometheon-plugin.json'), 'utf8')));
+    const contributes = asRecord(manifest['contributes']);
+    const contribAgents = Array.isArray(contributes['agents']) ? contributes['agents'].filter((x): x is string => typeof x === 'string') : [];
+    const contribFlows = Array.isArray(contributes['flows']) ? contributes['flows'].filter((x): x is string => typeof x === 'string') : [];
+
+    expect(contribAgents).toEqual(['definitions/agents/agt_knowledge_writer.json']);
+    expect(contribFlows).toEqual(['definitions/flows/tpl_knowledge_notes.json']);
+
+    const agentRel = contribAgents[0] ?? '';
+    const agent = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, agentRel), 'utf8')));
+    expect(agent['schema_version']).toBe(1);
+    expect(agent['agent_id']).toBe('agt_knowledge_writer');
+    expect(agent['backing_kind']).toBe('ConfigFile');
+    expect(agent['harness_class']).toBe('ClaudeCodeHarness');
+    expect(agent['brain_write']).toBe(false);
+    const systemPrompt = typeof agent['system_prompt'] === 'string' ? agent['system_prompt'] : '';
+    const mainPrompt = typeof agent['main_prompt'] === 'string' ? agent['main_prompt'] : '';
+    const combinedPrompts = `${systemPrompt}\n${mainPrompt}`.toLowerCase();
+    expect(combinedPrompts).toContain('brain_write');
+    expect(combinedPrompts).toContain('what was built');
+    expect(combinedPrompts).toContain('where');
+    expect(combinedPrompts).toContain('decisions');
+    expect(combinedPrompts).toContain('how to run and test');
+    expect(combinedPrompts).toContain('update your own');
+    expect(combinedPrompts).toContain('link to');
+    expect(combinedPrompts).toContain('without touching');
+
+    const flowRel = contribFlows[0] ?? '';
+    const flow = asRecord(JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, flowRel), 'utf8')));
+    expect(flow['schema_version']).toBe(1);
+    expect(flow['flow_id']).toBe('tpl_knowledge_notes');
+    expect(flow['is_template']).toBe(true);
+    expect(flow['engine_class']).toBe('TurnRoundFlowEngine');
+    const turns = Array.isArray(flow['turns']) ? flow['turns'].map((t) => asRecord(t)) : [];
+    const orderedTurns = [...turns].sort((a, b) => Number(a['order_index'] ?? 0) - Number(b['order_index'] ?? 0));
+    const lastTurn = orderedTurns[orderedTurns.length - 1];
+    expect(lastTurn?.['optional']).toBe(true);
+    const flowAgents = Array.isArray(flow['agents']) ? flow['agents'].map((a) => asRecord(a)) : [];
+    const lastTurnAgents = flowAgents.filter((a) => a['turn_id'] === lastTurn?.['id']);
+    expect(lastTurnAgents.map((a) => a['agent_id'])).toEqual(['agt_knowledge_writer']);
+
+    const shippedFlowsDir = path.join(repoRoot, 'definitions', 'flows');
+    for (const file of fs.readdirSync(shippedFlowsDir).filter((f) => f.endsWith('.json'))) {
+      const content = fs.readFileSync(path.join(shippedFlowsDir, file), 'utf8');
+      expect(content).not.toContain('agt_knowledge_writer');
+      expect(content).not.toContain('tpl_knowledge_notes');
+    }
+
+    const walkSourceFiles = (dir: string, exts: string[]): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'target' || entry.name === 'dist') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkSourceFiles(full, exts));
+        else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(full);
+      }
+      return out;
+    };
+
+    const sourceFiles = [
+      ...walkSourceFiles(path.join(repoRoot, 'crates'), ['.rs']),
+      ...walkSourceFiles(path.join(repoRoot, 'packages'), ['.ts', '.tsx']),
+    ];
+    for (const file of sourceFiles) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content, `${file} must not hardcode agt_knowledge_writer`).not.toContain('agt_knowledge_writer');
+      expect(content, `${file} must not hardcode tpl_knowledge_notes`).not.toContain('tpl_knowledge_notes');
+    }
+  });
+
+  it('writes status.json with counts, gaps, notes and vector status on reindex', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prometheon-know-status-'));
+    tempDirs.push(tmp);
+    const ws = path.join(tmp, 'ws');
+    const dataDir = path.join(tmp, 'data');
+    writeNote(ws, 'index.md', '# Index\n#hub\nSee [[linked]] and [[missing-note]].');
+    writeNote(ws, 'linked.md', '# Linked\n#design\nMentions `src/app.ts`.');
+    writeNote(ws, 'orphan.md', '# Orphan\nStandalone note.');
+    const srcFile = path.join(ws, 'src', 'app.ts');
+    fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+    fs.writeFileSync(srcFile, 'export const v = 1;\n', 'utf8');
+    const future = new Date(Date.now() + 60_000);
+    fs.utimesSync(srcFile, future, future);
+
+    const session = createKnowledgeSession({ workspaceRoot: ws, pluginDataDir: dataDir, settings: { vector_store: 'qdrant' }, env: {} });
+    session.reindex();
+    const status = asRecord(JSON.parse(fs.readFileSync(path.join(dataDir, 'status.json'), 'utf8')));
+    expect(status['notes_count']).toBe(3);
+    expect(status['tags_count']).toBe(2);
+    expect(status['mode']).toBe('graph_and_vectors');
+    expect(status['vector_configured']).toBe(true);
+    expect(asRecord(status['vector_status'])['ok']).toBe(false);
+    expect(String(asRecord(status['vector_status'])['reason'])).toContain('KNOWLEDGE_EMBEDDINGS_URL');
+    expect(status['unresolved_links']).toEqual([{ from_path: 'index.md', target: 'missing-note' }]);
+    expect(status['orphan_notes']).toEqual([{ id: 'orphan', title: 'Orphan', path: 'orphan.md' }]);
+    expect(Array.isArray(status['stale_notes']) ? status['stale_notes'] : []).toHaveLength(1);
+    expect(Array.isArray(status['notes']) ? status['notes'] : []).toHaveLength(3);
   });
 });

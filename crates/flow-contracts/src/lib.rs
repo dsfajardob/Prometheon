@@ -18,6 +18,7 @@ pub mod library;
 pub mod overrides;
 pub mod plugins;
 pub mod preferences;
+pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
 pub mod session_runtime;
@@ -99,6 +100,9 @@ pub use preferences::{
     ProjectPreferenceOverrides, SettingSource, SettingsExportFile, SettingsImportPreview,
     SettingsStorageInfo, StartPage, ThemePreference, UserProfile, preference_app_defaults,
 };
+pub use processes::{
+    OrphanSweepDecision, OsProcessIdentity, TrackedProcessRecord, TrackedProcessState,
+};
 pub use projects_agents::{
     AgentBackingKind, AgentCategory, AgentConfigFile, AgentConfigFileDocument, AgentId,
     AgentProfile, AgentRuntimeConfig, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope,
@@ -135,12 +139,13 @@ pub use sessions_turns::{
     AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
     CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
     CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DeliveryPolicy,
-    FsDirectoryEntry, FsShortcut, ProtectedDocumentSnapshot, ReviseSessionSpecRequest,
-    ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionAttachment, SessionCard,
-    SessionCheckpoint, SessionFolderBinding, SessionId, SessionLaunchSnapshot, SessionNodeOverride,
-    SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DashboardPointRecord,
+    DeliveryPolicy, FsDirectoryEntry, FsShortcut, PinDashboardMetricRequest,
+    ProtectedDocumentSnapshot, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
+    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionDashboardPin,
+    SessionDashboardResponse, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
+    SessionNodeOverride, SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse,
+    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
     SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest,
     TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
     TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
@@ -148,14 +153,19 @@ pub use sessions_turns::{
 };
 pub use settings::AppSettings;
 pub use storage::{
-    AGENT_FILE_SCHEMA_VERSION, DaemonSettingsFile, FLOW_FILE_SCHEMA_VERSION,
-    PROJECT_SETTINGS_SCHEMA_VERSION, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
-    StorageVersionHeader, UnknownKeys,
+    AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,
+    BackupContentCounts, CreateBackupRequest, CreateBackupResponse, DAILY_BACKUP_INTERVAL_MS,
+    DaemonSettingsFile, DailyBackupSchedule, FLOW_FILE_SCHEMA_VERSION,
+    PROJECT_SETTINGS_SCHEMA_VERSION, RestoreBackupRequest, RestoreBackupResponse, RestorePreview,
+    RestoreReplacementCounts, SESSION_TEMPLATE_FILE_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION,
+    StorageSettingsResponse, StorageUsageBreakdown, StorageUsageCategory,
+    StorageUsageCategoryEntry, StorageUsageResponse, StorageVersionHeader, UnknownKeys,
+    UpdateStorageSettingsRequest,
 };
 pub use tools::{
     AgentToolCall, AgentToolName, AgentToolResult, AskAgentToolArgs, GetArtifactToolArgs,
-    RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord, ToolCaller,
-    ToolEndpoint, ToolGrantSet, ToolWiring,
+    ReportKpiToolArgs, RunTicket, SaveArtifactToolArgs, SubmitOutputToolArgs, ToolCallRecord,
+    ToolCaller, ToolEndpoint, ToolGrantSet, ToolWiring,
 };
 pub use traits::{
     AgentToolService, AgentToolTransport, AssetStore, CliHarnessBackend, CliProviderDetector,
@@ -839,6 +849,48 @@ pub struct FlowGraphUiMeta {
     /// What YOLO does by default for sessions of this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_yolo: Option<YoloConfig>,
+    /// Imported flow nodes that requested `brain_write` and have not been approved yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_brain_write_node_ids: Option<Vec<NodeId>>,
+    /// Default round dashboard pins declared by this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+}
+
+/// Where a declarative flow pin reads its value each round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DashboardPinSource {
+    /// A KPI reported by an agent via the `report_kpi` tool.
+    Kpi { kpi_name: String },
+    /// A field extracted from a step's output (dot path or JSON pointer).
+    StepOutput { step_id: StepId, field_path: String },
+    /// A field extracted from a specific node's output (dot path or JSON pointer).
+    NodeOutput { node_id: NodeId, field_path: String },
+}
+
+/// Kind of value stored in a round dashboard point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardValueKind {
+    Number,
+    List,
+    Text,
+    Boolean,
+    Json,
+}
+
+/// One default pin declared on a flow so sessions chart or list it across rounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FlowDefaultPinDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub source: DashboardPinSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_kind: Option<DashboardValueKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1042,6 +1094,9 @@ pub struct FlowConfigFile {
     /// `FlowAppetitePolicy::default()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<FlowAppetitePolicy>,
+    /// Default round dashboard pins declared by this flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_pins: Option<Vec<FlowDefaultPinDef>>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -1455,6 +1510,7 @@ pub enum RunStatus {
     Succeeded,
     Failed,
     Cancelled,
+    Interrupted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1863,6 +1919,14 @@ mod tests {
             assert!(ts.contains("export type ImportQuarantineReport"));
             assert!(ts.contains("export type ImportFlowResponse"));
             assert!(ts.contains("secret_warnings"));
+            assert!(ts.contains("export type FlowDefaultPinDef"));
+            assert!(ts.contains("export type DashboardPinSource"));
+            assert!(ts.contains("export type DashboardValueKind"));
+            assert!(ts.contains("export type DashboardPointRecord"));
+            assert!(ts.contains("export type SessionDashboardPin"));
+            assert!(ts.contains("export type SessionDashboardResponse"));
+            assert!(ts.contains("export type PinDashboardMetricRequest"));
+            assert!(ts.contains("export type ReportKpiToolArgs"));
         }
     }
 
@@ -1916,8 +1980,10 @@ mod tests {
         assert!(parsed.routers.is_none());
         assert!(parsed.talk_lines.is_none());
         assert!(parsed.prerequisites.is_none());
+        assert!(parsed.default_pins.is_none());
 
         let serialized = serde_json::to_string(&parsed)?;
+        assert!(!serialized.contains("default_pins"));
         let reparsed: FlowConfigFile = serde_json::from_str(&serialized)?;
         assert_eq!(parsed, reparsed);
         Ok(())
@@ -1928,6 +1994,27 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            default_pins: Some(vec![
+                FlowDefaultPinDef {
+                    name: "pass_rate".to_owned(),
+                    label: Some("QA Pass Rate".to_owned()),
+                    source: DashboardPinSource::Kpi {
+                        kpi_name: "pass_rate".to_owned(),
+                    },
+                    value_kind: Some(DashboardValueKind::Number),
+                    unit: Some("%".to_owned()),
+                },
+                FlowDefaultPinDef {
+                    name: "build_risks".to_owned(),
+                    label: None,
+                    source: DashboardPinSource::StepOutput {
+                        step_id: StepId::from("turn_build"),
+                        field_path: "risks".to_owned(),
+                    },
+                    value_kind: Some(DashboardValueKind::List),
+                    unit: None,
+                },
+            ]),
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

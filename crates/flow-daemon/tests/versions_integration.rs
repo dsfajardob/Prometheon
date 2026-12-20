@@ -260,6 +260,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
         }],
         ui_meta: Some(FlowGraphUiMeta {
             default_yolo: None,
+            requested_brain_write_node_ids: None,
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
                 id: StepId::from("step_1"),
@@ -300,6 +301,7 @@ fn sample_flow(id: &str, name: &str, turn_title: &str) -> FlowGraph {
             talk_lines: None,
             prerequisites: None,
             sort_index: None,
+            default_pins: None,
         }),
     }
 }

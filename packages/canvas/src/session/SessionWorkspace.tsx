@@ -38,7 +38,7 @@ import type {
 import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
-import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton } from '@prometheon/ui';
+import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -308,10 +308,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
   const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
   const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
+  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
+    session.active_turn_id ?? session.turns[0]?.id ?? null,
+  );
   const pluginScope = useMemo<PluginSurfaceScope | null>(
     () => (sessionWorkspace === null || activeView === undefined ? null
-      : { kind: 'session', workspace: sessionWorkspace, sessionId: session.id, view: activeView.id }),
-    [sessionWorkspace, activeView, session.id],
+      : {
+          kind: 'session',
+          workspace: sessionWorkspace,
+          sessionId: session.id,
+          view: activeView.id,
+          ...(selectedTurnId !== null ? { turnId: selectedTurnId } : {}),
+        }),
+    [sessionWorkspace, activeView, session.id, selectedTurnId],
   );
 
   useEffect(() => {
@@ -319,10 +328,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       onChangeTab(activeView.id);
     }
   }, [activeView, activeTab, onChangeTab]);
-
-  const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(
-    session.active_turn_id ?? session.turns[0]?.id ?? null,
-  );
   const [editingTitle, setEditingTitle] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(session.title);
   const [addTurnOpen, setAddTurnOpen] = useState<boolean>(false);
@@ -419,6 +424,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const canMakeTrigger = session.project_id != null && effectiveClient?.sessionToTrigger !== undefined;
   const handleMakeTrigger = (): void => {
     if (session.project_id == null || effectiveClient?.sessionToTrigger === undefined) return;
+    const dropped = (session.launch_snapshot?.attachments ?? [])
+      .filter((a) => a.hash != null || a.path.startsWith('/api/assets/'))
+      .map((a) => a.name);
     // The daemon copies the launch (made off, called from this computer only, at most once a day):
     // the person sets it up before it runs.
     effectiveClient.sessionToTrigger(session.id, {
@@ -426,7 +434,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       kind: { kind: 'local_call' },
       overlap: 'queue',
       daily_ceiling: 1,
-    }).then((made) => { openProjectTriggers(made.id); })
+    }).then((made) => {
+      if (dropped.length > 0) {
+        toast.info(`Stored attachments were not copied to the trigger: ${dropped.join(', ')}`);
+      }
+      openProjectTriggers(made.id);
+    })
       .catch((err: unknown) => { setControlError(err instanceof Error ? err.message : 'The trigger could not be made.'); });
   };
 

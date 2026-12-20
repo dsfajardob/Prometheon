@@ -794,3 +794,40 @@ async fn automatic_limit_probes_wait_while_triggers_are_held_and_run_once_turned
     d.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn resuming_triggers_with_corrupt_settings_names_the_file_and_keeps_the_hold() -> TestResult {
+    let data = TempDir::new()?;
+    let d = boot_plain(data.path()).await?;
+    d.shutdown().await;
+    let settings = data.path().join("settings.json");
+    std::fs::write(&settings, "{ not json")?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(config).await?;
+    assert!(d.state().emergency_stop.triggers_suspended());
+    let (status, body) = call_status(
+        &d,
+        Method::POST,
+        "/api/emergency-stop/resume-triggers",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, 500, "{body}");
+    let text = body.to_string();
+    assert!(
+        text.contains(&settings.display().to_string()),
+        "error should name settings.json path: {text}"
+    );
+    assert!(
+        text.contains("Fix its JSON syntax or remove the file"),
+        "error should explain how to recover: {text}"
+    );
+    assert!(d.state().emergency_stop.triggers_suspended());
+    d.shutdown().await;
+    Ok(())
+}

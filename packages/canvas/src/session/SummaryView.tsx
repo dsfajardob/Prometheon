@@ -25,6 +25,7 @@ import {
 } from './sessionFormatters';
 import { OverrideBadges } from './TimelineView';
 import { CardEstimateLine, SessionEstimateCompare, cardNumbers, useSessionActuals } from './EstimateRanges';
+import { RoundDashboardView } from './RoundDashboardView';
 
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
@@ -338,6 +339,10 @@ export function SummaryView(props: SessionViewProps): ReactElement {
 
       {ended && unfinishedCards.length > 0 ? (
         <UnfinishedCards session={session} cards={unfinishedCards} />
+      ) : null}
+
+      {session.flow_id !== null || session.linked_run_id !== null || session.turns.length > 0 || session.current_round > 1 ? (
+        <RoundDashboardView sessionId={session.id} />
       ) : null}
 
       <section className="space-y-2">

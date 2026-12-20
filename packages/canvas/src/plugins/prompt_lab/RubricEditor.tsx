@@ -1,12 +1,17 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LabRubric } from '@prometheon/contracts';
-import { Button, Input, SectionHeading } from '@prometheon/ui';
+import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+  Button, Input, SectionHeading,
+} from '@prometheon/ui';
 
 export interface RubricEditorProps {
   /** The experiment's own rubric; `null` starts from an empty list (no rubric is shipped). */
   readonly rubric: LabRubric | null;
   readonly disabled: boolean;
+  /** True when the experiment has judge verdicts that a criterion-id change would drop. */
+  readonly hasVerdicts?: boolean | undefined;
   /** Saves the list with the experiment; an empty list removes the rubric. */
   readonly onSave: (rubric: LabRubric | null) => void;
 }
@@ -15,17 +20,36 @@ type Row = { readonly criterion_id: string; readonly label: string; readonly wei
 
 const newCriterionId = (): string => `c_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+function criterionIdsChanged(prev: LabRubric | null, next: readonly Row[]): boolean {
+  const before = new Set((prev?.criteria ?? []).map((c) => c.criterion_id));
+  const after = new Set(next.map((r) => r.criterion_id));
+  if (before.size !== after.size) return true;
+  for (const id of before) {
+    if (!after.has(id)) return true;
+  }
+  return false;
+}
+
 /** The criteria a judge scores, edited as a plain list: label, weight and must-pass. */
 export function RubricEditor(props: RubricEditorProps): ReactElement {
-  const { disabled } = props;
+  const { disabled, hasVerdicts = false } = props;
   const [rows, setRows] = useState<readonly Row[]>(() => (props.rubric?.criteria ?? []).map((c) => ({
     criterion_id: c.criterion_id, label: c.label, weight: String(c.weight), must_pass: c.must_pass === true,
   })));
+  const [confirmDropOpen, setConfirmDropOpen] = useState(false);
   const change = (i: number, patch: Partial<Row>): void => { setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r))); };
-  const save = (): void => {
+  const commitSave = (): void => {
+    setConfirmDropOpen(false);
     props.onSave(rows.length === 0 ? null : {
       criteria: rows.map((r) => ({ criterion_id: r.criterion_id, label: r.label.trim(), weight: Number(r.weight), must_pass: r.must_pass })),
     });
+  };
+  const save = (): void => {
+    if (hasVerdicts && criterionIdsChanged(props.rubric, rows)) {
+      setConfirmDropOpen(true);
+      return;
+    }
+    commitSave();
   };
   return (
     <section className="space-y-3" data-testid="lab-rubric">
@@ -51,6 +75,20 @@ export function RubricEditor(props: RubricEditorProps): ReactElement {
           onClick={(): void => { setRows([...rows, { criterion_id: newCriterionId(), label: '', weight: '1', must_pass: false }]); }}>Add criterion</Button>
         <Button variant="secondary" disabled={disabled || rows.some((r) => r.label.trim() === '')} testId="lab-rubric-save" onClick={save}>Save rubric</Button>
       </div>
+      <AlertDialog open={confirmDropOpen} onOpenChange={setConfirmDropOpen}>
+        <AlertDialogContent testId="lab-rubric-drop-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Save rubric and drop past verdicts?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Changing the rubric&apos;s criteria will drop the judge&apos;s past verdicts for this experiment.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="secondary" size="sm" autoFocus testId="lab-rubric-drop-cancel" onClick={(): void => { setConfirmDropOpen(false); }}>Cancel</Button>
+            <Button variant="danger" size="sm" testId="lab-rubric-drop-confirm" onClick={commitSave}>Save and drop verdicts</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

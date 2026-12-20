@@ -5,7 +5,7 @@ import type {
   SettingsSectionPlugin, SettingsSectionProps,
 } from '@prometheon/contracts';
 import { useNavigationStore, useProjectStore } from '@prometheon/domain';
-import type { CatalogApiClient, HarnessConfigApiClient, Spec002ApiClient, Spec003ApiClient, WorkerApiClient } from '@prometheon/domain';
+import type { CatalogApiClient, HarnessConfigApiClient, Spec002ApiClient, Spec003ApiClient, StorageApiClient, WorkerApiClient } from '@prometheon/domain';
 import {
   AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle, Button, Input, PageContainer, PageHeader, Skeleton, cn,
@@ -17,6 +17,7 @@ export interface SettingsClients {
   readonly harnesses?: readonly HarnessOverview[] | undefined;
   /** The daemon's worker client. Without one only sections that need none are listed and nothing is fetched. */
   readonly workerClient?: WorkerApiClient | null | undefined;
+  readonly storageClient?: StorageApiClient | null | undefined;
   readonly catalogClient?: CatalogApiClient | null | undefined;
   /** Re-detects the installed CLIs; without one nothing offers to check again. */
   readonly harnessClient?: HarnessConfigApiClient | undefined;
@@ -52,10 +53,10 @@ function SectionSlot(props: { readonly Component: ComponentType<SettingsSectionP
 const LIST_ITEM = 'rounded-md px-2 py-1.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export function SettingsPage(props: SettingsPageProps): ReactElement {
-  const { registry, harnesses, workerClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
+  const { registry, harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory } = props;
   const clients = useMemo<SettingsClients>(
-    () => ({ harnesses, workerClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
-    [harnesses, workerClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
+    () => ({ harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory }),
+    [harnesses, workerClient, storageClient, catalogClient, harnessClient, spec003Client, spec002Client, onBrowseDirectory, onCheckDirectory, onCreateDirectory],
   );
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
   const requestedId = useNavigationStore((s) => s.settingsSectionId);

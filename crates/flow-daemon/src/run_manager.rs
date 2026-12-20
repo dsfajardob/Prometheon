@@ -101,7 +101,10 @@ const CANCEL_WAIT_TIMEOUT_MS: u64 = 1_900;
 pub const fn is_terminal_run_status(status: RunStatus) -> bool {
     match status {
         RunStatus::Queued | RunStatus::Running => false,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => true,
+        RunStatus::Succeeded
+        | RunStatus::Failed
+        | RunStatus::Cancelled
+        | RunStatus::Interrupted => true,
     }
 }
 
@@ -1041,6 +1044,23 @@ async fn validate_run_workspace(
 }
 
 impl RunManager {
+    /// Returns the workspace DB and optional session ID for a currently active run.
+    pub async fn active_run_context(
+        &self,
+        run_id: &RunId,
+    ) -> Option<(WorkspaceDb, Option<SessionId>)> {
+        let reg = self.registry.read().await;
+        reg.handles
+            .get(run_id)
+            .map(|h| (h.workspace_db.clone(), h.session_id.clone()))
+    }
+
+    /// Returns the set of currently active run IDs managed by this daemon.
+    pub async fn active_run_ids(&self) -> BTreeSet<RunId> {
+        let reg = self.registry.read().await;
+        reg.handles.keys().cloned().collect()
+    }
+
     /// Creates a new [`RunManager`] backed by `daemon_db` (workspace list) and `workspaces`
     /// (per-workspace SQLite, CAS, and Git worktree stores).
     #[must_use]
@@ -1645,6 +1665,7 @@ impl RunManager {
                     },
                     PluginRunScope {
                         session: session.as_ref().map(|c| (&c.session_id, &c.turn_id)),
+                        session_node_overrides: session.as_ref().map(|c| &c.node_overrides),
                         is_git_workspace,
                     },
                 )
@@ -2840,6 +2861,7 @@ fn plugins_some_layer_turns_on(
 #[derive(Clone, Copy)]
 struct PluginRunScope<'a> {
     session: Option<(&'a SessionId, &'a TurnId)>,
+    session_node_overrides: Option<&'a BTreeMap<NodeId, AgentOverride>>,
     is_git_workspace: bool,
 }
 
@@ -2962,13 +2984,38 @@ async fn apply_workspace_library_injection(
         }
     };
     // Per node: the plugins of its work invocations and, a subset, of the consults it answers.
+    let unapproved_brain_write_ids = flow
+        .ui_meta
+        .as_ref()
+        .and_then(|m| m.requested_brain_write_node_ids.as_deref())
+        .unwrap_or(&[]);
+    let all_agents_ov = (ps.agent_overrides.iter().flatten())
+        .find(|o| o.agent_id.as_str() == crate::overrides_db::ALL_AGENTS_SCOPE_KEY)
+        .map(|o| &o.changes);
+    let merged_node_ov = |node: &flow_contracts::FlowNode| match (
+        node_overrides.get(&node.id),
+        node.ui_meta
+            .as_ref()
+            .and_then(|m| m.override_patch.as_ref()),
+    ) {
+        (Some(base), Some(patch)) => Some(crate::overrides_db::merge_agent_override(base, patch)),
+        (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
+        (None, None) => None,
+    };
     let mut run_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
     let mut consult_plugins: BTreeMap<NodeId, Vec<RunPlugin>> = BTreeMap::new();
+    let mut node_work_grants: BTreeMap<NodeId, flow_engine::plugin_enablement::ResolvedHostGrants> =
+        BTreeMap::new();
+    let mut node_consult_grants: BTreeMap<
+        NodeId,
+        flow_engine::plugin_enablement::ResolvedHostGrants,
+    > = BTreeMap::new();
     let mut code_plugins: Vec<Vec<RunPlugin>> = Vec::new();
     for node in &flow.nodes {
         // A Code node reaches the plugins on for its own work (no agent layers) through the helper.
         if matches!(node.kind, NodeKind::Code { .. }) && !installed.is_empty() {
-            let flow_node = (node_overrides.get(&node.id)).and_then(|o| o.plugins.as_ref());
+            let node_ov = merged_node_ov(node);
+            let flow_node = node_ov.as_ref().and_then(|o| o.plugins.as_ref());
             let layers = PluginLayerInputs {
                 app_settings: &cfg.plugin_settings,
                 project: &ps,
@@ -2980,11 +3027,34 @@ async fn apply_workspace_library_injection(
             let approved = flow_node.is_none_or(BTreeMap::is_empty);
             note_unfetched(&node.id, &layers, approved);
             let work = run_plugins_for(&installed, &layers, PluginRunKind::Work, approved);
+            let mut grant_layers = Vec::new();
+            if let Some(ref ov) = node_ov {
+                grant_layers.push((OverrideLayer::FlowNode, ov));
+            }
+            if let Some(all) = all_agents_ov {
+                grant_layers.push((OverrideLayer::ProjectAllAgents, all));
+            }
+            if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
+                grant_layers.push((OverrideLayer::Session, sess));
+            }
+            let unapproved = unapproved_brain_write_ids.contains(&node.id);
+            let grants = flow_engine::plugin_enablement::resolve_host_grants(
+                &grant_layers,
+                PluginRunKind::Work,
+                false,
+                unapproved,
+            );
             let saved = SavedPluginLayers {
                 agent_id: None,
                 agent_file: None,
                 flow_node: flow_node.cloned(),
-            };
+                ..SavedPluginLayers::default()
+            }
+            .with_host_grants(
+                (run_id, &node.id, PluginRunKind::Work),
+                PluginRunKind::Work,
+                grants,
+            );
             (tools.plugins).offer((run_id, &node.id, PluginRunKind::Work), &work, saved);
             code_plugins.push(work);
         }
@@ -2998,9 +3068,10 @@ async fn apply_workspace_library_injection(
         let Some(profile) = agents.get(aid).filter(|_| !installed.is_empty()) else {
             continue;
         };
+        let node_ov = merged_node_ov(node);
         let agent = project_agent_plugins(&profile.id, &ps);
         let agent_file = profile.ui_meta.as_ref().and_then(|m| m.plugins.as_ref());
-        let flow_node = (node_overrides.get(&node.id)).and_then(|o| o.plugins.as_ref());
+        let flow_node = node_ov.as_ref().and_then(|o| o.plugins.as_ref());
         let layers = PluginLayerInputs {
             app_settings: &cfg.plugin_settings,
             project: &ps,
@@ -3017,6 +3088,40 @@ async fn apply_workspace_library_injection(
         let resolve = |kind| run_plugins_for(&installed, &layers, kind, approved);
         let work = resolve(PluginRunKind::Work);
         let consult = resolve(PluginRunKind::Consult);
+        let agent_base = AgentOverride {
+            brain_write: Some(profile.ui_meta.as_ref().is_some_and(|m| m.brain_write)),
+            ..AgentOverride::default()
+        };
+        let project_ov = (ps.agent_overrides.iter().flatten())
+            .find(|o| o.agent_id == profile.id)
+            .map(|o| &o.changes);
+        let mut grant_layers = vec![(OverrideLayer::Agent, &agent_base)];
+        if let Some(ref ov) = node_ov {
+            grant_layers.push((OverrideLayer::FlowNode, ov));
+        }
+        if let Some(all) = all_agents_ov {
+            grant_layers.push((OverrideLayer::ProjectAllAgents, all));
+        }
+        if let Some(proj) = project_ov {
+            grant_layers.push((OverrideLayer::Project, proj));
+        }
+        if let Some(sess) = scope.session_node_overrides.and_then(|m| m.get(&node.id)) {
+            grant_layers.push((OverrideLayer::Session, sess));
+        }
+        // Only persisted quarantine entries force `brain_write = false` over higher layers.
+        let unapproved = unapproved_brain_write_ids.contains(&node.id);
+        let work_grants = flow_engine::plugin_enablement::resolve_host_grants(
+            &grant_layers,
+            PluginRunKind::Work,
+            false,
+            unapproved,
+        );
+        let consult_grants = flow_engine::plugin_enablement::resolve_host_grants(
+            &grant_layers,
+            PluginRunKind::Consult,
+            false,
+            unapproved,
+        );
         // Each kind of invocation is offered the host modules its own resolution turns on.
         let named = |ps: &[RunPlugin]| -> Vec<_> {
             (ps.iter())
@@ -3034,10 +3139,29 @@ async fn apply_workspace_library_injection(
             agent_id: Some(profile.id.clone()),
             agent_file: agent_file.cloned(),
             flow_node: flow_node.cloned(),
+            ..SavedPluginLayers::default()
         };
-        (tools.plugins).offer((run_id, id, PluginRunKind::Work), &work, saved.clone());
-        (tools.plugins).offer((run_id, id, PluginRunKind::Consult), &consult, saved);
+        (tools.plugins).offer(
+            (run_id, id, PluginRunKind::Work),
+            &work,
+            saved.clone().with_host_grants(
+                (run_id, id, PluginRunKind::Work),
+                PluginRunKind::Work,
+                work_grants,
+            ),
+        );
+        (tools.plugins).offer(
+            (run_id, id, PluginRunKind::Consult),
+            &consult,
+            saved.with_host_grants(
+                (run_id, id, PluginRunKind::Consult),
+                PluginRunKind::Consult,
+                consult_grants,
+            ),
+        );
         if !work.is_empty() {
+            node_work_grants.insert(node.id.clone(), work_grants);
+            node_consult_grants.insert(node.id.clone(), consult_grants);
             consult_plugins.insert(node.id.clone(), consult);
             run_plugins.insert(node.id.clone(), work);
         }
@@ -3157,7 +3281,7 @@ async fn apply_workspace_library_injection(
             .collect();
 
         let caps = harness.harness_capabilities();
-        let assemble = |kind, plugins: &[RunPlugin]| {
+        let assemble = |kind, plugins: &[RunPlugin], host_grants| {
             let ctx = PluginRunContext {
                 node_id: &node.id,
                 agent_id: Some(aid),
@@ -3167,9 +3291,27 @@ async fn apply_workspace_library_injection(
                 plugins,
                 baseline_env_names: if plugins.is_empty() { &[] } else { &baseline },
             };
-            assemble_library_injection(&resolved.tools, &attached, &caps, workspace, run_id, &ctx)
+            match host_grants {
+                Some(g) => flow_engine::library_inject::assemble_library_injection_with_grants(
+                    &resolved.tools,
+                    &attached,
+                    &caps,
+                    workspace,
+                    run_id,
+                    &ctx,
+                    Some(g),
+                ),
+                None => assemble_library_injection(
+                    &resolved.tools,
+                    &attached,
+                    &caps,
+                    workspace,
+                    run_id,
+                    &ctx,
+                ),
+            }
         };
-        let mut asm = assemble(PluginRunKind::Work, plugins);
+        let mut asm = assemble(PluginRunKind::Work, plugins, node_work_grants.get(&node.id));
         notes.extend(asm.withheld_plugin_servers.iter().map(|id| {
             let note = format!(
                 "Plugin {id}'s server was not started for this step: one plugin server runs per step."
@@ -3204,7 +3346,11 @@ async fn apply_workspace_library_injection(
         }
         // A consult of this node gets the plugins resolved for a consult, never the work ones.
         if let Some(consult) = consult_plugins.get(&node.id) {
-            let consult_asm = assemble(PluginRunKind::Consult, consult);
+            let consult_asm = assemble(
+                PluginRunKind::Consult,
+                consult,
+                node_consult_grants.get(&node.id),
+            );
             let skills = node_skills_and_rules(&attached, &consult_asm.plugin_skills);
             let parts = compose(&skills).map(|c| c.parts).unwrap_or_default();
             consult_prompts_out.insert(node.id.clone(), parts);
@@ -3334,7 +3480,7 @@ mod tests {
     #[test]
     fn an_off_plugin_leaves_the_composed_system_prompt_byte_identical() {
         let manifest: flow_contracts::PrometheonPluginManifest = serde_json::from_str(
-            include_str!("../../../plugins/graph-rag/prometheon-plugin.json"),
+            include_str!("../../../plugins/knowledge/prometheon-plugin.json"),
         )
         .unwrap_or_else(|e| panic!("manifest: {e}"));
         let item = |id: &str, kind, text: &str| LibraryInjectionItem {
@@ -3361,7 +3507,7 @@ mod tests {
         let rule = item("rule", LibraryItemKind::Rule, "Keep it pure.");
         let with_plugin = [
             rule.clone(),
-            item("graph-rag", LibraryItemKind::Plugin, "Plugin text"),
+            item("knowledge", LibraryItemKind::Plugin, "Plugin text"),
         ];
         let (ws, run_id, node) = (
             WorkspacePaths::of(Path::new("/w")),
@@ -3481,6 +3627,7 @@ mod tests {
             },
             PluginRunScope {
                 session: None,
+                session_node_overrides: None,
                 is_git_workspace: false,
             },
         )

@@ -15,10 +15,13 @@ import type {
   ComposedSystemPrompt,
   ConcurrencyConflictPayload,
   ContextMode,
+  DashboardPinSource,
+  DashboardValueKind,
   DataPredicate,
   FallbackEntry,
   EdgeInteraction,
   EdgeKind,
+  FlowDefaultPinDef,
   FlowEdge,
   FlowGateRole,
   FlowGraph,
@@ -352,6 +355,7 @@ export function parseRunStatus(value: unknown, field: string): RunStatus {
     case 'Succeeded':
     case 'Failed':
     case 'Cancelled':
+    case 'Interrupted':
       return value;
     default:
       throw new Error(`Invalid RunStatus for ${field}`);
@@ -1153,7 +1157,7 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
 /** Every tool name, keyed so the compiler refuses this list when the union gains or loses one. */
 const AGENT_TOOL_NAMES: { readonly [K in AgentToolName]: true } = {
   ask_agent: true, ask_user: true, submit_output: true, save_artifact: true, get_artifact: true,
-  state_get: true, state_set: true, open_context: true, host_module_tool: true, plugin_tool: true,
+  state_get: true, state_set: true, open_context: true, report_kpi: true, host_module_tool: true, plugin_tool: true,
 };
 
 function isAgentToolName(value: string): value is AgentToolName {
@@ -1175,6 +1179,67 @@ function parseStepMode(value: unknown, field: string): StepMode | null {
   const raw = expectNullableString(value, field);
   if (raw === null || raw === 'standard' || raw === 'per_card_loop') return raw;
   throw new Error(`Invalid ${field}: ${raw}`);
+}
+
+const DASHBOARD_VALUE_KINDS: { readonly [K in DashboardValueKind]: true } = {
+  number: true,
+  list: true,
+  text: true,
+  boolean: true,
+  json: true,
+};
+
+function isDashboardValueKind(value: string): value is DashboardValueKind {
+  return Object.hasOwn(DASHBOARD_VALUE_KINDS, value);
+}
+
+function parseNullableDashboardValueKind(
+  value: unknown,
+  field: string,
+): DashboardValueKind | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null) return null;
+  if (isDashboardValueKind(raw)) return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
+}
+
+function parseDashboardPinSource(value: unknown, field: string): DashboardPinSource {
+  const rec = expectRecord(value, field);
+  const kind = expectString(rec.kind, `${field}.kind`);
+  switch (kind) {
+    case 'kpi':
+      return { kind: 'kpi', kpi_name: expectString(rec.kpi_name, `${field}.kpi_name`) };
+    case 'step_output':
+      return {
+        kind: 'step_output',
+        step_id: expectString(rec.step_id, `${field}.step_id`),
+        field_path: expectString(rec.field_path, `${field}.field_path`),
+      };
+    case 'node_output':
+      return {
+        kind: 'node_output',
+        node_id: expectString(rec.node_id, `${field}.node_id`),
+        field_path: expectString(rec.field_path, `${field}.field_path`),
+      };
+    default:
+      throw new Error(`Invalid ${field}.kind: ${kind}`);
+  }
+}
+
+export function parseFlowDefaultPinDef(
+  value: unknown,
+  field: string,
+): FlowDefaultPinDef {
+  const rec = expectRecord(value, field);
+  return {
+    name: expectString(rec.name, `${field}.name`),
+    ...(rec.label !== undefined ? { label: expectNullableString(rec.label, `${field}.label`) } : {}),
+    source: parseDashboardPinSource(rec.source, `${field}.source`),
+    ...(rec.value_kind !== undefined
+      ? { value_kind: parseNullableDashboardValueKind(rec.value_kind, `${field}.value_kind`) }
+      : {}),
+    ...(rec.unit !== undefined ? { unit: expectNullableString(rec.unit, `${field}.unit`) } : {}),
+  };
 }
 
 function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
@@ -1206,6 +1271,16 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     ...(rec.sort_index !== undefined ? { sort_index: expectNullableNumber(rec.sort_index, `${field}.sort_index`) } : {}),
     ...(rec.default_yolo !== undefined
       ? { default_yolo: rec.default_yolo === null ? null : parseYoloConfig(rec.default_yolo, `${field}.default_yolo`) }
+      : {}),
+    ...(rec.default_pins !== undefined
+      ? {
+          default_pins:
+            rec.default_pins === null
+              ? null
+              : expectArray(rec.default_pins, `${field}.default_pins`).map((item, idx) =>
+                  parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
+                ),
+        }
       : {}),
   };
 }
@@ -1878,7 +1953,10 @@ function isTerminalRunEvent(event: RunEvent): boolean {
   }
   const status = event.RunStateChanged.status;
   return (
-    status === 'Succeeded' || status === 'Failed' || status === 'Cancelled'
+    status === 'Succeeded' ||
+    status === 'Failed' ||
+    status === 'Cancelled' ||
+    status === 'Interrupted'
   );
 }
 
