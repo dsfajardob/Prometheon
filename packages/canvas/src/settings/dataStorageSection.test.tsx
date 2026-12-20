@@ -201,20 +201,13 @@ describe('Data and storage and About sections (1440x900)', () => {
 
   it('shows tabular-nums usage tiles, single primary Back up now destination dialog, restore preview + 409 handling, and daily toggle off by default', async () => {
     const usage: StorageUsageResponse = {
-      total_bytes: 1_572_864,
-      total_files: 12,
+      total_bytes: 1_572_864, total_files: 12,
       categories: [
-        { category: 'database', bytes: 262_144, file_count: 1 },
-        { category: 'assets', bytes: 524_288, file_count: 4 },
-        { category: 'worktrees', bytes: 524_288, file_count: 3 },
-        { category: 'backups', bytes: 131_072, file_count: 2 },
-        { category: 'runs', bytes: 131_072, file_count: 2 },
+        { category: 'database', bytes: 262_144, file_count: 1 }, { category: 'assets', bytes: 524_288, file_count: 4 },
+        { category: 'worktrees', bytes: 524_288, file_count: 3 }, { category: 'backups', bytes: 131_072, file_count: 2 }, { category: 'runs', bytes: 131_072, file_count: 2 },
       ],
-      workspaces: [
-        { project_id: 'prj_demo', workspace_root: '/work/demo', total_bytes: 1_572_864, total_files: 12, categories: [], measured_at_utc_ms: 10 },
-      ],
-      daily_backup: { enabled: false },
-      measured_at_utc_ms: 10,
+      workspaces: [{ project_id: 'prj_demo', workspace_root: '/work/demo', total_bytes: 1_572_864, total_files: 12, categories: [], measured_at_utc_ms: 10 }],
+      daily_backup: { enabled: false }, measured_at_utc_ms: 10,
     };
     const restorePreview: RestorePreview = {
       archive_version: 1, schema_version: 32, created_at_utc_ms: 10, payload_blake3: 'deadbeef',
@@ -227,10 +220,7 @@ describe('Data and storage and About sections (1440x900)', () => {
     };
     const createBackup = vi.fn(() => Promise.resolve({
       archive_path: '/tmp/backups/demo-backup.prometheon-backup',
-      manifest: {
-        archive_version: 1, schema_version: 32, created_at_utc_ms: 10, payload_blake3: 'abcd',
-        total_bytes: 131_072, counts: restorePreview.replacements.incoming, entries: [],
-      },
+      manifest: { archive_version: 1, schema_version: 32, created_at_utc_ms: 10, payload_blake3: 'abcd', total_bytes: 131_072, counts: restorePreview.replacements.incoming, entries: [] },
     }));
     const previewRestore = vi.fn(() => Promise.resolve(restorePreview));
     const restoreBackup = vi.fn()
@@ -239,16 +229,8 @@ describe('Data and storage and About sections (1440x900)', () => {
     const updateSettings = vi.fn(({ daily_backup_enabled }: { daily_backup_enabled?: boolean | null }) =>
       Promise.resolve({ daily_backup: { enabled: daily_backup_enabled === true } }),
     );
-    const storageClient: StorageApiClient = {
-      getUsage: vi.fn(() => Promise.resolve(usage)),
-      createBackup,
-      previewRestore,
-      restoreBackup,
-      updateSettings,
-    };
-    const onBrowseDirectory = vi.fn(() => Promise.resolve({
-      current_path: '/tmp/backups', parent_path: '/tmp', is_writable_on_disk: true, shortcuts: [], entries: [],
-    }));
+    const storageClient: StorageApiClient = { getUsage: vi.fn(() => Promise.resolve(usage)), createBackup, previewRestore, restoreBackup, updateSettings };
+    const onBrowseDirectory = vi.fn(() => Promise.resolve({ current_path: '/tmp/backups', parent_path: '/tmp', is_writable_on_disk: true, shortcuts: [], entries: [] }));
     useProjectStore.setState({ projects: [], activeProjectId: null });
     const { client } = setup();
     render(
@@ -258,9 +240,7 @@ describe('Data and storage and About sections (1440x900)', () => {
     );
 
     await waitFor(() => { expect(screen.getByTestId('settings-data-usage-projects-value').textContent).toBe('1.5 MB'); });
-    for (const [id, expected] of [
-      ['projects', '1.5 MB'], ['sessions', '256 KB'], ['blobs', '512 KB'], ['worktrees', '512 KB'], ['backups', '128 KB'],
-    ] as const) {
+    for (const [id, expected] of [['projects', '1.5 MB'], ['sessions', '256 KB'], ['blobs', '512 KB'], ['worktrees', '512 KB'], ['backups', '128 KB']] as const) {
       const val = screen.getByTestId(`settings-data-usage-${id}-value`);
       expect(val.textContent).toBe(expected);
       expect(val.className).toContain('tabular-nums');
@@ -277,15 +257,12 @@ describe('Data and storage and About sections (1440x900)', () => {
     expect(updateSettings).toHaveBeenCalledWith({ daily_backup_enabled: true });
 
     fireEvent.click(screen.getByTestId('settings-backup-open'));
-    expect(screen.getByTestId('settings-backup-dialog')).toBeTruthy();
     expect(FORBIDDEN_CLASSES.test(screen.getByTestId('settings-backup-dialog').outerHTML)).toBe(false);
     fireEvent.click(screen.getByTestId('settings-backup-browse'));
     await screen.findByTestId('folder-picker-modal');
     await waitFor(() => { expect(screen.getByTestId('folder-picker-confirm')).toHaveProperty('disabled', false); });
     fireEvent.click(screen.getByTestId('folder-picker-confirm'));
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-backup-destination')).toHaveProperty('value', '/tmp/backups/demo-backup.prometheon-backup');
-    });
+    await waitFor(() => { expect(screen.getByTestId('settings-backup-destination')).toHaveProperty('value', '/tmp/backups/demo-backup.prometheon-backup'); });
     fireEvent.click(screen.getByTestId('settings-backup-confirm'));
     await waitFor(() => { expect(screen.getByTestId('settings-backup-result').textContent).toContain('/tmp/backups/demo-backup.prometheon-backup'); });
     expect(createBackup).toHaveBeenCalledWith({ project_id: 'prj_demo', destination: '/tmp/backups/demo-backup.prometheon-backup' });
