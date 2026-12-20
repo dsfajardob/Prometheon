@@ -686,9 +686,22 @@ async fn a_second_conflict_blocks_without_repeat_events_and_send_back_clears_ret
         std::fs::write(wt.join("shared.txt"), "resolved by user\n")?;
         git(wt, &["add", "-A"])?;
         git(wt, &["commit", "-q", "-m", "resolve"])?;
-        let after: Session =
-            serde_json::from_value(send(&b.d, Method::POST, &retry, json!({})).await?)?;
-        assert_eq!(card(&after, "B")?.column, BoardColumn::Done);
+        // The card is merged by this retry, or by a pass of the driver that came first (a held
+        // merge is tried on every pass); the retry is then refused: nothing is blocked any more.
+        match send(&b.d, Method::POST, &retry, json!({})).await {
+            Err(e) if e.to_string().contains("not_blocked_by_merge") => {}
+            retried => {
+                let after: Session = serde_json::from_value(retried?)?;
+                assert_eq!(card(&after, "B")?.column, BoardColumn::Done);
+            }
+        }
+        let done =
+            |s: &Session, _: &[OpenGate]| card(s, "B").is_ok_and(|c| c.column == BoardColumn::Done);
+        b.wait(false, done).await?;
+        let merged = (b.events().await?.iter())
+            .filter(|e| matches!(e, SessionEvent::CardMerged { card_id, outcome: MergeOutcome::Merged { .. }, .. } if card_id == &bc.id))
+            .count();
+        assert_eq!(merged, 1);
         Ok(())
     }
     .await;
