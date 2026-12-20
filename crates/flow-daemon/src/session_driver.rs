@@ -3284,7 +3284,7 @@ impl Driver {
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
             if let Some(card_id) = &key.card_id {
-                self.record_card_run(card_id, &step.id, details).await;
+                Box::pin(self.record_card_run(card_id, &step.id, details)).await;
             }
             self.event(event, Some(run_id)).await?;
         }
@@ -3859,7 +3859,7 @@ impl Driver {
             .await;
         edited.map_err(|e| e.to_string())?;
         if refused.is_none() {
-            self.refresh_estimate().await;
+            Box::pin(self.refresh_estimate()).await;
         }
         refused.map_or(Ok(()), Err)
     }
@@ -4216,7 +4216,11 @@ impl Driver {
             None
         };
         commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
-        if let Some((card_id, from, to)) = moved {
+        // Boxed: the driver's futures stay as small as before.
+        let Some((card_id, from, to)) = moved else {
+            return Ok(());
+        };
+        Box::pin(async move {
             let done = BoardColumn::Done;
             if (from == done) != (to == done) {
                 let set =
@@ -4226,7 +4230,8 @@ impl Driver {
                 }
             }
             self.refresh_estimate().await;
-        }
+        })
+        .await;
         Ok(())
     }
 
