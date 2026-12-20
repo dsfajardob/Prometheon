@@ -287,21 +287,24 @@ fn card<'a>(s: &'a Session, code: &str) -> TestResult<&'a SessionCard> {
         .ok_or(format!("no card {code}"))?)
 }
 
-/// Whether the session branch holds the work of the card `code`.
+/// Whether the session branch holds the work of the card `code`: no file of its branch is
+/// missing there (a card's merge may be squashed, so its head need not be an ancestor).
 fn merged(ws: &Path, s: &Session, code: &str) -> TestResult<bool> {
     let branch = card_branch_name(&s.id, code).ok_or("no card branch")?;
+    let session = session_branch_name(&s.id);
     let args = [
-        "merge-base",
-        "--is-ancestor",
+        "diff",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=D",
         &branch,
-        &session_branch_name(&s.id),
+        &session,
     ];
     let out = git_out(ws, &args)?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(format!("git {args:?}: {out:?}").into()),
+    if !out.status.success() {
+        return Err(format!("git {args:?}: {out:?}").into());
     }
+    Ok(out.stdout.is_empty())
 }
 
 /// Two cards the person writes (B rejected once by QA) and a frontend card whose owner is off
@@ -564,6 +567,98 @@ async fn a_card_whose_checker_is_off_runs_once_unchecked_and_yolo_leaves_it() ->
             (InProgress, HumanReview, Some(PassedChecks)),
         ];
         assert_eq!(chain, want);
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// The shipped team, unchanged (no card gate): QA never approves R, so after the loop's 3 rounds
+/// it goes back to the Backlog as not passed while A waits for the review in Human review and C
+/// (its developer cannot build it) holds the review back. After a restart C is returned and the
+/// review approved: A ends Done and merged, R (its rejection rebuilt from the store) neither.
+#[tokio::test]
+async fn on_the_shipped_team_a_card_qa_never_approves_is_never_merged_across_a_restart()
+-> TestResult {
+    let b = bench()?;
+    let d = start(&b).await?;
+    let cards = [
+        ("A", "It works."),
+        ("R", REJECT_ALWAYS),
+        ("C", CANNOT_BUILD),
+    ];
+    let left = |s: &Session| {
+        let at = |code, column| card(s, code).is_ok_and(|c| c.column == column);
+        let r_done = card(s, "R").is_ok_and(|c| c.qa_passed == Some(false));
+        at("A", BoardColumn::HumanReview) && at("C", BoardColumn::Blocked) && r_done
+    };
+    let outcome = async {
+        let (sid, _) = launch(&d, &b.ws, None, json!({}), &cards).await?;
+        let s = wait_for(&d, &sid, left).await?;
+        let all = moves_of(&d, &b.ws, &s).await?;
+        let last =
+            |code: &str| (all.iter().find(|(k, _)| k == code)).and_then(|(_, m)| m.last().cloned());
+        let a = last("A").ok_or("no move of A")?;
+        assert_eq!(
+            (a.0, a.1, a.2),
+            (
+                BoardColumn::ToTest,
+                BoardColumn::HumanReview,
+                Some(CardMoveReason::PassedChecks)
+            )
+        );
+        let (from, to, why, comment) = last("R").ok_or("no move of R")?;
+        assert_eq!(
+            (from, to, why),
+            (
+                BoardColumn::ToTest,
+                BoardColumn::Backlog,
+                Some(CardMoveReason::NextRound)
+            )
+        );
+        assert!(comment.is_some_and(|t| t.contains("round limit of 3")));
+        let r = card(&s, "R")?;
+        assert_eq!((r.iteration, r.qa_not_passed_flag), (3, Some(true)));
+        assert!(!merged(&b.ws, &s, "R")?);
+        Ok::<_, Box<dyn std::error::Error>>(s)
+    }
+    .await;
+    d.shutdown().await;
+    let s = outcome?;
+    let d = start(&b).await?;
+    let outcome = async {
+        let sid = s.id.as_str();
+        wait_for(&d, sid, |_| true).await?;
+        let c = card(&s, "C")?.id.clone();
+        let uri = format!("/api/sessions/{sid}/cards/{c}/return");
+        let (status, body) = send(&d, Method::POST, &uri, json!({})).await?;
+        assert!(status.is_success(), "{body}");
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("the workspace's store is not open".into());
+        };
+        let start = Instant::now();
+        let gate = loop {
+            let gates = store.db().list_gates(Some(&s.id)).await?;
+            if let Some(gate) = gates.into_iter().find_map(|(g, open)| open.then_some(g)) {
+                break gate;
+            }
+            assert!(start.elapsed() < WAIT, "the review's gate never opened");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let uri = format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id);
+        let approve =
+            json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+        let (status, body) = send(&d, Method::POST, &uri, approve).await?;
+        assert!(status.is_success(), "{body}");
+        wait_for(&d, sid, |s| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+        })
+        .await?;
+        let end = settled(&d, &b.ws, sid).await?;
+        assert!(merged(&b.ws, &end, "A")?);
+        assert_ne!(card(&end, "R")?.column, BoardColumn::Done);
+        assert!(!merged(&b.ws, &end, "R")?);
         Ok(())
     }
     .await;

@@ -1576,6 +1576,31 @@ impl Driver {
         }
         driver.recover_take_backs().await;
         driver.recover_deliveries().await;
+        // A card whose loop ended while the daemon stopped before its leaving move makes it now.
+        let last = driver.state.card_line().last().map(|t| t.turn_id.clone());
+        for cp in (latest.values())
+            .filter(|cp| cp.state == Cp::Succeeded && Some(&cp.turn_id) == last.as_ref())
+        {
+            let card = (driver.state.cards.iter()).find(|c| Some(&c.id) == cp.card_id.as_ref());
+            let in_loop = card
+                .is_some_and(|c| matches!(c.column, BoardColumn::InProgress | BoardColumn::ToTest));
+            if !in_loop || cp.round != Some(driver.state.round) {
+                continue;
+            }
+            let key = UnitKey {
+                turn_id: cp.turn_id.clone(),
+                card_id: cp.card_id.clone(),
+                attempt: cp.attempt,
+            };
+            let details = match &cp.run_id {
+                Some(run_id) => runs.get_run_details(run_id).await.ok().flatten(),
+                None => None,
+            };
+            let looped = card_loop(&driver.graph, &driver.step(&key.turn_id)?.id);
+            let ended =
+                (details.zip(looped)).map(|(d, l)| (l.max_iterations, loop_outcome(&l, &d.nodes)));
+            Box::pin(driver.end_card_loop(&key, ended)).await?;
+        }
         // A unit whose run stopped with the daemon while a review gate of it waited, or after
         // the gate was decided, runs again at once and takes the gate over: the person is not
         // asked twice and a decision made meanwhile counts. In a paused session the restart,
@@ -3711,9 +3736,9 @@ impl Driver {
             Some((_, LoopOutcome::Approved { .. } | LoopOutcome::NoChecker)) | None => None,
         };
         let fields = |s: &mut Session| {
-            let outcome = ended.as_ref().map(|(_, outcome)| outcome);
-            for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
-                outcome.into_iter().for_each(|o| loop_fields(c, o));
+            if let Some((_, outcome)) = &ended {
+                let card = s.cards.iter_mut().find(|c| &c.id == card_id);
+                card.into_iter().for_each(|c| loop_fields(c, outcome));
             }
         };
         let refused = match reason {
@@ -6833,19 +6858,20 @@ fn loop_fields(card: &mut SessionCard, outcome: &LoopOutcome) {
 
 /// Why a card's checks did not pass, in a person's words: the limit its loop reached.
 fn not_passed_note(limit: u32, reason: Option<&BreakReason>) -> String {
-    let why = match reason {
-        Some(BreakReason::MaxIterationsReached) => format!("within its round limit of {limit}"),
-        Some(BreakReason::TimeoutReached) => "before its time limit ran out".to_owned(),
+    let said = "Its checker did not approve it";
+    match reason {
+        Some(BreakReason::MaxIterationsReached) => {
+            format!("{said} within its round limit of {limit}")
+        }
+        Some(BreakReason::TimeoutReached) => format!("{said} before its time limit ran out"),
         Some(BreakReason::LoopTokenBudgetReached | BreakReason::RunTokenBudgetReached) => {
-            "before its token limit was reached".to_owned()
+            format!("{said} before its token limit was reached")
         }
         Some(BreakReason::QuotaTriggered { .. }) => {
-            "before its CLI's usage quota ran low".to_owned()
+            format!("{said} before its CLI's usage quota ran low")
         }
-        Some(BreakReason::DataConditionMet { .. }) | None => String::new(),
-    };
-    let text = format!("Its checker did not approve it {why}");
-    text.trim_end().to_owned()
+        Some(BreakReason::DataConditionMet { .. }) | None => said.to_owned(),
+    }
 }
 
 /// What a move of the run's answered: `Some(true)` moved, `Some(false)` refused, `None` when
