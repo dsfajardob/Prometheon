@@ -12,12 +12,12 @@
 //   answer.
 // - The Spec checker rejects with one finding until both documents hold MARKER; a writer whose
 //   prompt carries that finding adds MARKER (the revision without a person).
-// - The product manager in Planning answers a plan too large for a Small appetite, unless its
-//   prompt carries the plan check's refusal: then a plan that fits, with a backend card, a
-//   frontend card that depends on it, and the card the refusal named kept for later. The first
-//   card's brief quotes the prose of the brief the PM was given (what it plans from).
+// - The product manager in Planning answers a chain of three cards (backend M, frontend M, backend
+//   L) too large for a Small appetite; when its prompt carries the plan check's refusal it answers
+//   the same cards with those the refusal names marked for later. The first card's brief quotes
+//   the prose of the brief the PM was given (what it plans from).
 // - A developer writes one file named after its prompt and commits it in its working folder
-//   (placeholder identity); QA approves.
+//   (placeholder identity, no global or system Git configuration); QA approves.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -98,12 +98,21 @@ function briefProse(prompt) {
   return lines.filter((l) => l && !l.startsWith('#') && !l.startsWith('Size:')).join(' ');
 }
 
+/** The card codes the plan check's refusal in the prompt asks to mark as later (none if none). */
+function refusedCodes(prompt) {
+  const at = prompt.indexOf(REFUSAL_KEY);
+  if (at < 0) return [];
+  const listed = prompt.slice(at).match(/: ([A-Z]+-\d+(?:, [A-Z]+-\d+)*)\./);
+  return listed ? listed[1].split(', ') : [];
+}
+
 /** Writes one file named after the prompt and commits it, when the folder is a Git checkout. */
 function commitWork(prompt) {
   const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
   write(`work/${name}.md`, 'The card is implemented.\n');
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 30_000,
     });
@@ -148,17 +157,12 @@ async function play(prompt) {
   }
   if (prompt.includes('into a plan of cards')) {
     const quote = briefProse(prompt);
-    const cards = prompt.includes(REFUSAL_KEY)
-      ? [
-          card('K-1', 'Save a note', 'backend', 'S', [], false, quote),
-          card('K-2', 'Show the saved note', 'frontend', 'S', ['K-1'], false),
-          card('K-3', 'Search the notes', 'backend', 'L', ['K-1'], true),
-        ]
-      : [
-          card('K-1', 'Save a note', 'backend', 'L', [], false, quote),
-          card('K-2', 'Show the saved note', 'frontend', 'L', ['K-1'], false),
-          card('K-3', 'Search the notes', 'backend', 'L', ['K-1'], false),
-        ];
+    const later = refusedCodes(prompt);
+    const cards = [
+      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote),
+      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2')),
+      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3')),
+    ];
     return JSON.stringify({ cards });
   }
   if (prompt.includes('Write the product specification')) {

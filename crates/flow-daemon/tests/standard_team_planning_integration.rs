@@ -33,7 +33,7 @@ use axum::{
 use flow_contracts::{
     AgentId, AppetiteChoice, CliProviderDetector, DefinitionUpdate, DefinitionUpdates, EventFilter,
     EventPayload, EventStore, HarnessDetection, HarnessId, LoginState, NodeId, RoundTeamRole,
-    Session, SessionEvent, SessionId, SessionStatus, StoredEvent, TurnStatus,
+    Session, SessionEvent, SessionId, SessionStatus, StoredEvent, TurnId, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, DaemonDb, RunningDaemon, WorkspaceLookup,
@@ -332,6 +332,12 @@ fn is_selection(item: &Value) -> bool {
     item["gate"]["kind"] == "select_items"
 }
 
+/// Planning waits at the selection gate: the gate is open and, in the same read, the turn too.
+fn planning_waits(s: &Session, items: &[Value]) -> bool {
+    items.iter().any(is_selection)
+        && turn(s, "turn_2_plan").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
+}
+
 fn activity(s: &Session) -> Vec<String> {
     let lines = s.turns.iter().flat_map(|t| {
         let texts = t.activity.iter().map(|a| a.text.clone());
@@ -340,8 +346,9 @@ fn activity(s: &Session) -> Vec<String> {
     lines.collect()
 }
 
-/// Polls session `sid` (every 100 ms, for at most [`WAIT`]) until `done` holds for it and what
-/// it asks of the person. Returns both, with every kind of gate the person was shown on the way.
+/// Polls session `sid` (every 100 ms, for at most [`WAIT`]) until `done` holds for what it asks
+/// of the person and the session read just after. Returns the session, with every kind of gate
+/// the person was shown on the way.
 async fn wait_for(
     d: &RunningDaemon,
     sid: &str,
@@ -350,7 +357,8 @@ async fn wait_for(
 ) -> TestResult<(Session, Vec<String>)> {
     let (start, mut shown) = (Instant::now(), Vec::new());
     loop {
-        let (s, items) = (session(d, sid).await?, asks(d, sid).await?);
+        let items = asks(d, sid).await?;
+        let s = session(d, sid).await?;
         for item in &items {
             let kind = item["gate"]["kind"]
                 .as_str()
@@ -403,16 +411,39 @@ fn session_event(e: &StoredEvent) -> Option<&SessionEvent> {
     }
 }
 
-/// The kinds of every gate the session's event log says was opened.
-fn gates_opened(events: &[StoredEvent]) -> TestResult<Vec<Value>> {
+/// Every gate the session's event log says was opened: its kind, and its turn if it has one.
+fn gates_opened(events: &[StoredEvent]) -> TestResult<Vec<(Value, Option<TurnId>)>> {
     let kinds = (events.iter().filter_map(session_event)).filter_map(|e| {
-        if let SessionEvent::GateOpened { kind, .. } = e {
-            Some(serde_json::to_value(kind))
+        if let SessionEvent::GateOpened { kind, turn_id, .. } = e {
+            Some(serde_json::to_value(kind).map(|k| (k, turn_id.clone())))
         } else {
             None
         }
     });
     Ok(kinds.collect::<Result<_, _>>()?)
+}
+
+/// The runs of the step of turn `turn`, in the order they started.
+fn step_runs(events: &[StoredEvent], turn: &TurnId) -> Vec<String> {
+    let runs = (events.iter().filter_map(session_event)).filter_map(|e| {
+        if let SessionEvent::StepRunStarted { turn_id, run_id } = e {
+            (turn_id == turn).then(|| run_id.to_string())
+        } else {
+            None
+        }
+    });
+    runs.collect()
+}
+
+/// The nodes the runs `runs` invoked, in order.
+async fn invoked(d: &RunningDaemon, runs: &[String]) -> TestResult<Vec<String>> {
+    let mut nodes = Vec::new();
+    for run in runs {
+        let invocations = get(d, &format!("/api/runs/{run}/invocations")).await?;
+        let list = invocations.as_array().into_iter().flatten();
+        nodes.extend(list.filter_map(|i| i["node_id"].as_str().map(str::to_owned)));
+    }
+    Ok(nodes)
 }
 
 fn stale(status: StatusCode, body: &Value) -> bool {
@@ -501,18 +532,22 @@ async fn the_team_specs_plans_to_the_named_size_and_starts_the_round_the_person_
 
 async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> TestResult {
     let sid = launch(d, project, json!({})).await?;
-    let (s, shown) = wait_for(d, &sid, "the selection gate", |_, items| {
-        items.iter().any(is_selection)
+    let (s, shown) = wait_for(d, &sid, "the selection gate", |s, items| {
+        planning_waits(s, items)
     })
     .await?;
     let log = events(d, ws, &sid).await?;
     // Nobody was asked anything before the selection: the revision went on without a person.
     assert_eq!(shown, ["select_items"], "{:?}", activity(&s));
-    assert_eq!(gates_opened(&log)?, [json!("select_items")]);
 
-    // Spec: the PM and the architect wrote, the checker rejected, they revised, it approved.
+    // Spec: the PM and then the architect wrote, the checker rejected, they revised (the PM
+    // first again), it approved. In each of the two runs the PM is invoked once more while the
+    // architect works: to answer the architect's question.
     let spec = turn(&s, "turn_1_spec")?;
     assert_eq!(spec.status, TurnStatus::Done);
+    let run = ["agent-pm-spec", "agent-architect", "agent-pm-spec"];
+    let wrote = invoked(d, &step_runs(&log, &spec.id)).await?;
+    assert_eq!(wrote, [run, run].concat());
     let checks = spec.spec_checks.clone().unwrap_or_default();
     let verdicts: Vec<(bool, String)> = (checks.iter())
         .map(|c| (c.passed, c.checker_node_id.to_string()))
@@ -573,7 +608,7 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
 
     // Planning: the first plan is refused for the size, the repaired one passes and waits.
     let planning = turn(&s, "turn_2_plan")?;
-    assert_eq!(planning.status, TurnStatus::WaitingForYou);
+    let asked_turns = [spec.id.clone(), planning.id.clone()];
     let repairs = (planning.activity.iter()).filter(|a| {
         a.text.starts_with("Asked for a repair") && a.text.contains("too big for the appetite")
     });
@@ -630,7 +665,7 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     );
 
     // The person selects only the backend developer's card; the round team leaves out the
-    // frontend developer.
+    // frontend developer, and the step runs only the backend developer and its checker.
     let k1 = (s
         .cards
         .iter()
@@ -664,6 +699,33 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
         ]
     );
     assert_eq!(team.off_round_node_ids, [NodeId::new("agent-frontend-dev")]);
+    let (s, _) = wait_for(d, &sid, "the end of Implementation", |s, _| {
+        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::Done)
+    })
+    .await?;
+    let log = events(d, ws, &sid).await?;
+    let implementation = turn(&s, "turn_3_impl")?;
+    let worked: Vec<&str> = (implementation.outputs.iter())
+        .filter_map(|o| o.card_code.as_deref())
+        .collect();
+    assert_eq!(worked, ["K-1"]);
+    let runs = step_runs(&log, &implementation.id);
+    let built = invoked(d, &runs).await?;
+    assert_eq!(
+        (runs.len(), built),
+        (
+            1,
+            vec!["agent-backend-dev".to_owned(), "agent-qa".to_owned()]
+        )
+    );
+    // The selection is the only gate Spec and Planning opened, and the first of the session.
+    let gates = gates_opened(&log)?;
+    let before: Vec<&Value> = (gates.iter())
+        .filter(|(_, t)| t.as_ref().is_some_and(|t| asked_turns.contains(t)))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(before, [&json!("select_items")], "{gates:?}");
+    assert_eq!(gates.first().map(|(k, _)| k), Some(&json!("select_items")));
 
     // Part c: the in-step question is answered and recorded (once per architect run: it wrote,
     // then revised); the question across steps is refused and never becomes a conversation.
@@ -732,8 +794,8 @@ async fn plan_from_a_finished_spec(d: &RunningDaemon, project: &Value, ws: &Path
     let line = "People save a note and see it again at the top of their list.";
     let spec = format!("Size: Small\n# Product specification\n\n{line}\n");
     let sid = launch(d, project, json!({"input_is_spec": true, "brief": spec})).await?;
-    let (s, _) = wait_for(d, &sid, "the selection gate", |_, items| {
-        items.iter().any(is_selection)
+    let (s, _) = wait_for(d, &sid, "the selection gate", |s, items| {
+        planning_waits(s, items)
     })
     .await?;
     let skipped = turn(&s, "turn_1_spec")?;
@@ -754,16 +816,11 @@ async fn plan_from_a_finished_spec(d: &RunningDaemon, project: &Value, ws: &Path
     });
     assert!(!checked);
     // Only the planner ran, and it planned from the spec (the fake quotes its brief's prose).
-    let mut runs: Vec<&str> = (log.iter())
-        .filter_map(|e| e.run_id.as_ref().map(|r| r.as_str()))
+    let mut runs: Vec<String> = (log.iter())
+        .filter_map(|e| e.run_id.as_ref().map(ToString::to_string))
         .collect();
     runs.dedup();
-    let mut ran = Vec::new();
-    for run in runs {
-        let invocations = get(d, &format!("/api/runs/{run}/invocations")).await?;
-        let nodes = invocations.as_array().into_iter().flatten();
-        ran.extend(nodes.filter_map(|i| i["node_id"].as_str().map(str::to_owned)));
-    }
+    let mut ran = invoked(d, &runs).await?;
     ran.dedup();
     assert_eq!(ran, ["agent-pm"]);
     let first = s.cards.first().ok_or("no card")?;
@@ -771,7 +828,6 @@ async fn plan_from_a_finished_spec(d: &RunningDaemon, project: &Value, ws: &Path
         first.brief,
         format!("Save a note, end to end. From the brief: {line}")
     );
-    assert_eq!(turn(&s, "turn_2_plan")?.status, TurnStatus::WaitingForYou);
     let codes: Vec<&str> = s.cards.iter().map(|c| c.code.as_str()).collect();
     assert_eq!(codes, ["K-1", "K-2", "K-3"]);
     Ok(())
@@ -808,7 +864,10 @@ async fn build_the_persons_cards(d: &RunningDaemon, project: &Value, ws: &Path) 
     let log = events(d, ws, &sid).await?;
     assert!(!shown.iter().any(|k| k == "select_items"), "{shown:?}");
     let opened = gates_opened(&log)?;
-    assert!(!opened.contains(&json!("select_items")), "{opened:?}");
+    assert!(
+        !opened.iter().any(|(k, _)| k == "select_items"),
+        "{opened:?}"
+    );
     // Wave one is A, then B; the round works on the person's cards, both selected at once.
     let (_, in_waves) = waves(d, &sid).await?;
     assert_eq!(in_waves, [vec!["A".to_owned()], vec!["B".to_owned()]]);
@@ -826,21 +885,8 @@ async fn build_the_persons_cards(d: &RunningDaemon, project: &Value, ws: &Path) 
         .filter_map(|o| o.card_code.as_deref())
         .collect();
     assert_eq!(worked, ["A"]);
-    let runs: Vec<String> = (log.iter().filter_map(session_event))
-        .filter_map(|e| {
-            if let SessionEvent::StepRunStarted { turn_id, run_id } = e {
-                (*turn_id == implementation.id).then(|| run_id.to_string())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let mut ran = Vec::new();
-    for run in &runs {
-        let invocations = get(d, &format!("/api/runs/{run}/invocations")).await?;
-        let nodes = invocations.as_array().into_iter().flatten();
-        ran.extend(nodes.filter_map(|i| i["node_id"].as_str().map(str::to_owned)));
-    }
+    let runs = step_runs(&log, &implementation.id);
+    let ran = invoked(d, &runs).await?;
     assert_eq!(
         (runs.len(), ran),
         (
