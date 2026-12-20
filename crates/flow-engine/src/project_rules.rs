@@ -295,8 +295,15 @@ pub fn node_prompt_variables<'a>(
         .map(|(key, value)| (key.as_str(), value.clone()))
         .collect();
     for (port_id, value) in inputs {
-        if let FlowValue::Text(text) = value {
-            vars.insert(port_id.as_str(), text.clone());
+        match value {
+            FlowValue::Text(text) => {
+                vars.insert(port_id.as_str(), text.clone());
+            }
+            // A port handed a Skip puts nothing in the prompt, never its placeholder.
+            FlowValue::Skip => {
+                vars.entry(port_id.as_str()).or_default();
+            }
+            FlowValue::Json(_) | FlowValue::Asset(_) | FlowValue::Workspace(_) => {}
         }
     }
     if let Some(FlowValue::Text(prompt)) =
@@ -308,10 +315,11 @@ pub fn node_prompt_variables<'a>(
     vars
 }
 
-/// A node's prompt from its template; an empty render falls back to the prompt input.
+/// A node's prompt from its template, without the blank lines an empty value leaves at its
+/// ends; an empty render falls back to the prompt input.
 #[must_use]
 pub fn render_node_prompt(template: &str, vars: &HashMap<&str, String>) -> String {
-    let rendered = render_agent_main_prompt(template, vars);
+    let rendered = render_agent_main_prompt(template, vars).trim().to_owned();
     match vars.get(ports::HARNESS_IN_PROMPT) {
         Some(prompt) if rendered.is_empty() => prompt.clone(),
         Some(_) | None => rendered,
