@@ -74,6 +74,79 @@ fn local_day(utc_ms: i64, offset_ms: i64) -> i64 {
     (utc_ms + offset_ms).div_euclid(DAY_MS)
 }
 
+/// The local time's offsets from UTC over a short stretch of time (a day and the days either
+/// side of it): one offset, or one change of it (summer time beginning or ending).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneOffsets {
+    Fixed(i32),
+    /// `before_minutes` until `at_utc_ms`, `after_minutes` from it on.
+    Change {
+        before_minutes: i32,
+        after_minutes: i32,
+        at_utc_ms: i64,
+    },
+}
+
+impl ZoneOffsets {
+    /// The offset in minutes at `utc_ms`.
+    #[must_use]
+    pub const fn minutes_at(&self, utc_ms: i64) -> i32 {
+        match *self {
+            Self::Fixed(minutes) => minutes,
+            Self::Change {
+                before_minutes,
+                after_minutes,
+                at_utc_ms,
+            } => {
+                if utc_ms < at_utc_ms {
+                    before_minutes
+                } else {
+                    after_minutes
+                }
+            }
+        }
+    }
+
+    fn ms_at(&self, utc_ms: i64) -> i64 {
+        i64::from(self.minutes_at(utc_ms)) * MINUTE_MS
+    }
+}
+
+/// The UTC instant of a local wall time (`local_ms`: milliseconds since 1970-01-01 00:00 local).
+/// A time the clocks pass twice (summer time ending) is its first instant; a time they skip
+/// (summer time beginning) is the first instant after it, the moment of the change. Each side
+/// of the change uses its own offset, never the offset of now.
+#[must_use]
+pub fn local_time_to_utc(local_ms: i64, zone: &ZoneOffsets) -> i64 {
+    match *zone {
+        ZoneOffsets::Fixed(minutes) => local_ms - i64::from(minutes) * MINUTE_MS,
+        ZoneOffsets::Change {
+            before_minutes,
+            after_minutes,
+            at_utc_ms,
+        } => {
+            let before = local_ms - i64::from(before_minutes) * MINUTE_MS;
+            let after = local_ms - i64::from(after_minutes) * MINUTE_MS;
+            if before < at_utc_ms {
+                before
+            } else if after >= at_utc_ms {
+                after
+            } else {
+                at_utc_ms
+            }
+        }
+    }
+}
+
+/// The offsets of each day a caller looks at: `zones(d)` covers day `d` (UTC days since
+/// 1970-01-01) with the day before and the day after it, so local day `d` too.
+pub type DayZones<'a> = &'a dyn Fn(i64) -> ZoneOffsets;
+
+/// The offset in milliseconds at `utc_ms`.
+fn offset_ms_at(zones: DayZones<'_>, utc_ms: i64) -> i64 {
+    zones(utc_ms.div_euclid(DAY_MS)).ms_at(utc_ms)
+}
+
 /// The schedule's slots in `(after, until]`, oldest first, at most `limit`. With no `until`,
 /// the next `limit` slots. `anchor_utc_ms` is when the trigger was turned on (intervals count
 /// from it).
@@ -82,7 +155,7 @@ fn slots_after(
     anchor_utc_ms: i64,
     after: i64,
     until: Option<i64>,
-    offset_ms: i64,
+    zones: DayZones<'_>,
     limit: usize,
 ) -> Result<Vec<i64>, TriggerRuleError> {
     let within = |slot: i64| until.is_none_or(|u| slot <= u);
@@ -99,12 +172,15 @@ fn slots_after(
         }
         TriggerSchedule::Daily { at_local, weekdays } => {
             let at_ms = parse_local_time(at_local)? * MINUTE_MS;
-            let first = local_day(after, offset_ms);
+            let first = local_day(after, offset_ms_at(zones, after));
             let horizon = i64::try_from(limit).unwrap_or(i64::MAX).saturating_mul(7);
-            let last = until.map_or(first.saturating_add(horizon), |u| local_day(u, offset_ms));
+            let last = until.map_or(first.saturating_add(horizon), |u| {
+                local_day(u, offset_ms_at(zones, u))
+            });
             let wanted: Vec<i64> = weekdays.iter().copied().map(weekday_index).collect();
             for day in first..=last {
-                let slot = day * DAY_MS + at_ms - offset_ms;
+                // Each day's slot with the offsets of that day, never those of now.
+                let slot = local_time_to_utc(day * DAY_MS + at_ms, &zones(day));
                 let on_day = wanted.is_empty() || wanted.contains(&weekday_of_day(day));
                 if slot > after && within(slot) && on_day {
                     slots.push(slot);
@@ -120,20 +196,19 @@ fn slots_after(
 
 /// The next [`NEXT_FIRE_COUNT`] starts after `now_utc_ms`, for an interval counted from
 /// `anchor_utc_ms` or a local time on some weekdays. The caller recomputes after each firing,
-/// so a change of the local offset (summer time) is taken up at the next start.
+/// so a later change of the local offset (summer time) is taken up at the next start.
 pub fn compute_next_fire_times(
     schedule: &TriggerSchedule,
     anchor_utc_ms: i64,
     now_utc_ms: i64,
-    utc_offset_minutes: i32,
+    zones: DayZones<'_>,
 ) -> Result<Vec<i64>, TriggerRuleError> {
-    let offset_ms = i64::from(utc_offset_minutes) * MINUTE_MS;
     slots_after(
         schedule,
         anchor_utc_ms,
         now_utc_ms,
         None,
-        offset_ms,
+        zones,
         NEXT_FIRE_COUNT,
     )
 }
@@ -146,20 +221,19 @@ pub fn detect_missed_runs(
     anchor_utc_ms: i64,
     last_tick_utc_ms: i64,
     now_utc_ms: i64,
-    utc_offset_minutes: i32,
+    zones: DayZones<'_>,
     grace_ms: i64,
 ) -> Result<Vec<i64>, TriggerRuleError> {
     let until = now_utc_ms - grace_ms.max(0);
     if until <= last_tick_utc_ms {
         return Ok(Vec::new());
     }
-    let offset_ms = i64::from(utc_offset_minutes) * MINUTE_MS;
     slots_after(
         schedule,
         anchor_utc_ms,
         last_tick_utc_ms,
         Some(until),
-        offset_ms,
+        zones,
         MAX_MISSED_SLOTS,
     )
 }
@@ -475,14 +549,15 @@ mod tests {
         ];
         for (i, (schedule, anchor, now, offset, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                compute_next_fire_times(&schedule, anchor, now, offset),
+                compute_next_fire_times(&schedule, anchor, now, &|_| ZoneOffsets::Fixed(offset)),
                 Ok(expected),
                 "case {i}"
             );
         }
         for bad in ["24:00", "7:30", "07:60", "0730"] {
             assert!(
-                compute_next_fire_times(&daily(bad, vec![]), 0, MON, 0).is_err(),
+                compute_next_fire_times(&daily(bad, vec![]), 0, MON, &|_| ZoneOffsets::Fixed(0))
+                    .is_err(),
                 "{bad}"
             );
         }
@@ -490,6 +565,47 @@ mod tests {
             format_local_time(MON + 13 * H + 5 * MINUTE_MS, 90),
             "2026-12-14 14:35"
         );
+    }
+
+    #[test]
+    fn a_local_time_resolves_with_the_offset_of_its_own_side_of_a_change() {
+        // Berlin: summer time begins 2027-03-28 at 01:00 UTC (02:00 local becomes 03:00) and
+        // ends 2026-10-25 at 01:00 UTC (03:00 local becomes 02:00).
+        let (spring, autumn) = (20_905 * DAY_MS, 20_751 * DAY_MS);
+        let begins = ZoneOffsets::Change {
+            before_minutes: 60,
+            after_minutes: 120,
+            at_utc_ms: spring + H,
+        };
+        let ends = ZoneOffsets::Change {
+            before_minutes: 120,
+            after_minutes: 60,
+            at_utc_ms: autumn + H,
+        };
+        let local = |day: i64, minutes: i64| day + minutes * MINUTE_MS;
+        let cases = [
+            // (local time, zone, UTC instant)
+            // A normal day, and the hours either side of each change.
+            (local(MON, 450), ZoneOffsets::Fixed(60), MON + 6 * H + H / 2),
+            (local(spring, 90), begins, spring + H / 2),
+            (local(spring, 210), begins, spring + H + H / 2),
+            (local(autumn, 210), ends, autumn + 2 * H + H / 2),
+            // 02:30 is skipped: it starts at the change, 03:00 local.
+            (local(spring, 150), begins, spring + H),
+            (local(spring, 120), begins, spring + H),
+            // 02:30 happens twice: the first one, still in summer time.
+            (local(autumn, 150), ends, autumn + H / 2),
+        ];
+        for (i, (at, zone, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(local_time_to_utc(at, &zone), expected, "case {i}");
+        }
+        // Over the whole day of each change a daily 02:30 starts once, at that instant.
+        let at_0230 = daily("02:30", vec![]);
+        for (day, zone, expected) in [(spring, begins, spring + H), (autumn, ends, autumn + H / 2)]
+        {
+            let slots = detect_missed_runs(&at_0230, 0, day - 2 * H, day + DAY_MS, &|_| zone, 0);
+            assert_eq!(slots, Ok(vec![expected]));
+        }
     }
 
     #[test]
@@ -520,12 +636,26 @@ mod tests {
         ];
         for (i, (schedule, last, now, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                detect_missed_runs(&schedule, MON, last, now, 0, 2 * MINUTE_MS),
+                detect_missed_runs(
+                    &schedule,
+                    MON,
+                    last,
+                    now,
+                    &|_| ZoneOffsets::Fixed(0),
+                    2 * MINUTE_MS
+                ),
                 Ok(expected),
                 "case {i}"
             );
         }
-        let year = detect_missed_runs(&every(1), MON, MON, MON + 365 * DAY_MS, 0, 0);
+        let year = detect_missed_runs(
+            &every(1),
+            MON,
+            MON,
+            MON + 365 * DAY_MS,
+            &|_| ZoneOffsets::Fixed(0),
+            0,
+        );
         assert_eq!(year.map(|s| s.len()), Ok(MAX_MISSED_SLOTS));
     }
 

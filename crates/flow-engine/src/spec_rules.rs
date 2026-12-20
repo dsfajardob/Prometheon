@@ -874,6 +874,7 @@ mod tests {
             size: CardSize::M,
             branch_name: None,
             commits_count: 0,
+            branch_gone: None,
             passed_qa_first_try: false,
             sent_back_count: 0,
             total_tokens: 0,

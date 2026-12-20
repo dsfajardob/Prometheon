@@ -1376,6 +1376,7 @@ async fn ac4_agent_validation_uninstalled_cli_uniqueness_effort_and_path_travers
             budgets: custom_agent.budgets.clone(),
             ui_meta: None,
             loop_guard: None,
+            origin: None,
         })?),
     )
     .await?;
@@ -3933,6 +3934,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             size: CardSize::M,
             branch_name: None,
             commits_count: 0,
+            branch_gone: None,
             passed_qa_first_try: false,
             sent_back_count: 0,
             total_tokens: 0,

@@ -80,7 +80,8 @@ plan_model="$(python3 "$O/brief.py" "$task" --field model)"
 [ -n "$feature" ] || { echo "no feature branch for $task in the plan" >&2; exit 2; }
 [ "$plan_model" != "orchestrator" ] || { echo "$task is an orchestrator task, not dispatched" >&2; exit 2; }
 
-epic="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+# Line B (docs/plan/PARALLEL-PLAN.md) sets LANE_BASE=lane-b: a new feature branch is cut from it.
+epic="${LANE_BASE:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)}"
 git -C "$ROOT" show-ref --verify --quiet "refs/heads/$feature" || git -C "$ROOT" branch "$feature" "$epic"
 wt="$ROOT/.worktrees/$task"
 "$O/wt-new.sh" "$task" "task/$task" "$feature" > /dev/null

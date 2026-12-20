@@ -1201,6 +1201,11 @@ pub enum SessionEvent {
         folder_id: String,
         deleted: Vec<String>,
     },
+    /// The stored Git state of these cards changed (their branch went or came back, or their
+    /// commits not yet in the session's branches changed): read the session again.
+    CardGitUpdated {
+        card_ids: Vec<CardId>,
+    },
     /// The first Done card of this top-level session reached a target branch. Recorded once.
     FirstVersionDelivered {
         delivery_id: DeliveryId,

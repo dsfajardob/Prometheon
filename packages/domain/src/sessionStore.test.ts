@@ -13,7 +13,7 @@ import {
 import { parseFlowTurnDef } from './apiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { createSpec002ApiClient } from './spec002ApiClient';
-import { createSpec003ApiClient } from './spec003ApiClient';
+import { createSpec003ApiClient, parseSessionEventFrame } from './spec003ApiClient';
 import type { SessionEventHandlers } from './spec003ApiClient';
 import { Spec002ApiError } from './wireHelpers';
 import {
@@ -779,6 +779,28 @@ describe('live session events, retry and step fields (TURN-05)', () => {
     expect(stop).not.toHaveBeenCalled();
     releaseB();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the cards of card_git_updated and reloads the session with their new counts (GETGIT-01)', async () => {
+    const frame = parseSessionEventFrame({ seq: 7, payload: { stream: 'session', event: { type: 'card_git_updated', card_ids: ['crd_1'] } } });
+    expect(frame.cardGitUpdated).toEqual(['crd_1']);
+    expect(() => parseSessionEventFrame({ seq: 8, payload: { stream: 'session', event: { type: 'card_git_updated' } } })).toThrow();
+    const base = makeSession({ id: 'ses_git', cards: [makeCard({ id: 'crd_1', session_id: 'ses_git', commits_count: 0 })] });
+    const counted = makeSession({ ...base, cards: [makeCard({ id: 'crd_1', session_id: 'ses_git', commits_count: 2 })] });
+    const captured: { handlers?: SessionEventHandlers } = {};
+    const connectSessionEvents = vi.fn((_id: string, h: SessionEventHandlers) => {
+      captured.handlers = h;
+      return vi.fn();
+    });
+    const getSession = vi.fn(() => Promise.resolve(counted));
+    useSessionStore.getState().setSessions([base]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), connectSessionEvents, getSession });
+    const release = useSessionStore.getState().watchSession(base.id);
+    captured.handlers?.onEvent(frame);
+    await vi.waitFor(() => {
+      expect(useSessionStore.getState().sessions[0]?.cards[0]?.commits_count).toBe(2);
+    });
+    release();
   });
 
   it('retries a failed turn through POST …/retry and reloads the session', async () => {

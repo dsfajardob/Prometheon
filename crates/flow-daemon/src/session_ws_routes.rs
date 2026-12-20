@@ -12,6 +12,7 @@ use axum::{
 use flow_contracts::{EventFilter, EventStore, SessionId, StoredEvent};
 use sqlx::SqlitePool;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::Spec002ApiError,
@@ -50,7 +51,10 @@ async fn ws_session_events(
     let subscription = RunSubscription {
         broadcast_rx: event_store.subscribe(),
         event_store,
-        done_rx: Some(watch_store_closed(store.db().pool().clone())),
+        done_rx: Some(watch_store_closed(
+            store.db().pool().clone(),
+            store.superseded(),
+        )),
     };
     let scope = EventScope {
         label: format!("session {session_id}"),
@@ -70,15 +74,21 @@ fn never_terminal(_: &StoredEvent) -> bool {
     false
 }
 
-/// Turns true once `pool` is closed: the daemon replaced the store (a read-only one upgraded
-/// for a write), so the socket ends and the client reconnects to the store now open.
-fn watch_store_closed(pool: SqlitePool) -> watch::Receiver<bool> {
+/// Turns true once the daemon replaced the store (`superseded`: a read-only one upgraded for a
+/// write, or evicted) or `pool` is closed, so the socket ends and the client reconnects to the
+/// store now open. A replaced store's pool stays open for its other readers, so the socket
+/// cannot wait for that alone.
+fn watch_store_closed(pool: SqlitePool, superseded: CancellationToken) -> watch::Receiver<bool> {
     let (done_tx, done_rx) = watch::channel(false);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(STORE_CHECK_INTERVAL);
         loop {
             tokio::select! {
                 () = done_tx.closed() => return,
+                () = superseded.cancelled() => {
+                    let _ = done_tx.send(true);
+                    return;
+                },
                 _ = tick.tick() => if pool.is_closed() {
                     let _ = done_tx.send(true);
                     return;

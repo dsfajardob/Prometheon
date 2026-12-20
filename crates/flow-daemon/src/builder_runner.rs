@@ -12,11 +12,10 @@ use std::{collections::*, path::PathBuf, sync::Arc};
 use flow_contracts::{traits::ToolAccess, *};
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
-use tokio_util::sync::CancellationToken;
 
 use crate::{
-    builder_mcp::*, db::now_unix_ms, error::Spec002ApiError, event_store::*, routes::AppState,
-    workspace_stores::WorkspaceStore,
+    builder_mcp::*, db::now_unix_ms, emergency_stop::LooseCli, error::Spec002ApiError,
+    event_store::*, routes::AppState, workspace_stores::WorkspaceStore,
 };
 
 #[derive(Clone, Default)]
@@ -299,15 +298,27 @@ async fn consume(
     acc
 }
 
+/// The person's message of one Builder turn: its text, whether they edited the draft by hand
+/// since the previous turn, and the registered cancel handle the emergency stop ends its CLI by.
+pub(crate) struct TurnMessage<'a> {
+    pub content: &'a str,
+    pub edited: bool,
+    pub stoppable: &'a LooseCli,
+}
+
 pub(crate) async fn run_builder_turn(
     st: &AppState,
     store: &Arc<WorkspaceStore>,
     chat: &BuilderChat,
     did: &BuilderDraftId,
     cli: &BuilderCli,
-    user: &str,
-    edited: bool,
+    message: TurnMessage<'_>,
 ) -> Result<TurnOut, Spec002ApiError> {
+    let TurnMessage {
+        content: user,
+        edited,
+        stoppable,
+    } = message;
     let backend = resolve_mcp_backend(st, cli)?;
     // The CLI runs from where detection found it, never by its bare name from `PATH`.
     let Some(program) = st.detection_cache.binary(&cli.harness_id).await else {
@@ -434,12 +445,19 @@ pub(crate) async fn run_builder_turn(
     };
     let exec_res = st
         .harness_adapter
-        .execute(req, log_tx, CancellationToken::new())
+        .execute(req, log_tx, stoppable.token())
         .await;
     let mut acc = task.await.unwrap_or_default();
     tg.2 = true;
     let mut tools = st.builder_tokens.revoke_ticket_with_summaries(&tg.1).await;
     drop(_scratch);
+    if stoppable.token().is_cancelled() {
+        let msg = "The emergency stop ended this Builder turn.";
+        st.builder_streams
+            .publish(&chat.id, &json!({ "type": "error", "message": msg }))
+            .await;
+        return Err(Spec002ApiError::conflict(msg, Vec::new()));
+    }
     let out =
         exec_res.map_err(|e| Spec002ApiError::internal(format!("Builder harness failed: {e}")))?;
     if out.exit_code != 0 {

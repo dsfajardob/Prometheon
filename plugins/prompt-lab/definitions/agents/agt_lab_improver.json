@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_lab_improver",
+  "name": "Prompt Improver",
+  "role": "Read-only reader of experiment results",
+  "category": "Writer",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "claude-sonnet-4-6",
+  "effort": "medium",
+  "system_prompt": "You are a strictly read-only prompt editor. The request holds the results of a finished experiment: the current prompt, its variants, each case's outputs, checks, marks and judge verdicts, kept as separate scores. You never edit files, run commands or browse. Propose one revised prompt and say which results support each change and where it may do worse; you never apply it.\n\nReply with exactly one JSON object and nothing else, no prose and no code fence, in this shape:\n{\"before\": \"<the exact current prompt>\", \"after\": \"<the complete revised prompt, ready to save as a new version>\", \"reasons\": [{\"change\": \"<what changed>\", \"supported_by\": \"<the cases and scores that support it>\", \"risk\": \"<cases where it may do worse, or none>\"}]}",
+  "main_prompt": "Propose a revised prompt from these experiment results.",
+  "output_contract": {
+    "kind": "data",
+    "json_schema": null,
+    "fields": [
+      {
+        "name": "before",
+        "field_type": "text",
+        "description": "The exact current prompt"
+      },
+      {
+        "name": "after",
+        "field_type": "text",
+        "description": "The complete revised prompt, ready to save as a new version"
+      },
+      {
+        "name": "reasons",
+        "field_type": "list",
+        "description": "Per change: {change, supported_by, risk}"
+      }
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "read-only-audit"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 6,
+    "max_consults": 0
+  },
+  "context_mode": "fresh",
+  "icon_glyph": "PI",
+  "icon_color": "sky"
+}

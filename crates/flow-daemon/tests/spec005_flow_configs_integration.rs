@@ -883,6 +883,7 @@ async fn direct_flow_run_binds_agent_node_and_editing_agent_prompt_updates_next_
         budgets: agent.budgets.clone(),
         ui_meta: agent.ui_meta.clone(),
         loop_guard: None,
+        origin: None,
     };
     let (upd_status, _): (_, AgentProfile) = send_json(
         &daemon,

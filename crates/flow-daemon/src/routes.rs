@@ -814,8 +814,13 @@ async fn put_flow(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
-    Json(mut graph): Json<FlowGraph>,
+    Json(flow_contracts::UpdateFlowRequest { mut graph, origin }): Json<
+        flow_contracts::UpdateFlowRequest,
+    >,
 ) -> Result<Response, DaemonError> {
+    if let Some(err) = crate::definition_history::wire_origin_error(origin.as_ref()) {
+        return Err(err.into());
+    }
     if id.trim().is_empty() {
         return Err(DaemonError::BadRequest(
             "flow id path parameter must not be empty".to_owned(),
@@ -842,11 +847,30 @@ async fn put_flow(
         return Ok(resp);
     }
 
-    validate_flow_for_write(&graph)?;
-    graph = flow_engine::authored_graph(graph);
-
-    let rev = persist_flow_file_first(&state.db, &state.data_dir, &graph, None).await?;
+    let (graph, rev) = save_flow_update(&state, graph, origin).await?;
     Ok((etag_header(rev), Json(graph)).into_response())
+}
+
+/// Saves a changed flow as `PUT /api/flows/{id}` does: validated (secret scan included), file
+/// first, then its version labelled with `origin`. The caller holds the definition write lock and
+/// has checked `If-Match`.
+pub(crate) async fn save_flow_update(
+    state: &AppState,
+    graph: FlowGraph,
+    origin: Option<flow_contracts::VersionOrigin>,
+) -> Result<(FlowGraph, u32), DaemonError> {
+    validate_flow_for_write(&graph)?;
+    let graph = flow_engine::authored_graph(graph);
+    let rev = crate::flow_configs::persist_flow_file_with_settings(
+        &state.db,
+        &state.data_dir,
+        &graph,
+        None,
+        None,
+        origin,
+    )
+    .await?;
+    Ok((graph, rev))
 }
 
 async fn validate_flow_handler(

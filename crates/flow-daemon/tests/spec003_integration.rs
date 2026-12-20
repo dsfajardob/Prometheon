@@ -470,6 +470,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         budgets: created.budgets.clone(),
         ui_meta: Some(updated_meta.clone()),
         loop_guard: None,
+        origin: None,
     };
 
     let (update_status, updated): (_, AgentProfile) = send_json(

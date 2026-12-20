@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::{FlowGraph, LabExperimentId, LabProposalId};
+
 /// How many earlier versions of one definition are kept; older ones are removed on save.
 pub const MAX_KEPT_VERSIONS: u32 = 20;
 
@@ -20,6 +22,26 @@ pub const MAX_KEPT_VERSIONS: u32 = 20;
 pub enum VersionedEntityKind {
     Agent,
     Flow,
+}
+
+/// Where a saved version came from. A save that does not say is a manual edit; versions saved
+/// before origins existed carry none. A save from outside may name only a manual edit: an
+/// experiment's version is written by the Prompt Lab's adopt route, a restore by the restore
+/// route, and the original by the first save of a definition that had no history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VersionOrigin {
+    ManualEdit,
+    LabExperiment {
+        experiment_id: LabExperimentId,
+    },
+    AcceptedProposal {
+        proposal_id: LabProposalId,
+    },
+    Restore,
+    /// The definition as it was before its first saved change (a shipped or plugin definition
+    /// that was never saved), kept so its first text stays restorable.
+    Original,
 }
 
 /// One saved version in a definition's history, newest first in lists.
@@ -33,6 +55,22 @@ pub struct EntityVersionSummary {
     /// The revision this one was restored from, when it was made by a restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<VersionOrigin>,
+    /// How the asked prompt changed against the version before it, in a prompt history
+    /// (`GET .../versions?prompt_target=...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_change: Option<VersionDiffEntry>,
+}
+
+/// The body of `PUT /api/flows/{id}`: the flow, and where this save comes from. Only none or
+/// `manual_edit` is accepted; any other origin is answered 422 naming `origin`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct UpdateFlowRequest {
+    #[serde(flatten)]
+    pub graph: FlowGraph,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<VersionOrigin>,
 }
 
 /// One version with the definition as it was saved.

@@ -654,13 +654,19 @@ async fn first_version_card_git_state_keep_and_confirmed_card_delete() -> TestRe
         ],
     )?;
     let uri = format!("/api/sessions/{sid}");
-    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
     let card = |s: &Value, code: &str| {
         (s["cards"].as_array().into_iter().flatten())
             .find(|c| c["code"] == code)
             .cloned()
             .unwrap_or_default()
     };
+    // GETGIT-01: a GET reads the stored state, never Git; the session's next write (here a
+    // delivery, through its driver) stores what Git says.
+    let (_, stale) = send(&d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(card(&stale, "K-2")["commits_count"].as_u64(), Some(0));
+    let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, now) = send(&d, Method::GET, &uri, Value::Null).await?;
     let (c1, c2) = (card(&now, "K-1"), card(&now, "K-2"));
     assert_eq!(
         (c1["branch_name"].as_str(), c1["commits_count"].as_u64()),

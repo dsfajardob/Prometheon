@@ -6,7 +6,8 @@
 )]
 
 //! The session socket over fake CLIs: a session's turn events arrive live, a reconnect with
-//! `since_seq` replays only later events, and an unknown session answers 404 before the upgrade.
+//! `since_seq` replays only later events, an unknown session answers 404 before the upgrade, and
+//! a socket opened on a read-only store ends once a write open replaces that store.
 
 mod support;
 
@@ -77,15 +78,20 @@ async fn send(d: &RunningDaemon, method: Method, uri: &str, body: Value) -> Test
     Ok(value)
 }
 
-/// Boots a daemon with a two-step flow (a slow step, then a quick one) and launches it.
-async fn boot_and_launch(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, Session)> {
+/// Boots a daemon on `data` with the fake Hermes CLI.
+async fn boot(data: &Path) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: data.to_path_buf(),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes)).await?;
+    Ok(start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes)).await?)
+}
+
+/// Boots a daemon with a two-step flow (a slow step, then a quick one) and launches it.
+async fn boot_and_launch(data: &Path, ws: &Path) -> TestResult<(RunningDaemon, Session)> {
+    let d = boot(data).await?;
     for (id, prompt) in [("agt_ok", "Go"), ("agt_slow", "#fake sleep_ms=1500\nGo")] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
@@ -250,6 +256,68 @@ async fn session_socket_streams_live_and_replays_after_since_seq() -> TestResult
         "{:?}",
         refused.err()
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Reads `stream` until the socket ends; answers the events it delivered first. Fails when it
+/// stays open for `limit`.
+async fn events_until_closed(
+    stream: &mut TcpStream,
+    limit: Duration,
+) -> TestResult<Vec<StoredEvent>> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut events = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(format!("the socket stayed open; it delivered {events:?}").into());
+        }
+        match next_event(stream, left).await? {
+            Some(event) => events.push(event),
+            None if tokio::time::Instant::now() < deadline => return Ok(events),
+            None => {}
+        }
+    }
+}
+
+fn is_settings_changed(e: &StoredEvent) -> bool {
+    matches!(
+        e.payload,
+        EventPayload::Session(SessionEvent::SettingsChanged { .. })
+    )
+}
+
+/// After a restart the first read opens the workspace store read-only, and a session socket
+/// follows that store. A write open then replaces it while the socket still holds it: the
+/// socket ends (its client reconnects), and the reconnect delivers what was written, instead
+/// of staying open on the replaced store with no further event.
+#[tokio::test]
+async fn session_socket_ends_when_a_write_replaces_its_read_only_store() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let (d, session) = boot_and_launch(data.path(), ws.path()).await?;
+    let path = format!("/api/sessions/{}/ws", session.id);
+    let mut live = ws_open(&d, &path).await??;
+    let mut last = 0;
+    while let Some(event) = next_event(&mut live, Duration::from_secs(30)).await? {
+        last = event.seq;
+        if is_session_finished(&event) {
+            break;
+        }
+    }
+    drop(live);
+    d.shutdown().await;
+
+    let d = boot(data.path()).await?;
+    let mut socket = ws_open(&d, &format!("{path}?since_seq={last}")).await??;
+    let yolo = json!({"yolo": {"auto_answer_questions": true}});
+    let uri = format!("/api/sessions/{}/yolo", session.id);
+    send(&d, Method::PATCH, &uri, yolo).await?;
+    events_until_closed(&mut socket, Duration::from_secs(10)).await?;
+
+    let mut again = ws_open(&d, &format!("{path}?since_seq={last}")).await??;
+    let first = next_event(&mut again, Duration::from_secs(5)).await?;
+    assert!(first.as_ref().is_some_and(is_settings_changed), "{first:?}");
     d.shutdown().await;
     Ok(())
 }

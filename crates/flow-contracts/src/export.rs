@@ -68,10 +68,11 @@ use crate::{
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
-    UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
-    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpsertProjectAgentOverridesRequest,
-    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
-    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest,
+    UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -87,6 +88,7 @@ use crate::projects_agents::{
     DataFieldDef, DataFieldType, OutputValidationRecord, RecordedDecision, SubmitOutputPayload,
     SubmittedOutput,
 };
+use crate::prompt_lab::*;
 use crate::{DefinitionUpdate, DefinitionUpdates};
 
 #[must_use]
@@ -517,6 +519,7 @@ pub fn collect_types() -> Types {
         .register::<EntityVersionDetail>()
         .register::<VersionDiffEntry>()
         .register::<VersionDiffResponse>()
+        .register::<UpdateFlowRequest>()
         .register::<RecentlyDeletedItem>()
         .register::<ConcurrencyConflictPayload>()
         // FTR-TRIAL: Trial runs
@@ -652,6 +655,47 @@ pub fn collect_types() -> Types {
         .register::<crate::disclaimer::DisclaimerStatus>()
         .register::<crate::disclaimer::DisclaimerView>()
         .register::<crate::disclaimer::AcceptDisclaimerRequest>()
+        // LAB-01: Prompt Lab experiment contracts
+        .register::<LabExperimentId>()
+        .register::<LabVariantId>()
+        .register::<LabCaseId>()
+        .register::<PromptTarget>()
+        .register::<PromptVariant>()
+        .register::<LabCase>()
+        .register::<LabCaseInput>()
+        .register::<LabScoring>()
+        .register::<LabLimits>()
+        .register::<LabExperiment>()
+        .register::<LabArm>()
+        .register::<LabRunRef>()
+        .register::<LabPlannedRun>()
+        .register::<LabRunsPerPlan>()
+        .register::<LabLimitKind>()
+        .register::<LabPreflight>()
+        .register::<LabStopReason>()
+        .register::<LabCellStatus>()
+        .register::<LabCell>()
+        .register::<LabMarkKind>()
+        .register::<LabMark>()
+        .register::<LabCriterionScore>()
+        .register::<LabArmScores>()
+        .register::<JudgeOutcome>()
+        .register::<JudgeVerdict>()
+        .register::<LabRunEvent>()
+        // LAB-04: Prompt Lab route bodies
+        .register::<LabExperimentSummary>()
+        .register::<LabExperimentView>()
+        .register::<LabStartRequest>()
+        .register::<LabJudgeRequest>()
+        .register::<LabStartResponse>()
+        .register::<LabCancelResponse>()
+        // RUBRIC-01: rubrics and scores
+        .register::<LabRubricCriterion>()
+        .register::<LabRubric>()
+        .register::<LabCriterionMean>()
+        .register::<LabScoreCaution>()
+        .register::<VariantScore>()
+        .register::<LabAdoptResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

@@ -1,4 +1,5 @@
 import type {
+  SessionEvent,
   GitIdentitySource,
   AfterRestartPolicy,
   AppetiteChoice,
@@ -126,6 +127,15 @@ export interface SessionEventFrame {
   readonly queue?: SessionQueueChange | undefined;
   /** Set on `git_identity_changed`: Git commits as someone else in this folder than at the start. */
   readonly identityChanged?: { readonly folderId: string; readonly source: GitIdentitySource } | undefined;
+  /** Set on `card_git_updated`: these cards' stored Git state (branch gone, commits) changed. */
+  readonly cardGitUpdated?: readonly CardId[] | undefined;
+}
+
+/** The event after which the session's cards show new Git state; checked against the wire union. */
+const CARD_GIT_UPDATED = 'card_git_updated' satisfies SessionEvent['type'];
+
+function parseCardGitUpdated(type: string, event: Record<string, unknown>): readonly CardId[] | undefined {
+  return type === CARD_GIT_UPDATED ? expectStringArray(event['card_ids'], 'StoredEvent.payload.event.card_ids') : undefined;
 }
 
 /** A change to the line of nodes waiting for a place to run. */
@@ -306,10 +316,12 @@ export function parseSessionEventFrame(value: unknown): SessionEventFrame {
   const type = stream === 'session' ? expectString(event['type'], 'StoredEvent.payload.event.type') : 'run';
   const queue = stream === 'session' ? parseQueueChange(type, event) : undefined;
   const identityChanged = stream === 'session' ? parseIdentityChanged(type, event) : null;
+  const cardGitUpdated = stream === 'session' ? parseCardGitUpdated(type, event) : undefined;
   return {
     seq, stream, type,
     ...(queue === undefined ? {} : { queue }),
     ...(identityChanged === null ? {} : { identityChanged }),
+    ...(cardGitUpdated === undefined ? {} : { cardGitUpdated }),
   };
 }
 
