@@ -267,6 +267,7 @@ async fn a_repaired_plan_goes_on_the_session_branch() -> TestResult {
     std::fs::create_dir_all(&ws)?;
     git(&ws, &["init", "-q", "-b", "main"])?;
     git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+    let base = git(&ws, &["rev-parse", "HEAD"])?;
     let (d, project) = boot(&root).await?;
     let agents = add_agents(
         &d,
@@ -330,5 +331,18 @@ async fn a_repaired_plan_goes_on_the_session_branch() -> TestResult {
     )?;
     let plan = git(&ws, &["show", &format!("{branch}:docs/plan.md")])?;
     assert_eq!(plan, "plan 2");
+    // The first answer stays in the branch's history, under the repaired one.
+    let touched = git(&ws, &["log", "--format=%H", &branch, "--", "docs/plan.md"])?;
+    let touched: Vec<&str> = touched.lines().collect();
+    let newest = *touched.first().ok_or("no commit touched the plan file")?;
+    let oldest = *touched.last().ok_or("no commit touched the plan file")?;
+    assert_ne!(newest, oldest, "{touched:?}");
+    let first = git(&ws, &["show", &format!("{oldest}:docs/plan.md")])?;
+    assert_eq!(first, "plan 1");
+    git(&ws, &["merge-base", "--is-ancestor", oldest, newest])?;
+    // The person's own branch and folder are as they were.
+    assert_eq!(git(&ws, &["rev-parse", "main"])?, base);
+    assert_eq!(git(&ws, &["status", "--porcelain"])?, "");
+    assert!(!ws.join("docs/plan.md").exists());
     Ok(())
 }
