@@ -1,5 +1,5 @@
 import type {
-  CardActual, CardEstimate, EstimateProvenance, EstimateRange, SessionEstimate, UsdMissing, UsdRange,
+  AppetiteChoice, CardActual, CardEstimate, EstimateProvenance, EstimateRange, FlowAppetitePolicy, SessionEstimate, UsdMissing, UsdRange,
 } from '@prometheon/contracts';
 import { formatTokensCompact, formatUsd } from './sessionFormatters';
 
@@ -163,4 +163,33 @@ export function selectedTotal(
     sources.size === 1 && source !== undefined ? source : MIXED_SOURCES_LABEL,
   ];
   return { text: parts.join(' · '), partial: unestimated || known.length < estimates.length };
+}
+
+/** A size a session can be held to: every appetite but Auto. */
+export type AppetiteSize = Exclude<AppetiteChoice, 'auto'>;
+
+export const APPETITE_SIZES: readonly AppetiteSize[] = ['small', 'medium', 'large'];
+
+/** The size a session is held to, or null while the team still sizes it. */
+export function heldSize(choice: AppetiteChoice | null | undefined): AppetiteSize | null {
+  return choice === 'small' || choice === 'medium' || choice === 'large' ? choice : null;
+}
+
+export function appetiteLabel(size: AppetiteSize): string {
+  switch (size) {
+    case 'small': return 'Small';
+    case 'medium': return 'Medium';
+    case 'large': return 'Large';
+    default: return size satisfies never;
+  }
+}
+
+/** The minutes `size` allows under `policy`, which comes only from the daemon's estimate answers. */
+export function appetiteMinutes(policy: FlowAppetitePolicy, size: AppetiteSize): number {
+  switch (size) {
+    case 'small': return policy.small_minutes;
+    case 'medium': return policy.medium_minutes;
+    case 'large': return policy.large_minutes;
+    default: return size satisfies never;
+  }
 }

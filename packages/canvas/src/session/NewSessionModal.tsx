@@ -6,8 +6,8 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentProfile,
+  AppetiteChoice,
   AssetKind,
-  CardEstimate,
   CardsBy,
   CommitAuthorMode,
   CreateSessionRequest,
@@ -22,6 +22,7 @@ import type {
   FolderPreflightStatus,
   LinkedFolder,
   OutputKind,
+  PreRunEstimateResponse,
   Project,
   ProjectId,
   ProjectSpecSummary,
@@ -64,6 +65,8 @@ import {
   PopoverContent,
   PopoverTrigger,
   SectionHeading,
+  ToggleGroup,
+  ToggleGroupItem,
 } from '@prometheon/ui';
 import {
   getOfflineBundledAgents,
@@ -76,6 +79,7 @@ import { DisableImpactConfirmModal } from '../flows/DisableImpactConfirmModal';
 import { extractInputFields, formatLaunchSummary, setNodeEnabled } from './launchFormHelpers';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { EstimateRanges } from './EstimateRanges';
+import { APPETITE_SIZES, appetiteLabel, appetiteMinutes, formatMinutes } from './estimateFormat';
 import { IdentityBlockerList, useProjectIdentity } from '../home/CommitIdentityChip';
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { DELIVERY_TIMING_LABELS, DeliveryTimingSelect, TargetBranchPicker, branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
@@ -358,6 +362,8 @@ function NewSessionModalBody(
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   // "Where the work goes": the launch's own timing (none keeps the project's) and whether the block is open.
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
+  // Auto (the team sizes it) is sent as nothing.
+  const [appetite, setAppetite] = useState<AppetiteChoice>('auto');
   const [workOpen, setWorkOpen] = useState<boolean>(false);
   const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
@@ -638,6 +644,10 @@ function NewSessionModalBody(
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
+  // Only a flow that plans cards or works card by card can be held to a size.
+  const sizesTheFlow = flowSteps.some((s) => s.output_kind === 'Cards' || s.step_mode === 'per_card_loop');
+  // One pre-run read per flow and project, for the estimate lines and the appetite minutes alike.
+  const preRun = usePreRunEstimate(estimateClient, sizesTheFlow ? estimateFlowId ?? null : null, chosenProject?.id ?? null);
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
   const projectOffIds = new Set<string>(chosenProject?.settings?.disabled_node_ids ?? []);
   // The daemon's own set (flow < project < session) arrives as `node_turned_off` checks; it also
@@ -740,6 +750,7 @@ function NewSessionModalBody(
       ...(resolvedCommitAuthorMode !== null
         ? { commit_author_mode: resolvedCommitAuthorMode }
         : {}),
+      ...(sizesTheFlow && appetite !== 'auto' ? { appetite } : {}),
     };
   };
 
@@ -1044,11 +1055,9 @@ function NewSessionModalBody(
                   <span data-testid="new-session-flow-source" className="mt-1 block text-[11px] text-muted-foreground">From {flowFromPlugin}</span>
                 ) : null}
               </label>
-              {/* Only a flow with a per-card step has cards to estimate: no read and no reserved space for the others. */}
-              {estimateClient !== undefined && estimateFlowId != null && chosenProject !== undefined
-                && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? (
-                <PreRunEstimate key={`${estimateFlowId}:${chosenProject.id}`} client={estimateClient} flowId={estimateFlowId} projectId={chosenProject.id} />
-              ) : null}
+              {sizesTheFlow ? <AppetiteChoiceField value={appetite} onChange={setAppetite} preRun={preRun} /> : null}
+              {/* Only a flow with a per-card step has cards to estimate: no reserved space for the others. */}
+              {preRun !== null && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? <PreRunEstimate answer={preRun} /> : null}
             </div>
 
             {flowLaunch ? (
@@ -1646,25 +1655,70 @@ function NewSessionModalBody(
 /** Four `text-xs` lines (1rem each) with their 0.125rem gaps. */
 const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
 
+type PreRunRead = PreRunEstimateResponse | 'loading' | 'failed';
+
+/**
+ * The pre-run estimate of `flowId` for `projectId`, read once per pair; null when there is
+ * nothing to read (no client, no flow or no project).
+ */
+function usePreRunEstimate(client: EstimateApiClient | undefined, flowId: string | null, projectId: string | null): PreRunRead | null {
+  const key = client !== undefined && flowId !== null && projectId !== null ? `${flowId}:${projectId}` : null;
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly read: PreRunEstimateResponse | 'failed' } | null>(null);
+  useEffect(() => {
+    if (key === null || client === undefined || flowId === null || projectId === null) return undefined;
+    let live = true;
+    void client.preRun(flowId, projectId).then((res) => { if (live) setLoaded({ key, read: res }); }, () => { if (live) setLoaded({ key, read: 'failed' }); });
+    return () => { live = false; };
+  }, [key, client, flowId, projectId]);
+  if (key === null) return null;
+  return loaded?.key === key ? loaded.read : 'loading';
+}
+
+/**
+ * The size a session is held to: Auto first and chosen by default, then Small, Medium and Large
+ * with the minutes of the flow's own policy from the pre-run read. Their width is held while the
+ * read is out, so nothing moves when the minutes arrive.
+ */
+function AppetiteChoiceField(props: { readonly value: AppetiteChoice; readonly onChange: (next: AppetiteChoice) => void; readonly preRun: PreRunRead | null }): ReactElement {
+  const { value, onChange, preRun } = props;
+  const policy = typeof preRun === 'object' && preRun !== null ? preRun.appetite_policy ?? null : null;
+  return (
+    <div>
+      <span className={LABEL_CLASS}>Appetite</span>
+      <ToggleGroup
+        value={value}
+        onValueChange={(next) => { onChange(next === 'small' || next === 'medium' || next === 'large' ? next : 'auto'); }}
+        ariaLabel="Appetite"
+        testId="new-session-appetite"
+        className="mt-1 flex w-fit"
+      >
+        <ToggleGroupItem value="auto" testId="new-session-appetite-auto">Let the team size it</ToggleGroupItem>
+        {APPETITE_SIZES.map((size) => (
+          <ToggleGroupItem key={size} value={size} testId={`new-session-appetite-${size}`}>
+            {appetiteLabel(size)}
+            <span className="ml-1.5 inline-block min-w-12 text-left tabular-nums text-muted-foreground">
+              {policy !== null ? formatMinutes(appetiteMinutes(policy, size) * 60) : ''}
+            </span>
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
+  );
+}
+
 /**
  * The S, M and L ranges of the chosen flow before a session starts, and that its cards are known
  * after Planning. Their lines' height is held while the read is out, so the dialog does not
  * shift; a failed read, and a flow with no sizes (it never has cards), show nothing.
  */
-function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly flowId: string; readonly projectId: string }): ReactElement | null {
-  const { client, flowId, projectId } = props;
-  const [sizes, setSizes] = useState<readonly CardEstimate[] | 'loading' | 'failed'>('loading');
-  useEffect(() => {
-    let live = true;
-    void client.preRun(flowId, projectId).then((res) => { if (live) setSizes(res.sizes); }, () => { if (live) setSizes('failed'); });
-    return () => { live = false; };
-  }, [client, flowId, projectId]);
-  if (sizes === 'failed') return null;
-  if (sizes === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
-  if (sizes.length === 0) return null;
+function PreRunEstimate(props: { readonly answer: PreRunRead }): ReactElement | null {
+  const { answer } = props;
+  if (answer === 'failed') return null;
+  if (answer === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
+  if (answer.sizes.length === 0) return null;
   return (
     <div data-testid="new-session-estimate" className={ESTIMATE_BLOCK_CLASS}>
-      {sizes.map((e) => (
+      {answer.sizes.map((e) => (
         <p key={e.size} className="text-xs">
           <span className="mr-2 font-medium text-muted-foreground">{e.size}</span>
           <EstimateRanges estimate={e} />

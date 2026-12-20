@@ -1,6 +1,7 @@
 import type {
   GitIdentitySource,
   AfterRestartPolicy,
+  AppetiteChoice,
   AssetKind,
   AttemptEnd,
   AttentionItem,
@@ -532,6 +533,16 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);
   }
+}
+
+const APPETITES: readonly AppetiteChoice[] = ['auto', 'small', 'medium', 'large'];
+
+/** A missing or null appetite stays as sent; any other value must be one of the four. */
+function parseAppetite(value: unknown, field: string): AppetiteChoice | null {
+  if (value === null) return null;
+  const found = APPETITES.find((a) => a === value);
+  if (found === undefined) throw new Error(`Invalid AppetiteChoice for ${field}`);
+  return found;
 }
 
 function parseFsShortcut(value: unknown, field: string): FsShortcut {
@@ -1145,6 +1156,7 @@ function parseCreateSessionRequest(value: unknown, field: string): CreateSession
       ? { node_overrides: overrides === null ? null : expectArray(overrides, `${field}.node_overrides`).map((o, i) => parseNodeOverride(o, `${field}.node_overrides[${String(i)}]`)) }
       : {}),
     ...(disabled !== undefined ? { disabled_node_ids: disabled === null ? null : expectStringArray(disabled, `${field}.disabled_node_ids`) } : {}),
+    ...(has('appetite') ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
   };
 }
 
@@ -1252,6 +1264,9 @@ export function parseSession(
     ...(rec['first_version_at_utc_ms'] !== undefined ? { first_version_at_utc_ms: expectNullableNumber(rec['first_version_at_utc_ms'], `${field}.first_version_at_utc_ms`) } : {}),
     ...(rec['first_estimate'] !== undefined ? { first_estimate: rec['first_estimate'] === null ? null : parseSessionEstimate(rec['first_estimate'], `${field}.first_estimate`) } : {}),
     ...(rec['current_estimate'] !== undefined ? { current_estimate: rec['current_estimate'] === null ? null : parseSessionEstimate(rec['current_estimate'], `${field}.current_estimate`) } : {}),
+    ...(rec['appetite'] !== undefined ? { appetite: parseAppetite(rec['appetite'], `${field}.appetite`) } : {}),
+    ...(rec['resolved_appetite'] !== undefined ? { resolved_appetite: parseAppetite(rec['resolved_appetite'], `${field}.resolved_appetite`) } : {}),
+    ...(rec['appetite_warned_at_utc_ms'] !== undefined ? { appetite_warned_at_utc_ms: expectNullableNumber(rec['appetite_warned_at_utc_ms'], `${field}.appetite_warned_at_utc_ms`) } : {}),
     ...(rec['blocked_by'] !== undefined ? { blocked_by: rec['blocked_by'] === null ? null : expectStringArray(rec['blocked_by'], `${field}.blocked_by`) } : {}),
     ...(Array.isArray(rec['breakpoints']) ? { breakpoints: rec['breakpoints'].map((t, i) => parseBreakpointTarget(t, `${field}.breakpoints[${String(i)}]`)) } : {}),
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
