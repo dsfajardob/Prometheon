@@ -55,6 +55,7 @@ pub mod limits_routes;
 pub mod lock;
 pub mod mcp_routes;
 pub mod node_review_gates;
+pub mod orphan_reaper;
 pub mod output_probe;
 pub mod overrides_db;
 pub mod overrides_routes;
@@ -91,7 +92,9 @@ pub mod workspace_stores;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::Router;
-use flow_contracts::{CliProviderDetector, HarnessAdapter, HarnessRegistry};
+use flow_contracts::{
+    CliProviderDetector, HarnessAdapter, HarnessRegistry, traits::ProcessRegistrySink,
+};
 use flow_harnesses::{HeadlessHarnessAdapter, HostCliProviderDetector};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -113,6 +116,9 @@ pub use invocation_runner::{InvocationRequest, InvocationRunner};
 pub use lock::{
     DirLockError, DirectoryLock, LOCK_FILE_NAME, LOCK_OWNER_FILE_NAME, LockOrigin, LockOwner,
     StateDbLock, StateDbOwner, acquire_dir_lock, acquire_state_db_lock, format_state_db_locked,
+};
+pub use orphan_reaper::{
+    ORPHAN_REAP_INTERVAL, OrphanReaper, OrphanSweepReport, WorkspaceProcessRegistry,
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
@@ -167,6 +173,9 @@ pub struct RunningDaemon {
     /// The start-up pass over card branches ([`card_git::spawn_boot_refresh`]) and its stop.
     card_git_boot: JoinHandle<()>,
     card_git_stop: CancellationToken,
+    /// Periodic 60-second workspace orphan reaper task and its cancellation token.
+    orphan_reaper_task: JoinHandle<()>,
+    orphan_reaper_stop: CancellationToken,
     db_lock: StateDbLock,
 }
 
@@ -208,6 +217,10 @@ impl RunningDaemon {
         self.trigger_stop.cancel();
         if let Err(err) = self.trigger_ticks.await {
             tracing::warn!(error = %err, "trigger ticks panicked or were aborted");
+        }
+        self.orphan_reaper_stop.cancel();
+        if let Err(err) = self.orphan_reaper_task.await {
+            tracing::warn!(error = %err, "orphan reaper task panicked or was aborted");
         }
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
@@ -340,9 +353,13 @@ async fn start_daemon_inner(
     let workspaces = Arc::new(
         WorkspaceStores::with_data_dir(db_lock.data_dir.clone()).with_identity_env(identity_env),
     );
-    let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(HeadlessHarnessAdapter::with_registry(
-        Arc::clone(&harness_registry),
-    ));
+    let process_registry = Arc::new(orphan_reaper::WorkspaceProcessRegistry::new(Arc::clone(
+        &workspaces,
+    )));
+    let harness_adapter: Arc<dyn HarnessAdapter> = Arc::new(
+        HeadlessHarnessAdapter::with_registry(Arc::clone(&harness_registry))
+            .with_process_registry(Arc::clone(&process_registry) as Arc<dyn ProcessRegistrySink>),
+    );
 
     let listener = TcpListener::bind((bind_ip, config.port)).await?;
     let addr = listener.local_addr()?;
@@ -393,15 +410,26 @@ async fn start_daemon_inner(
         Arc::clone(&harness_registry),
         detection_cache.clone(),
     ));
+    process_registry.attach_run_manager(Arc::clone(&run_manager));
     // Reads through the runs' delivery driver, so a reading is what its commits are made as.
     let identity_probe = git_identity_cache::GitProbe {
         driver: run_manager.delivery_driver(),
     };
 
     // Before any request: what a stopped daemon left running is kept as cut runs and its
-    // sessions are paused, then its interrupted checkpoints are failed (no run is live yet).
+    // sessions are paused, then its interrupted checkpoints are failed (no run is live yet),
+    // and verified leftover processes / crashed runs / scratch dirs are reaped.
     recovery::reconcile_at_boot(&db, &workspaces).await;
     workspaces.recover_at_boot(&db).await;
+    let orphan_reaper = Arc::new(orphan_reaper::OrphanReaper::new(
+        db.clone(),
+        Arc::clone(&workspaces),
+        Arc::clone(&run_manager),
+    ));
+    let boot_reap = orphan_reaper.sweep_all().await;
+    if boot_reap != orphan_reaper::OrphanSweepReport::default() {
+        tracing::info!(?boot_reap, "startup orphan sweep completed");
+    }
 
     // A plan limit hold that clears wakes the sessions YOLO parked on it.
     let session_drivers = session_driver::SessionDrivers::default();
@@ -501,6 +529,9 @@ async fn start_daemon_inner(
         card_git_stop.clone(),
     );
 
+    let orphan_reaper_stop = CancellationToken::new();
+    let orphan_reaper_task = orphan_reaper.spawn_periodic(orphan_reaper_stop.clone());
+
     tracing::info!(
         origin = %format!("http://{addr}"),
         data_dir = %config.data_dir.display(),
@@ -517,6 +548,8 @@ async fn start_daemon_inner(
         trigger_stop,
         card_git_boot,
         card_git_stop,
+        orphan_reaper_task,
+        orphan_reaper_stop,
         db_lock,
     })
 }
