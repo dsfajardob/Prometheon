@@ -7,14 +7,19 @@
 //
 // - The product manager in Spec writes docs/product-spec.md beginning with a `Size:` line and
 //   answers the same text. The architect writes docs/architecture.md (no `Size:` line) and, when
-//   its run may consult, asks the PM a question along its talk line and the Spec checker, to whom
-//   it has none; it reports both outcomes in its answer.
+//   its run may consult, asks the same question of the PM (a talk line within Spec) and of the
+//   backend developer (a talk line to a node of a later step); it reports both outcomes in its
+//   answer.
 // - The Spec checker rejects with one finding until both documents hold MARKER; a writer whose
 //   prompt carries that finding adds MARKER (the revision without a person).
 // - The product manager in Planning answers a plan too large for a Small appetite, unless its
 //   prompt carries the plan check's refusal: then a plan that fits, with a backend card, a
-//   frontend card that depends on it, and the card the refusal named kept for later.
-// - Developers and QA answer plainly; QA approves.
+//   frontend card that depends on it, and the card the refusal named kept for later. The first
+//   card's brief quotes the prose of the brief the PM was given (what it plans from).
+// - A developer writes one file named after its prompt and commits it in its working folder
+//   (placeholder identity); QA approves.
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -24,10 +29,10 @@ const QUESTION = 'Which screen shows the saved note first?';
 const ANSWER = 'The note list shows the saved note first.';
 const REFUSAL_KEY = 'too big for the appetite';
 
-const card = (code, title, tag, size, depends, later) => ({
+const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
   title,
-  brief: `${title}, end to end.`,
+  brief: quote ? `${title}, end to end. From the brief: ${quote}` : `${title}, end to end.`,
   acceptance_criteria: `${title} works and is covered by a test.`,
   size,
   depends_on_codes: depends,
@@ -82,6 +87,34 @@ async function ask(agentId) {
   }
 }
 
+/** The prose lines of the brief that follows the planner's `from this brief:`, on one line. */
+function briefProse(prompt) {
+  const key = 'from this brief:';
+  const at = prompt.indexOf(key);
+  if (at < 0) return '';
+  const rest = prompt.slice(at + key.length);
+  const end = rest.search(/\n## /);
+  const lines = (end < 0 ? rest : rest.slice(0, end)).split('\n').map((l) => l.trim());
+  return lines.filter((l) => l && !l.startsWith('#') && !l.startsWith('Size:')).join(' ');
+}
+
+/** Writes one file named after the prompt and commits it, when the folder is a Git checkout. */
+function commitWork(prompt) {
+  const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
+  write(`work/${name}.md`, 'The card is implemented.\n');
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 30_000,
+    });
+  try {
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Implement the card');
+  } catch {
+    // Not a Git checkout, or nothing to commit: the answer says what was done either way.
+  }
+}
+
 function specification(revised) {
   return [
     'Size: Small',
@@ -114,14 +147,15 @@ async function play(prompt) {
       : `rejected\n${FINDING}`;
   }
   if (prompt.includes('into a plan of cards')) {
+    const quote = briefProse(prompt);
     const cards = prompt.includes(REFUSAL_KEY)
       ? [
-          card('K-1', 'Save a note', 'backend', 'S', [], false),
+          card('K-1', 'Save a note', 'backend', 'S', [], false, quote),
           card('K-2', 'Show the saved note', 'frontend', 'S', ['K-1'], false),
           card('K-3', 'Search the notes', 'backend', 'L', ['K-1'], true),
         ]
       : [
-          card('K-1', 'Save a note', 'backend', 'L', [], false),
+          card('K-1', 'Save a note', 'backend', 'L', [], false, quote),
           card('K-2', 'Show the saved note', 'frontend', 'L', ['K-1'], false),
           card('K-3', 'Search the notes', 'backend', 'L', ['K-1'], false),
         ];
@@ -146,7 +180,7 @@ async function play(prompt) {
     );
     const lines = ['The architecture is recorded in docs/architecture.md.'];
     if (process.env.PROMETHEON_RUN_TICKET && process.env.PROMETHEON_TOOL_URL) {
-      for (const peer of ['agent-pm-spec', 'agent-qa-spec']) {
+      for (const peer of ['agent-pm-spec', 'agent-backend-dev']) {
         const [answered, text] = await ask(peer);
         lines.push(`${answered ? 'Answered by' : 'Refused for'} ${peer}: ${text}`);
       }
@@ -156,6 +190,7 @@ async function play(prompt) {
   if (prompt.includes('You are the QA reviewer')) {
     return 'approved\nEvery acceptance criterion holds.\n\nFollow-ups\n- None.';
   }
+  commitWork(prompt);
   return 'Done: the card is implemented and the project checks pass.';
 }
 
