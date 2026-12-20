@@ -7,12 +7,12 @@
   "author": "Prometheon",
   "license": "MIT",
   "capabilities": ["mcp_tools", "skill", "inspector_trace"],
-  "env_names": [],
+  "env_names": ["KNOWLEDGE_EMBEDDINGS_URL", "KNOWLEDGE_EMBEDDINGS_MODEL", "KNOWLEDGE_EMBEDDINGS_API_KEY", "KNOWLEDGE_VECTOR_URL"],
   "host_api": { "min": 1, "max": 1 },
   "ui_module": "knowledge",
   "permissions": {
     "runs": ["node"],
-    "reads_env": [],
+    "reads_env": ["KNOWLEDGE_EMBEDDINGS_URL", "KNOWLEDGE_EMBEDDINGS_MODEL", "KNOWLEDGE_EMBEDDINGS_API_KEY", "KNOWLEDGE_VECTOR_URL"],
     "writes": [".prometheon/plugins/knowledge"],
     "network_hosts": [],
     "uses_grants": ["brain_write", "knowledge_enabled"]
@@ -73,6 +73,47 @@
       "max": 10240,
       "scopes": ["app", "project"],
       "description": "Larger files are not indexed; the answer says so when any is skipped."
+    },
+    {
+      "key": "vector_store",
+      "label": "Vector database adapter",
+      "field_type": "enum",
+      "options": ["none", "qdrant", "chroma"],
+      "default_value": "none",
+      "scopes": ["app", "project"],
+      "description": "Optional user-hosted vector database over plain HTTP (none, qdrant, or chroma)."
+    },
+    {
+      "key": "embeddings_url_env",
+      "label": "Embeddings URL env var name",
+      "field_type": "string",
+      "default_value": "KNOWLEDGE_EMBEDDINGS_URL",
+      "scopes": ["app", "project"],
+      "description": "Environment variable name holding the OpenAI-compatible embeddings base URL."
+    },
+    {
+      "key": "embeddings_model_env",
+      "label": "Embeddings model env var name",
+      "field_type": "string",
+      "default_value": "KNOWLEDGE_EMBEDDINGS_MODEL",
+      "scopes": ["app", "project"],
+      "description": "Environment variable name holding the embedding model name."
+    },
+    {
+      "key": "embeddings_api_key_env",
+      "label": "Embeddings API key env var name",
+      "field_type": "string",
+      "default_value": "KNOWLEDGE_EMBEDDINGS_API_KEY",
+      "scopes": ["app", "project"],
+      "description": "Optional environment variable name holding the embeddings bearer token (name only, never a secret value)."
+    },
+    {
+      "key": "vector_url_env",
+      "label": "Vector database URL env var name",
+      "field_type": "string",
+      "default_value": "KNOWLEDGE_VECTOR_URL",
+      "scopes": ["app", "project"],
+      "description": "Environment variable name holding the user's Qdrant or Chroma HTTP base URL."
     }
   ],
   "mcp_server": {
@@ -81,7 +122,7 @@
     "transport": "stdio"
   },
   "contributes": {
-    "data_globs": ["paths/*.json", "index/*.json"],
+    "data_globs": ["paths/*.json", "index/*.json", "vectors/*.json"],
     "actions": [
       { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] }
     ],
