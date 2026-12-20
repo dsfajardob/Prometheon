@@ -31,9 +31,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   they open.
 - **Feature branches** (each from the epic branch): BOARD's daemon part (01, 02, 02B) is in
   the epic (938a2074: full gate `--rust` green, review MERGE); 02C, then 03, follow on the branch.
-  WORK has 01, 07, 08, 09 on the epic; after its full gate this part goes into the epic and
-  opens DIFF-03 and QA-01. WORK-10 goes before WORK-02. DIFF has 01, 02, 04 (schema 32). QA
-  has 03, 04.
+  WORK-01, 07, 08, 09 are in the epic too (15fe8bd4, full gate green); WORK-10 goes before
+  WORK-02, which follows QA-01. DIFF has 01, 02, 04 (schema 32) and QA has 03, 04; both have
+  the epic merged in. Ready with a note written: DIFF-03; ready: WORK-03.
 - **Found on the way, each with its row:** a card gate does not hold a card out of Done with
   YOLO off, and a loop that ends at its limit while the checker rejects is merged as approved
   (QA-01, QA-02, REVIEW-01). The driver's futures nearly fill a 2 MiB stack in a debug build
