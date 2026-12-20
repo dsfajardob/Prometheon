@@ -12,6 +12,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 2. **Quota (2026-12-16):** no daily slices; pause only at 90% of a 5-hour window or 95% weekly.
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
+5. **Claude weekly quota near 90% (2026-12-20):** until it resets, Line A's new implementation and
+   fix runs go to Antigravity (`dispatch.sh`, up to 4 sessions); Claude only gates, reviews and
+   merges (`RULES.md`, the 2026-12-20 section).
 
 ## Line A now
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
@@ -39,12 +42,10 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   build (a guard test trips at 1.5; then split `exec`'s arms). Two Git isolation tests fail
   beside a full gate: no full gate while a task's fast gate tests the daemon.
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
-  (`task-open.sh <id> --note`) are in the session scratchpad only.
+  are in the session scratchpad only. A full gate reads files no fast gate reads.
 - **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
   (`tests/fixtures/fake-standard-team.mjs`) plays every role once the driver points the
   `claude` and `codex` shims at it. The scratch workspace keeps its sessions between runs.
-- **A feature's full gate reads files no fast gate reads** (the TypeScript lint of
-  `tests/fixtures/*.mjs` when a task changes no UI package): expect a line or two there.
 
 ## Handoffs to Line B
 - **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
