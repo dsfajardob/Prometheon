@@ -16,12 +16,22 @@
 - **Workspace Schema:** `WORKSPACE_SCHEMA_VERSION` `30 -> 31` (`epc018_processes.sql`, idempotent, `<workspace>/.prometheon/store.db` only).
 - **Hook Edits in Line A-owned Files:** `crates/flow-engine/src/session_engine/recovery.rs`, `crates/flow-daemon/src/{run_manager,db,lib,event_store}.rs`, `crates/flow-harnesses/src/{platform,runner,lib}.rs`, `packages/domain/src/{apiClient,spec002ApiClient}.ts` (`parseAgentOverride`, `parseFlowTurnDef`, `parseAgentToolName` untouched per `TEAM-11` advisory), `packages/ui/src/StatusBadge.tsx`, `packages/canvas/src/session/TimelineView.tsx`.
 
+## M1 FIX-1 Addendum (`1382f1ba`: `f3bff578` + `bf47b2c5`)
+- **Scope:** Eliminated live-run sweep races in `crates/flow-daemon/src/orphan_reaper.rs` (`ActiveRunsSource::Live` unioning `workspaces.active_run_ids()` + `run_manager.active_run_ids()` queried per workspace *after* candidate selection; `KeepActive` short-circuit before `inspect_process_identity`; cleanup events/counters gated on `resolve_tracked_process` returning `true`; compare-and-swap `UPDATE runs ... WHERE status IN ('Queued','Running')` *before* `RunStateChanged::Interrupted` + `remove_run_docs`; `failed_terminate_runs` skips `Interrupted` and protects docs/scratch when `terminate_process_group` fails).
+- **Single Hook Edit:** `crates/flow-daemon/src/workspace_stores.rs:473` (`fn active_run_ids` -> `pub(crate) fn active_run_ids`, zero other edits).
+- **New Tests (`crates/flow-daemon/tests/orphan_cleanup_integration.rs`, RED -> GREEN verified):**
+  1. `sweep_all_preserves_run_registered_via_open_for_run_without_run_manager_handle`
+  2. `sweep_all_preserves_run_started_mid_flight_after_sweep_began`
+  3. `failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep`
+  4. `mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events`
+- **Review & Gate:** Fresh-context review (`c62b2e06`) `FIX` -> fix re-review **`PASS`**; `gate.sh --rust` on `lane-b@1382f1ba` exit **0** (`vitest 1125/1125`, `cargo test ok`).
+
 ## Non-Blocking Follow-Ups
 - `crates/flow-daemon/src/workspace_stores.rs:803-806` (out of scope): outdated v30 workspaces skipped by boot `OrphanReaper` still run `fail_orphaned_runs` (`Failed`) in `open_writable` instead of `interrupt_crashed_runs` (`Interrupted`).
 - `packages/canvas/src/plugins/AgentPluginsSection.tsx:94` & `packages/canvas/src/workspace/FlowsTab.tsx:244`: non-exhaustive `===` terminal checks omit `'Interrupted'`.
 - `crates/flow-contracts/src/processes.rs:70`: raw `String` `process_id` rather than a branded `ProcessId` newtype.
 - `crates/flow-daemon/src/orphan_reaper.rs:282-291`: WAL-safe short-lived sweep writes persist to SQLite without pushing to `ro.event_store()`'s in-memory broadcast channel.
-- `crates/flow-daemon/src/orphan_reaper.rs:473-482`: `interrupt_crashed_runs` marks a run `Interrupted` even if `terminate_process_group` returned `Err`.
+- ~~`crates/flow-daemon/src/orphan_reaper.rs:473-482`: `interrupt_crashed_runs` marks a run `Interrupted` even if `terminate_process_group` returned `Err`.~~ *(Fixed in `M1 FIX-1` `1382f1ba`.)*
 - `crates/flow-harnesses/src/platform.rs:590`: Windows `inspect_process_identity` returns `pgid: None`, failing closed to `RetireIdentityMismatch` (Job Objects handle crash teardown on Windows; revisit in EPC-020).
 - `crates/flow-daemon/src/db.rs:692-702`: `COALESCE(excluded.session_id, processes.session_id)` can desync column vs `record_json` if a caller ever cleared `session_id`.
 - `packages/canvas/src/session/TimelineView.tsx:30-38`: exported `formatOrphanProcessTerminatedActivity` unused in production (Rust formats persisted `turn.activity` entries).

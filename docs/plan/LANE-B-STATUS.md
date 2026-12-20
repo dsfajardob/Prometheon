@@ -4,15 +4,15 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- **JOB 1 (`M1 FIX-1`, `FTR-ORPHANS`) in progress:** fixing live-run sweep race in `orphan_reaper.rs` (`open_for_run` live list + post-select re-check + failed-terminate guard). JOB 2 (`ORPHANS` & `PINS` module cleanups) queued right after.
-- Sub-agent: `ORPHANS-03` (`M1 FIX-1`, `--timeout 2400`).
+- **JOB 1 (`M1 FIX-1`) DONE & READY FOR LINE A REVIEW** (`1382f1ba`, `gate.sh --rust` exit 0). Starting JOB 2 (post-M1 module cleanups for `ORPHANS` then `PINS`).
+- Sub-agent: none active.
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
-- `B1 EPC-010` (16/16): `GRAPHSEARCH` (`83e35047`), `EMBED` (`1593ad48`), `STATE` (`52a5d0cc`), `NOTES` (`ea501b59`), `KNOWUI` (`1beae42a`). Reviews in `docs/plan/lane-b/reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI}.md` (`PASS` / `PASS WITH FOLLOW-UPS`).
-- `ORPHANS` (`ORPHANS-01..03`, `759970da`, schema `32` post-`EPC-007`): process registry (HC8), `Interrupted`, `OrphanReaper`, HC2-clean OS inspection, `TimelineView` (`reviews/ORPHANS.md`, `PASS WITH FOLLOW-UPS`).
-- `BACKUP` (`BACKUP-01..04`, `b0dfd0d8`): zero-dep BLAKE3 single-file archive, safe restore/fallback, 5 storage routes + 409 guard + default-off daily scheduler, `DataStorageSection.tsx` UI (`reviews/BACKUP.md`, `PASS`).
-- `PINS` (`PINS-01..04`, `78bf065a`, schema `33`): `default_pins` schema, pure extraction/pruning/backfill, `report_kpi` tool (HC2 + bounds), dashboard routes, `RoundDashboardView` in `SummaryView` (9 views kept), `FlowDefaultPinsDialog` (`reviews/PINS.md`, `PASS WITH FOLLOW-UPS`).
+- `B1 EPC-010` (16/16): `GRAPHSEARCH` (`83e35047`), `EMBED` (`1593ad48`), `STATE` (`52a5d0cc`), `NOTES` (`ea501b59`), `KNOWUI` (`1beae42a`); `reviews/{GRAPHSEARCH,EMBED,STATE,NOTES,KNOWUI}.md`.
+- `ORPHANS` (`759970da` + `M1 FIX-1` `1382f1ba`, schema `32`): process registry, `Interrupted`, `OrphanReaper` (`reviews/ORPHANS.md`).
+- `BACKUP` (`b0dfd0d8`): BLAKE3 archive, safe restore, 5 storage routes + scheduler, `DataStorageSection.tsx` (`reviews/BACKUP.md`).
+- `PINS` (`78bf065a`, schema `33`): `default_pins`, pure KPI/backfill, `report_kpi`, `RoundDashboardView`, `FlowDefaultPinsDialog` (`reviews/PINS.md`).
 
 ## Ready for Line A review
 - `B0-01`: `antigravity.rs`, `Antigravity.json` (`checked_versions: "1.6.1"`). `B0-04`: `flow-tauri`, `DataStorageSection.tsx`.
@@ -22,7 +22,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `ORPHANS` (`759970da`, schema `32`): `RunStatus::Interrupted`, `processes.rs`, `SessionEvent::OrphanProcessTerminated`, `ProcessRegistrySink`, `epc018_processes.sql`, hooks in `{recovery,run_manager,db,lib,event_store,platform,runner}.rs`, `{apiClient,spec002ApiClient}.ts`, `StatusBadge.tsx`, `TimelineView.tsx`.
 - `BACKUP` (`b0dfd0d8`, zero new deps): `storage.rs` (`daily_backup`, 16 types), `backup_rules.rs`, `{backup,backup_routes,db,error,lib,routes,settings,storage_compat}.rs`, `storageApiClient.ts`, `DataStorageSection.tsx` + `SettingsClientsContext` wiring.
 - `PINS` (`78bf065a`, schema `33`): `default_pins` / `DashboardPointRecord` / `ReportKpi` (`{lib,sessions_turns,tools,export}.rs`, `bindings.ts`), `dashboard_pins.rs`, `epc012_dashboard_points.sql`, `{dashboard_db,dashboard_routes,db,flow_configs,mcp_routes,routes,sessions_db,sessions_routes,session_driver,tool_service}.rs`, `spec003ApiClient.ts`, `flowGraphStore.ts`, `RoundDashboardView.tsx` (in `SummaryView`), `FlowDefaultPinsDialog.tsx`.
-- **Checkpoint M1:** READY (B0-B3 complete, synced with `dev`, workspace schema `33`, zero open questions, `gate.sh --rust` exit 0 on `MERGE-PINS`).
+- **M1 FIX-1 (`FTR-ORPHANS`, code merge `1382f1ba`, tasks `f3bff578`+`bf47b2c5`):** live-run sweep race & failed-terminate guard in `orphan_reaper.rs` (`gate.sh --rust` exit 0, review `PASS`). Hook edit: `crates/flow-daemon/src/workspace_stores.rs:473` (`pub(crate) fn active_run_ids`, 1 line only). New tests (`orphan_cleanup_integration.rs`): `sweep_all_preserves_run_registered_via_open_for_run_without_run_manager_handle`, `sweep_all_preserves_run_started_mid_flight_after_sweep_began`, `failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep`, `mid_sweep_deleted_process_and_terminal_run_emit_no_orphan_or_interrupted_events`.
+- **Checkpoint M1:** READY at `M1 FIX-1` (Line A re-reviews `6d72f6c9..1382f1ba` / this status commit and merges M1 here).
 
 ## Questions for Line A
 - (none open; Q1 answered `dca8105a`, Q2 answered & fixed `c1210a39`.)
@@ -57,10 +58,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| M1-FIX-1 (ORPHANS-03) | B | fixing | — | FIX (2 completion races) | task/ORPHANS-03 | 2026-12-20 |
+| M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
 
 ## Ledger
-- 2026-12-20 13:59 -05 (`agy usage`): Gemini W 91%, 5h 82%; Claude/GPT W 96%, 5h 100%.
-- 2026-12-20 14:36 -05 (`agy usage`): Gemini W 89%, 5h 95%; Claude/GPT W 96%, 5h 100%.
 - 2026-12-20 14:58 -05 (`agy usage`): Gemini W 89%, 5h 94%; Claude/GPT W 96%, 5h 100%.
-- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..03`, `BACKUP-01..04`, `PINS-01..04` 1 ea.
+- Runs/task: `KNOW-01..11` 1 ea; `STATE-01..03,05` 1 ea, `STATE-04` 2; `ORPHANS-01..02` 1 ea, `ORPHANS-03` 3 (incl. M1 FIX-1); `BACKUP-01..04`, `PINS-01..04` 1 ea.
