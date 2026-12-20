@@ -35,7 +35,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
 | **Whole plan** | 623 | 320 | **51%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 173 | 5 | 3% | A1 EPC-007: ESTIMATE-03 and SIZE-01 in their fix runs | H2: COMMENT and INTEGRATION from 008 |
+| **Line A** (Claude Code) | 173 | 5 | 3% | A1 EPC-007: ESTIMATE-03 in its fix run, SIZE-01 fix in re-review | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -127,7 +127,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | ESTIMATE-03 | A | fix (run 2 of 2) | green (fast) | FIX: a span counted the wait for a run slot; a card moved on the Board never became history | task/ESTIMATE-03, .worktrees/ESTIMATE-03 | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
-| SIZE-01 | A | fix (run 2 of 2) | green (fast) | FIX: flow saves, import, duplicate and restore drop the appetite policy | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
+| SIZE-01 | A | fix re-review | green (fast, after the fix) | FIX, fix done (433ab0c2); re-review running | task/SIZE-01, .worktrees/SIZE-01 | 2026-12-19 |
 | ESTIMATE-03B | A | queued (after ESTIMATE-03) | — | — | feature/EPC-007-ESTIMATE | 2026-12-19 |
 | ESTIMATE-04 | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (51b92ead) | 2026-12-19 |
 | ESTIMATE-04B | A | merged | green (fast) | FIX, fixed by the orchestrator (6 lines) | feature/EPC-007-ESTIMATE (c906dee3) | 2026-12-19 |
