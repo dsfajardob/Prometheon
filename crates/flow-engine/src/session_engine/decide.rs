@@ -1514,4 +1514,151 @@ pub(super) mod tests {
         }
         Ok(())
     }
+
+    /// A card went Done after the per-card step; then a review node of a whole step that hands
+    /// in no verdict sends work back, and the Done card's unit is left waiting to run again (as
+    /// an older driver did). The per-card turn completes once and `decide` settles: the review
+    /// step runs again, never a second completion of the per-card turn.
+    #[test]
+    fn a_send_back_after_a_card_went_done_settles() -> Res<()> {
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("review", 2, json!({}))?,
+        ];
+        let s = pass(
+            sess(plan, &[card("C1", &[])])?,
+            &key("impl", Some("C1"), 1)?,
+        )?;
+        let impl_id = TurnId::new("trn_impl");
+        let done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C1"),
+            to: BoardColumn::Done,
+        };
+        let completed = EngineEvent::TurnCompleted {
+            turn_id: impl_id.clone(),
+        };
+        let s = run(s, &[done, completed.clone()])?;
+        let mut s = fail(s, &key("review", None, 1)?)?;
+        s.completed.remove(&impl_id);
+        for slot in [
+            (impl_id.clone(), Some(CardId::new("crd_C1"))),
+            (TurnId::new("trn_review"), None),
+        ] {
+            s.units.get_mut(&slot).ok_or("unit")?.phase = UnitPhase::Retry;
+        }
+        let complete = EngineCommand::CompleteTurn { turn_id: impl_id };
+        assert_eq!(decide(&s), std::slice::from_ref(&complete));
+        let s = run(s, &[completed])?;
+        let again = decide(&s);
+        assert!(!again.contains(&complete), "completed twice: {again:?}");
+        assert_eq!(
+            started(&again),
+            [("trn_review".into(), None, 2)],
+            "{again:?}"
+        );
+        assert_eq!(decide(&s), again);
+        Ok(())
+    }
+
+    /// What the driver's `exec` reads before completing a turn: a completion already recorded
+    /// this round, also while a card sent back at a later gate reopens the turn, is no
+    /// progress; a turn whose completion was taken back (a review node's send back) is not.
+    #[test]
+    fn a_completion_already_recorded_is_no_progress() -> Res<()> {
+        let gated = json!({ "step_mode": "per_card_loop", "gate": { "kind": "approve_card" } });
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("review", 2, gated)?,
+        ];
+        let s = pass(
+            sess(plan, &[card("C1", &[])])?,
+            &key("impl", Some("C1"), 1)?,
+        )?;
+        let impl_id = TurnId::new("trn_impl");
+        assert!(!s.completed_this_round(&impl_id));
+        let completed = EngineEvent::TurnCompleted {
+            turn_id: impl_id.clone(),
+        };
+        let s = pass(run(s, &[completed])?, &key("review", Some("C1"), 1)?)?;
+        let back = GateDecision::SendBack {
+            note: "again".into(),
+        };
+        let mut s = run(
+            s,
+            &[card_opened("g1", "review", "C1")?, decided("g1", 1, back)?],
+        )?;
+        let impl_turn = s.turns.first().cloned().ok_or("impl")?;
+        assert!(!s.is_completed(&impl_turn), "the open card reopens it");
+        assert!(s.completed_this_round(&impl_id));
+        s.completed.remove(&impl_id);
+        assert!(!s.completed_this_round(&impl_id));
+        Ok(())
+    }
+
+    /// A per-card check (verdict), then a per-card build whose review node the check feeds, then
+    /// a whole review. C2 (which needs C1) runs through both on re-entry while the build stays
+    /// completed; a person sends C2 back at the build's node (the check reopens, the build's unit
+    /// of C2 waits to run again) and the check's rerun rejects C2. The build does not reopen for
+    /// a card the next round takes: the review completes, then the round ends at its limit.
+    #[test]
+    fn a_card_the_check_rejects_after_a_send_back_does_not_reopen_the_build() -> Res<()> {
+        let per_card = json!({ "step_mode": "per_card_loop" });
+        let plan = vec![
+            turn(
+                "qa",
+                1,
+                json!({ "step_mode": "per_card_loop", "output_kind": "Verdict" }),
+            )?,
+            turn("build", 2, per_card)?,
+            turn("review", 3, json!({ "output_kind": "Verdict" }))?,
+        ];
+        let s = sess(plan, &[card("C1", &[]), card("C2", &["C1"])])?;
+        let s = verdict(s, &key("qa", Some("C1"), 1)?, true)?;
+        let s = pass(s, &key("build", Some("C1"), 1)?)?;
+        let (qa, build) = (TurnId::new("trn_qa"), TurnId::new("trn_build"));
+        let complete = |t: &TurnId| EngineEvent::TurnCompleted { turn_id: t.clone() };
+        let s = run(s, &[complete(&qa), complete(&build)])?;
+        let s = verdict(s, &key("review", None, 1)?, true)?;
+        assert_eq!(decide(&s), [to_done("C1")]);
+        let c1_done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C1"),
+            to: BoardColumn::Done,
+        };
+        let s = run(s, &[c1_done])?;
+        let s = verdict(s, &key("qa", Some("C2"), 1)?, true)?;
+        let mut s = pass(s, &key("build", Some("C2"), 1)?)?;
+        // What `rerun_sent_back` writes for the send back of C2 at the build's node.
+        s.completed.remove(&qa);
+        for t in [&qa, &build] {
+            let slot = (t.clone(), Some(CardId::new("crd_C2")));
+            s.units.get_mut(&slot).ok_or("unit")?.phase = UnitPhase::Retry;
+        }
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_qa".into(), Some("crd_C2".into()), 2)]
+        );
+        let s = verdict(s, &key("qa", Some("C2"), 2)?, false)?;
+        assert_eq!(
+            decide(&s),
+            [EngineCommand::CompleteTurn {
+                turn_id: qa.clone()
+            }]
+        );
+        let s = run(s, &[complete(&qa)])?;
+        let review = TurnId::new("trn_review");
+        let out = decide(&s);
+        assert_eq!(
+            out,
+            [EngineCommand::CompleteTurn {
+                turn_id: review.clone()
+            }]
+        );
+        assert_eq!(decide(&s), out);
+        let s = run(s, &[complete(&review)])?;
+        let end = EngineCommand::EndSession {
+            status: SessionStatus::StoppedAtLimit,
+        };
+        assert_eq!(decide(&s), [end]);
+        Ok(())
+    }
 }
