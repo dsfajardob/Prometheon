@@ -125,6 +125,7 @@ fn tool_def(tool: AgentToolName) -> Value {
         | AgentToolName::StateGet
         | AgentToolName::StateSet
         | AgentToolName::OpenContext
+        | AgentToolName::ReportKpi
         | AgentToolName::HostModuleTool
         | AgentToolName::PluginTool => ("Not served by this daemon yet.", json!({}), json!([])),
     };

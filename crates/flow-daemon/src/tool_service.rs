@@ -413,6 +413,7 @@ impl AgentToolService {
             | AgentToolName::StateGet
             | AgentToolName::StateSet
             | AgentToolName::OpenContext
+            | AgentToolName::ReportKpi
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
         };

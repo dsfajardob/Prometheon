@@ -48,6 +48,7 @@ import {
   parseAgentOverride,
   parseEdgeInteraction,
   parseEdgeKind,
+  parseFlowDefaultPinDef,
   parseFlowGraph,
   parseFlowInputMediaKind,
   parseFlowNodeTurnTask,
@@ -893,6 +894,7 @@ export function parseFlowConfigFile(
   const rawSortIndex = rec['sort_index'];
   const rawSettings = rec['settings'];
   const rawAppetite = rec['appetite'];
+  const rawDefaultPins = rec['default_pins'];
   const rawCodeNodes = rec['code_nodes'];
   return {
     schema_version: expectNumber(rec['schema_version'], `${field}.schema_version`),
@@ -968,6 +970,16 @@ export function parseFlowConfigFile(
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined
       ? { appetite: rawAppetite === null ? null : parseFlowFileAppetite(rawAppetite, `${field}.appetite`) }
+      : {}),
+    ...(rawDefaultPins !== undefined
+      ? {
+          default_pins:
+            rawDefaultPins === null
+              ? null
+              : expectArray(rawDefaultPins, `${field}.default_pins`).map((item, idx) =>
+                  parseFlowDefaultPinDef(item, `${field}.default_pins[${String(idx)}]`),
+                ),
+        }
       : {}),
   };
 }
