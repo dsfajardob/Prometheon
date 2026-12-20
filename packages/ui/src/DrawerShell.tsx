@@ -14,6 +14,31 @@ export interface DrawerShellProps {
   readonly defaultWidth?: number | undefined;
   readonly minWidth?: number | undefined;
   readonly maxWidth?: number | undefined;
+  /**
+   * Remembers the width in localStorage under this key (one key per kind of drawer). With it the
+   * drawer may grow up to the window minus the app's sidebar; without it nothing is stored.
+   */
+  readonly storageKey?: string | undefined;
+}
+
+/** The app sidebar's width (`w-60`): a remembered width never covers it. */
+const SIDEBAR_PX = 240;
+
+/** The widest a drawer may be: its `maxWidth`, and with a `storageKey` the room the window leaves. */
+function upperWidth(maxWidth: number, storageKey: string | undefined): number {
+  return storageKey === undefined ? maxWidth : Math.min(maxWidth, window.innerWidth - SIDEBAR_PX);
+}
+
+/** The stored width, clamped; a missing or unreadable value is ignored. */
+function readWidth(storageKey: string | undefined, fallback: number, min: number, max: number): number {
+  if (storageKey === undefined) return fallback;
+  let stored = Number.NaN;
+  try {
+    stored = Number.parseInt(localStorage.getItem(storageKey) ?? '', 10);
+  } catch {
+    // Storage refused: the default width.
+  }
+  return Math.max(min, Math.min(max, Number.isFinite(stored) ? stored : fallback));
 }
 
 export function DrawerShell(props: DrawerShellProps): ReactElement {
@@ -28,9 +53,12 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
     defaultWidth = 420,
     minWidth = 320,
     maxWidth = 560,
+    storageKey,
   } = props;
 
-  const [widthPx, setWidthPx] = useState<number>(defaultWidth);
+  const [widthPx, setWidthPx] = useState<number>(() =>
+    readWidth(storageKey, defaultWidth, minWidth, upperWidth(maxWidth, storageKey)),
+  );
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(
     null,
   );
@@ -69,6 +97,8 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         startX: event.clientX,
         startWidth: widthPx,
       };
+      const upper = upperWidth(maxWidth, storageKey);
+      let latest = widthPx;
 
       function handleMouseMove(moveEvent: globalThis.MouseEvent): void {
         const drag = dragStateRef.current;
@@ -78,13 +108,21 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
         const delta = drag.startX - moveEvent.clientX;
         const clamped = Math.max(
           minWidth,
-          Math.min(maxWidth, Math.round(drag.startWidth + delta)),
+          Math.min(upper, Math.round(drag.startWidth + delta)),
         );
+        latest = clamped;
         setWidthPx(clamped);
       }
 
       function handleMouseUp(): void {
         dragStateRef.current = null;
+        if (storageKey !== undefined) {
+          try {
+            localStorage.setItem(storageKey, String(latest));
+          } catch {
+            // Storage refused: the width lasts until the drawer closes.
+          }
+        }
         window.removeEventListener('mousemove', handleMouseMove);
         window.removeEventListener('mouseup', handleMouseUp);
       }
@@ -92,7 +130,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       window.addEventListener('mousemove', handleMouseMove);
       window.addEventListener('mouseup', handleMouseUp);
     },
-    [maxWidth, minWidth, resizable, widthPx],
+    [maxWidth, minWidth, resizable, storageKey, widthPx],
   );
 
   return (
@@ -101,7 +139,8 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
       style={{ width: `${String(widthPx)}px` }}
       className={cn(
-        'relative flex h-full max-w-[45vw] shrink-0 flex-col border-l border-border bg-background text-foreground shadow-pop',
+        'relative flex h-full shrink-0 flex-col border-l border-border bg-background text-foreground shadow-pop',
+        storageKey === undefined ? 'max-w-[45vw]' : 'max-w-[calc(100vw-15rem)]',
       )}
     >
       {resizable ? (

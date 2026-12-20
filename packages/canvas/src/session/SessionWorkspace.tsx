@@ -67,6 +67,7 @@ import { CopyToProjectModal } from './CopyToProjectModal';
 import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
+import { CardDiffPage } from './CardDiffPage';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -479,6 +480,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       ? `Delivered · ${String(deliveredCount)} card${deliveredCount === 1 ? '' : 's'}`
       : 'Not delivered';
   const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
+  // No bindings, or an empty list, means every folder of the project.
+  const boundFolderIds = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
+  const sessionFolders = boundFolderIds.size === 0 ? projectFolders : projectFolders.filter((f) => boundFolderIds.has(f.id));
+  const openDiff = useSessionStore((s) => s.cardDiff);
+  const diffCard = openDiff?.sessionId === session.id ? session.cards.find((c) => c.id === openDiff.cardId) : undefined;
+  const diffExpanded = diffCard !== undefined && openDiff?.expanded === true;
+  // The open diff belongs to this screen: leaving the session closes it.
+  useEffect(() => (): void => { useSessionStore.getState().closeCardDiff(); }, []);
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
@@ -835,6 +844,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
+                useSessionStore.getState().closeCardDiff();
                 onChangeTab(view.id);
               }}
               className={
@@ -850,8 +860,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </nav>
 
       {/* Active View Panel */}
-      <main className="flex-1">
-        {activeView === undefined ? null : (
+      <main className={diffExpanded ? 'flex min-h-0 flex-1 flex-col' : 'flex-1'}>
+        {activeView === undefined || diffExpanded ? null : (
           <EstimateClientContext value={estimateClient ?? null}>
             <Suspense fallback={<SessionViewFallback />}>
               <SessionViewSlot
@@ -862,7 +872,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </Suspense>
           </EstimateClientContext>
         )}
-        {pluginScope === null ? null : (
+        {diffCard === undefined ? null : (
+          <CardDiffPage key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
+        )}
+        {pluginScope === null || diffExpanded ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>

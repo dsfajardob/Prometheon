@@ -16,6 +16,7 @@ import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domai
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import { DrawerShell } from '@prometheon/ui';
 import { createDefaultPluginRegistry } from '../registry';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { FoldersTab } from '../workspace/FoldersTab';
@@ -1801,5 +1802,176 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
     expect(screen.queryByTestId('board-backlog-K-1')).toBeNull();
     expect(screen.queryByTestId('board-backlog-all')).toBeNull();
+  });
+});
+
+describe('Card diff: the drawer, the full page and the remembered width', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)-\d|\bbg-(black|white)\b|\bdark:|transition-all/i;
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const refusal = (status: number, code: string | null, detail: string): Response => json({ status, detail, fields: code === null ? [] : [{ field: 'commit', code, message: detail }] }, status);
+  const diffOf = (head: string): unknown => ({
+    base_sha: 'base1', head_sha: head, since_last_review: false, from_saved_artifact: false,
+    summary: { files: [{ path: 'src/a.ts', status: 'modified', insertions: 1, deletions: 1 }], insertions: 1, deletions: 1 },
+    files: [{
+      path: 'src/a.ts', old_path: null, status: 'modified', insertions: 1, deletions: 1, is_binary: false, is_image: false, is_large_or_generated: false, patch_hash: 'hash1', viewed: false,
+      hunks: [{ old_start: 3, old_lines: 1, new_start: 3, new_lines: 1, header: '@@ -3,1 +3,1 @@', lines: [{ kind: 'removed', text: 'old', old_line: 3, new_line: null }, { kind: 'added', text: 'new', old_line: null, new_line: 3 }] }],
+    }],
+  });
+  const folderOf = (id: string, label: string): LinkedFolder => ({ id, path: `/repo/${id}`, label, is_primary_output: false, access: 'ReadWrite', is_writable_on_disk: true, description: label, is_git_repo: true, link_status: 'Ready' });
+  const sessionWith = (bindings: readonly string[]): Session => makeSession({
+    id: 'ses_diff', project_id: 'prj_01JCALCULADORA', project_name: 'calculadora',
+    folder_bindings: bindings.map((folder_id) => ({ folder_id, target_branch: 'main', session_branch: null })),
+    cards: [
+      makeCard({ id: 'crd_a', session_id: 'ses_diff', code: 'K-1', column: 'HumanReview', branch_name: 'prometheon/session-1/K-1', qa_not_passed_flag: true }),
+      makeCard({ id: 'crd_b', session_id: 'ses_diff', code: 'K-2', column: 'InProgress', branch_name: null }),
+    ],
+  });
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+
+  /** Answers `METHOD tail` (the path after `/cards/crd_a/`) in turn; anything else is an empty list. */
+  function stubDaemon(answers: Record<string, (() => Response)[]>): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>((input, init) => {
+      const url = new URL(urlOf(input));
+      const key = `${init?.method ?? 'GET'} ${url.pathname.split('/cards/crd_a/')[1] ?? ''}`;
+      const next = answers[key]?.shift();
+      return Promise.resolve(next === undefined ? json([]) : next());
+    });
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    return spy;
+  }
+  const sent = (spy: Mock<FetchStub>, what: string): string[] => spy.mock.calls.map(([input, init]) => `${init?.method ?? 'GET'} ${urlOf(input)}`).filter((c) => c.includes(what));
+  async function openDiff(): Promise<void> {
+    fireEvent.click(await screen.findByTestId('board-card-menu-K-1'));
+    fireEvent.click(screen.getByTestId('board-view-changes-K-1'));
+    await screen.findByLabelText('Viewed src/a.ts');
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    useSessionStore.getState().reset();
+    useProjectStore.setState({ projects: [{ ...makeStarterProject(), linked_folders: [folderOf('fld_api', 'API Repo'), folderOf('fld_web', 'Web Repo')] }] });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+    useProjectStore.getState().reset();
+  });
+
+  it('remembers a keyed drawer width across a remount, clamps it to the window, ignores junk, and stores nothing without a key', () => {
+    const shell = (storageKey?: string): ReactElement => <DrawerShell title="T" onClose={() => undefined} defaultWidth={720} minWidth={480} maxWidth={960} {...(storageKey === undefined ? {} : { storageKey })}>x</DrawerShell>;
+    const width = (): string => screen.getByLabelText('T').style.width;
+    const drag = (dx: number): void => {
+      fireEvent.mouseDown(screen.getByTestId('drawer-resize-handle'), { clientX: 1000 });
+      fireEvent.mouseMove(window, { clientX: 1000 - dx });
+      fireEvent.mouseUp(window);
+    };
+    const first = render(shell('k'));
+    drag(100);
+    expect(width()).toBe('820px');
+    first.unmount();
+    render(shell('k'));
+    expect(width()).toBe('820px');
+    cleanup();
+    localStorage.setItem('k', '99999');
+    render(shell('k'));
+    expect(width()).toBe('960px');
+    cleanup();
+    window.innerWidth = 1000;
+    render(shell('k'));
+    expect(width()).toBe('760px');
+    cleanup();
+    localStorage.setItem('k', 'wide');
+    render(shell('k'));
+    expect(width()).toBe('720px');
+    cleanup();
+    localStorage.clear();
+    render(shell());
+    drag(100);
+    expect(width()).toBe('820px');
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('View changes opens the drawer with the diff; Expand shows the page and Collapse (or Escape) returns to the drawer', async () => {
+    const spy = stubDaemon({ 'GET diff': [() => json(diffOf('head1'))] });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
+    render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    fireEvent.click(await screen.findByTestId('board-card-menu-K-2'));
+    expect(screen.queryByTestId('board-view-changes-K-2')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await openDiff();
+    expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
+    expect(screen.getByTestId('card-diff-verdict').textContent).toBe('QA not passed');
+    expect(screen.queryByTestId('card-diff-folder')).toBeNull();
+    expect(sent(spy, '/diff')).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff']);
+
+    fireEvent.click(screen.getByTestId('card-diff-expand'));
+    expect(await screen.findByTestId('card-diff-page')).toBeTruthy();
+    expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
+    expect(screen.queryByTestId('session-view-board')).toBeNull();
+    expect(screen.getByTestId('session-menu-tabs').querySelectorAll('button')).toHaveLength(9);
+    fireEvent.click(screen.getByTestId('card-diff-collapse'));
+    expect(await screen.findByTestId('card-diff-drawer')).toBeTruthy();
+    expect(screen.getByTestId('session-view-board')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('card-diff-expand'));
+    await screen.findByTestId('card-diff-page');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(await screen.findByTestId('card-diff-drawer')).toBeTruthy();
+    // The diff was read once: switching between the drawer and the page keeps it.
+    expect(sent(spy, '/diff')).toHaveLength(1);
+    const classes = Array.from(document.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+  });
+
+  it('a diff_changed loads the diff again once and a second says so; a refusal of the diff shows its sentence', async () => {
+    const changed = (): Response => refusal(409, 'diff_changed', "The card's diff changed since it was loaded; load it again.");
+    const spy = stubDaemon({ 'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head2'))], 'GET diff/lines': [changed, changed] });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
+    render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    await openDiff();
+    fireEvent.click(screen.getByRole('button', { name: /^Show more lines 1 to 2 of src\/a\.ts/ }));
+    await waitFor(() => { expect(sent(spy, '/diff').filter((c) => !c.includes('/diff/lines'))).toHaveLength(2); });
+    expect(sent(spy, '/diff/lines')[0]).toContain('path=src%2Fa.ts&commit=head1&start=1&count=2');
+    await waitFor(() => { expect(screen.getByRole('button', { name: /^Show more lines 1 to 2/ })).toBeTruthy(); });
+    fireEvent.click(screen.getByRole('button', { name: /^Show more lines 1 to 2/ }));
+    expect((await screen.findByTestId('card-diff-notice')).textContent).toContain("The card's diff changed");
+    expect(sent(spy, '/diff/lines')[1]).toContain('commit=head2');
+
+    cleanup();
+    useSessionStore.getState().closeCardDiff();
+    stubDaemon({ 'GET diff': [() => refusal(409, 'no_session_branch', 'No step has worked in this folder yet, so it has no session branch.')] });
+    render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    fireEvent.click(await screen.findByTestId('board-card-menu-K-1'));
+    fireEvent.click(screen.getByTestId('board-view-changes-K-1'));
+    expect((await screen.findByTestId('card-diff-notice')).textContent).toBe('No step has worked in this folder yet, so it has no session branch.');
+  });
+
+  it('a viewed mark sends the PUT and is put back when it fails; the folder switch shows only with two folders', async () => {
+    const spy = stubDaemon({
+      'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head1'))],
+      'PUT viewed-files': [() => new Response(null, { status: 204 }), () => refusal(404, null, "Card 'crd_a' not found")],
+    });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api', 'fld_web'])]);
+    render(<Harness initialSessionId="ses_diff" initialTab="board" />);
+    await openDiff();
+    const box = (): HTMLInputElement => { const el = screen.getByLabelText('Viewed src/a.ts'); if (!(el instanceof HTMLInputElement)) throw new Error('not a checkbox'); return el; };
+    fireEvent.click(box());
+    await waitFor(() => { expect(sent(spy, 'PUT')).toHaveLength(1); });
+    expect(box().checked).toBe(true);
+    const body = spy.mock.calls.find(([, init]) => init?.method === 'PUT')?.[1]?.body;
+    expect(JSON.parse(typeof body === 'string' ? body : 'null')).toEqual({ files: [{ path: 'src/a.ts', patch_hash: 'hash1', viewed: true }] });
+    fireEvent.click(box());
+    expect((await screen.findByTestId('card-diff-notice')).textContent).toBe("Card 'crd_a' not found");
+    expect(box().checked).toBe(true);
+    // A mark is updated in place: the diff is not read again for it.
+    expect(sent(spy, '/diff')).toHaveLength(1);
+
+    const folder = screen.getByTestId('card-diff-folder');
+    expect(folder.textContent).toBe('API RepoWeb Repo');
+    fireEvent.change(folder, { target: { value: 'fld_web' } });
+    await screen.findByLabelText('Viewed src/a.ts');
+    expect(sent(spy, 'GET').filter((c) => c.includes('/diff?'))).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff?folder=fld_web']);
   });
 });
