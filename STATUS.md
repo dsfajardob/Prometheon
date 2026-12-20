@@ -14,37 +14,33 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 
 ## Line A now
-- **EPC-007** (epic/EPC-007-specification-and-planning): CHECKED, PLAN, OWNER on the epic. Three
-  features are open, each cut from the one before (merge them into the epic in this order).
-- **feature/EPC-007-ESTIMATE** (569b112a): all merged but ESTIMATE-03B (implementing: the two
-  read-only routes in a new `estimate_routes.rs`, per-card actuals, five small store fixes).
-  Then the full gate (`--rust`), the feature review, the merge into the epic.
-  ESTIMATE-03 as merged: one `card_run_intervals` row per agent invocation (never the wait for
-  a run slot; a cut run is taken along by the card's next finished run), `card_done` follows
-  the session's columns, `refresh_session_estimate` is a free function also called by the
-  Board's PATCH; a GET must never call it, `sync_card_done` or `insert_run_intervals`.
-- **feature/EPC-007-SIZE** (20d93c09, holds the ESTIMATE feature up to 569b112a): SIZE-01
-  merged. SIZE-02 was split: SIZE-02 (implementing: appetite in the prompts, Auto from the
-  spec's `Size:` line, plan fit refused once, follow-up cards name a size) and SIZE-02B (queued,
-  runs beside it: default at launch, one overrun warning, attention item). Contract 2ebda713:
-  `CreateSessionRequest.appetite`, `StructuredCardDraft.later` and an optional `size`,
-  `Session.appetite_warned_at_utc_ms`; three empty modules are registered for the two tasks.
-  Rulings: warn at 1.0 times the appetite; Auto with no `Size:` line is Medium; the policy
-  travels with the flow file like its settings. SIZE-03 (UI) needs its own write path for the
-  policy (a graph save cannot set or clear it), must parse `appetite` and the session fields in
-  TS and let `AppetiteExceeded` through the attention filter in `sessionStore.ts`.
-- **feature/EPC-007-TEAM** (cut from SIZE at 2ebda713): TEAM-01 implementing
-  (`definition_version` in the files, carried on every write; `update_available_version` only
-  on the documents, never stored). Then TEAM-02..08.
-- **Notes for dispatch** (`task-open.sh <id> --note`): ready ones are in the session scratchpad
-  only; rewrite from the rows and this file if it is gone. The oxlint 1.97.0 fixes are on `dev`
-  (dca8105a) and on all three features.
-- **Left over (small):** the selected total calls two history sources with different sample
-  counts "mixed sources"; ranges have no hours ("1667 min"); a PATCH that moves a card answers
-  with the estimate from before its refresh (`PlanEstimated` follows).
-- **EPC-014** merged into `dev` (5c1cc801): LAB, LABSCORE, PROMPTVER; workspace schema 30. COACH
-  stays Line A (A7, after INSIDE). **EPC-007 must renumber its schema step to 31** (ESTIMATE-01's
-  `epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
+- **EPC-007** (epic/EPC-007-specification-and-planning, 6a94831d): CHECKED, PLAN, OWNER and
+  ESTIMATE are on the epic. Two features are open, TEAM cut from SIZE (merge SIZE first).
+  Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
+- **feature/EPC-007-SIZE** (f90dc25f, holds all of ESTIMATE; both estimate reads carry
+  `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B merged. Rulings: warn at 1.0 times the appetite;
+  Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
+  step. Open: SIZE-03 (UI: its own write path for the policy; parse `appetite` and the session
+  fields in TS, `parseFlowConfigFile` drops `appetite`; let `AppetiteExceeded` through the
+  attention filter in `sessionStore.ts`), SIZE-04 (cleanup from the reviews) and SIZE-05 (a
+  step's value is the first output port in name order, so with a CLI that reports a JSON
+  result an "approved" answer and a `Size:` line cannot be read, on `dev` too: choose the
+  value by the step's kind).
+- **feature/EPC-007-TEAM** (764ca153, holds SIZE up to 127f786a): TEAM-01, 02, 03, 04, 06
+  done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
+  record, no `seed_templates` switch). TEAM-02B holds the two install routes. TEAM-07 (the flow: version 2, "Standard product
+  team") was planned and split: 07A (`approved` in loop and router conditions), 07B (a step
+  may protect a file its node captures; the definitions script knows routers). Rulings: one
+  node per role per step; no architect route in Implementation; plan in
+  `plan-TEAM-07.txt` (scratchpad). TEAM-08 also needs SIZE-03 and SIZE-05.
+- **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
+  from the rows and this file if it is gone.
+- **Left over (small; one cleanup row before the epic closes):** ranges have no hours; the two
+  price lookups (Rust by the reported model id, TS by the profile's model) can disagree once a
+  user sets a price; saving a project's agent assignment does not refresh live sessions'
+  estimates; a verdict's follow-ups become no cards.
+- **EPC-014** is on `dev` (5c1cc801), workspace schema 30. **EPC-007 must renumber its schema
+  step to 31** (`epc007_card_run_intervals.sql` also took 30) when it merges `dev` in.
 - **Next after EPC-007:** EPC-008 (A2).
 
 ## Handoffs to Line B
@@ -77,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-322 of 624 plan rows done (52%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+332 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
