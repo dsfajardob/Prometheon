@@ -53,7 +53,7 @@ use flow_engine::{
         slice_compiler::{EntryInputs, compile_turn_slice},
         spec_check::{
             CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
-            refused_protected_edits, resume_phase, step_check,
+            protectable_documents, refused_protected_edits, resume_phase, step_check,
         },
         state::{
             EngineCard, EngineEvent, PlannedTurn, SessionState, UnitKey, UnitPhase, read_verdict,
@@ -3525,7 +3525,7 @@ impl Driver {
             });
         })
         .await?;
-        self.documents_out(&key, &label).await;
+        self.documents_out(&key, &label, step_branch.as_ref()).await;
         if key.card_id.is_none() {
             Box::pin(self.resolve_from_spec(&step, &value, step_branch.as_ref())).await;
         }
@@ -4495,6 +4495,7 @@ impl Driver {
         let session = self.session().await?;
         let contracts = self.agent_contracts(Some(&step.id)).await;
         let declared = documents_of_record_paths(&contracts.map_err(DaemonError::Internal)?);
+        let declared = protectable_documents(&declared, &self.captured_documents(&step.id));
         let storage = SessionStorage::of(self.store.paths(), &self.sid);
         let docs = storage.map_err(DaemonError::Internal)?.read_docs().await;
         let docs = docs.map_err(DaemonError::Internal)?;
@@ -5070,6 +5071,25 @@ impl Driver {
         Ok(contracts)
     }
 
+    /// The exact paths the agent nodes of `step` capture: their `output_globs` without a
+    /// pattern, safe relative paths only ([`protectable_documents`]).
+    fn captured_documents(&self, step: &StepId) -> Vec<String> {
+        let globs = (self.graph.nodes.iter())
+            .filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step))
+            .flat_map(|n| match &n.kind {
+                NodeKind::Agent { output_globs, .. } | NodeKind::Harness { output_globs, .. } => {
+                    output_globs.as_slice()
+                }
+                NodeKind::Start {}
+                | NodeKind::End {}
+                | NodeKind::Input { .. }
+                | NodeKind::Code { .. }
+                | NodeKind::LoopController { .. }
+                | NodeKind::Router { .. } => &[],
+            });
+        protectable_documents(&[], globs)
+    }
+
     /// The document sync when the project turns it on (the flow's agents' declared documents
     /// and the spec's), the session's storage and the session.
     async fn document_sync(
@@ -5149,15 +5169,32 @@ impl Driver {
     }
 
     /// After a unit passed: the documents its step's agents declare go into the session (a
-    /// step that declares none, as a code or QA step, writes none), then onto its branch.
-    async fn documents_out(&mut self, key: &UnitKey, title: &str) {
+    /// step that declares none, as a code or QA step, writes none), and so do the files its
+    /// nodes capture by an exact path that a step of the flow protects (read from the unit's
+    /// `branch`, else the workspace folder), then onto its branch.
+    async fn documents_out(
+        &mut self,
+        key: &UnitKey,
+        title: &str,
+        branch: Option<&crate::appetite_planning::StepBranch>,
+    ) {
         let captured = async {
             let step = self.step(&key.turn_id).map_err(said)?;
             let declared = documents_of_record_paths(&self.agent_contracts(Some(&step.id)).await?);
+            let captured = self.captured_documents(&step.id);
             let storage = SessionStorage::of(self.store.paths(), &self.sid)?;
             let unit = (&self.sid, &key.turn_id, key.card_id.as_ref());
-            let kept = capture_unit_documents(&self.store, &storage, unit, &declared);
-            kept.await.map_err(said)
+            let may = protectable_documents(&declared, &captured);
+            let kept = capture_unit_documents(&self.store, &storage, unit, &may);
+            let kept = kept.await.map_err(said)?;
+            let protected: Vec<&String> = (self.state.turns.iter())
+                .flat_map(|t| t.step.protected_documents.iter().flatten())
+                .collect();
+            let files =
+                (captured.iter()).filter(|p| !declared.contains(p) && protected.contains(p));
+            let root = &self.store.paths().workspace_root;
+            let read = capture_protected_files(&storage, files.collect(), root, branch).await?;
+            Ok::<_, String>(kept || read)
         };
         match captured.await {
             Ok(true) => {
@@ -5314,6 +5351,49 @@ async fn capture_unit_documents(
         kept.map_err(DaemonError::Unprocessable)?;
     }
     Ok(!latest.is_empty())
+}
+
+/// The largest captured file taken into the session's documents, as for a declared one.
+const MAX_CAPTURED_DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// Puts the files a unit's nodes captured at `paths` (exact safe paths, as
+/// [`protectable_documents`] gives them) into the session's documents, read from the unit's
+/// `branch`, else from the workspace folder `root` (never through a link, only a plain file of
+/// at most 1 MiB); `true` when any. A file that is not there is skipped.
+async fn capture_protected_files(
+    storage: &SessionStorage,
+    paths: Vec<&String>,
+    root: &Path,
+    branch: Option<&crate::appetite_planning::StepBranch>,
+) -> Result<bool, String> {
+    let mut kept = false;
+    for path in paths {
+        let bytes = match branch {
+            Some((repo, name, _)) => {
+                let at = format!("refs/heads/{name}:{path}");
+                git_text(repo, &["show", &at])
+                    .await
+                    .ok()
+                    .map(String::into_bytes)
+            }
+            None => match crate::session_storage::checked(root, path).await {
+                Ok(at)
+                    if tokio::fs::symlink_metadata(&at)
+                        .await
+                        .is_ok_and(|m| m.is_file()) =>
+                {
+                    tokio::fs::read(&at).await.ok()
+                }
+                Ok(_) | Err(_) => None,
+            },
+        };
+        let Some(bytes) = bytes.filter(|b| b.len() <= MAX_CAPTURED_DOCUMENT_BYTES) else {
+            continue;
+        };
+        storage.write_doc(path, &bytes).await?;
+        kept = true;
+    }
+    Ok(kept)
 }
 
 const EDIT_TRIES: usize = 16;

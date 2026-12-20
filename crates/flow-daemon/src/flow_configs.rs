@@ -33,6 +33,7 @@ use flow_engine::{
     TemplateInstantiateError, TemplateInstantiationInput, TurnRoundFlowEngine, ValidationContext,
     conditions::{ConditionError, parse_condition},
     plan_template_instantiation, prepare_flow_export, quarantine_imported_flow,
+    session_engine::spec_check::protectable_documents,
     validate_authored_flow, validate_flow_diagnostics,
 };
 use serde::Deserialize;
@@ -233,8 +234,9 @@ fn validate_step_checks(config: &FlowConfigFile) -> Result<(), DaemonError> {
     Ok(())
 }
 
-/// Refuses a protected document that is not among the documents of record its own step's
-/// agents declare (`agents` are the known agents; one not found declares none).
+/// Refuses a protected document that its own step may not protect
+/// ([`protectable_documents`]): neither a document of record its agents declare (`agents` are
+/// the known agents; one not found declares none) nor an exact path its agent nodes capture.
 fn validate_protected_documents_declared(
     config: &FlowConfigFile,
     agents: &[AgentProfile],
@@ -245,11 +247,16 @@ fn validate_protected_documents_declared(
         };
         let declared =
             flow_engine::project_rules::step_documents_of_record(&config.agents, &turn.id, agents);
-        if let Some(path) = protected.iter().find(|path| !declared.contains(path)) {
+        let nodes = (config.agents.iter()).filter(|a| a.turn_id.as_ref() == Some(&turn.id));
+        let captured = nodes.flat_map(|a| a.output_globs.iter().flatten());
+        let may = protectable_documents(&declared, captured);
+        if let Some(path) = protected.iter().find(|path| !may.contains(path)) {
             return refuse_step(
                 turn.id.as_str(),
                 "protected_documents",
-                &format!("path '{path}' is not a document of record this step declares"),
+                &format!(
+                    "path '{path}' is not a document of record this step declares or captures by an exact path"
+                ),
             );
         }
     }
@@ -2183,18 +2190,73 @@ mod tests {
 
     use super::*;
 
+    /// A small flow of its own for the step check and router cases: one step whose nodes are
+    /// a writer declaring `docs/architecture.md` (Text), a planner (Cards) capturing
+    /// `docs/product-spec.md` by an exact path and `notes/*.md` by a pattern, and a checker.
+    fn checked_flow() -> serde_json::Value {
+        let link = |id: &str, from: &str, port: &str, to: &str| {
+            serde_json::json!({ "id": id, "from_node": from, "from_port": port, "to_node": to,
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff" })
+        };
+        let node = |id: &str, agent: &str, y: f64| {
+            serde_json::json!({ "node_id": id, "label": id, "agent_id": agent, "turn_id": "spec",
+                "position": { "x": 300.0, "y": y } })
+        };
+        let mut pm = node("agent-pm", "agt_pm", 200.0);
+        pm["output_globs"] = serde_json::json!(["docs/product-spec.md", "notes/*.md"]);
+        let mut qa = node("agent-qa", "agt_qa", 400.0);
+        qa["output_kind"] = serde_json::json!("Verdict");
+        serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_checked", "name": "Checked", "description": "",
+            "is_template": true, "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "end", "label": "End", "position": { "x": 900.0, "y": 0.0 } },
+            "turns": [{ "id": "spec", "order_index": 1, "title": "Spec", "description": "",
+                "output_kind": "Text" }],
+            "agents": [node("agent-architect", "agt_architect", 0.0), pm, qa],
+            "connections": [link("e1", "start", "out", "agent-architect"),
+                link("e2", "agent-architect", "text", "agent-pm"),
+                link("e3", "agent-pm", "text", "agent-qa")],
+            "inputs": [], "loops": [],
+        })
+    }
+
+    /// The agents of [`checked_flow`]: only the writer's contract is Text.
+    fn checked_flow_agents() -> Result<Vec<AgentProfile>, Box<dyn std::error::Error>> {
+        let base = (crate::agent_configs::preconfigured_agent_profiles()
+            .into_iter()
+            .next())
+        .ok_or("no agent")?;
+        let text = OutputContract::Text {
+            expected_files: vec!["docs/architecture.md".to_owned()],
+        };
+        let agent = |id: &str, output_contract: OutputContract| AgentProfile {
+            id: AgentId::new(id),
+            output_contract,
+            ..base.clone()
+        };
+        Ok(vec![
+            agent("agt_architect", text),
+            agent(
+                "agt_pm",
+                OutputContract::Cards {
+                    placeholder_note: None,
+                },
+            ),
+            agent("agt_qa", OutputContract::Verdict),
+        ])
+    }
+
     #[test]
     fn step_check_fields_are_optional_and_refused_when_they_point_nowhere()
     -> Result<(), Box<dyn std::error::Error>> {
-        let shipped: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../definitions/flows/tpl_software_factory.json"
-        ))?;
-        // A shipped flow without the fields loads as before and writes none of them back.
+        let shipped = checked_flow();
+        // A flow without the fields loads as before and writes none of them back.
         let (config, _) = validate_and_compile_imported_flow(shipped.clone(), true, true)?;
         let written = serde_json::to_string(&config.turns)?;
         assert!(!written.contains("check_by") && !written.contains("protected_documents"));
         // (step fields of the first step, the refusal it gets; `None` is accepted).
-        let cases: [(serde_json::Value, Option<&str>); 11] = [
+        let cases: [(serde_json::Value, Option<&str>); 14] = [
             (
                 serde_json::json!({ "check_by": "agent-qa", "max_check_retries": 5,
                     "protected_documents": [" docs/architecture.md "],
@@ -2241,8 +2303,21 @@ mod tests {
                 serde_json::json!({ "check_by": "agent-qa", "protected_documents": "docs/architecture.md" }),
                 Some("Invalid FlowConfigFile schema"),
             ),
+            // A path a node of the step captures: exactly, by a pattern only, by nobody.
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/product-spec.md"] }),
+                None,
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["notes/a.md"] }),
+                Some("protected_documents path 'notes/a.md' is not a document of record"),
+            ),
+            (
+                serde_json::json!({ "check_by": "agent-qa", "protected_documents": ["docs/other.md"] }),
+                Some("protected_documents path 'docs/other.md' is not a document of record"),
+            ),
         ];
-        let agents = crate::agent_configs::preconfigured_agent_profiles();
+        let agents = checked_flow_agents()?;
         let import = |raw: serde_json::Value| {
             let (config, graph) = validate_and_compile_imported_flow(raw, true, true)?;
             validate_protected_documents_declared(&config, &agents)?;
@@ -2256,7 +2331,8 @@ mod tests {
             match (refusal, import(raw.clone())) {
                 (None, Ok((config, graph))) => {
                     let first = config.turns.first().ok_or("no step")?;
-                    let kept = Some(vec!["docs/architecture.md".to_owned()]);
+                    let path = fields["protected_documents"][0].as_str().ok_or("no path")?;
+                    let kept = Some(vec![path.trim().to_owned()]);
                     assert_eq!(first.protected_documents, kept);
                     validate_flow_for_write(&graph)?;
                     let saved = TurnRoundFlowEngine.extract_config_file(&graph, true)?;
@@ -2286,9 +2362,7 @@ mod tests {
     #[test]
     fn router_route_conditions_are_whitelisted_on_import_and_save()
     -> Result<(), Box<dyn std::error::Error>> {
-        let shipped: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../definitions/flows/tpl_software_factory.json"
-        ))?;
+        let shipped = checked_flow();
         // (route condition, the refusal it gets; `None` is accepted).
         let cases: [(&str, Option<&str>); 6] = [
             ("tag == 'a' && card.folder_id in ['web', 'api']", None),

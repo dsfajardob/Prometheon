@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, num::NonZeroU32};
 
 use flow_contracts::{
     Blake3Hash, DEFAULT_CHECK_RETRIES, FindingSeverity, FlowTurnDef, FlowValue, MAX_CHECK_RETRIES,
-    NodeId, OutputFinding, ProtectedDocumentSnapshot, Session, SpecCheckAttempt, StepId, TurnId,
+    NodeId, OutputContract, OutputFinding, ProtectedDocumentSnapshot, Session, SpecCheckAttempt,
+    StepId, TurnId, documents_of_record_paths,
     tools::{AgentToolName, ToolGrantSet},
 };
 use serde_json::Value;
@@ -70,9 +71,9 @@ pub struct CheckContext<'a> {
     pub step: &'a FlowTurnDef,
     /// The tools the checker node is granted in the flow.
     pub checker_grants: &'a ToolGrantSet,
-    /// The documents of record the step's own agent nodes declare now (their agents'
-    /// `OutputContract::Text` files, read by the driver from the flow it runs); only these
-    /// may be locked.
+    /// The documents the step may protect now ([`protectable_documents`]: its agents'
+    /// `OutputContract::Text` files and the exact paths its agent nodes capture, read by the
+    /// driver from the flow it runs); only these may be locked.
     pub declared_documents: &'a [String],
     /// The content hash of each document in the session's documents folder, by relative path.
     pub document_hashes: &'a BTreeMap<String, Blake3Hash>,
@@ -397,9 +398,28 @@ pub fn findings_comment(intro: &str, check: &SpecCheckAttempt) -> String {
     comment
 }
 
+/// A protected document is a safe relative file path that an agent bound to the step declares
+/// in its Text contract's expected files, or that an agent node of the step lists in its
+/// `output_globs` as an exact path (no `*`, `?`, `[` or `{`).
+///
+/// The documents a step may protect: `declared` (its agents' Text files, as
+/// [`documents_of_record_paths`] gives them), then each exact safe path among `captured` (its
+/// agent nodes' `output_globs`), first seen first, without repeats.
+#[must_use]
+pub fn protectable_documents<'a>(
+    declared: &[String],
+    captured: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    let text = |files: Vec<String>| OutputContract::Text {
+        expected_files: files,
+    };
+    let captured = text(captured.into_iter().cloned().collect());
+    documents_of_record_paths([&text(declared.to_vec()), &captured])
+}
+
 /// The documents a passing check locks: those both listed in the step's
-/// `protected_documents` and still declared by its own agents, as they are now. The others
-/// are dropped.
+/// `protected_documents` and still declared or captured by its own agents, as they are now.
+/// The others are dropped.
 fn lock_documents(
     ctx: &CheckContext<'_>,
     now_utc_ms: i64,
@@ -551,6 +571,24 @@ mod tests {
         (0..=retries)
             .flat_map(|_| [CheckEvent::WritersFinished, rejected()])
             .collect()
+    }
+
+    #[test]
+    fn a_step_may_protect_its_declared_files_and_the_exact_paths_its_nodes_capture() {
+        let declared = vec!["docs/architecture.md".to_owned()];
+        let captured = [
+            "docs/product-spec.md",
+            "notes/*.md",
+            "../out.md",
+            "docs/architecture.md",
+        ]
+        .map(str::to_owned);
+        let may = protectable_documents(&declared, &captured);
+        assert_eq!(may, ["docs/architecture.md", "docs/product-spec.md"]);
+        // A pattern's match and a path nobody captures stay out.
+        assert!(
+            !may.contains(&"notes/a.md".to_owned()) && !may.contains(&"docs/spec.md".to_owned())
+        );
     }
 
     #[test]
