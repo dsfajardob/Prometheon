@@ -1,0 +1,440 @@
+//! A card's loop inside a per-card step, read from the flow's graph, and what each of its
+//! rounds and its end mean for the card (HC7, zero I/O). The loop is found by the graph's shape
+//! only: a checker is a member of the step with a `LoopBack` edge into the step's loop node,
+//! a writer any other agent member of the step.
+
+use std::num::NonZeroU32;
+
+use flow_contracts::{
+    BoardColumn, BreakReason, CardId, CardMoveReason, EdgeKind, FlowGraph, FlowNode, FlowTurnDef,
+    NodeExecutionSnapshot, NodeId, NodeKind, PortId, StepId, StepMode, ports,
+    session_runtime::GateKind,
+};
+
+use super::state::SessionState;
+use crate::output_checks::answer_approval;
+
+/// The loop of one step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardLoop {
+    /// The step's `LoopController` node.
+    pub loop_node: NodeId,
+    /// Its policy's round limit.
+    pub max_iterations: u32,
+    /// The members whose answer goes back into the loop node, in graph order.
+    pub checkers: Vec<NodeId>,
+    /// The step's other agent members, in graph order.
+    pub writers: Vec<NodeId>,
+}
+
+/// What a loop member that starts means for its card: a move, if any, and the round it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundMove {
+    pub reason: Option<CardMoveReason>,
+    pub iteration: u32,
+}
+
+/// How a card's loop ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoopOutcome {
+    /// The checker's last answer approved the card.
+    Approved { rounds: u32 },
+    /// The loop ended without an approving last answer; `reason` is the loop node's break
+    /// (`None` when it recorded none).
+    NotPassed {
+        rounds: u32,
+        reason: Option<BreakReason>,
+    },
+    /// The loop has no checker: nothing checked the card.
+    NoChecker,
+}
+
+fn in_step(node: &FlowNode, step_id: &StepId) -> bool {
+    node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
+}
+
+/// The loop of `step_id` in `graph`; `None` when the step has no loop node.
+#[must_use]
+pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
+    let members: Vec<&FlowNode> = graph.nodes.iter().filter(|n| in_step(n, step_id)).collect();
+    let (loop_node, policy) = members.iter().find_map(|n| {
+        if let NodeKind::LoopController { policy } = &n.kind {
+            Some((&n.id, policy))
+        } else {
+            None
+        }
+    })?;
+    let feeds_back = |id: &NodeId| {
+        (graph.edges.iter()).any(|e| {
+            e.kind == EdgeKind::LoopBack && &e.source_node == id && &e.target_node == loop_node
+        })
+    };
+    let checkers: Vec<NodeId> = (members.iter())
+        .filter(|n| feeds_back(&n.id))
+        .map(|n| n.id.clone())
+        .collect();
+    let writers = (members.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| !checkers.contains(&n.id))
+        .map(|n| n.id.clone())
+        .collect();
+    Some(CardLoop {
+        loop_node: loop_node.clone(),
+        max_iterations: policy.max_iterations.get(),
+        checkers,
+        writers,
+    })
+}
+
+/// The round limit of a card: the `max_iterations` of the first per-card step's loop, 1 when
+/// that step has none (or no step runs per card).
+#[must_use]
+pub fn loop_limit(graph: &FlowGraph, steps: &[FlowTurnDef]) -> u32 {
+    let per_card = steps
+        .iter()
+        .filter(|s| s.step_mode == Some(StepMode::PerCardLoop));
+    let first = per_card.min_by_key(|s| s.order_index);
+    first
+        .and_then(|s| card_loop(graph, &s.id))
+        .map_or(1, |l| l.max_iterations)
+}
+
+/// What the start of `node_id` in round `iteration` means for a card in `column`: a checker
+/// that starts while the card is In progress moves it to To test (`checking`); a writer that
+/// starts in round 2 or later while the card is in To test brings the findings back
+/// (`findings_returned`); any other start moves nothing and gives only the round.
+#[must_use]
+pub fn round_move(
+    card_loop: &CardLoop,
+    node_id: &NodeId,
+    iteration: u32,
+    column: BoardColumn,
+) -> RoundMove {
+    let checker = card_loop.checkers.contains(node_id);
+    let writer = card_loop.writers.contains(node_id);
+    let reason = if checker && column == BoardColumn::InProgress {
+        Some(CardMoveReason::Checking)
+    } else if writer && iteration >= 2 && column == BoardColumn::ToTest {
+        Some(CardMoveReason::FindingsReturned)
+    } else {
+        None
+    };
+    RoundMove { reason, iteration }
+}
+
+/// How the loop ended in a run whose node snapshots are `nodes`: the loop node's rounds and
+/// break, and each checker's last answer read as `approved` ([`answer_approval`] of its text,
+/// else its result). Only an approving last answer of every checker approves; a rejecting or
+/// unreadable one is not passed, whatever broke the loop (a data predicate included), so
+/// unchecked work is never taken as approved.
+#[must_use]
+pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> LoopOutcome {
+    if card_loop.checkers.is_empty() {
+        return LoopOutcome::NoChecker;
+    }
+    let snapshot = |id: &NodeId| nodes.iter().find(|n| &n.node_id == id);
+    let looped = snapshot(&card_loop.loop_node);
+    let rounds = looped.map_or(0, |n| n.iteration);
+    let (text, result) = (
+        PortId::from(ports::HARNESS_OUT_TEXT),
+        PortId::from(ports::HARNESS_OUT_RESULT),
+    );
+    let approves = |id: &NodeId| {
+        snapshot(id).and_then(|n| answer_approval(n.outputs.get(&text), n.outputs.get(&result)))
+            == Some(true)
+    };
+    if card_loop.checkers.iter().all(approves) {
+        LoopOutcome::Approved { rounds }
+    } else {
+        LoopOutcome::NotPassed {
+            rounds,
+            reason: looped.and_then(|n| n.break_reason.clone()),
+        }
+    }
+}
+
+/// The move of a card that left its per-card line: `passed_checks` when it passed its
+/// per-card steps and a later step still reviews it, `checks_not_passed` when it did not pass
+/// and a per-card step declares a card gate, else `next_round`. `None` when nothing still
+/// reviews it: it goes Done.
+#[must_use]
+pub fn left_line_move(state: &SessionState, card_id: &CardId) -> Option<CardMoveReason> {
+    if state.card_approved(card_id) {
+        return None;
+    }
+    if state.passed(card_id) {
+        return Some(CardMoveReason::PassedChecks);
+    }
+    let gated = (state.turns.iter()).any(|t| {
+        t.per_card() && (t.step.gate.as_ref()).is_some_and(|g| g.kind == GateKind::ApproveCard)
+    });
+    Some(if gated {
+        CardMoveReason::ChecksNotPassed
+    } else {
+        CardMoveReason::NextRound
+    })
+}
+
+/// `graph` with the loop of `step_id` limited to one round when no checker is left in it (the
+/// checker is off for the session): the writer is not run again for nothing. Any other graph
+/// is returned as it is.
+#[must_use]
+pub fn once_without_checker(mut graph: FlowGraph, step_id: &StepId) -> FlowGraph {
+    let unchecked = card_loop(&graph, step_id).filter(|l| l.checkers.is_empty());
+    let Some(found) = unchecked else {
+        return graph;
+    };
+    for node in &mut graph.nodes {
+        if node.id == found.loop_node
+            && let NodeKind::LoopController { policy } = &mut node.kind
+        {
+            policy.max_iterations = NonZeroU32::MIN;
+        }
+    }
+    graph
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use flow_contracts::{
+        FlowConfigFile, FlowEngineBackend as _, FlowValue, NodeRunStatus, QuotaStatus, TokenUsage,
+    };
+    use serde_json::json;
+
+    use super::super::decide::tests::{Res, card, key, pass, run, sess, turn};
+    use super::super::state::EngineEvent;
+    use super::*;
+    use crate::disabled_effects::bypass_disabled_nodes;
+
+    fn team() -> Res<FlowGraph> {
+        let text = include_str!("../../../../definitions/flows/tpl_software_factory.json");
+        let cfg: FlowConfigFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        crate::TurnRoundFlowEngine
+            .compile_config_to_graph(&cfg)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn ids(names: &[&str]) -> Vec<NodeId> {
+        names.iter().map(|n| NodeId::from(*n)).collect()
+    }
+
+    fn steps(graph: &FlowGraph) -> Vec<FlowTurnDef> {
+        (graph.ui_meta.iter())
+            .flat_map(|m| m.turns.clone())
+            .collect()
+    }
+
+    const IMPL: &str = "turn_3_impl";
+
+    #[test]
+    fn card_loop_reads_the_loop_its_checkers_and_writers_from_the_graph() -> Res<()> {
+        let graph = team()?;
+        let found = card_loop(&graph, &StepId::from(IMPL)).ok_or("no loop")?;
+        let expected = CardLoop {
+            loop_node: NodeId::from("dev-loop"),
+            max_iterations: 3,
+            checkers: ids(&["agent-qa"]),
+            writers: ids(&["agent-backend-dev", "agent-frontend-dev"]),
+        };
+        assert_eq!(found, expected);
+        assert_eq!(card_loop(&graph, &StepId::from("turn_1_spec")), None);
+        Ok(())
+    }
+
+    #[test]
+    fn loop_limit_is_the_first_per_card_steps_round_limit_or_one() -> Res<()> {
+        let graph = team()?;
+        let all = steps(&graph);
+        assert_eq!(loop_limit(&graph, &all), 3);
+        assert_eq!(loop_limit(&graph, &[]), 1);
+        let mut no_loop = (all.into_iter())
+            .find(|s| s.id.as_str() == "turn_1_spec")
+            .ok_or("no spec step")?;
+        no_loop.step_mode = Some(StepMode::PerCardLoop);
+        assert_eq!(loop_limit(&graph, &[no_loop]), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn round_move_says_what_a_starting_member_means() {
+        use BoardColumn::{InProgress, ToTest};
+        use CardMoveReason::{Checking, FindingsReturned};
+        let l = CardLoop {
+            loop_node: NodeId::from("loop"),
+            max_iterations: 3,
+            checkers: ids(&["check"]),
+            writers: ids(&["dev"]),
+        };
+        for (node, iteration, column, reason) in [
+            ("check", 1, InProgress, Some(Checking)),
+            ("check", 2, InProgress, Some(Checking)),
+            ("check", 2, ToTest, None),
+            ("dev", 1, InProgress, None),
+            ("dev", 2, ToTest, Some(FindingsReturned)),
+            ("dev", 3, ToTest, Some(FindingsReturned)),
+            ("dev", 1, ToTest, None),
+            ("dev", 2, InProgress, None),
+            ("other", 2, ToTest, None),
+        ] {
+            let got = round_move(&l, &NodeId::from(node), iteration, column);
+            assert_eq!(
+                got,
+                RoundMove { reason, iteration },
+                "{node} {iteration} {column:?}"
+            );
+        }
+    }
+
+    fn snapshot(
+        id: &str,
+        iteration: u32,
+        outputs: BTreeMap<PortId, FlowValue>,
+    ) -> NodeExecutionSnapshot {
+        NodeExecutionSnapshot {
+            node_id: NodeId::from(id),
+            status: NodeRunStatus::Succeeded,
+            iteration,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            break_reason: None,
+            outputs,
+            log_asset: None,
+            error: None,
+            composed_prompt: None,
+        }
+    }
+
+    /// The answers of `coordinator.rs`'s `loop_exit_when_approved_ends_on_a_checker_that_approves`.
+    #[test]
+    fn loop_outcome_reads_the_break_and_the_checkers_last_answer() {
+        let envelope = json!({"type": "result", "result": "approved\nAll tests pass."});
+        let data = BreakReason::DataConditionMet { predicate_index: 0 };
+        let limit = BreakReason::MaxIterationsReached;
+        let not = |rounds, reason: &BreakReason| LoopOutcome::NotPassed {
+            rounds,
+            reason: Some(reason.clone()),
+        };
+        let l = CardLoop {
+            loop_node: NodeId::from("loop_ctrl"),
+            max_iterations: 3,
+            checkers: ids(&["check"]),
+            writers: ids(&["dev"]),
+        };
+        for (text, result, rounds, reason, outcome) in [
+            (
+                "approved\nAll tests pass.",
+                None,
+                1,
+                &data,
+                LoopOutcome::Approved { rounds: 1 },
+            ),
+            (
+                "approved\nAll tests pass.",
+                Some(&envelope),
+                1,
+                &data,
+                LoopOutcome::Approved { rounds: 1 },
+            ),
+            (
+                "rejected: the login test fails",
+                None,
+                3,
+                &limit,
+                not(3, &limit),
+            ),
+            ("**Approved**", None, 3, &limit, not(3, &limit)),
+            ("", Some(&envelope), 3, &limit, not(3, &limit)),
+            (
+                "rejected",
+                None,
+                2,
+                &BreakReason::TimeoutReached,
+                not(2, &BreakReason::TimeoutReached),
+            ),
+            (
+                "rejected",
+                None,
+                2,
+                &BreakReason::LoopTokenBudgetReached,
+                not(2, &BreakReason::LoopTokenBudgetReached),
+            ),
+            ("**Approved**", None, 1, &data, not(1, &data)),
+        ] {
+            let mut looped = snapshot("loop_ctrl", rounds, BTreeMap::new());
+            looped.break_reason = Some(reason.clone());
+            let mut outputs = BTreeMap::from([(
+                PortId::from(ports::HARNESS_OUT_TEXT),
+                FlowValue::Text(text.to_owned()),
+            )]);
+            if let Some(json) = result {
+                outputs.insert(
+                    PortId::from(ports::HARNESS_OUT_RESULT),
+                    FlowValue::Json(json.clone()),
+                );
+            }
+            let nodes = [looped, snapshot("check", rounds, outputs)];
+            assert_eq!(loop_outcome(&l, &nodes), outcome, "{text:?} / {result:?}");
+        }
+        let unchecked = CardLoop {
+            checkers: Vec::new(),
+            ..l
+        };
+        assert_eq!(loop_outcome(&unchecked, &[]), LoopOutcome::NoChecker);
+    }
+
+    #[test]
+    fn left_line_move_says_where_a_card_that_left_its_line_goes() -> Res<()> {
+        use CardMoveReason::{ChecksNotPassed, NextRound, PassedChecks};
+        let gate = json!({"step_mode": "per_card_loop", "gate": {"kind": "approve_card"}});
+        let per_card = json!({"step_mode": "per_card_loop"});
+        let review = json!({"output_kind": "Verdict"});
+        for (impl_step, reviewed, verdict, expected) in [
+            (&per_card, false, None, None),
+            (&per_card, true, None, Some(PassedChecks)),
+            (&per_card, false, Some(false), Some(NextRound)),
+            (&gate, false, Some(false), Some(ChecksNotPassed)),
+        ] {
+            let mut turns = vec![turn("impl", 1, impl_step.clone())?];
+            if reviewed {
+                turns.push(turn("review", 2, review.clone())?);
+            }
+            let k = key("impl", Some("C1"), 1)?;
+            let mut s = pass(sess(turns, &[card("C1", &[])])?, &k)?;
+            if let Some(approved) = verdict {
+                s = run(
+                    s,
+                    &[EngineEvent::VerdictGiven {
+                        key: k.clone(),
+                        approved,
+                    }],
+                )?;
+            }
+            let card_id = k.card_id.ok_or("card")?;
+            assert_eq!(
+                left_line_move(&s, &card_id),
+                expected,
+                "{impl_step} {reviewed} {verdict:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn once_without_checker_runs_an_unchecked_loop_once() -> Res<()> {
+        let graph = team()?;
+        let step = StepId::from(IMPL);
+        let limit =
+            |g: &FlowGraph| card_loop(g, &step).map(|l| (l.checkers.len(), l.max_iterations));
+        assert_eq!(
+            limit(&once_without_checker(graph.clone(), &step)),
+            Some((1, 3))
+        );
+        let off = BTreeSet::from([NodeId::from("agent-qa")]);
+        let unchecked = bypass_disabled_nodes(&graph, &off);
+        assert_eq!(limit(&unchecked), Some((0, 3)));
+        assert_eq!(limit(&once_without_checker(unchecked, &step)), Some((0, 1)));
+        Ok(())
+    }
+}
