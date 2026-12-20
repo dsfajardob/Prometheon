@@ -21,8 +21,8 @@ use axum::{
     http::{Method, Request, header},
 };
 use flow_contracts::{
-    BoardColumn, CardExecutionState, CliProviderDetector, FlowConfigFile,
-    FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session, SessionId,
+    BoardColumn, CardExecutionState, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
+    HarnessDetection, HarnessId, LoginState, Session, SessionId,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
 use flow_engine::TurnRoundFlowEngine;
@@ -305,10 +305,7 @@ impl CliProviderDetector for FakeTeam {
 /// Each CLI is a wrapper around the fake: the Codex one (the team's one Codex agent, the backend
 /// developer, whose prompt the fake is given after `--`) logs each call's arguments to `calls`;
 /// `after_claude` runs after each Claude call. Returns the daemon and the session.
-async fn team_with_card_b(
-    root: &Path,
-    after_claude: &str,
-) -> TestResult<(RunningDaemon, String)> {
+async fn team_with_card_b(root: &Path, after_claude: &str) -> TestResult<(RunningDaemon, String)> {
     let (bin, ws, calls) = (root.join("bin"), root.join("ws"), root.join("codex.log"));
     std::fs::create_dir_all(&bin)?;
     std::fs::create_dir_all(&ws)?;
@@ -342,7 +339,13 @@ async fn team_with_card_b(
         .to_owned();
     let card = json!({"code": "B", "title": "Card B", "brief": "Written by the person.",
         "acceptance_criteria": REJECT_ONCE, "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
-    send(&d, Method::POST, &format!("/api/sessions/{sid}/cards"), card).await?;
+    send(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/cards"),
+        card,
+    )
+    .await?;
     Ok((d, sid))
 }
 
@@ -378,7 +381,10 @@ async fn the_developers_second_round_reads_what_the_check_found() -> TestResult 
     }
     d.shutdown().await;
     let rounds = developer_rounds(&root);
-    assert!(checked_twice, "B never came back to To test in round 2: {rounds:?}");
+    assert!(
+        checked_twice,
+        "B never came back to To test in round 2: {rounds:?}"
+    );
     let [first, second] = &rounds[..] else {
         return Err(format!("two developer rounds expected: {rounds:?}").into());
     };
@@ -418,7 +424,10 @@ async fn the_teams_card_loop_ends_at_its_limit_when_qa_never_approves() -> TestR
         ended = (cps.into_iter()).find(|cp| {
             cp.card_id.is_some()
                 && cp.card_id == card.as_ref().map(|c| c.id.clone())
-                && !matches!(cp.state, CardExecutionState::Pending | CardExecutionState::Running)
+                && !matches!(
+                    cp.state,
+                    CardExecutionState::Pending | CardExecutionState::Running
+                )
         });
         if ended.is_some() {
             break;
@@ -432,7 +441,11 @@ async fn the_teams_card_loop_ends_at_its_limit_when_qa_never_approves() -> TestR
     d.shutdown().await;
     let rounds = developer_rounds(&root);
     let card = card.ok_or("no B")?;
-    assert!(ended.is_some(), "B's attempt never ended: {} rounds", rounds.len());
+    assert!(
+        ended.is_some(),
+        "B's attempt never ended: {} rounds",
+        rounds.len()
+    );
     assert_eq!(
         (rounds.len(), card.iteration, card.max_iterations),
         (3, 3, 3)
