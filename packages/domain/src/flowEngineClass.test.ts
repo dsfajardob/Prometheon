@@ -131,11 +131,31 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(config.turns).toHaveLength(5);
     expect(config.turns[0]?.output_name).toBe('spec');
     expect(config.turns[0]?.output_kind).toBe('Text');
-    expect(config.turns[0]?.conversation_turns).toBe(4);
+    expect(config.turns[0]?.check_by).toBe('agent-qa-spec');
+    expect(config.turns[0]?.max_check_retries).toBe(2);
+    expect(config.turns[0]?.protected_documents).toEqual([
+      'docs/product-spec.md',
+      'docs/architecture.md',
+    ]);
     expect(config.turns[1]?.output_name).toBe('cards');
     expect(config.turns[1]?.output_kind).toBe('Cards');
-    expect(config.loops).toHaveLength(1);
+    expect(config.loops).toHaveLength(2);
     expect(config.loops[0]?.node_id).toBe('dev-loop');
+    expect(config.loops[1]?.node_id).toBe('int-loop');
+    // The shipped flow talks along talk lines only, so a step's conversation turns are
+    // round-tripped on a copy whose Spec step declares four.
+    const talking: FlowGraph = {
+      ...sf,
+      ui_meta: {
+        ...sf.ui_meta!,
+        turns: sf.ui_meta!.turns.map((t, i) =>
+          i === 0 ? { ...t, conversation_turns: 4 } : t,
+        ),
+      },
+    };
+    expect(
+      turnRoundFlowEngine.extractConfigFile(talking).turns[0]?.conversation_turns,
+    ).toBe(4);
     expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
 
     const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
@@ -159,11 +179,33 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
-    const sf = findBuiltInFlowGraphTemplate(
+    const shipped = findBuiltInFlowGraphTemplate(
       'tpl_software_factory',
       '/tmp/prometheon-repo',
     );
+    // The shipped flow declares talk lines, which draw no consult footer: every step has none.
+    expect(
+      turnRoundFlowEngine
+        .computeTurnGroupContainers(shipped)
+        .map((c) => c.consultAgentNames),
+    ).toEqual([[], [], [], [], []]);
+    // Its developers consult the Architect and the PM by name on a copy, in both loop steps.
+    const consulting = new Set([
+      'agent-backend-dev',
+      'agent-frontend-dev',
+      'agent-backend-int',
+      'agent-frontend-int',
+    ]);
+    const sf: FlowGraph = {
+      ...shipped,
+      nodes: shipped.nodes.map((n) =>
+        consulting.has(n.id) && n.ui_meta !== undefined && n.ui_meta !== null
+          ? { ...n, ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] } }
+          : n,
+      ),
+    };
     const containers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
+    const plain = turnRoundFlowEngine.computeTurnGroupContainers(shipped);
 
     expect(containers).toHaveLength(5);
     expect(containers.map((c) => c.turn.id)).toEqual([
@@ -196,13 +238,18 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
     expect(turn2.height).toBe(TURN_GROUP_MIN_HEIGHT);
     expect(turn4.height).toBe(TURN_GROUP_MIN_HEIGHT);
+    // Integration is one row of loop members: the loop's header lane (80), a card (96) and
+    // the loop's bottom padding (44), then the footer.
     expect(turn5.height).toBe(
       TURN_GROUP_PAD_TOP +
+        80 +
         96 +
+        44 +
         TURN_GROUP_PAD_BOTTOM +
         TURN_GROUP_CONSULT_FOOTER_HEIGHT,
     );
-    expect(turn5.height - turn4.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
+    expect(turn5.height - plain[4]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
+    expect(turn3.height - plain[2]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
 
     for (let i = 0; i < containers.length; i += 1) {
       for (let j = i + 1; j < containers.length; j += 1) {
@@ -316,7 +363,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const copy = turnRoundFlowEngine.duplicateFlowGraph(sf);
 
     expect(copy.id).not.toBe(sf.id);
-    expect(copy.name).toBe('Software Factory Copy');
+    expect(copy.name).toBe('Standard product team Copy');
     expect(copy.ui_meta?.is_template).toBe(false);
     expect(copy.ui_meta?.active_round_id).toBeNull();
     expect(copy.ui_meta?.turns[0]?.output_name).toBe('spec');
@@ -375,7 +422,7 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       'cards · Cards',
       'implementation · Code',
       'review_verdict · Verdict',
-      'release_docs · Text',
+      'integration · Any',
     ]);
     expect(deriveDefaultStepOutputName('2 Planning & Cards', 2)).toBe(
       'planning_cards',
@@ -795,8 +842,8 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       detectLoopExecutionGroups(
         useFlowGraphStore.getState().nodes,
         useFlowGraphStore.getState().edges,
-      ),
-    ).toHaveLength(1);
+      ).map((g) => g.loopNodeId),
+    ).toEqual(['dev-loop', 'int-loop']);
     expect(validateFlowGraph(useFlowGraphStore.getState().toFlowGraph())).toEqual(
       [],
     );
