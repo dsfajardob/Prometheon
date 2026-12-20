@@ -23,12 +23,12 @@ use flow_contracts::{
     GateDecisionRecord, GateKind, GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest,
     MergeOutcome, NewEvent, NodeId, NodeKind, NodeRunStatus, OutputCheckContext, OutputContract,
     OutputEvidence, OutputFinding, OutputKind, OutputValidationRecord, QuotaStatus,
-    RoundTeamSummary, RunDetailsResponse, RunId, RunResultBranch, RunStatus, Session,
+    RoundTeamSummary, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, Session,
     SessionAssetRecord, SessionBranch, SessionCard, SessionCheckpoint, SessionCommand,
     SessionEvent, SessionId, SessionNodeOverride, SessionStatus, SessionTimelineSpan, SessionTurn,
-    SpecCheckAttempt, StepGateDef, StepId, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome,
-    TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId,
-    TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
+    SpecCheckAttempt, StepGateDef, StepId, StoredEvent, StructuredCardDraft, TakeBackBlocked,
+    TakeBackOutcome, TakeBackRequest, TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet,
+    TurnId, TurnOutputRecord, TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name,
     documents_of_record_paths, generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
@@ -38,6 +38,7 @@ use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
+        card_loop::{CardLoop, card_loop, once_without_checker, round_move, start_move},
         cards::{CardLocked, MoveRefused, Mover, check_delete, check_move, in_work},
         decide::{EngineCommand, HoldReason, decide},
         delivery::{
@@ -71,7 +72,10 @@ use flow_git_cas::{
     delivery::{CardBranchDeletion, branch_changed_paths, read_branch_file, squashed_card_head},
     ensure_card_checkout, git_raw_below,
 };
-use tokio::{sync::oneshot, task::JoinSet};
+use tokio::{
+    sync::{broadcast, oneshot},
+    task::JoinSet,
+};
 
 use crate::{
     agent_executor::SessionRunContext,
@@ -528,6 +532,31 @@ struct Driver {
     /// The runs cut because a person returned their card to the Backlog: their attempt is
     /// already recorded, and when they end nothing more is.
     returned_runs: BTreeSet<RunId>,
+    /// The per-card runs going whose step has a loop: what their events move on their card.
+    card_runs: BTreeMap<RunId, CardRun>,
+    /// The live events of the workspace's store, subscribed while a per-card run goes.
+    rounds: Option<broadcast::Receiver<StoredEvent>>,
+    /// The per-card units whose run just started: their card's move is written by the pass,
+    /// on a shallow stack, before any event of their run is read.
+    starts: Vec<CardStart>,
+}
+
+/// What the start of a per-card unit asks of its card: the move ([`start_move`]) with its
+/// comment, and the unit's own round limit.
+struct CardStart {
+    card_id: CardId,
+    reason: Option<CardMoveReason>,
+    comment: Option<String>,
+    limit: u32,
+}
+
+/// A per-card run whose loop moves its card: its unit, the step's loop, the last event of the
+/// run read (its sequence) and the round last written on the card.
+struct CardRun {
+    key: UnitKey,
+    card_loop: CardLoop,
+    seen: u64,
+    iteration: u32,
 }
 
 /// Where a unit's run started in the workspace's repository: the card branch (the session
@@ -590,6 +619,7 @@ impl Driver {
     async fn pass(&mut self, ready: &mut Option<oneshot::Sender<()>>) -> Result<(), DaemonError> {
         loop {
             Box::pin(self.serve()).await;
+            self.card_starts().await?;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
             let halt = self.sync().await?;
@@ -612,6 +642,7 @@ impl Driver {
                     continue;
                 }
                 progressed |= Box::pin(self.exec(command)).await?;
+                self.card_starts().await?;
                 if self.replan {
                     break;
                 }
@@ -633,6 +664,15 @@ impl Driver {
             // A step checker that ends records its check; the pass ends with no run and no
             // checker left.
             let waits_check = self.running.is_empty() && !self.checking.is_empty();
+            // A per-card run's loop moves its card: its events are read live, and read again
+            // from the store after a lag (subscribed first, so nothing falls between).
+            if self.rounds.is_none()
+                && let Some(run_id) = self.card_runs.keys().next().cloned()
+            {
+                let subscribed = self.runs.subscribe_run(&run_id).await?;
+                self.rounds = subscribed.map(|s| s.broadcast_rx);
+                Box::pin(self.replay_rounds(None)).await?;
+            }
             let joined = tokio::select! {
                 joined = self.running.join_next(), if !waits_check => joined,
                 Some(checked) = self.checking.join_next() => {
@@ -641,12 +681,26 @@ impl Driver {
                     continue;
                 }
                 () = self.asks.wake.notified() => continue,
+                event = next_round_event(&mut self.rounds, &self.card_runs) => {
+                    match event {
+                        Some(event) => Box::pin(self.round_event(event)).await?,
+                        None => Box::pin(self.replay_rounds(None)).await?,
+                    }
+                    continue;
+                }
             };
             let Some(joined) = joined else {
                 return self.wrap_up().await;
             };
             let (key, result) = joined.map_err(|err| DaemonError::Internal(err.to_string()))?;
             self.card_git_dirty = true;
+            // Every round of the run moved its card before its end is recorded.
+            if let Some(run_id) = self.run_ids.get(&key).cloned() {
+                if !self.runs.stopping() {
+                    Box::pin(self.replay_rounds(Some(&run_id))).await?;
+                }
+                self.card_runs.remove(&run_id);
+            }
             // A run the stopping daemon cancelled is left as a stopped daemon leaves it: the
             // next start finds it interrupted, its review gates still waiting.
             if self.runs.stopping() {
@@ -1458,6 +1512,9 @@ impl Driver {
             card_commits: CardCommitsCache::new(),
             card_git_dirty: true,
             returned_runs: BTreeSet::new(),
+            card_runs: BTreeMap::new(),
+            rounds: None,
+            starts: Vec::new(),
         };
         // A finish the user asked for before the session was reopened (the reopening stopped
         // before it cleared the mark) holds no more.
@@ -1570,6 +1627,18 @@ impl Driver {
     }
 
     fn await_run(&mut self, key: UnitKey, run_id: RunId) {
+        let step = self.state.turn(&key.turn_id).map(|t| &t.step.id);
+        let looped = step.and_then(|step| card_loop(&self.graph, step));
+        if let Some(card_loop) = looped.filter(|_| key.card_id.is_some()) {
+            let (seen, iteration) = (0, 1);
+            let watch = CardRun {
+                key: key.clone(),
+                card_loop,
+                seen,
+                iteration,
+            };
+            self.card_runs.insert(run_id.clone(), watch);
+        }
         self.run_ids.insert(key.clone(), run_id.clone());
         self.live.insert(run_id.clone());
         let runs = Arc::clone(&self.runs);
@@ -2070,6 +2139,7 @@ impl Driver {
         for (key, run_id) in going {
             let _ = self.runs.cancel_run(&run_id).await;
             self.live.remove(&run_id);
+            self.card_runs.remove(&run_id);
             let text = Some(RETURNED_CUT.to_owned());
             self.save_attempt(&key, Cp::Failed, text, None).await?;
             cut.push(run_id);
@@ -3313,6 +3383,10 @@ impl Driver {
                 }
             }
         }
+        // A card's loop whose checker is off for the session runs once.
+        if per_card {
+            writers = once_without_checker(writers, &step.id);
+        }
         // A step's own checker is not one of its writers: it runs once they finished.
         let checker = (writers.nodes.iter_mut()).find(|n| step.check_by.as_ref() == Some(&n.id));
         if let Some(meta) = checker.and_then(|n| n.ui_meta.as_mut())
@@ -3411,6 +3485,17 @@ impl Driver {
                     let skipped = crate::appetite_planning::appetite_skipped;
                     context.no_appetite = skipped(s, &step, &slice.graph);
                 }
+                if let Some(card) = context.card.as_ref() {
+                    let verdict = step.output_kind == Some(OutputKind::Verdict);
+                    let note = context.feedback.clone();
+                    let reason = start_move(card.column, verdict, note.is_some());
+                    self.starts.push(CardStart {
+                        card_id: card.id.clone(),
+                        reason,
+                        comment: note.filter(|_| reason == Some(CardMoveReason::SentBack)),
+                        limit: card_loop(&slice.graph, &step.id).map_or(1, |l| l.max_iterations),
+                    });
+                }
                 let root = Some(self.store.paths().workspace_root.clone());
                 let launch = RunLaunch::Graph {
                     flow: slice.graph,
@@ -3460,6 +3545,128 @@ impl Driver {
             Some(GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop)
             | None => None,
         }
+    }
+
+    /// The moves the per-card units that just started ask of their cards ([`CardStart`]), each
+    /// with the card's round, 1 of the unit's own limit (1 with no loop), in one store write. A
+    /// start that asks for no move, or whose move is refused, writes the round alone.
+    async fn card_starts(&mut self) -> Result<(), DaemonError> {
+        for start in std::mem::take(&mut self.starts) {
+            let card_id = &start.card_id;
+            let count = |s: &mut Session| {
+                for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
+                    (c.iteration, c.max_iterations) = (1, start.limit);
+                }
+            };
+            let refused = match start.reason {
+                Some(reason) => {
+                    let comment = start.comment.clone();
+                    let moved = self.move_card(card_id, reason, Mover::Run, comment, None, count);
+                    Box::pin(moved).await?.is_err()
+                }
+                None => true,
+            };
+            if refused {
+                self.edit(count).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A member of a per-card run's loop started: the move it asks of the card ([`round_move`])
+    /// and the card's new round, in one store write. Any other event, an event already read and
+    /// one of a run not watched (another card's) change nothing.
+    async fn round_event(&mut self, event: StoredEvent) -> Result<(), DaemonError> {
+        let (card_id, found, unchanged) = {
+            let run = event
+                .run_id
+                .as_ref()
+                .and_then(|r| self.card_runs.get_mut(r));
+            let Some(run) = run.filter(|run| event.seq > run.seen) else {
+                return Ok(());
+            };
+            run.seen = event.seq;
+            let EventPayload::Run(RunEvent::NodeStateChanged {
+                node_id,
+                status: NodeRunStatus::Running,
+                iteration,
+                ..
+            }) = &event.payload
+            else {
+                return Ok(());
+            };
+            let l = &run.card_loop;
+            let member = l.checkers.contains(node_id) || l.writers.contains(node_id);
+            let card_id = run.key.card_id.clone().filter(|_| member);
+            let card = card_id.and_then(|id| self.state.cards.iter().find(|c| c.id == id));
+            let Some(card) = card else {
+                return Ok(());
+            };
+            let found = round_move(l, node_id, *iteration, card.column);
+            let unchanged =
+                std::mem::replace(&mut run.iteration, found.iteration) == found.iteration;
+            (card.id.clone(), found, unchanged)
+        };
+        let round = found.iteration;
+        let count = |s: &mut Session| {
+            for c in s.cards.iter_mut().filter(|c| c.id == card_id) {
+                c.iteration = round;
+            }
+        };
+        let refused = match found.reason {
+            Some(reason) => {
+                let moved = self.move_card(&card_id, reason, Mover::Run, None, None, count);
+                moved.await?.is_err()
+            }
+            None => true,
+        };
+        if refused && !unchanged {
+            self.edit(count).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads again from the store the events of the per-card runs watched (only `only`, when
+    /// given) after the last one read, and does what they ask in order.
+    async fn replay_rounds(&mut self, only: Option<&RunId>) -> Result<(), DaemonError> {
+        let runs: Vec<(RunId, u64)> = (self.card_runs.iter())
+            .filter(|(run_id, _)| only.is_none_or(|o| o == *run_id))
+            .map(|(run_id, run)| (run_id.clone(), run.seen))
+            .collect();
+        for (run_id, seen) in runs {
+            let filter = EventFilter {
+                session_id: None,
+                run_id: Some(run_id),
+            };
+            let events = self
+                .store
+                .db()
+                .event_store()
+                .replay(&filter, seen, u32::MAX);
+            for event in events.await? {
+                self.round_event(event).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A per-card unit's attempt failed for good: its card goes to Blocked (`failed`) with why,
+    /// from the check's messages (a failed run's or a guard's reason, a failed repair, a card no
+    /// agent takes any more).
+    async fn card_failed(
+        &mut self,
+        card_id: &CardId,
+        messages: &[String],
+    ) -> Result<(), DaemonError> {
+        let why = match messages {
+            [] => "Its step's work did not pass its check.".to_owned(),
+            _ => clip_reason(messages.join("; ")),
+        };
+        let failed = CardMoveReason::Failed;
+        let moved = self.move_card(card_id, failed, Mover::Run, Some(why), None, |_| {});
+        // A card already Blocked or Done stays (the refusal is logged by `move_card`).
+        let _refused = moved.await?;
+        Ok(())
     }
 
     /// Puts the unit on its app branches in every writable Git folder of the session: the
@@ -3807,6 +4014,9 @@ impl Driver {
             (state == Cp::Failed).then(|| messages.join("; ")),
         )
         .await?;
+        if let Some(card_id) = key.card_id.as_ref().filter(|_| state == Cp::Failed) {
+            Box::pin(self.card_failed(card_id, &messages)).await?;
+        }
         let (Some(value), Cp::Succeeded) = (value, state) else {
             return self.event(checked, None).await;
         };
@@ -6506,6 +6716,43 @@ fn keep_outputs(entry: &mut EntryInputs, details: &RunDetailsResponse) {
     for node in &details.nodes {
         for (port, value) in &node.outputs {
             entry.insert((node.node_id.clone(), port.clone()), value.clone());
+        }
+    }
+}
+
+/// The next event of the store that starts a node of a watched per-card run; `None` when the
+/// subscription lagged or closed (the caller reads the runs again from the store). Pending
+/// while nothing is subscribed.
+async fn next_round_event(
+    rounds: &mut Option<broadcast::Receiver<StoredEvent>>,
+    watched: &BTreeMap<RunId, CardRun>,
+) -> Option<StoredEvent> {
+    let Some(rx) = rounds.as_mut() else {
+        return std::future::pending().await;
+    };
+    loop {
+        match rx.recv().await {
+            Ok(event) => {
+                let ours = event
+                    .run_id
+                    .as_ref()
+                    .is_some_and(|r| watched.contains_key(r));
+                let starts = matches!(
+                    &event.payload,
+                    EventPayload::Run(RunEvent::NodeStateChanged {
+                        status: NodeRunStatus::Running,
+                        ..
+                    })
+                );
+                if ours && starts {
+                    return Some(event);
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => return None,
+            Err(broadcast::error::RecvError::Closed) => {
+                *rounds = None;
+                return None;
+            }
         }
     }
 }

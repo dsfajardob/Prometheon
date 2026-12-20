@@ -1236,8 +1236,8 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
 /// (a pause and a resume wake its driver; no card is moved by hand): the merges are tried
 /// again. Whichever merges first goes Done; the other now conflicts with it, which is its
 /// agent's to fix: it is sent back to work (its unit runs again, told why), never held in
-/// Blocked for good, and ends failed once its repair conflicts too, so the session waits on
-/// nothing. Which card wins is up
+/// Blocked for a merge, and ends failed (Blocked as failed) once its repair conflicts too, so
+/// the session waits on nothing. Which card wins is up
 /// to the scheduler, so the test names them only once one has failed.
 async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     d: &RunningDaemon,
@@ -1280,7 +1280,6 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
         .ok_or("no winning card")?;
     assert_eq!(winner.column, BoardColumn::Done, "{}", winner.code);
     assert_ne!(loser.column, BoardColumn::Done, "{}", loser.code);
-    assert_ne!(loser.column, BoardColumn::Blocked, "{}", loser.code);
     let activity: Vec<&str> = (session.turns.iter())
         .flat_map(|t| t.activity.iter())
         .map(|a| a.text.as_str())
@@ -1290,6 +1289,29 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     assert!(sent, "{activity:?}");
     // Out of Blocked by the run: the winner finished, the loser sent back to its agent.
     let log = session_log(store, s).await?;
+    // Its repair conflicted too: its unit failed for good, so it is Blocked as failed (never
+    // as a merge only the user can unblock).
+    let last = log.iter().rev().find_map(|e| {
+        if let SessionEvent::CardMoved {
+            card_id,
+            to,
+            reason,
+            ..
+        } = e
+            && card_id == &loser.id
+        {
+            Some((*to, *reason))
+        } else {
+            None
+        }
+    });
+    let failed = (BoardColumn::Blocked, Some(CardMoveReason::Failed));
+    assert_eq!(
+        (loser.column, last),
+        (failed.0, Some(failed)),
+        "{}",
+        loser.code
+    );
     let moved_out = |card: &SessionCard| -> Vec<_> {
         let out = log.iter().filter_map(|e| {
             if let SessionEvent::CardMoved {
@@ -1411,9 +1433,18 @@ async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it()
             }
         })
         .collect();
-    let returned = (BoardColumn::Backlog, BoardColumn::Backlog, Actor::User);
+    // Its unit's start moved it In progress; the person's return, back to the Backlog.
+    let (backlog, working) = (BoardColumn::Backlog, BoardColumn::InProgress);
+    let started = (
+        backlog,
+        working,
+        Actor::System,
+        Some(CardMoveReason::Started),
+        None,
+    );
     let why = (Some(CardMoveReason::Returned), Some("Not now".to_owned()));
-    assert_eq!(moves, [(returned.0, returned.1, returned.2, why.0, why.1)]);
+    let returned = (working, backlog, Actor::User, why.0, why.1);
+    assert_eq!(moves, [started, returned]);
     // Its one attempt in the round, ended by the return; the step completed without it.
     let k1_attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
         .filter(|c| c.card_id.as_ref() == Some(&k1.id))

@@ -255,14 +255,23 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
     let done = wait_for(&d, &s, |r| r.status == SessionStatus::Completed).await?;
     let card = done.cards.first().ok_or("no card")?.clone();
     let history = moves(&d, ws.path(), &s).await?;
-    let [(by, from, to, reason, comment, at)] = history.as_slice() else {
-        return Err(format!("one move expected: {history:?}").into());
+    // Its unit's start moved it In progress, its end Done.
+    let [started, (by, from, to, reason, comment, at)] = history.as_slice() else {
+        return Err(format!("two moves expected: {history:?}").into());
     };
+    assert_eq!(
+        (started.1, started.2, started.3),
+        (
+            BoardColumn::Backlog,
+            BoardColumn::InProgress,
+            Some(CardMoveReason::Started)
+        )
+    );
     assert_eq!(
         (by, *from, *to, *reason, comment),
         (
             &Actor::System,
-            BoardColumn::Backlog,
+            BoardColumn::InProgress,
             BoardColumn::Done,
             Some(CardMoveReason::Finished),
             &None
@@ -280,7 +289,7 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
     let refused = "A card in Done cannot be returned to the Backlog.";
     assert_eq!(body["detail"], refused);
-    assert_eq!(moves(&d, ws.path(), &s).await?.len(), 1);
+    assert_eq!(moves(&d, ws.path(), &s).await?.len(), 2);
 
     // The delivery of its work was taken back: the person puts the card back on the Backlog.
     let store = d.state().workspaces.open(ws.path()).await?;
@@ -299,7 +308,7 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
     let (st, body) = send(&d, Method::POST, &uri, json!({})).await?;
     assert_eq!(st, StatusCode::OK, "{body}");
     let history = moves(&d, ws.path(), &s).await?;
-    let second = history.get(1).ok_or("no second move")?;
+    let second = history.get(2).ok_or("no third move")?;
     assert_eq!(
         (&second.0, second.1, second.2, second.3),
         (
@@ -314,7 +323,7 @@ async fn a_finished_then_requeued_card_has_both_moves_in_its_history() -> TestRe
 }
 
 /// The open gate before the held card's second step, once the card's first step passed, and
-/// the card then (still on the Backlog: the run moves it only on to Done).
+/// the card then (In progress: its first step's start moved it there, held off Done).
 async fn held_card(
     d: &RunningDaemon,
     ws: &Path,
@@ -330,7 +339,7 @@ async fn held_card(
                 .ok_or("no card")?;
             assert_eq!(
                 card.column,
-                BoardColumn::Backlog,
+                BoardColumn::InProgress,
                 "the card is held off Done"
             );
             return Ok((gate, card));
@@ -364,7 +373,15 @@ async fn a_column_changed_in_the_store_is_the_from_of_the_drivers_next_move() ->
     approve_and_complete(&d, &s, &gate).await?;
     let history = moves(&d, ws.path(), &s).await?;
     let froms: Vec<_> = history.iter().map(|m| (m.1, m.2)).collect();
-    assert_eq!(froms, [(BoardColumn::ToTest, BoardColumn::Done)]);
+    // The move after the store's change starts from To test: the held card's second step
+    // starts it again (In progress), then it goes Done.
+    use BoardColumn::{Backlog, Done, InProgress, ToTest};
+    let want = [
+        (Backlog, InProgress),
+        (ToTest, InProgress),
+        (InProgress, Done),
+    ];
+    assert_eq!(froms, want);
     d.shutdown().await;
     Ok(())
 }
@@ -392,8 +409,16 @@ async fn a_card_set_done_on_the_board_while_it_works_is_refused_and_finishes() -
     approve_and_complete(&d, &s, &gate).await?;
     let history = moves(&d, ws.path(), &s).await?;
     let moved: Vec<_> = history.iter().map(|m| (m.1, m.2, m.3)).collect();
-    let finished = Some(CardMoveReason::Finished);
-    assert_eq!(moved, [(BoardColumn::Backlog, BoardColumn::Done, finished)]);
+    let (started, finished) = (
+        Some(CardMoveReason::Started),
+        Some(CardMoveReason::Finished),
+    );
+    let (backlog, working) = (BoardColumn::Backlog, BoardColumn::InProgress);
+    let want = [
+        (backlog, working, started),
+        (working, BoardColumn::Done, finished),
+    ];
+    assert_eq!(moved, want);
     let merges = git(
         ws.path(),
         &[
@@ -458,7 +483,7 @@ async fn a_waiting_card_is_edited_and_waits_for_its_new_dependency_a_working_one
     };
     let (st, body) = send(&d, Method::PATCH, &card("C-1")?, json!({"title": "x"})).await?;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
-    let working = "The run is working on this card; return it to the Backlog to change it.";
+    let working = "The card is in In progress; return it to the Backlog to change it.";
     assert_eq!(body["detail"], working);
     let (st, body) = send(&d, Method::PATCH, &card("C-2")?, json!({"title": "Two"})).await?;
     assert_eq!(st, StatusCode::OK, "{body}");
@@ -598,12 +623,10 @@ async fn a_blocked_merge_is_tried_again_by_one_call() -> TestResult {
     let history = moves(&d, ws.path(), &s).await?;
     let moved: Vec<_> = history.iter().map(|m| (m.1, m.2, m.3)).collect();
     let (blocked, done) = (BoardColumn::Blocked, BoardColumn::Done);
+    let working = BoardColumn::InProgress;
     let want = [
-        (
-            BoardColumn::Backlog,
-            blocked,
-            Some(CardMoveReason::MergeBlocked),
-        ),
+        (BoardColumn::Backlog, working, Some(CardMoveReason::Started)),
+        (working, blocked, Some(CardMoveReason::MergeBlocked)),
         (blocked, done, Some(CardMoveReason::Finished)),
     ];
     assert_eq!(moved, want);
