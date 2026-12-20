@@ -2952,6 +2952,24 @@ impl Driver {
             })
             .map(|n| n.id.clone())
             .collect();
+        // A spec or planning step hears the appetite; a planning step of a session held to no
+        // size yet takes Medium first (SIZE-02).
+        if self.harness_of.is_none() {
+            let root = &self.store.paths().workspace_root;
+            self.harness_of = Box::pin(self.runs.agent_harnesses(root)).await.ok();
+        }
+        let (appetite, first_size) = (session.as_ref()).map_or((None, None), |s| {
+            let harnesses = (self.harness_of.as_ref(), self.runs.harnesses());
+            crate::appetite_planning::step_appetite(s, &step, &self.graph, harnesses.0, harnesses.1)
+        });
+        if let Some(size) = first_size {
+            let stored = self.edit(|s| {
+                s.resolved_appetite.get_or_insert(size);
+            });
+            if let Err(err) = Box::pin(stored).await {
+                tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
+            }
+        }
         let slot = (key.turn_id.clone(), key.card_id.clone());
         let mut context = SessionRunContext {
             session_id: self.sid.clone(),
@@ -2967,6 +2985,7 @@ impl Driver {
                 Some(s) => self.routes_by_folder(s).await?.unwrap_or_default(),
                 None => Vec::new(),
             },
+            appetite,
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let branch = match session.as_ref() {
@@ -3379,7 +3398,9 @@ impl Driver {
         if ok.is_some()
             && found.passed()
             && kind == OutputKind::Cards
-            && let Err(message) = self.put_cards_on_board(&key.turn_id, drafts).await
+            && let Err(message) = self
+                .put_cards_on_board(&key.turn_id, drafts, attempt.get())
+                .await
         {
             found.findings.push(OutputFinding {
                 severity: FindingSeverity::Error,
@@ -3503,6 +3524,9 @@ impl Driver {
         })
         .await?;
         self.documents_out(&key, &label).await;
+        if key.card_id.is_none() {
+            Box::pin(self.resolve_from_spec(&step.id, &value)).await;
+        }
         self.event(checked, None).await
     }
 
@@ -3831,10 +3855,15 @@ impl Driver {
 
     /// Puts the cards a Cards step delivered on the board the way a card sync does; the
     /// per-card steps after it then run over them.
+    ///
+    /// On a board that already holds cards a new card must name its size. The plan must fit
+    /// the appetite: past it, the first attempt is refused and a later one puts the cards past
+    /// the limit off for later (SIZE-02).
     async fn put_cards_on_board(
         &self,
         turn_id: &TurnId,
         drafts: Vec<flow_contracts::StructuredCardDraft>,
+        attempt: u32,
     ) -> Result<(), String> {
         let db = self.store.db();
         let session = db.get_session(&self.sid, None).await;
@@ -3845,23 +3874,78 @@ impl Driver {
         // Codes of deleted cards are never issued again (read once; it only grows).
         let issued = db.card_code_high(&self.sid).await;
         let issued = issued.map_err(|e| e.to_string())?;
-        let mut refused = None;
+        let history = session_estimates::load_history(db.pool()).await;
+        let history = history.unwrap_or_else(|err| {
+            tracing::warn!(session = %self.sid, error = %err, "estimate history not read");
+            Vec::new()
+        });
+        let read = match self.harness_of {
+            Some(_) => None,
+            None => Box::pin(
+                self.runs
+                    .agent_harnesses(&self.store.paths().workspace_root),
+            )
+            .await
+            .ok(),
+        };
+        let none = BTreeMap::new();
+        let harness_of = (self.harness_of.as_ref())
+            .or(read.as_ref())
+            .unwrap_or(&none);
+        let registry = self.runs.harnesses();
+        let estimator = crate::appetite_planning::Estimator {
+            history: &history,
+            harness_of,
+            registry,
+        };
+        let (mut refused, mut note) = (None, None);
         let edited = self
             .try_edit(|s| {
+                (refused, note) = (None, None);
                 let Some(idx) = s.turns.iter().position(|t| &t.id == turn_id) else {
                     return Ok(false);
                 };
+                refused =
+                    flow_engine::session_engine::appetite_plan::missing_sizes(&s.cards, &drafts);
+                if refused.is_some() {
+                    return Ok(false);
+                }
                 let author = "Agent";
                 let put = apply_card_drafts(s, idx, drafts.clone(), author, &folders, now, issued);
                 refused = put.err().map(|e| e.0.detail);
+                if refused.is_none() {
+                    match crate::appetite_planning::fit_plan(s, &estimator, attempt) {
+                        Ok(said) => note = said,
+                        Err(why) => refused = Some(why),
+                    }
+                }
                 Ok(refused.is_none())
             })
             .await;
         edited.map_err(|e| e.to_string())?;
         if refused.is_none() {
+            if let Some(text) = note {
+                Box::pin(self.note(text)).await;
+            }
             Box::pin(self.refresh_estimate()).await;
         }
         refused.map_or(Ok(()), Err)
+    }
+
+    /// With the spec step's output in: the size it names becomes the session's when the
+    /// session is held to none yet (Medium when it names none). A failure is only logged.
+    async fn resolve_from_spec(&self, step_id: &StepId, value: &FlowValue) {
+        let text = if let FlowValue::Text(text) = value {
+            Some(text.as_str())
+        } else {
+            None
+        };
+        let stored = self.try_edit(|s| {
+            Ok(crate::appetite_planning::resolve_from_spec(s, step_id, text).is_some())
+        });
+        if let Err(err) = Box::pin(stored).await {
+            tracing::warn!(session = %self.sid, error = %err, "appetite not kept");
+        }
     }
 
     /// Adds what the run's nodes of this step spent to the turn and to each of its agents, and
@@ -4526,6 +4610,7 @@ impl Driver {
             resume: None,
             breakpoints: None,
             owner_routes: Vec::new(),
+            appetite: None,
         };
         let launch = RunLaunch::Graph {
             flow: slice.graph,

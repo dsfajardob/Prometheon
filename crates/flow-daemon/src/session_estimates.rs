@@ -15,8 +15,9 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowGraph, FlowId, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, ProjectId, RunId, Session, SessionEvent, SessionId,
-    StepMode, session_runtime::SessionEstimate,
+    HarnessRegistry, NodeId, NodeKind, ProjectId, RunId, Session, SessionCard, SessionEvent,
+    SessionId, StepMode,
+    session_runtime::{CardEstimate, SessionEstimate},
 };
 use flow_engine::session_engine::{
     estimates::{
@@ -331,12 +332,28 @@ pub fn session_estimate(
             .map(|c| c.id.clone())
             .collect(),
     );
+    let cards = estimate_cards(session, to_do(), history, harness_of, registry);
+    let slots = plan.max_parallel_cards.unwrap_or(NonZeroU32::MIN);
+    Some(estimate_session(&waves, &cards, slots, now_utc_ms))
+}
+
+/// The estimate of each of `cards` (of `session`) that has one: its agent is the owner its
+/// route gives at the session's first per-card step; a card with none is unestimated.
+pub(crate) fn estimate_cards<'a>(
+    session: &Session,
+    to_do: impl Iterator<Item = &'a SessionCard>,
+    history: &[DoneCardSample],
+    harness_of: &BTreeMap<AgentId, HarnessId>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<CardId, CardEstimate> {
+    let snap = session.launch_snapshot.as_ref();
+    let steps = snap.map(|s| s.flow.turns.as_slice()).unwrap_or_default();
     let graph = snap.and_then(|s| session_run_graph(s).ok());
     let step = (steps.iter())
         .filter(|s| s.step_mode == Some(StepMode::PerCardLoop))
         .min_by_key(|s| s.order_index);
     let mut cards = BTreeMap::new();
-    for card in to_do() {
+    for card in to_do {
         let (Some(graph), Some(step)) = (graph.as_ref(), step) else {
             break;
         };
@@ -374,8 +391,7 @@ pub fn session_estimate(
             cards.insert(card.id.clone(), estimate);
         }
     }
-    let slots = plan.max_parallel_cards.unwrap_or(NonZeroU32::MIN);
-    Some(estimate_session(&waves, &cards, slots, now_utc_ms))
+    cards
 }
 
 /// `estimate` when it differs from `stored` apart from its time (or nothing is stored).

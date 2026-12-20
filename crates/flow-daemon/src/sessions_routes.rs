@@ -3955,6 +3955,9 @@ pub(crate) fn apply_card_drafts(
             if let Some(size) = draft.size {
                 existing.size = size;
             }
+            if draft.later.is_some() {
+                existing.later = draft.later;
+            }
             existing.updated_at_utc_ms = now;
             synced_summaries.push(format!("{target_code}: {trimmed_title}"));
             synced_codes.push(target_code.clone());
@@ -3969,7 +3972,7 @@ pub(crate) fn apply_card_drafts(
             owner_tag: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
-            later: None,
+            later: draft.later,
             preselected: None,
             auto_approved: None,
             qa_passed: None,
