@@ -4,6 +4,7 @@ import type {
   InspectorPlugin,
 } from '@prometheon/contracts';
 import type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
+import type { CardDiffViewerProps } from './diff/CardDiffViewer';
 
 export const codeNodeInspectorPlugin: InspectorPlugin = {
   id: 'prometheon-code-node-inspector',
@@ -85,3 +86,10 @@ export type { PluginTracePanelProps } from './pluginViews/PluginTracePanel';
 export const loadPluginTracePanel = (): Promise<{
   readonly default: ComponentType<PluginTracePanelProps>;
 }> => import('./pluginViews/PluginTracePanel');
+
+export type { CardDiffViewerProps, DiffSide } from './diff/CardDiffViewer';
+
+/** The card diff viewer, loaded only when a card's review screen opens. */
+export const loadCardDiffViewer = (): Promise<{
+  readonly default: ComponentType<CardDiffViewerProps>;
+}> => import('./diff/CardDiffViewer');
