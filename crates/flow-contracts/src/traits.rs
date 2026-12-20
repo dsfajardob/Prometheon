@@ -20,7 +20,7 @@ use crate::{
     OutputCheckContext, OutputCheckResult, OutputKind, PluginHostModuleId, PluginId, PortId,
     QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionCommand, SessionId,
     StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage,
-    ToolCaller, ToolEndpoint, ToolWiring, WorkspacePaths,
+    ToolCaller, ToolEndpoint, ToolWiring, TrackedProcessRecord, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -314,6 +314,19 @@ pub trait OutputCheck: Send + Sync {
 #[async_trait]
 pub trait RunEventSink: Send + Sync {
     async fn emit(&self, event: RunEvent);
+}
+
+/// Durable workspace process registry sink receiving pre-launch reservations, post-spawn OS
+/// identity updates, and teardown removals so orphan sweeps can reap crashed process groups
+/// without signaling recycled PIDs.
+#[async_trait]
+pub trait ProcessRegistrySink: Send + Sync {
+    /// Inserts or updates a [`TrackedProcessRecord`] (recorded as `Launching` before `spawn()`
+    /// and updated to `Running` with [`crate::OsProcessIdentity`] before output streams).
+    async fn upsert(&self, record: TrackedProcessRecord) -> ContractResult<()>;
+
+    /// Removes (or closes) the tracked process row on normal exit, cancellation, or launch failure.
+    async fn remove(&self, process_id: &str) -> ContractResult<()>;
 }
 
 /// What a node asks of the [`ExecutionPermitPool`] before its agent invocation starts.
