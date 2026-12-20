@@ -28,11 +28,11 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
   architect route in Implementation, loops end on `approved == true`, Integration is an Any
   step (a Verdict step after the per-card step reviews the whole round). Its review added
   07C (a per-card run keeps the connections' order) and 07D (the prompt follows the node).
-  07C is merged. In work: 07D, TEAM-08 (fake-CLI suite), TEAM-12. Then the cleanup rows TEAM-09 to 12 (every review leftover is a
-  row or a "Carried over" line of epics 008, 013, 016), the full gate, the feature review.
-- **Known load-sensitive tests on EPC-007 branches** (fixed on `dev` by POOL-01 or to look at
-  in the cleanup row): `triggers_integration::queued_launches_survive_a_restart...`, two in
-  `owner_routing_integration`. A gate that fails only there is run again, never merged on.
+  07C is merged. **TEAM-08 (the fake-CLI suite) found the shipped team cannot run a session**:
+  a step's run keeps every talk line of the flow and is refused. Row TEAM-07E fixes it, a
+  repaired plan on a Git branch, and adds the selection gate to Planning; then TEAM-08's
+  implementer goes on (b, c, d). In work: 07D (fixed), 07E, 09, 12. Then TEAM-10, TEAM-11,
+  the full gate, the feature review with screenshots (the fake CLI of TEAM-08 drives them).
 - **Notes for dispatch** (`task-open.sh <id> --note`): in the session scratchpad only; rewrite
   from the rows and this file if it is gone.
 - **Left over from the reviews:** nothing lives only in the scratchpad now. In the epic:
@@ -73,6 +73,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-341 of 637 plan rows done (54%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+341 of 638 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
