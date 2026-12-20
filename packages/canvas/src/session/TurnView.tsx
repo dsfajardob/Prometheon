@@ -260,6 +260,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         event.preventDefault();
         setSelectedReviewIndex((i) => Math.max(Math.min(i, reviewQueue.length - 1) - 1, 0));
       } else if (event.key === 'Enter') {
+        // Enter on a focused control stays that control's own key.
+        if (event.target instanceof Element && event.target.closest('button, a[href], summary, select, [role="button"], [role="tab"], [role="menuitem"]') !== null) return;
         const chosen = reviewQueue[Math.min(selectedReviewIndex, reviewQueue.length - 1)];
         if (chosen === undefined) return;
         event.preventDefault();

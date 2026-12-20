@@ -245,6 +245,9 @@ describe('Card review panel, history, keyboard queue, and Needs you entry', () =
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(useSessionStore.getState().cardDiff).toBeNull();
     dlg.remove();
+    // Enter on another focused control is that control's own key.
+    fireEvent.keyDown(screen.getByTestId('turn-review-queue-item-C-1'), { key: 'Enter' });
+    expect(useSessionStore.getState().cardDiff).toBeNull();
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: 'ses_r', cardId: 'crd_2', expanded: false });
 
