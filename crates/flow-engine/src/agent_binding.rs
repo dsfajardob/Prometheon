@@ -224,10 +224,7 @@ pub fn with_handed_text_slot(
         named.push(key.to_owned());
         None
     });
-    let names = |key: &str| {
-        let handed_back = format!("{HANDED_BACK_SLOT}{key}");
-        named.iter().any(|k| k == key || *k == handed_back)
-    };
+    let names = |key: &str| named.iter().any(|k| k == key);
     let briefs: Vec<&str> = (["brief", "requirement"].iter())
         .filter(|key| names(key))
         .filter_map(|key| vars.get(*key).map(|v| v.trim()))
@@ -277,10 +274,10 @@ pub fn with_handed_text_slot(
     }
 }
 
-/// Gives `template` a slot for each input port of `node` that a loop hands a value back on (a
-/// `LoopBack` edge, or a loop's continue output, feeds it), whatever the port's type, when the
-/// template names no slot for that port; the slot follows the template with no blank line of
-/// its own. Each slot's static variable is set empty in `vars`, so it shows nothing until a
+/// Gives `template` a slot for each input port of `node`, other than a Text port (which
+/// [`with_handed_text_slot`] serves), that a loop's continue output feeds, when the template
+/// names no slot for that port; the slot follows the template as it is, with no blank line of
+/// its own (a `LoopBack` edge only ever reaches a loop controller, see the validator). Each slot's static variable is set empty in `vars`, so it shows nothing until a
 /// check's answer comes back: from round 2 the port's value follows under one heading
 /// ([`crate::project_rules::node_prompt_variables`], [`crate::project_rules::render_node_prompt`]).
 /// Applying it again adds nothing. An empty template stays empty.
@@ -297,28 +294,26 @@ pub fn with_handed_back_slots(
         None
     });
     let from_loop = |edge: &FlowEdge| {
-        edge.kind == EdgeKind::LoopBack
-            || (edge.source_port.as_str() == ports::LOOP_CONTINUE
-                && (graph.nodes.iter()).any(|src| {
-                    src.id == edge.source_node
-                        && matches!(src.kind, NodeKind::LoopController { .. })
-                }))
+        edge.source_port.as_str() == ports::LOOP_CONTINUE
+            && (graph.nodes.iter()).any(|src| {
+                src.id == edge.source_node && matches!(src.kind, NodeKind::LoopController { .. })
+            })
     };
-    let mut out = template.trim_end().to_owned();
-    for port in node.inputs.iter().map(|p| p.id.as_str()) {
-        let slot = format!("{HANDED_BACK_SLOT}{port}");
+    let mut out = template.to_owned();
+    for port in node
+        .inputs
+        .iter()
+        .filter(|p| p.data_type != PortDataType::Text)
+    {
+        let (port, slot) = (port.id.as_str(), format!("{HANDED_BACK_SLOT}{}", port.id));
         let fed = (graph.edges.iter())
             .any(|e| e.target_node == node.id && e.target_port.as_str() == port && from_loop(e));
-        if fed && !out.is_empty() && !named.iter().any(|k| k == port || *k == slot) {
+        if fed && !template.trim().is_empty() && !named.iter().any(|k| k == port || *k == slot) {
             out.push_str(&format!("{{{{{slot}}}}}"));
             vars.insert(slot, String::new());
         }
     }
-    if out == template.trim_end() {
-        template.to_owned()
-    } else {
-        out
-    }
+    out
 }
 
 fn incoming_text_port<'a>(graph: &'a FlowGraph, node: &'a FlowNode) -> Option<&'a str> {
@@ -1165,10 +1160,12 @@ mod tests {
     #[test]
     fn a_value_a_loop_hands_back_gets_one_slot_shown_only_from_round_two() {
         let slot = "Check it. {{brief}}{{handed_back.feedback}}";
-        let (fwd, back) = (EdgeKind::Forward, EdgeKind::LoopBack);
+        let fwd = EdgeKind::Forward;
         let (feedback, prompt) = (ports::HARNESS_IN_FEEDBACK, ports::HARNESS_IN_PROMPT);
+        let text_slot = "Check it. {{brief}}\n\n{{prompt}}";
         type Edge<'a> = (&'a str, &'a str, &'a str, EdgeKind);
-        let cases: &[(&str, &[Edge], &str)] = &[
+        // Template, edges, whether the binder's pass knows the brief, prompt after both passes.
+        let cases: &[(&str, &[Edge], bool, &str)] = &[
             // An Any port the loop's continue output feeds, also after a route into it.
             (
                 "Check it. {{brief}}",
@@ -1176,22 +1173,27 @@ mod tests {
                     ("arch", "out", feedback, fwd),
                     ("rounds", ports::LOOP_CONTINUE, feedback, fwd),
                 ],
+                true,
                 slot,
             ),
-            (
-                "Check it. {{brief}}\n",
-                &[("arch", "text", feedback, back)],
-                slot,
-            ),
-            // A Text port the loop feeds keeps the one slot the text rule gives it, as today.
+            // A Text port the loop feeds is as before: one slot from the text rule, also when
+            // only the session's pass knows the brief.
             (
                 "Check it. {{brief}}",
                 &[("rounds", ports::LOOP_CONTINUE, prompt, fwd)],
-                "Check it. {{brief}}\n\n{{prompt}}",
+                true,
+                text_slot,
+            ),
+            (
+                "Check it. {{brief}}",
+                &[("rounds", ports::LOOP_CONTINUE, prompt, fwd)],
+                false,
+                text_slot,
             ),
             (
                 "Fix [{{ feedback }}]",
                 &[("rounds", ports::LOOP_CONTINUE, feedback, fwd)],
+                true,
                 "Fix [{{ feedback }}]",
             ),
             // No loop hands anything back on the port.
@@ -1201,9 +1203,15 @@ mod tests {
                     ("arch", "out", feedback, fwd),
                     ("rounds", ports::LOOP_EXIT, feedback, fwd),
                 ],
+                true,
                 "Check it. {{brief}}",
             ),
-            ("", &[("rounds", ports::LOOP_CONTINUE, feedback, fwd)], ""),
+            (
+                "",
+                &[("rounds", ports::LOOP_CONTINUE, feedback, fwd)],
+                true,
+                "",
+            ),
         ];
         let mut graph = handoff_graph(&[]);
         let policy = LoopPolicy {
@@ -1226,7 +1234,7 @@ mod tests {
             outputs,
             ui_meta: None,
         });
-        for &(raw, edges, expected) in cases {
+        for &(raw, edges, knows_brief, expected) in cases {
             graph.edges = (edges.iter().enumerate())
                 .map(|(i, (src, src_port, port, kind))| FlowEdge {
                     id: format!("e{i}"),
@@ -1243,14 +1251,30 @@ mod tests {
                 })
                 .collect();
             let check = &graph.nodes[3];
-            let mut vars = BTreeMap::from([("brief".to_owned(), "Ship it".to_owned())]);
+            let mut vars = BTreeMap::new();
+            if knows_brief {
+                vars.insert("brief".to_owned(), "Ship it".to_owned());
+            }
             let text = with_handed_text_slot(&graph, check, raw, &vars);
-            let got = with_handed_back_slots(&graph, check, &text, &mut vars);
-            assert_eq!(got, expected, "case {raw:?} {edges:?}");
+            let bound = with_handed_back_slots(&graph, check, &text, &mut vars);
+            // The session's pass, with its brief, then once more: nothing more.
+            vars.insert("brief".to_owned(), "Ship it".to_owned());
+            let mut got = bound;
+            for _ in 0..2 {
+                let text = with_handed_text_slot(&graph, check, &got, &vars);
+                got = with_handed_back_slots(&graph, check, &text, &mut vars);
+                assert_eq!(got, expected, "case {raw:?} {edges:?} brief={knows_brief}");
+            }
             assert_eq!(vars.contains_key("handed_back.feedback"), got == slot);
-            // A session applies both rules again: nothing more.
-            let text = with_handed_text_slot(&graph, check, &got, &vars);
-            assert_eq!(with_handed_back_slots(&graph, check, &text, &mut vars), got);
+            // Round 1 of a Text port shows the loop's start value, as before.
+            if got == text_slot {
+                let port = PortId::from(prompt);
+                let inputs = BTreeMap::from([(port, FlowValue::Text("Plan".into()))]);
+                let mut shown = crate::project_rules::node_prompt_variables(Some(&vars), &inputs);
+                shown.insert("iteration", "1".to_owned());
+                let shown = crate::project_rules::render_node_prompt(&got, &shown);
+                assert_eq!(shown, "Check it. Ship it\n\nPlan");
+            }
         }
 
         // Round 1 holds the loop's start value: no heading and no empty line. From round 2 the
