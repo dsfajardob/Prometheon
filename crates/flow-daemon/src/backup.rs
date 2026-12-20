@@ -516,7 +516,7 @@ pub async fn create_workspace_backup(
         if m.file_type().is_symlink() || !m.file_type().is_file() {
             return Err(bad("workspace store.db must be a regular non-symlink file"));
         }
-        storage_compat::create_private_dirs(parent)?;
+        storage_compat::create_private_dirs(&parent)?;
         let snap_dir = parent.join(format!(".snap-{}", Uuid::new_v4().simple()));
         storage_compat::create_private_dirs(&snap_dir)?;
         let tmp = snap_dir.join("store.sqlite");
