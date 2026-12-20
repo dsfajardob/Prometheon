@@ -67,7 +67,7 @@ describe('KNOW-05 chunking, embeddings client, and vector store adapters', () =>
     let mode: 'ok' | 'http_err' | 'bad_json' = 'ok';
     const baseUrl = await startFakeServer((req, res, body) => {
       seen.push({ url: req.url ?? '', auth: req.headers.authorization, model: body.model });
-      if (mode === 'http_err') { res.writeHead(401); res.end(`echo ${String(req.headers.authorization ?? '')}`); return; }
+      if (mode === 'http_err') { res.writeHead(401); res.end(`echo ${req.headers.authorization ?? ''}`); return; }
       if (mode === 'bad_json') { res.writeHead(200); res.end(JSON.stringify({ data: 'broken' })); return; }
       const inputs = Array.isArray(body.input) ? body.input : [];
       res.writeHead(200, { 'content-type': 'application/json' });

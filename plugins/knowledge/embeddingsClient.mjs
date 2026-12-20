@@ -19,15 +19,12 @@ export function httpRequest(urlStr, { method = 'GET', headers = {}, body, timeou
   let parsed;
   try { parsed = new URL(urlStr); } catch { return Promise.resolve({ ok: false }); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return Promise.resolve({ ok: false });
-
   const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
   const reqHeaders = payload ? { ...headers, 'content-type': 'application/json', 'content-length': String(payload.byteLength) } : { ...headers };
-  const transport = parsed.protocol === 'https:' ? https : http;
-
   return new Promise((resolve) => {
     let settled = false;
     const done = (r) => { if (!settled) { settled = true; resolve(r); } };
-    const req = transport.request(parsed, { method, headers: reqHeaders, timeout: timeoutMs }, (res) => {
+    const req = (parsed.protocol === 'https:' ? https : http).request(parsed, { method, headers: reqHeaders, timeout: timeoutMs }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
       res.on('end', () => done({ ok: true, status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
@@ -41,12 +38,13 @@ export function httpRequest(urlStr, { method = 'GET', headers = {}, body, timeou
 }
 
 function buildEmbeddingsEndpoint(rawUrl) {
-  let parsed;
-  try { parsed = new URL(rawUrl); } catch { return null; }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  const p = parsed.pathname.replace(/\/+$/, '');
-  parsed.pathname = p.endsWith('/embeddings') ? p : `${p}/embeddings`;
-  return parsed.toString();
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const p = parsed.pathname.replace(/\/+$/, '');
+    parsed.pathname = p.endsWith('/embeddings') ? p : `${p}/embeddings`;
+    return parsed.toString();
+  } catch { return null; }
 }
 
 function parseEmbeddingsResponse(body, expectedCount) {
@@ -74,12 +72,9 @@ export function createEmbeddingsClient({ settings = {}, env = process.env, timeo
   return {
     envNames: Object.freeze({ url: urlVar, model: modelVar, apiKey: keyVar }),
     async embed(inputs) {
-      if (!Array.isArray(inputs) || inputs.some((x) => typeof x !== 'string')) {
-        return { ok: false, code: 'invalid_response', message: 'Embedding input must be an array of strings.' };
-      }
+      if (!Array.isArray(inputs) || inputs.some((x) => typeof x !== 'string')) return { ok: false, code: 'invalid_response', message: 'Embedding input must be an array of strings.' };
       if (!urlVar) return { ok: false, code: 'env_not_set', env_var: 'embeddings_url_env', message: 'Invalid embeddings URL environment variable name.' };
       if (!modelVar) return { ok: false, code: 'env_not_set', env_var: 'embeddings_model_env', message: 'Invalid embeddings model environment variable name.' };
-
       const baseUrl = readEnvValue(env, urlVar);
       if (!baseUrl) return { ok: false, code: 'env_not_set', env_var: urlVar, message: `Environment variable ${urlVar} is not set.` };
       const model = readEnvValue(env, modelVar);
@@ -89,7 +84,6 @@ export function createEmbeddingsClient({ settings = {}, env = process.env, timeo
 
       const endpoint = buildEmbeddingsEndpoint(baseUrl);
       if (!endpoint) return { ok: false, code: 'endpoint_unreachable', message: 'Embeddings endpoint URL is invalid or unreachable.' };
-
       const res = await httpRequest(endpoint, { method: 'POST', headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, body: { model, input: inputs }, timeoutMs });
       if (!res.ok) return { ok: false, code: 'endpoint_unreachable', message: 'Embeddings endpoint could not be reached.' };
       if (res.status < 200 || res.status >= 300) return { ok: false, code: 'http_error', status: res.status, message: `Embeddings endpoint returned HTTP ${res.status}.` };
