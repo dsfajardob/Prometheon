@@ -8,8 +8,8 @@ use std::{
 };
 
 use flow_contracts::{
-    BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, OutputFinding, OutputKind,
-    OutputValidationRecord, StepMode, TurnId,
+    BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, GateKind, OutputFinding,
+    OutputKind, OutputValidationRecord, StepMode, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -73,6 +73,14 @@ impl PlannedTurn {
     #[must_use]
     pub fn reviews(&self) -> bool {
         self.step.output_kind == Some(OutputKind::Verdict)
+    }
+
+    /// Whether the step holds each card at a review gate of its own: a per-card step that
+    /// declares `gate: approve_card`.
+    #[must_use]
+    pub fn gates_cards(&self) -> bool {
+        self.per_card()
+            && (self.step.gate.as_ref()).is_some_and(|g| g.kind == GateKind::ApproveCard)
     }
 }
 
@@ -229,13 +237,20 @@ impl SessionState {
     }
 
     /// Whether the turn completed this round. A Cards (planning) step that completed once
-    /// stays completed: later rounds work on its cards and do not plan them again.
+    /// stays completed: later rounds work on its cards and do not plan them again. A per-card
+    /// turn with a unit to run again this round (a card sent back at its gate) is open again.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
         let plans = turn.step.output_kind == Some(OutputKind::Cards);
-        self.completed
-            .get(&turn.turn_id)
-            .is_some_and(|r| *r == self.round || plans)
+        let reopened = turn.per_card()
+            && (self.units.iter()).any(|((t, _), u)| {
+                t == &turn.turn_id && u.round == self.round && u.phase == UnitPhase::Retry
+            });
+        !reopened
+            && self
+                .completed
+                .get(&turn.turn_id)
+                .is_some_and(|r| *r == self.round || plans)
     }
 
     /// The prerequisite outputs of `turn` that do not exist yet.
@@ -262,11 +277,44 @@ impl SessionState {
             .is_some_and(|u| u.phase == UnitPhase::Succeeded)
     }
 
+    /// Whether the turn approved the unit. On a step that holds each card at a gate of its
+    /// own: its unit succeeded and the card's latest gate this round approved it, whatever its
+    /// checks said. Elsewhere: [`Self::checks_passed`].
+    #[must_use]
+    pub fn approved(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
+        match card_id.filter(|_| turn.gates_cards()) {
+            Some(card) => {
+                let decision = self.card_gate(&turn.turn_id, card).map(|g| &g.decision);
+                self.succeeded(&turn.turn_id, Some(card))
+                    && decision == Some(&Some(GateDecision::Approve))
+            }
+            None => self.checks_passed(turn, card_id),
+        }
+    }
+
+    /// The latest review gate of this round on `card_id` at `turn_id`.
+    #[must_use]
+    pub fn card_gate(&self, turn_id: &TurnId, card_id: &CardId) -> Option<&EngineGate> {
+        self.gates.iter().rev().find(|g| {
+            g.round == self.round
+                && g.gate.kind == GateKind::ApproveCard
+                && g.gate.turn_id.as_ref() == Some(turn_id)
+                && g.gate.card_id.as_ref() == Some(card_id)
+        })
+    }
+
+    /// Whether a per-card step after `turn` holds each card at a gate: a card `turn` passed
+    /// without approving goes on to wait there instead of waiting for the next round.
+    #[must_use]
+    pub fn gate_after(&self, turn: &PlannedTurn) -> bool {
+        (self.turns.iter()).any(|t| t.gates_cards() && t.step.order_index > turn.step.order_index)
+    }
+
     /// Whether the unit passed and, for a reviewing turn, its verdict approved it. Passing
     /// the output check alone is no approval. A per-card unit of a turn that hands in no
     /// verdict is approved unless a verdict on it rejected (its loop ended not passed).
     #[must_use]
-    pub fn approved(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
+    pub fn checks_passed(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
         self.current_unit(&turn.turn_id, card_id).is_some_and(|u| {
             let key = UnitKey {
                 turn_id: turn.turn_id.clone(),
@@ -359,13 +407,13 @@ impl SessionState {
     }
 
     /// Whether a per-card step before `turn` passed the card this round without approving it:
-    /// the card goes back and waits for the next round.
+    /// the card goes back and waits for the next round. A card that waits at a card gate, or
+    /// goes on to one, is not sent back.
     #[must_use]
     pub fn sent_back(&self, card_id: &CardId, before: u32) -> bool {
-        let earlier = self
-            .turns
-            .iter()
-            .filter(|t| t.per_card() && t.step.order_index < before);
+        let earlier = self.turns.iter().filter(|t| {
+            t.per_card() && t.step.order_index < before && !t.gates_cards() && !self.gate_after(t)
+        });
         earlier
             .filter(|t| self.succeeded(&t.turn_id, Some(card_id)))
             .any(|t| !self.approved(t, Some(card_id)))
@@ -452,9 +500,13 @@ impl SessionState {
             if !self.has_cards() {
                 return self.selected_nothing();
             }
+            // A step that holds each card at a gate is done with a card once it approved it.
             self.open_cards().all(|c| {
-                self.succeeded(&turn.turn_id, Some(&c.id))
-                    || self.sent_back(&c.id, order)
+                (if turn.gates_cards() {
+                    self.approved(turn, Some(&c.id))
+                } else {
+                    self.succeeded(&turn.turn_id, Some(&c.id))
+                }) || self.sent_back(&c.id, order)
                     || self.deferred(c)
             })
         } else {
