@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). EPC-010 `GRAPHSEARCH`: `KNOW-01`, `KNOW-02` merged on feature; dispatching `KNOW-03`.
-- Sub-agent: `KNOW-03` (default `dispatch.sh` routing; Gemini Weekly reset to 99%).
+- B0 complete (9/9). EPC-010 `GRAPHSEARCH`: `KNOW-01`..`03` merged on feature; dispatching `KNOW-04`.
+- Sub-agent: `KNOW-04` (default `dispatch.sh` routing).
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint` warnings on `dev` (`7ecf11c7`).
@@ -54,11 +54,11 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| KNOW-03 | B | implementing | — | — | task/KNOW-03 | 2026-12-19 |
+| KNOW-04 | B | implementing | — | — | task/KNOW-04 | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - 2026-12-19 19:50 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 97% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - 2026-12-19 20:01 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 96% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - 2026-12-19 20:33 -05 (`agy usage`): Gemini Weekly 99% rem (reset), 5h 95% rem; Claude/GPT Weekly 96% rem, 5h 93% rem.
-- Runs per task: `KNOW-01` 1 run (claude-sonnet-5-5-high; gate/smoke 0); `KNOW-02` 1 run (claude-sonnet-5-5-high; gate/smoke 0).
+- Runs per task: `KNOW-01` 1 run (claude-sonnet-5-5-high; gate/smoke 0); `KNOW-02` 1 run (claude-sonnet-5-5-high; gate/smoke 0); `KNOW-03` 1 run (default; gate/smoke 0).
