@@ -601,13 +601,21 @@ function parseNullableContextMode(
   }
 }
 
-function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
+export function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
   const rec = expectRecord(value, field);
   return {
     harness_id: parseHarnessId(rec.harness_id, `${field}.harness_id`),
     model: expectString(rec.model, `${field}.model`),
     ...(rec.effort !== undefined ? { effort: parseNullableEffortId(rec.effort, `${field}.effort`) } : {}),
   };
+}
+
+/** An agent's or a node's `plugins` map (plugin id to its change); `null` stays `null`. */
+export function parsePluginOverrides(value: unknown, field: string): Record<string, PluginOverride> | null {
+  if (value === null) return null;
+  return Object.fromEntries(
+    Object.entries(expectRecord(value, field)).map(([id, v]) => [id, parsePluginOverride(v, `${field}.${id}`)]),
+  );
 }
 
 function parsePluginOverride(value: unknown, field: string): PluginOverride {
@@ -642,11 +650,7 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
       : expectArray(rec.fallbacks, `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`));
   }
   if (rec.fallback_when_judging !== undefined) out.fallback_when_judging = expectNullableBoolean(rec.fallback_when_judging, `${field}.fallback_when_judging`);
-  if (rec.plugins !== undefined) {
-    out.plugins = rec.plugins === null ? null : Object.fromEntries(
-      Object.entries(expectRecord(rec.plugins, `${field}.plugins`)).map(([id, v]) => [id, parsePluginOverride(v, `${field}.plugins.${id}`)]),
-    );
-  }
+  if (rec.plugins !== undefined) out.plugins = parsePluginOverrides(rec.plugins, `${field}.plugins`);
   if (rec.effort !== undefined) out.effort = parseNullableEffortId(rec.effort, `${field}.effort`);
   if (rec.system_prompt !== undefined) out.system_prompt = expectNullableString(rec.system_prompt, `${field}.system_prompt`);
   if (rec.main_prompt !== undefined) out.main_prompt = expectNullableString(rec.main_prompt, `${field}.main_prompt`);
@@ -659,7 +663,7 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   return out;
 }
 
-function parseNodeKind(value: unknown, field: string): NodeKind {
+export function parseNodeKind(value: unknown, field: string): NodeKind {
   const rec = expectRecord(value, field);
   if (Object.hasOwn(rec, 'Start')) {
     return { Start: {} };
@@ -747,6 +751,10 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
       payload.agent_id,
       `${field}.Harness.agent_id`,
     );
+    const at = `${field}.Harness`;
+    const present = (raw: unknown): boolean => raw !== undefined && raw !== null;
+    // `env` is dropped on purpose: `EnvChanges.set` can hold values, the UI never shows them and
+    // no path writes a bound node back, so the UI holds no secret it does not need.
     return {
       Harness: {
         cli_bin: expectString(payload.cli_bin, `${field}.Harness.cli_bin`),
@@ -763,6 +771,29 @@ function parseNodeKind(value: unknown, field: string): NodeKind {
           `${field}.Harness.output_globs`,
         ),
         ...(agentId !== null ? { agent_id: agentId } : {}),
+        ...(present(payload.harness_id) ? { harness_id: parseHarnessId(payload.harness_id, `${at}.harness_id`) } : {}),
+        ...(present(payload.scratch_files)
+          ? {
+              scratch_files: expectArray(payload.scratch_files, `${at}.scratch_files`).map((item, idx) => {
+                const file = expectRecord(item, `${at}.scratch_files[${String(idx)}]`);
+                return {
+                  relative_path: expectString(file.relative_path, `${at}.scratch_files[${String(idx)}].relative_path`),
+                  contents: expectString(file.contents, `${at}.scratch_files[${String(idx)}].contents`),
+                };
+              }),
+            }
+          : {}),
+        ...(present(payload.stdin) ? { stdin: expectString(payload.stdin, `${at}.stdin`) } : {}),
+        ...(present(payload.static_vars)
+          ? {
+              static_vars: Object.fromEntries(
+                Object.entries(expectRecord(payload.static_vars, `${at}.static_vars`)).map(([k, v]) => [
+                  k,
+                  expectString(v, `${at}.static_vars.${k}`),
+                ]),
+              ),
+            }
+          : {}),
       },
     };
   }

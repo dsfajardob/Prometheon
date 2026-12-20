@@ -2611,18 +2611,27 @@ impl SchedulerState {
             return (inputs, Vec::new(), false);
         }
 
+        // Several connections may feed one port: a delivered value always wins over a Skip,
+        // whatever their order. Between two values the workspace port keeps the first, any
+        // other port the last.
         let mut all_skipped = true;
         for edge in in_edges {
             if let Some(EdgeDelivery::Ready { value, .. }) = self.edge_deliveries.get(&edge.id) {
-                if !value.is_skip() {
-                    all_skipped = false;
+                let held = inputs.get(&edge.target_port);
+                let first_value = held.is_none_or(FlowValue::is_skip);
+                if value.is_skip() {
+                    if held.is_none() {
+                        inputs.insert(edge.target_port.clone(), value.clone());
+                    }
+                    continue;
                 }
+                all_skipped = false;
                 if let FlowValue::Workspace(snap) = value {
                     if edge.target_port.as_str() == ports::HARNESS_IN_WORKSPACE {
                         direct_workspaces.push((edge.source_node.clone(), snap.clone()));
-                        inputs
-                            .entry(edge.target_port.clone())
-                            .or_insert_with(|| value.clone());
+                        if first_value {
+                            inputs.insert(edge.target_port.clone(), value.clone());
+                        }
                         continue;
                     }
                     if edge.target_port.as_str() == ports::HARNESS_IN_FEEDBACK {
@@ -2755,6 +2764,21 @@ impl SchedulerState {
                 false
             };
             matched_flags.push(matched);
+        }
+        // A branch pair on the answer's approval takes its false branch when the answer cannot
+        // be read, rather than handing a skip down both. An edge whose port holds nothing asks
+        // nothing, so a pair missing one port never fires.
+        let whens: Vec<Option<&str>> = (edges.iter())
+            .map(|e| {
+                let port = outputs.get(&e.source_port).filter(|v| !v.is_skip());
+                port.and(e.when.as_deref())
+            })
+            .collect();
+        let any_default = edges.iter().any(|e| e.is_default == Some(true));
+        let unread =
+            crate::expr::unread_approval_branches(&whens, any_conditional_matched, any_default);
+        for (flag, take) in matched_flags.iter_mut().zip(unread) {
+            *flag |= take;
         }
 
         for (edge, matched) in edges.iter().zip(matched_flags) {
@@ -7326,6 +7350,394 @@ mod tests {
             loop_snap.and_then(|s| s.break_reason.clone()),
             Some(BreakReason::TimeoutReached)
         );
+        Ok(())
+    }
+
+    /// An agent that answers from a script, keyed by node, and records what it was given. Like a
+    /// CLI, it has a `result` only when its answer is JSON.
+    struct ScriptedAgent {
+        answers: BTreeMap<&'static str, &'static str>,
+        given: Mutex<BTreeMap<NodeId, BTreeMap<PortId, FlowValue>>>,
+    }
+
+    #[async_trait]
+    impl NodeExecutor for ScriptedAgent {
+        async fn execute(&self, req: NodeExecutionRequest) -> ContractResult<NodeExecutionResult> {
+            let answer = self
+                .answers
+                .get(req.node.id.as_str())
+                .copied()
+                .unwrap_or("done");
+            let text = (
+                PortId::from(ports::HARNESS_OUT_TEXT),
+                FlowValue::Text(answer.to_owned()),
+            );
+            let mut outputs = BTreeMap::from([text]);
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(answer) {
+                outputs.insert(
+                    PortId::from(ports::HARNESS_OUT_RESULT),
+                    FlowValue::Json(json),
+                );
+            }
+            if let Some(ws) = req.inputs.get(&PortId::from(ports::HARNESS_IN_WORKSPACE)) {
+                outputs.insert(PortId::from(ports::HARNESS_OUT_WORKSPACE), ws.clone());
+            }
+            self.given
+                .lock()
+                .await
+                .insert(req.node.id.clone(), req.inputs);
+            Ok(NodeExecutionResult {
+                outputs,
+                ..NodeExecutionResult::default()
+            })
+        }
+    }
+
+    async fn run_with_scripted_agents(
+        graph: FlowGraph,
+        answers: &[(&'static str, &'static str)],
+    ) -> Result<
+        (
+            RunExecutionReport,
+            BTreeMap<NodeId, BTreeMap<PortId, FlowValue>>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let tmp = TempDir::new()?;
+        let agent = Arc::new(ScriptedAgent {
+            answers: answers.iter().copied().collect(),
+            given: Mutex::new(BTreeMap::new()),
+        });
+        let registered = Arc::clone(&agent);
+        let coordinator = FlowCoordinator::with_custom_executors(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: Arc::new(ScriptedHarnessAdapter::new(|_, _, _| async {
+                    Err(ContractError::InvalidInput(
+                        "no harness in this test".to_owned(),
+                    ))
+                })),
+                event_sink: Arc::new(NoopEventSink),
+            },
+            move |registry, _| {
+                registry.register(crate::executors::NodeKindKey::Agent, registered);
+            },
+        );
+        let report = coordinator
+            .execute_flow(
+                RunId::from("run-scripted"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                CancellationToken::new(),
+            )
+            .await?;
+        let given = agent.given.lock().await.clone();
+        Ok((report, given))
+    }
+
+    #[tokio::test]
+    async fn a_value_on_a_port_wins_over_a_skip_in_either_order_of_the_connections() -> TestResult {
+        use flow_contracts::PortDataType;
+
+        let ws = FlowValue::Workspace(base_workspace_snapshot(Path::new("/repo")));
+        let input = |id: &str, value: FlowValue| make_node(id, NodeKind::Input { value });
+        let edge = |id: &str, from: &str, port: &str| {
+            make_edge(
+                id,
+                from,
+                ports::INPUT_OUT,
+                "checker",
+                port,
+                EdgeKind::Forward,
+            )
+        };
+        let routed = [
+            edge("e_report", "owner_report", ports::HARNESS_IN_PROMPT),
+            edge("e_ws", "owner_ws", ports::HARNESS_IN_WORKSPACE),
+        ];
+        // "Not this card": a skip input per port type, as a card's run graph makes them.
+        let not_this_card = [
+            edge("e_skip_report", "skip_text", ports::HARNESS_IN_PROMPT),
+            edge("e_skip_ws", "skip_ws", ports::HARNESS_IN_WORKSPACE),
+        ];
+        let skip = |id: &str, ty: PortDataType| {
+            let mut node = input(id, FlowValue::Skip);
+            node.outputs.iter_mut().for_each(|p| p.data_type = ty);
+            node
+        };
+        for skip_first in [false, true] {
+            let edges = if skip_first {
+                not_this_card.iter().chain(&routed).cloned().collect()
+            } else {
+                routed.iter().chain(&not_this_card).cloned().collect()
+            };
+            let graph = FlowGraph {
+                id: FlowId::from("skip-and-value"),
+                name: "Skip and value".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    input("owner_report", FlowValue::Text("owner's report".to_owned())),
+                    input("owner_ws", ws.clone()),
+                    skip("skip_text", PortDataType::Text),
+                    skip("skip_ws", PortDataType::Workspace),
+                    make_harness("checker"),
+                ],
+                edges,
+                ui_meta: None,
+            };
+            let (report, given) = run_with_scripted_agents(graph, &[]).await?;
+            assert_eq!(
+                report.status,
+                RunStatus::Succeeded,
+                "skip first: {skip_first}"
+            );
+            let checker = given.get(&NodeId::from("checker"));
+            let port = |p: &str| checker.and_then(|i| i.get(&PortId::from(p))).cloned();
+            assert_eq!(
+                port(ports::HARNESS_IN_PROMPT),
+                Some(FlowValue::Text("owner's report".to_owned())),
+                "skip first: {skip_first}"
+            );
+            assert_eq!(
+                port(ports::HARNESS_IN_WORKSPACE),
+                Some(ws.clone()),
+                "skip first: {skip_first}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_shipped_teams_checker_reads_the_report_of_the_cards_developer() -> TestResult {
+        use flow_contracts::{FlowConfigFile, FlowEngineBackend as _, SessionCard};
+
+        use crate::session_engine::{routing::card_run_graph, slice_compiler::compile_turn_slice};
+
+        let cfg: FlowConfigFile = serde_json::from_str(include_str!(
+            "../../../definitions/flows/tpl_software_factory.json"
+        ))?;
+        let graph = crate::TurnRoundFlowEngine.compile_config_to_graph(&cfg)?;
+        let step = (graph.ui_meta.iter())
+            .flat_map(|m| m.turns.iter())
+            .find(|t| t.id.as_str() == "turn_3_impl")
+            .cloned()
+            .ok_or("no implementation step")?;
+        let card: SessionCard = serde_json::from_value(json!({"id":"crd_1","session_id":"ses_1",
+            "code":"C-1","title":"API","brief":"","column":"Backlog","group_name":null,
+            "folder_id":"fld_1","tags":[],"depends_on_codes":[],"assigned_agent_name":null,
+            "author_name":"PM","round":1,"iteration":0,"max_iterations":3,"size":"M",
+            "branch_name":null,"commits_count":0,"passed_qa_first_try":false,"sent_back_count":0,
+            "total_tokens":0,"updated_at_utc_ms":1,"owner_tag":"backend"}))?;
+        let entry = BTreeMap::from([
+            (
+                (
+                    NodeId::from("agent-pm"),
+                    PortId::from(ports::HARNESS_OUT_RESULT),
+                ),
+                FlowValue::Json(json!({"cards": [{"code": "C-1", "tag": "backend"}]})),
+            ),
+            (
+                (
+                    NodeId::from("agent-pm"),
+                    PortId::from(ports::HARNESS_OUT_WORKSPACE),
+                ),
+                FlowValue::Workspace(base_workspace_snapshot(Path::new("/repo"))),
+            ),
+        ]);
+        let run = card_run_graph(&graph, &step.id, &card);
+        let slice =
+            compile_turn_slice(&run, &step, &[], &entry, None).map_err(|e| format!("{e:?}"))?;
+        let report_text = "Backend: added the /login route; 4 tests pass.";
+        let (report, given) = run_with_scripted_agents(
+            slice.graph.clone(),
+            &[
+                ("agent-backend-dev", report_text),
+                ("agent-qa", r#"{"verdict":"approved"}"#),
+            ],
+        )
+        .await?;
+        assert_eq!(report.status, RunStatus::Succeeded);
+        assert!(!given.contains_key(&NodeId::from("agent-frontend-dev")));
+        let qa_prompt = given
+            .get(&NodeId::from("agent-qa"))
+            .and_then(|i| i.get(&PortId::from(ports::HARNESS_IN_PROMPT)));
+        assert_eq!(qa_prompt, Some(&FlowValue::Text(report_text.to_owned())));
+
+        // What QA's CLI is given: the node bound from its agent file, rendered with the static
+        // brief a card's run sets and the inputs QA received.
+        let profiles = [
+            include_str!("../../../definitions/agents/agt_starter_backend.json"),
+            include_str!("../../../definitions/agents/agt_starter_qa.json"),
+        ]
+        .map(serde_json::from_str::<flow_contracts::AgentConfigFile>)
+        .into_iter()
+        .map(|cfg| cfg.map(|c| crate::draft_agent_to_provisional_profile(&c, 1)))
+        .map(|p| p.map(|p| (p.id.clone(), p)))
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let binaries = (profiles.values())
+            .filter_map(|p| match &p.runtime {
+                flow_contracts::AgentRuntimeConfig::CliHarness { provider, .. } => {
+                    Some((provider.clone(), PathBuf::from("/fake/cli")))
+                }
+                flow_contracts::AgentRuntimeConfig::CustomProgram { .. } => None,
+            })
+            .collect();
+        let brief = BTreeMap::from([("brief".to_owned(), "The session's brief.".to_owned())]);
+        let bound = crate::bind_agent_nodes(
+            &slice.graph,
+            &profiles,
+            &AnyHarness,
+            &binaries,
+            None,
+            &brief,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let qa = bound.nodes.iter().find(|n| n.id.as_str() == "agent-qa");
+        let Some(NodeKind::Harness {
+            prompt_template,
+            static_vars,
+            ..
+        }) = qa.map(|n| &n.kind)
+        else {
+            return Err("agent-qa was not bound".into());
+        };
+        let qa_inputs = given
+            .get(&NodeId::from("agent-qa"))
+            .cloned()
+            .unwrap_or_default();
+        let vars = crate::project_rules::node_prompt_variables(static_vars.as_ref(), &qa_inputs);
+        let rendered = crate::project_rules::render_node_prompt(prompt_template, &vars);
+        assert!(rendered.contains("The session's brief."), "{rendered}");
+        assert!(rendered.contains(report_text), "{rendered}");
+        Ok(())
+    }
+
+    /// One harness class that answers to every harness id.
+    struct AnyHarness;
+
+    impl flow_contracts::CliHarnessBackend for AnyHarness {
+        fn harness_id(&self) -> flow_contracts::HarnessId {
+            flow_contracts::HarnessId::new("any")
+        }
+        fn class_name(&self) -> &'static str {
+            "AnyHarness"
+        }
+        fn display_name(&self) -> &'static str {
+            "Any"
+        }
+        fn binary_name(&self) -> &'static str {
+            "any"
+        }
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn build_agent_invocation_args(
+            &self,
+            _: &str,
+            _: Option<flow_contracts::EffortId>,
+            _: &str,
+            prompt: &str,
+            _: &[String],
+        ) -> Vec<String> {
+            vec![prompt.to_owned()]
+        }
+    }
+
+    impl flow_contracts::HarnessRegistry for AnyHarness {
+        fn get(
+            &self,
+            _: &flow_contracts::HarnessId,
+        ) -> Option<Arc<dyn flow_contracts::CliHarnessBackend>> {
+            Some(Arc::new(AnyHarness))
+        }
+        fn all(&self) -> Vec<Arc<dyn flow_contracts::CliHarnessBackend>> {
+            vec![Arc::new(AnyHarness)]
+        }
+        fn descriptor(
+            &self,
+            _: &flow_contracts::HarnessId,
+        ) -> Option<flow_contracts::HarnessDescriptor> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approval_pair_takes_its_false_edge_only_when_the_answer_cannot_be_read()
+    -> TestResult {
+        // (checker's answer, port of the true edge, port of the false edge, who gets work)
+        for (answer, true_port, false_port, want) in [
+            // One port, unreadable answer: the false edge, fail closed.
+            (
+                "Looks fine to me",
+                ports::HARNESS_OUT_TEXT,
+                ports::HARNESS_OUT_TEXT,
+                "dev",
+            ),
+            // Readable approval, but the true edge's port is empty (no JSON): nobody, as before.
+            (
+                "approved",
+                ports::HARNESS_OUT_RESULT,
+                ports::HARNESS_OUT_TEXT,
+                "",
+            ),
+        ] {
+            let mut to_ship = make_edge(
+                "e_ship",
+                "checker",
+                true_port,
+                "ship",
+                ports::HARNESS_IN_FEEDBACK,
+                EdgeKind::Forward,
+            );
+            to_ship.when = Some("approved == true".to_owned());
+            let mut to_dev = make_edge(
+                "e_dev",
+                "checker",
+                false_port,
+                "dev",
+                ports::HARNESS_IN_FEEDBACK,
+                EdgeKind::Forward,
+            );
+            to_dev.when = Some("approved == false".to_owned());
+            let graph = FlowGraph {
+                id: FlowId::from("approval-pair"),
+                name: "Approval pair".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node(
+                        "work",
+                        NodeKind::Input {
+                            value: FlowValue::Text("work".to_owned()),
+                        },
+                    ),
+                    make_harness("checker"),
+                    make_harness("ship"),
+                    make_harness("dev"),
+                ],
+                edges: vec![
+                    make_edge(
+                        "e_in",
+                        "work",
+                        ports::INPUT_OUT,
+                        "checker",
+                        ports::HARNESS_IN_PROMPT,
+                        EdgeKind::Forward,
+                    ),
+                    to_ship,
+                    to_dev,
+                ],
+                ui_meta: None,
+            };
+            let (report, given) = run_with_scripted_agents(graph, &[("checker", answer)]).await?;
+            assert_eq!(report.status, RunStatus::Succeeded, "{answer}");
+            let ran: Vec<&str> = ["ship", "dev"]
+                .into_iter()
+                .filter(|n| given.contains_key(&NodeId::from(*n)))
+                .collect();
+            assert_eq!(ran.join(","), want, "{answer}");
+        }
         Ok(())
     }
 }

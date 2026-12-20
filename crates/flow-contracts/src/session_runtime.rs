@@ -254,12 +254,65 @@ pub enum CardMoveReason {
     /// A taken-back card was put back on the Backlog.
     Requeued,
     /// A blocked card went back to its agent to fix what kept it from being done (a merge
-    /// that failed, a locked document it changed), and the card runs again.
+    /// that failed, a locked document it changed), and the card runs again. Also from Human
+    /// review, when the merge after an approval conflicted.
     SentBackToFix,
     /// What kept the card from being done is the user's to fix: it waits in Blocked.
     MergeBlocked,
     /// A person returned the card to the Backlog.
     Returned,
+    /// The card's unit started or was retried (from Backlog or Blocked to In progress).
+    Started,
+    /// The card's checker started (from In progress to To test).
+    Checking,
+    /// The checker rejected the card and its developer starts the next round (from To test to
+    /// In progress).
+    FindingsReturned,
+    /// The card left its loop approved and a step or gate still reviews it (to Human review).
+    PassedChecks,
+    /// The card's loop ended without approval and a card gate waits (to Human review).
+    ChecksNotPassed,
+    /// Not passed, with no card gate: the card runs again next round (to the Backlog).
+    NextRound,
+    /// The card's run or its output check failed (to Blocked).
+    Failed,
+    /// A person sent the card back at its card gate (from Human review to In progress).
+    SentBack,
+    /// A prerequisite of the selected card is Blocked, gone or has left the selection (to
+    /// Blocked).
+    PrerequisiteBlocked,
+}
+
+/// A node of the session's flow that works on cards now. Never stored: the session read
+/// derives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ActiveNodeState {
+    pub node_id: NodeId,
+    pub card_ids: Vec<CardId>,
+    pub active_count: u32,
+}
+
+/// How many of a per-card turn's selected cards are not done yet. Never stored: the session
+/// read derives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnCardProgress {
+    pub left: u32,
+    pub selected: u32,
+}
+
+/// One decision at a card's gate, as the card's review history shows it. Never stored: it is
+/// read from `session_gate_decisions`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardReviewEntry {
+    pub gate_id: GateId,
+    pub round: u32,
+    pub decision: GateDecision,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub decided_at_utc_ms: i64,
+    /// The commit that merged the card after an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
 }
 
 /// The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
@@ -1887,6 +1940,18 @@ mod tests {
         let session: crate::Session = serde_json::from_str(session)?;
         let entered = session.cards.iter().map(|c| c.column_entered_at_utc_ms);
         assert_eq!(entered.collect::<Vec<_>>(), vec![None]);
+        // WORK-01: the card's new marks and the read-only views are absent, and stay unwritten.
+        assert_eq!(session.active_nodes, None);
+        for card in &session.cards {
+            let marks = (card.conflict_retry_used, &card.folder_commits);
+            assert_eq!(marks, (None, &None));
+            let json = serde_json::to_string(card)?;
+            for key in ["conflict_retry_used", "folder_commits"] {
+                assert!(!json.contains(key), "{key} in {json}");
+            }
+        }
+        let written = serde_json::to_string(&session)?;
+        assert!(!written.contains("active_nodes"), "{written}");
         let old = r#"{"type":"card_moved","card_id":"crd_1","from":"InProgress","to":"Done","by":{"kind":"system"}}"#;
         let parsed: SessionEvent = serde_json::from_str(old)?;
         assert!(matches!(

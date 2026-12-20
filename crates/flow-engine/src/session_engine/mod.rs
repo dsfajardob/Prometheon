@@ -8,6 +8,7 @@
 pub mod appetite;
 pub mod appetite_plan;
 pub mod breakpoints;
+pub mod card_loop;
 pub mod cards;
 pub mod decide;
 pub mod delivery;

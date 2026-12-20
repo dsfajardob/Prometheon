@@ -153,6 +153,7 @@ async fn create_trigger(
     let now = state.triggers.now_utc_ms();
     let config = build_config(draft, id, project_id, (now, now))?;
     save_trigger(store.db(), &config).await?;
+    state.triggers.forget(&config.id);
     Ok((StatusCode::CREATED, Json(config)))
 }
 
@@ -235,7 +236,7 @@ async fn run_trigger(
     }
     let now = state.triggers.now_utc_ms();
     let (key, ctx) = call_context(&state, &req, now).await?;
-    if let Some(record) = fire(&state, &store, &config, key.clone(), &ctx, now).await? {
+    if let Some(record) = Box::pin(fire(&state, &store, &config, key.clone(), &ctx, now)).await? {
         return Ok(Json(record));
     }
     // A repeated key already fired: the answer is that firing.
@@ -406,6 +407,7 @@ async fn session_to_trigger(
     let now = state.triggers.now_utc_ms();
     let config = build_config(draft, id, project_id, (now, now))?;
     save_trigger(store.db(), &config).await?;
+    state.triggers.forget(&config.id);
     Ok((StatusCode::CREATED, Json(config)))
 }
 

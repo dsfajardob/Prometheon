@@ -844,6 +844,36 @@ async fn a_running_card_is_not_deleted() -> TestResult {
 #[cfg(unix)]
 #[tokio::test]
 async fn take_back_preview_refusals_record_restart_and_requeue() -> TestResult {
+    take_back_requeue_scenario().await
+}
+
+/// The same scenario on a thread with three quarters of a default thread's stack (1.5 MiB of
+/// 2), the session driver a task on its current-thread runtime: the deepest call chain the
+/// driver is known to take (a route's take back, requeue, reopen, `exec`, start of a run) keeps
+/// room in a debug build (WORK-10; it needed about 1.44 MiB when written).
+#[cfg(unix)]
+#[test]
+fn take_back_requeue_fits_in_three_quarters_of_a_thread_stack() -> TestResult {
+    let worker =
+        std::thread::Builder::new()
+            .stack_size(3 << 19)
+            .spawn(|| -> Result<(), String> {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                runtime
+                    .block_on(take_back_requeue_scenario())
+                    .map_err(|e| e.to_string())
+            })?;
+    match worker.join() {
+        Ok(result) => Ok(result?),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+#[cfg(unix)]
+async fn take_back_requeue_scenario() -> TestResult {
     use flow_contracts::{EventFilter, EventPayload, EventStore as _, SessionEvent};
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;

@@ -1839,6 +1839,7 @@ pub(crate) async fn create_session_as(
         updated_at_utc_ms: now,
         protected_documents: None,
         spec_unchecked: None,
+        active_nodes: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -3183,6 +3184,8 @@ async fn create_session_card_once(
         total_tokens: 0,
         updated_at_utc_ms: now,
         stopped_by: None,
+        conflict_retry_used: None,
+        folder_commits: None,
     };
 
     let code = card.code.clone();
@@ -3213,7 +3216,7 @@ async fn update_session_card(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    change_card(&state, &store, session, &card_id, req, None).await
+    Box::pin(change_card(&state, &store, session, &card_id, req, None)).await
 }
 
 /// A person's edit of one card. For a session with a flow its driver decides it on its own
@@ -3737,7 +3740,13 @@ async fn add_card_dependency(
     Json(req): Json<AddCardDependencyRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let code = req.prerequisite_code.trim().to_owned();
-    edit_card_dependencies(&state, id, card_id, CardDependencyEdit::Add(code)).await
+    Box::pin(edit_card_dependencies(
+        &state,
+        id,
+        card_id,
+        CardDependencyEdit::Add(code),
+    ))
+    .await
 }
 
 /// The card no longer waits for the card `depends_on_code`.
@@ -3745,7 +3754,13 @@ async fn remove_card_dependency(
     State(state): State<AppState>,
     AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
 ) -> Result<Json<Session>, Spec002ApiError> {
-    edit_card_dependencies(&state, id, card_id, CardDependencyEdit::Remove(code)).await
+    Box::pin(edit_card_dependencies(
+        &state,
+        id,
+        card_id,
+        CardDependencyEdit::Remove(code),
+    ))
+    .await
 }
 
 /// Saves one changed dependency as an edit of the card ([`change_card`]): the same rule, the
@@ -3775,7 +3790,15 @@ async fn edit_card_dependencies(
         later: None,
         preselected: None,
     };
-    change_card(state, &store, session, &card_id, req, Some(change)).await
+    Box::pin(change_card(
+        state,
+        &store,
+        session,
+        &card_id,
+        req,
+        Some(change),
+    ))
+    .await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -4274,6 +4297,8 @@ pub(crate) fn apply_card_drafts(
             total_tokens: 0,
             updated_at_utc_ms: now,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
         });
     }
 

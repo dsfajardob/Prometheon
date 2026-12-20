@@ -1005,7 +1005,7 @@ function parseAgentUiMetadata(
   };
 }
 
-function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
+export function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
   const rec = expectRecord(value, field);
   return {
     ...(rec['enabled'] !== undefined ? { enabled: expectBoolean(rec['enabled'], `${field}.enabled`) } : {}),

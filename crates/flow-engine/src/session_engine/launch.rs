@@ -209,6 +209,7 @@ pub fn build_turns_from_flow(
                 stopped_by: None,
                 spec_checks: None,
                 spec_unchecked: None,
+                card_progress: None,
             }
         })
         .collect()
