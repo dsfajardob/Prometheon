@@ -67,7 +67,7 @@ describe('new-session dialog pre-run estimate', () => {
     return preRun;
   }
 
-  it('shows the S, M and L ranges of the chosen flow with their provenance', async () => {
+  it('shows the S, M and L ranges of the chosen flow with their provenance, and that its cards are known after Planning', async () => {
     const preRun = open({ sizes: [card(), card({ size: 'M', provenance: { source: 'history', sample_count: 9 } }), card({ size: 'L' })] });
     const shown = await screen.findByTestId('new-session-estimate');
     expect(preRun).toHaveBeenCalledWith('flw_e', 'prj_e');
@@ -76,12 +76,15 @@ describe('new-session dialog pre-run estimate', () => {
       'S2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults',
       'M2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · From 9 finished cards',
       'L2 to 6 min · 20k to 80k tokens · $0.40 to $1.20 · Rough, from the harness defaults',
+      'The cards are known after Planning',
     ]);
   });
 
-  it('says the cards are known after Planning when the daemon returns no sizes', async () => {
+  it('shows nothing for a flow with no sizes (it never has cards), not that cards are known after Planning', async () => {
     open({ sizes: [] });
-    expect((await screen.findByTestId('new-session-estimate')).textContent).toBe('The cards are known after Planning');
+    await waitFor(() => { expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull(); });
+    expect(screen.queryByTestId('new-session-estimate')).toBeNull();
+    expect(screen.queryByText(/known after Planning/)).toBeNull();
   });
 
   it('reads nothing without a client of its own', () => {
@@ -105,7 +108,7 @@ describe('new-session dialog pre-run estimate', () => {
     const preRun = vi.fn(() => new Promise<PreRunEstimateResponse>((_resolve, reject) => { fail = reject; }));
     mount(preRun);
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_e' } });
-    expect(screen.getByTestId('new-session-estimate-loading').className).toContain('min-h-13');
+    expect(screen.getByTestId('new-session-estimate-loading').className).toContain('min-h-17.5');
     fail(new Error('down'));
     await waitFor(() => { expect(screen.queryByTestId('new-session-estimate-loading')).toBeNull(); });
     expect(screen.queryByTestId('new-session-estimate')).toBeNull();

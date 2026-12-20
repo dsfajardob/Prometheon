@@ -74,6 +74,8 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const boxRef = useRef<HTMLDivElement>(null);
   const actuals = useSessionActuals(session);
   const forecast = session.current_estimate ?? null;
+  // A card says it has no estimate only when the forecast estimates some card.
+  const estimatesSome = forecast !== null && Object.keys(forecast.cards).length > 0;
 
   // One read per change of the session (a dependency edit answers with the session), never polled.
   useEffect(() => { void useSessionStore.getState().loadPlan(session.id).then(setPlanError); }, [session]);
@@ -275,7 +277,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             : state === 'blocked' ? <AlertTriangle className="size-3.5 text-status-error" /> : null}
         </div>
         <p className="mt-1.5 font-medium leading-snug text-card-foreground">{card.title}</p>
-        <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={forecast !== null} className="mt-1.5" />
+        <CardEstimateLine card={card} numbers={cardNumbers(session, card.id, actuals)} hasForecast={estimatesSome} className="mt-1.5" />
         {card.folder_id ? (
           <span data-testid={`plan-card-folder-${card.code}`} className="mt-1.5 inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
             <Folder className="size-2.5" aria-hidden="true" />{folderLabel(card.folder_id)}
@@ -396,7 +398,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {openCard !== null ? (
         <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
           waitsFor={openCard.depends_on_codes} missingCodes={openCard.depends_on_codes.filter((code) => !byCode.has(code))}
-          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={forecast !== null}
+          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={estimatesSome}
           onRemoveMissing={(code) => { editDependency(openCard, code, true); }} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
           onSetLater={(value) => {
             // A card put off for later is no longer chosen.

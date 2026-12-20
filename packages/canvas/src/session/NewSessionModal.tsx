@@ -1641,12 +1641,13 @@ function NewSessionModalBody(
   );
 }
 
-/** Three `text-xs` lines (1rem each) with their 0.125rem gaps. */
-const ESTIMATE_BLOCK_CLASS = 'min-h-13 space-y-0.5';
+/** Four `text-xs` lines (1rem each) with their 0.125rem gaps. */
+const ESTIMATE_BLOCK_CLASS = 'min-h-17.5 space-y-0.5';
 
 /**
- * The S, M and L ranges of the chosen flow before a session starts. Their three lines' height is
- * held while the read is out, so the dialog does not shift; a failed read shows nothing.
+ * The S, M and L ranges of the chosen flow before a session starts, and that its cards are known
+ * after Planning. Their lines' height is held while the read is out, so the dialog does not
+ * shift; a failed read, and a flow with no sizes (it never has cards), show nothing.
  */
 function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly flowId: string; readonly projectId: string }): ReactElement | null {
   const { client, flowId, projectId } = props;
@@ -1658,9 +1659,7 @@ function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly fl
   }, [client, flowId, projectId]);
   if (sizes === 'failed') return null;
   if (sizes === 'loading') return <div data-testid="new-session-estimate-loading" aria-busy="true" className={ESTIMATE_BLOCK_CLASS} />;
-  if (sizes.length === 0) {
-    return <p data-testid="new-session-estimate" className={`${ESTIMATE_BLOCK_CLASS} text-xs text-muted-foreground`}>The cards are known after Planning</p>;
-  }
+  if (sizes.length === 0) return null;
   return (
     <div data-testid="new-session-estimate" className={ESTIMATE_BLOCK_CLASS}>
       {sizes.map((e) => (
@@ -1669,6 +1668,7 @@ function PreRunEstimate(props: { readonly client: EstimateApiClient; readonly fl
           <EstimateRanges estimate={e} />
         </p>
       ))}
+      <p className="text-xs text-muted-foreground">The cards are known after Planning</p>
     </div>
   );
 }
