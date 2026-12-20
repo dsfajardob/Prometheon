@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 646 | 357 | **55%** | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 196 | 42 | 21% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 646 | 358 | **55%** | 10 epics on `dev` | — |
+| **Line A** (Claude Code) | 196 | 43 | 22% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
-| 008 Card completion | 47 | 6 | 13% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 47 | 7 | 15% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
 | 012 Run visibility | 52 | 0 | 0% | PINS can start (B3) |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 0 | 0% | can start (B1) |
@@ -64,7 +64,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A2 | 008 | BOARD (01, 02, 02B, 02C, 03) | 5 | 2 | 40% | BOARD-01 and 02 merged (26405961); 02B in progress (return to Backlog, no move by PATCH); after it the daemon part goes into the epic behind a full gate and a review, so that WORK-01 and DIFF-03 can start; then 02C and 03 | feature/EPC-008-BOARD | 2026-12-20 |
 | A2 | 008 | WORK (01-08) | 8 | 1 | 13% | WORK-07 merged (153615e1); WORK-08 in progress (the trigger tick's folder lock: a carried defect that needs nothing from BOARD); rows 01-06 rewritten from the design pass, WORK-01 follows BOARD-02 in the epic | feature/EPC-008-WORK | 2026-12-20 |
-| A2 | 008 | QA (01-04) | 4 | 0 | 0% | QA-03 in its fix run; QA-04 added from its review (a text handed over on a connected port is dropped when the prompt names the brief: the general rule); QA-01 follows WORK-01 | feature/EPC-008-QA | 2026-12-20 |
+| A2 | 008 | QA (01-04) | 4 | 1 | 25% | QA-03 merged (9b910133); QA-04 in progress (a text handed over on a connected port reaches a prompt that names the brief); QA-01 follows WORK-01 | feature/EPC-008-QA | 2026-12-20 |
 | A2 | 008 | DIFF | 5 | 3 | 60% | DIFF-01, 02 and 04 merged (33f24ad6); DIFF-03 (the routes) waits for BOARD-02B in the epic, DIFF-05 (the wiring) for DIFF-03 and BOARD-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | A2 | 008 | REVIEW (01-05) | 5 | 0 | 0% | rows rewritten (a review gate per card, Human Review, one conflict retry, the history, the team's Review step, the review panel) | — | 2026-12-20 |
 | A2 | 008 | COMMENT (H2) | 3 | 0 | 0% | queued | — | |
@@ -131,7 +131,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | DIFF-01 | A | merged (5e98314f): the card diff wire types and `card_file_views` (workspace schema 32) | green (fast with Rust) | SHIP, no required finding; its remarks are in the rows of DIFF-02 and DIFF-03 | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-02 | A | merged: `card_diff`, `file_lines`, `file_raw` read Git objects only; nothing from the request or the repository's config becomes an option or starts a program; output capped while read; a stable patch hash | green (fast with Rust, both commits) | FIX, three required findings (a program `check-attr` could start, an unbounded read, an unstable hash), fixed in one run with a test for each, checked by the orchestrator | feature/EPC-008-DIFF | 2026-12-20 |
 | DIFF-04 | A | merged (33f24ad6): `CardDiffViewer` takes everything as props; what was loaded for a file is keyed by the two commits, the patch hash and the path | green (fast, on the first commit and on the fix: tsc, oxlint, vitest 388; +505 non-test lines, over the ~400 target) | FIX (4 required: an older diff's loaded lines on a newer one, a sticky error, split-view overlap, missing tests), fixed in one run and checked | feature/EPC-008-DIFF | 2026-12-20 |
-| QA-03 | A | fix run (Opus): the report reached the checker's port but not its command line (its prompt names the brief and no port), fixed in the flow file with a prompt for that node; the approval pair no longer fires when an edge's own port is empty | green before the fix (fast with Rust; the daemon's whole suite also ran on the commit: 85 binaries ok) | FIX: 2 required | task/QA-03 in .worktrees/QA-03 (c159e6eb) | 2026-12-20 |
+| QA-03 | A | merged (9b910133): a value beats a Skip on one port; the team's developers hand their report to the checker and its prompt names it (flow version 3); one reader of a verdict in conditions, an approval pair with no readable answer takes its false branch | green (fast with Rust, on both commits; the daemon's whole suite on the first, its four team suites on the fix) | FIX (2 required: the report reached the port but not the command line; the pair fired on an empty port), fixed in one run and checked | feature/EPC-008-QA | 2026-12-20 |
+| QA-04 | A | implementing (Opus): one binder rule appends the port's placeholder when a connection feeds a prompt that names only the brief; never the same text twice | — | — | task/QA-04 in .worktrees/QA-04 | 2026-12-20 |
 | WORK-08 | A | implementing (Opus): the trigger tick opens a store for writing only when a trigger is due and lets go after; its reads keep no store open | — | — | task/WORK-08 in .worktrees/WORK-08 | 2026-12-20 |
 
 ## 7. Waiting on the user
