@@ -39,14 +39,14 @@ pub enum BackupValidationError {
         app_schema_version: u32,
         app_version: String,
     },
-    MissingPayloadHash,
+    InvalidPayloadHash,
     UnsafeEntryPath {
         path: String,
     },
     DuplicateEntryPath {
         path: String,
     },
-    MissingEntryHash {
+    InvalidEntryHash {
         path: String,
     },
     TotalBytesMismatch {
@@ -88,16 +88,19 @@ impl fmt::Display for BackupValidationError {
                     .map(|v| format!(" (written by Prometheon {v})"))
                     .unwrap_or_default()
             ),
-            Self::MissingPayloadHash => f.write_str("backup manifest is missing payload_blake3"),
+            Self::InvalidPayloadHash => {
+                f.write_str("backup manifest payload_blake3 must be 64 lowercase hex characters")
+            }
             Self::UnsafeEntryPath { path } => {
                 write!(f, "backup entry path '{path}' is not a safe relative path")
             }
             Self::DuplicateEntryPath { path } => {
                 write!(f, "backup manifest contains duplicate entry path '{path}'")
             }
-            Self::MissingEntryHash { path } => {
-                write!(f, "backup entry '{path}' is missing blake3_hash")
-            }
+            Self::InvalidEntryHash { path } => write!(
+                f,
+                "backup entry '{path}' blake3_hash must be 64 lowercase hex characters"
+            ),
             Self::TotalBytesMismatch {
                 declared_bytes,
                 computed_bytes: Some(computed),
@@ -170,14 +173,14 @@ pub fn validate_backup_manifest(
         }
     };
 
-    if manifest.payload_blake3.as_str().trim().is_empty() {
-        return Err(BackupValidationError::MissingPayloadHash);
+    if !is_valid_blake3_hex(manifest.payload_blake3.as_str()) {
+        return Err(BackupValidationError::InvalidPayloadHash);
     }
 
     let mut manifest_paths = BTreeSet::new();
     let mut computed_bytes: u64 = 0;
     for entry in &manifest.entries {
-        if !is_safe_relative_path(&entry.path) {
+        if !is_canonical_archive_path(&entry.path) {
             return Err(BackupValidationError::UnsafeEntryPath {
                 path: entry.path.clone(),
             });
@@ -187,8 +190,8 @@ pub fn validate_backup_manifest(
                 path: entry.path.clone(),
             });
         }
-        if entry.blake3_hash.as_str().trim().is_empty() {
-            return Err(BackupValidationError::MissingEntryHash {
+        if !is_valid_blake3_hex(entry.blake3_hash.as_str()) {
+            return Err(BackupValidationError::InvalidEntryHash {
                 path: entry.path.clone(),
             });
         }
@@ -229,6 +232,17 @@ pub fn validate_backup_manifest(
     })
 }
 
+fn is_valid_blake3_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_canonical_archive_path(path: &str) -> bool {
+    is_safe_relative_path(path)
+        && path == path.trim()
+        && !path.contains('\\')
+        && !path.split('/').any(|seg| seg.is_empty() || seg == ".")
+}
+
 /// Returns `true` when the opt-in daily backup schedule is enabled and at least 24 hours
 /// ([`DAILY_BACKUP_INTERVAL_MS`]) have elapsed since the last backup (or no backup has run yet).
 #[must_use]
@@ -250,11 +264,16 @@ mod tests {
 
     use super::*;
 
+    const VALID_ENTRY_HASH: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const VALID_PAYLOAD_HASH: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn entry(path: &str, size_bytes: u64) -> BackupArchiveEntry {
         BackupArchiveEntry {
             path: path.to_owned(),
             category: StorageUsageCategory::Database,
-            blake3_hash: Blake3Hash::new("abc123"),
+            blake3_hash: Blake3Hash::new(VALID_ENTRY_HASH),
             size_bytes,
         }
     }
@@ -267,7 +286,7 @@ mod tests {
             created_at_utc_ms: 1_700_000_000_000,
             project_id: Some(ProjectId::new("prj_demo")),
             workspace_name: Some("demo".into()),
-            payload_blake3: Blake3Hash::new("payload_hash"),
+            payload_blake3: Blake3Hash::new(VALID_PAYLOAD_HASH),
             total_bytes: 300,
             counts: BackupContentCounts {
                 sessions: 3,
@@ -383,13 +402,55 @@ mod tests {
             (
                 "empty_payload_hash",
                 with(|m| m.payload_blake3 = Blake3Hash::new("  ")),
-                BackupValidationError::MissingPayloadHash,
+                BackupValidationError::InvalidPayloadHash,
+            ),
+            (
+                "short_payload_hash",
+                with(|m| m.payload_blake3 = Blake3Hash::new("abc123")),
+                BackupValidationError::InvalidPayloadHash,
+            ),
+            (
+                "upper_payload_hash",
+                with(|m| {
+                    m.payload_blake3 = Blake3Hash::new(
+                        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+                    )
+                }),
+                BackupValidationError::InvalidPayloadHash,
             ),
             (
                 "unsafe_path",
                 with(|m| m.entries = vec![entry("../.env", 300)]),
                 BackupValidationError::UnsafeEntryPath {
                     path: "../.env".into(),
+                },
+            ),
+            (
+                "dot_prefix_path",
+                with(|m| m.entries = vec![entry("./store.db", 300)]),
+                BackupValidationError::UnsafeEntryPath {
+                    path: "./store.db".into(),
+                },
+            ),
+            (
+                "trailing_space_path",
+                with(|m| m.entries = vec![entry("store.db ", 300)]),
+                BackupValidationError::UnsafeEntryPath {
+                    path: "store.db ".into(),
+                },
+            ),
+            (
+                "backslash_path",
+                with(|m| m.entries = vec![entry("dir\\a", 300)]),
+                BackupValidationError::UnsafeEntryPath {
+                    path: "dir\\a".into(),
+                },
+            ),
+            (
+                "double_slash_path",
+                with(|m| m.entries = vec![entry("dir//a", 300)]),
+                BackupValidationError::UnsafeEntryPath {
+                    path: "dir//a".into(),
                 },
             ),
             (
@@ -407,7 +468,21 @@ mod tests {
                         ..entry("store.db", 300)
                     }]
                 }),
-                BackupValidationError::MissingEntryHash {
+                BackupValidationError::InvalidEntryHash {
+                    path: "store.db".into(),
+                },
+            ),
+            (
+                "nonhex_entry_hash",
+                with(|m| {
+                    m.entries = vec![BackupArchiveEntry {
+                        blake3_hash: Blake3Hash::new(
+                            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+                        ),
+                        ..entry("store.db", 300)
+                    }]
+                }),
+                BackupValidationError::InvalidEntryHash {
                     path: "store.db".into(),
                 },
             ),
