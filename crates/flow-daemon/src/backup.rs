@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use flow_contracts::{
@@ -429,6 +429,69 @@ fn default_backup_path(paths: &WorkspacePaths, prefix: &str) -> PathBuf {
     paths.root.join(BACKUPS_DIR_NAME).join(file)
 }
 
+fn validate_backup_destination(
+    paths: &WorkspacePaths,
+    dest: &Path,
+) -> Result<PathBuf, DaemonError> {
+    if dest.file_name().is_none() || dest.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(bad(
+            "backup destination must be a direct file path without '..'",
+        ));
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| DaemonError::BadRequest("destination has no parent".into()))?;
+    if let Ok(meta) = std::fs::symlink_metadata(dest)
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+    {
+        return Err(bad("backup destination must be a regular non-symlink file"));
+    }
+    let store_real = std::fs::canonicalize(&paths.root).ok();
+    let backups_dir = paths.root.join(BACKUPS_DIR_NAME);
+    let inside_store = dest.starts_with(&paths.root)
+        || store_real.as_ref().is_some_and(|root| {
+            parent
+                .ancestors()
+                .find_map(|a| std::fs::canonicalize(a).ok())
+                .is_some_and(|anc| anc.starts_with(root))
+        });
+    if inside_store {
+        no_symlink(&backups_dir, "backups directory")?;
+        let backups_real = std::fs::canonicalize(&backups_dir).ok();
+        let in_backups = dest.starts_with(&backups_dir)
+            || backups_real.as_ref().is_some_and(|bd| {
+                parent
+                    .ancestors()
+                    .find_map(|a| std::fs::canonicalize(a).ok())
+                    .is_some_and(|anc| anc.starts_with(bd))
+            });
+        if !in_backups {
+            return Err(bad(
+                "backup destination inside .prometheon must be under .prometheon/backups",
+            ));
+        }
+        // Check ancestors strictly between backups_dir and dest for symlinks.
+        let mut cur = parent;
+        while cur != backups_dir && cur != paths.root && cur != paths.workspace_root {
+            if let Ok(m) = std::fs::symlink_metadata(cur)
+                && m.file_type().is_symlink()
+            {
+                return Err(bad("backup destination parent must not be a symlink"));
+            }
+            let Some(next) = cur.parent() else { break };
+            cur = next;
+        }
+    } else if let Ok(m) = std::fs::symlink_metadata(parent)
+        && m.file_type().is_symlink()
+        && parent != Path::new("/tmp")
+        && parent != Path::new("/var")
+    {
+        return Err(bad("backup destination parent must not be a symlink"));
+    }
+    Ok(parent.to_path_buf())
+}
+
 /// Builds a single-file BLAKE3-verified, `0600`, credential-free workspace backup archive.
 pub async fn create_workspace_backup(
     paths: &WorkspacePaths,
@@ -443,9 +506,7 @@ pub async fn create_workspace_backup(
             default_backup_path(paths, "backup")
         }
     };
-    let parent = dest
-        .parent()
-        .ok_or_else(|| DaemonError::BadRequest("destination has no parent".into()))?;
+    let parent = validate_backup_destination(paths, &dest)?;
     let mut entries = Vec::new();
     let mut meta = WorkspaceSnapshotMeta {
         schema_version: u32::try_from(WORKSPACE_SCHEMA_VERSION).unwrap_or(0),

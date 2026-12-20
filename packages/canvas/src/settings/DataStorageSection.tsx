@@ -105,11 +105,11 @@ function PathRow(props: { readonly label: string; readonly description: string; 
   );
 }
 
-function TargetSelector(props: { readonly id: string; readonly targets: readonly WorkspaceTarget[]; readonly active: WorkspaceTarget | null; readonly onChange: (key: string) => void }): ReactElement | null {
-  const { id, targets, active, onChange } = props;
+function TargetSelector(props: { readonly id: string; readonly targets: readonly WorkspaceTarget[]; readonly active: WorkspaceTarget | null; readonly disabled?: boolean; readonly onChange: (key: string) => void }): ReactElement | null {
+  const { id, targets, active, disabled = false, onChange } = props;
   if (active === null) return null;
   if (targets.length === 1) return <p className="text-muted-foreground">Project: <span className="font-medium text-foreground">{active.label}</span></p>;
-  return <NativeSelect id={id} label="Project" value={active.key} testId={id} options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={onChange} />;
+  return <NativeSelect id={id} label="Project" value={active.key} disabled={disabled} testId={id} options={targets.map((t) => ({ value: t.key, label: t.label }))} onChange={onChange} />;
 }
 
 /** Data and storage: disk usage, workspace backup/restore, settings export/import, and reset. */
@@ -377,7 +377,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             <DialogDescription>Writes a single BLAKE3-verified archive with workspace state only — no credentials or environment values.</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4 text-xs">
-            <TargetSelector id="settings-backup-workspace" targets={targets} active={activeTarget} onChange={setSelectedKey} />
+            <TargetSelector id="settings-backup-workspace" targets={targets} active={activeTarget} disabled={backup.busy} onChange={setSelectedKey} />
             <div className="flex flex-col gap-1">
               <label htmlFor="settings-backup-destination" className="text-xs font-medium text-foreground">Destination file</label>
               <div className="flex items-center gap-2">
@@ -413,7 +413,7 @@ export default function DataStorageSection(props: SettingsSectionProps): ReactEl
             <DialogDescription>Previews every replaced record and file before modifying the workspace.</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 px-5 py-4 text-xs">
-            <TargetSelector id="settings-restore-workspace" targets={targets} active={activeTarget} onChange={(v): void => { setSelectedKey(v); setRestore((r) => ({ ...r, preview: null, error: null, conflict: null })); }} />
+            <TargetSelector id="settings-restore-workspace" targets={targets} active={activeTarget} disabled={restore.busy} onChange={(v): void => { setSelectedKey(v); setRestore((r) => ({ ...r, preview: null, error: null, conflict: null })); }} />
             <div className="flex flex-col gap-1">
               <label htmlFor="settings-restore-path" className="text-xs font-medium text-foreground">Backup archive path</label>
               <div className="flex items-center gap-2">

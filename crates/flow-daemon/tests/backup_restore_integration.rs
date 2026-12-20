@@ -369,3 +369,42 @@ async fn usage_scanner_reports_exact_category_bytes_and_skips_symlinks() -> Test
     assert_eq!((usage.total_bytes, usage.total_files), (2198, 7));
     Ok(())
 }
+
+#[tokio::test]
+async fn backup_destination_refuses_live_store_files_directories_and_parent_traversal() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let paths = WorkspacePaths::of(&tmp.path().join("ws"));
+    std::fs::create_dir_all(&paths.root)?;
+    std::fs::write(&paths.store_db, b"live-db-sentinel")?;
+    let existing_dir = tmp.path().join("existing_dir");
+    std::fs::create_dir_all(&existing_dir)?;
+    let cases = [
+        paths.store_db.clone(),
+        paths.root.join("settings.json"),
+        existing_dir,
+        tmp.path()
+            .join("sub")
+            .join("..")
+            .join("out.prometheon-backup"),
+    ];
+    for dest in cases {
+        let res = create_workspace_backup(
+            &paths,
+            CreateBackupOptions {
+                project_id: None,
+                workspace_name: None,
+                destination: Some(dest.clone()),
+            },
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "expected refusal for destination {}",
+            dest.display()
+        );
+    }
+    assert_eq!(std::fs::read(&paths.store_db)?, b"live-db-sentinel");
+    assert!(!paths.root.join("backups").exists());
+    Ok(())
+}

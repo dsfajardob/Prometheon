@@ -345,7 +345,10 @@ pub async fn run_daily_backup_tick(
             }
         }
     }
-    let _ = update_daily_backup_schedule(state, |s| s.last_backup_at_utc_ms = Some(now_ms)).await?;
+    if report.failed == 0 || !report.backed_up.is_empty() {
+        let _ =
+            update_daily_backup_schedule(state, |s| s.last_backup_at_utc_ms = Some(now_ms)).await?;
+    }
     Ok(report)
 }
 
