@@ -116,11 +116,14 @@ export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
               </tr>
               {said.length > 0 ? (
                 <tr><td colSpan={arms.length + 1} className="pb-3">
-                  {said.map((v) => (
+                  {said.map((v) => {
+                    const judgeLabel = agentName(v.judge_agent_id);
+                    const unknownJudge = judgeLabel === v.judge_agent_id;
+                    return (
                     <div key={v.judge_run_id} className="space-y-1 rounded-md bg-muted/50 p-2 text-xs" data-testid="lab-verdict">
                       <p>
                         <span className="font-medium">The judge&apos;s verdict</span>{' '}
-                        <span className="text-muted-foreground">{agentName(v.judge_agent_id)}</span>{': '}
+                        <span className={unknownJudge ? 'font-mono text-muted-foreground' : 'text-muted-foreground'}>{judgeLabel}</span>{': '}
                         {v.outcome.kind === 'winner' ? `${armLabel(v.outcome.arm)} is better` : v.outcome.kind === 'tie' ? 'a tie' : `no verdict (${v.outcome.reason})`}
                         {` (${armLabel(v.compared[0])} against ${armLabel(v.compared[1])})`}
                       </p>
@@ -131,7 +134,8 @@ export function ExperimentMatrix(props: ExperimentMatrixProps): ReactElement {
                         </p>
                       )))}
                     </div>
-                  ))}
+                    );
+                  })}
                 </td></tr>
               ) : null}
             </Fragment>

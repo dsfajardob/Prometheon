@@ -37,6 +37,10 @@ describe('Prompt Lab rubric and scores (1440x900)', () => {
     expect(screen.queryAllByTestId('lab-rubric-row')).toHaveLength(rubric === null ? 0 : 1);
     fireEvent.click(screen.getByTestId('lab-rubric-add'));
     const row = within(screen.getAllByTestId('lab-rubric-row').at(-1) ?? document.body);
+    // Blank/whitespace criterion label disables Save.
+    expect(screen.getByTestId('lab-rubric-save')).toHaveProperty('disabled', true);
+    fireEvent.change(row.getByLabelText('Criterion'), { target: { value: '   ' } });
+    expect(screen.getByTestId('lab-rubric-save')).toHaveProperty('disabled', true);
     fireEvent.change(row.getByLabelText('Criterion'), { target: { value: ' Tone ' } });
     fireEvent.change(row.getByLabelText('Weight'), { target: { value: '1.5' } });
     fireEvent.click(row.getByLabelText('Must pass'));
@@ -101,5 +105,74 @@ describe('Prompt Lab rubric and scores (1440x900)', () => {
     expect(client.startJudge).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('lab-confirm'));
     await waitFor(() => { expect(client.startJudge).toHaveBeenCalledWith('exp1', { judge_agent_id: 'a1', confirmed_preflight_hash: 'hj' }); });
+  });
+
+  it('asks for confirmation before a rubric save drops verdicts, shows loading/error/zero dashes, and keeps the newest scores response', async () => {
+    const onSave = vi.fn();
+    render(<RubricEditor rubric={RUBRIC} disabled={false} hasVerdicts onSave={onSave} />);
+    fireEvent.click(screen.getByTestId('lab-rubric-add'));
+    const row = within(screen.getAllByTestId('lab-rubric-row').at(-1) ?? document.body);
+    fireEvent.change(row.getByLabelText('Criterion'), { target: { value: 'Style' } });
+    fireEvent.click(screen.getByTestId('lab-rubric-save'));
+    expect(screen.getByTestId('lab-rubric-drop-dialog')).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('lab-rubric-drop-cancel'));
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('lab-rubric-save'));
+    fireEvent.click(screen.getByTestId('lab-rubric-drop-confirm'));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // Separate loading and failed lines.
+    render(<ScoreSummary scores={[]} variants={EXP.variants} rubric={RUBRIC} loading />);
+    expect(screen.getByTestId('lab-scores-loading').textContent).toBe('Loading scores…');
+    cleanup();
+    render(<ScoreSummary scores={[]} variants={EXP.variants} rubric={RUBRIC} error="boom" />);
+    expect(screen.getByTestId('lab-scores-error').textContent).toContain('boom');
+    cleanup();
+
+    // Em dash for zero counts (judge, marks, tokens).
+    const zeroRow = score({
+      judge_wins: 0, judge_losses: 0, judge_ties: 0, marks_good: 0, marks_bad: 0,
+      tokens: { input_tokens: 0, output_tokens: 0 },
+    });
+    render(<ScoreSummary scores={[zeroRow]} variants={EXP.variants} rubric={RUBRIC} />);
+    const titles = screen.getAllByText('—').map((el) => el.getAttribute('title'));
+    expect(titles).toContain('No judge compared this version yet');
+    expect(titles).toContain('No outputs marked yet');
+    expect(titles).toContain('No token usage recorded yet');
+    cleanup();
+
+    // Newest-response-wins in PromptLabPage scores loading.
+    let resolveFirst: (rows: readonly VariantScore[]) => void = () => undefined;
+    let resolveSecond: (rows: readonly VariantScore[]) => void = () => undefined;
+    const scores = vi.fn<PromptLabClient['scores']>()
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+    const client: PromptLabClient = {
+      listTargets: vi.fn(() => Promise.resolve([])),
+      listExperiments: vi.fn(() => Promise.resolve([{ experiment_id: 'exp1', name: 'Brevity', target: EXP.target, case_count: 1, variant_count: 1, created_at_utc_ms: 1, running: false }])),
+      createExperiment: vi.fn((e: LabExperiment) => Promise.resolve(e)),
+      getExperiment: vi.fn(() => Promise.resolve({ experiment: EXP, cells: [], marks: [], verdicts: [], running: false })),
+      putCase: vi.fn(() => Promise.resolve(EXP)), deleteCase: vi.fn(() => Promise.resolve(EXP)), putVariant: vi.fn(() => Promise.resolve(EXP)), deleteVariant: vi.fn(() => Promise.resolve(EXP)),
+      preflight: vi.fn(), start: vi.fn(), judgePreflight: vi.fn(), startJudge: vi.fn(), cancel: vi.fn(),
+      putMark: vi.fn(), putRubric: vi.fn(() => Promise.resolve(EXP)), scores, readOutput: vi.fn(),
+      follow: vi.fn(() => (): void => undefined), promptHistory: vi.fn(() => Promise.resolve([])), restoreVersion: vi.fn(() => Promise.resolve()), adoptVariant: vi.fn(),
+    };
+    const Page = createPromptLabUi(client).components[PROMPT_LAB_SURFACE];
+    if (Page === undefined) throw new Error('no page');
+    const host: PluginHostApi = { loadData: vi.fn(), runAction: vi.fn(), loadTraces: vi.fn(), openSurface: vi.fn() };
+    render(<Page pluginId="prompt-lab" surface={{ id: 'lab', title: 'Prompt Lab', slot: 'app_page', view: 'text', data_file: 'lab.json' }} scope={{ kind: 'app' }} host={host} />);
+    await screen.findByRole('option', { name: 'Brevity' });
+    fireEvent.change(screen.getByTestId('lab-experiment'), { target: { value: 'exp1' } });
+    await screen.findByTestId('lab-scores-loading');
+    // Trigger a second scores fetch before the first settles.
+    fireEvent.click(screen.getByTestId('lab-rubric-save'));
+    await waitFor(() => { expect(scores).toHaveBeenCalledTimes(2); });
+    resolveSecond([score({ cases: 9 })]);
+    await waitFor(() => { expect(screen.getByTestId('lab-score-row').textContent).toContain('9'); });
+    resolveFirst([score({ cases: 1 })]);
+    await waitFor(() => { expect(screen.getByTestId('lab-score-row').textContent).toContain('9'); });
+    expect(screen.getByTestId('lab-score-row').textContent).not.toContain('Current version1');
   });
 });

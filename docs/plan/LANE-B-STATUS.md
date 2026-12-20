@@ -4,7 +4,7 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 finishing (`B0-00`, `B0-01`, `B0-06`, `B0-02`, `B0-04`, `B0-05`, `B0-03A`, `B0-03B` done; `B0-03C` gating; next: B1 EPC-010).
+- B0 complete (9/9). Starting B1 EPC-010 (`GRAPHSEARCH`: `KNOW-01`..`KNOW-04`).
 - No sub-agents running.
 
 ## Done on lane-b
@@ -15,7 +15,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 - `B0-04` — Added Tauri `on_download` handler (pure URL/path guards + unit tests) and deferred blob URL revoke in `DataStorageSection.tsx` (`--fast` gate exit 0 incl. `flow-tauri`; `66221955`).
 - `B0-05` — Trigger follow-ups: `day_zones` boundary inheritance, 7-day chunked bounded `missed_slots` offset probes, `preexisting_files` metadata-only `ctime` guard + Unix test, `SessionWorkspace` dropped-attachment toast + test (spring-forward test already existed on `dev`); `--fast` gate exit 0 (`e5159dd6`).
 - `B0-03A` — Prompt Lab backend: `PluginRefusal::PluginUninstalling`, fenced judge prompt outputs, `PUT /limits` + `labApiClient.putLimits`, label-only rename keeps outputs, `adopt` `before: null` when history write did not record a new revision, global agent `Original` baseline recorded only after save succeeds (`--fast` gate exit 0 incl. Specta; `51ab6a06`).
-- `B0-03B` — Prompt Lab backend integration tests covering plugin-off during limit hold, `put_mark` 409/`no_such_cell`, label-only rename & `PUT /limits`, `plugin_uninstalling` 409, `adopt` `before: null`, and failed global save writing no baseline (`--fast` gate exit 0; merged in this commit).
+- `B0-03B` — Prompt Lab backend integration tests covering plugin-off during limit hold, `put_mark` 409/`no_such_cell`, label-only rename & `PUT /limits`, `plugin_uninstalling` 409, `adopt` `before: null`, and failed global save writing no baseline (`--fast` gate exit 0; `1dfd4642`).
+- `B0-03C` — Prompt Lab UI: editable limits, mono unknown judge id, `AlertDialog` guard before rubric save drops verdicts, separate loading/error lines + em dash for zero counts + newest-response-wins guard (`--fast` gate exit 0; merged in this commit).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
@@ -33,8 +34,8 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
-| B0 | — | Setup, flaky tests, backlog | ~9 | 8 | 89% | in progress | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | queued | now | 2026-12-19 |
+| B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 0 | 0% | in progress | now | 2026-12-19 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
@@ -54,7 +55,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| B0-03C | B | gate | — | — | task/B0-03C | 2026-12-19 |
+| KNOW-01 | B | queued | — | — | feature/EPC-010-GRAPHSEARCH | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.

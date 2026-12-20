@@ -207,4 +207,25 @@ describe('Prompt Lab workbench (1440x900)', () => {
     if (ui === undefined) throw new Error('not registered');
     expect(Object.keys((await loadPluginUi(ui)).components)).toEqual([PROMPT_LAB_SURFACE, AGENT_LAB_SURFACE]);
   });
+
+  it('renders an unknown judge id in mono and saves editable lab limits', async () => {
+    const putLimits = vi.fn<NonNullable<PromptLabClient['putLimits']>>(() => Promise.resolve(EXP));
+    const firstVerdict = view().verdicts[0];
+    if (firstVerdict === undefined) throw new Error('missing verdict');
+    const unknownVerdict = { ...firstVerdict, judge_agent_id: 'agt_missing_judge' };
+    const { client } = fake({
+      putLimits,
+      getExperiment: vi.fn(() => Promise.resolve(view({ verdicts: [unknownVerdict] }))),
+    });
+    await openLab(client);
+    const judgeNode = screen.getByTestId('lab-verdict').querySelector('span.font-mono');
+    expect(judgeNode?.textContent).toBe('agt_missing_judge');
+
+    fireEvent.change(screen.getByTestId('lab-limits-max-runs'), { target: { value: '20' } });
+    fireEvent.change(screen.getByTestId('lab-limits-max-tokens'), { target: { value: '500000' } });
+    fireEvent.click(screen.getByTestId('lab-save-limits'));
+    await waitFor(() => {
+      expect(putLimits).toHaveBeenCalledWith('exp1', expect.objectContaining({ max_runs: 20, max_estimated_tokens: 500000 }));
+    });
+  });
 });
