@@ -8,7 +8,8 @@
 
 //! The driver keeps card run spans and the session estimate over a fake CLI: the first
 //! estimate is kept once while the current one follows the cards, 3 Done cards of a size turn
-//! rough harness defaults into history, and a gate wait between two runs of a card is no work.
+//! rough harness defaults into history, and neither a gate wait between two runs of a card nor
+//! a wait for a run slot is work. A card moved on the Board becomes history and stops being it.
 
 mod support;
 
@@ -88,8 +89,9 @@ async fn wait_for(
 }
 
 /// The daemon with a Hermes that prints `cards` for the plan step, waits for the file `go`
-/// from its `hold`-th build run on (`0`: never), and a flow plan → build (per card) → the `steps` after it;
-/// returns the daemon and the launched session's id.
+/// from its `hold`-th build run on (`0`: never), and a flow plan → build (per card) → the `steps` after it
+/// (a step `build` among them replaces the default one); returns the daemon and the launched
+/// session's id.
 async fn launch(
     dirs: &Dirs,
     (cards, hold): (&str, usize),
@@ -137,7 +139,9 @@ async fn launch(
         json!({"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"}),
         json!({"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}),
     ];
-    turns.extend(steps.as_array().into_iter().flatten().cloned());
+    let steps: Vec<Value> = steps.as_array().into_iter().flatten().cloned().collect();
+    turns.retain(|t| steps.iter().all(|s| s["id"] != t["id"]));
+    turns.extend(steps);
     let (mut agents, mut links, mut from) = (Vec::new(), Vec::new(), ("start".to_owned(), "out"));
     for (i, turn) in turns.iter().enumerate() {
         let (step, node) = (turn["id"].as_str().unwrap_or_default(), format!("n_{i}"));
@@ -273,6 +277,101 @@ async fn a_gate_wait_between_two_runs_of_a_card_is_not_active_work() -> TestResu
     assert!(second_start - first_end >= 1_000, "{spans:?}");
     assert_eq!(i64::try_from(sample.active_ms)?, worked);
     assert!(sample.active_ms < u64::try_from(end - start - 1_000)?);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The card rows of the workspace: card, start, end, and the start of the run they belong to.
+async fn card_rows(d: &RunningDaemon, dirs: &Dirs) -> TestResult<Vec<(String, i64, i64, i64)>> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    Ok(sqlx::query_as(
+        "SELECT c.card_id, c.started_at_utc_ms, c.ended_at_utc_ms, r.started_at_ms \
+         FROM card_run_intervals c JOIN runs r ON r.id = c.run_id ORDER BY c.started_at_utc_ms",
+    )
+    .fetch_all(store.db().pool())
+    .await?)
+}
+
+#[tokio::test]
+async fn a_wait_for_a_run_slot_is_not_active_work() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // One invocation at a time over the daemon, two cards side by side.
+    let caps = json!({"concurrency": {"global_max_workers": 1}});
+    std::fs::write(dirs.0.path().join("settings.json"), caps.to_string())?;
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","size":"S"},{"code":"K-2","title":"Two","brief":"x","size":"S"}]"#;
+    let build = json!([{"id": "build", "order_index": 2, "title": "build", "description": "",
+        "output_kind": "Any", "step_mode": "per_card_loop", "max_parallel_cards": 2}]);
+    let (d, sid) = launch(&dirs, (cards, 0), build).await?;
+    wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let rows = card_rows(&d, &dirs).await?;
+    // One invocation each; the rows join the step runs they were taken from.
+    let [(first, _, first_end, _), (second, start, end, run_start)] = rows.as_slice() else {
+        return Err(format!("{rows:?}").into());
+    };
+    assert_ne!(first, second, "{rows:?}");
+    // The second card's run started while the first worked, and waited in it for the slot...
+    assert!(run_start < first_end, "{rows:?}");
+    // ...but its row starts once the first card's invocation ended (ms rounding aside),
+    assert!(start + 5 >= *first_end, "{rows:?}");
+    // so its active time is its own invocation, not the wait (at least the fake's 0.2 s) too.
+    assert!((end - start) + 100 <= end - run_start, "{rows:?}");
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let history = load_history(store.db().pool()).await?;
+    let spans: i64 = rows.iter().map(|r| r.2 - r.1).sum();
+    let active: u64 = history.iter().map(|s| s.active_ms).sum();
+    assert_eq!((history.len(), i64::try_from(active)?), (2, spans));
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_moved_on_the_board_becomes_history_and_stops_being_it() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","size":"M"}]"#;
+    let qa = json!([{"id": "qa", "order_index": 3, "title": "qa", "description": "", "output_kind": "Any",
+        "step_mode": "per_card_loop", "gate": {"kind": "pre_turn_wait_for_me", "prompt": "QA?"}}]);
+    let (d, sid) = launch(&dirs, (cards, 0), qa).await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let pool = store.db().pool();
+    let done_flags = || async {
+        let flags: Vec<bool> = sqlx::query_scalar("SELECT card_done FROM card_run_intervals")
+            .fetch_all(pool)
+            .await?;
+        TestResult::Ok(flags)
+    };
+    // Built and waiting at the QA gate: one row, the card still to do.
+    for _ in 0..300 {
+        if !done_flags().await?.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let waiting = wait_for(&d, &sid, |s| !s.cards.is_empty()).await?;
+    let card = waiting.cards.first().ok_or("no card")?.clone();
+    let to_do = |s: &Value| s["current_estimate"]["cards"][card.id.as_str()].is_object();
+    assert_eq!(done_flags().await?, [false]);
+    assert!(
+        to_do(&serde_json::to_value(&waiting)?),
+        "{:?}",
+        waiting.current_estimate
+    );
+    let uri = format!("/api/sessions/{sid}/cards/{}", card.id.as_str());
+    ok(&d, Method::PATCH, &uri, json!({"column": "Done"})).await?;
+    let get = format!("/api/sessions/{sid}");
+    assert_eq!(done_flags().await?, [true]);
+    assert!(!to_do(&ok(&d, Method::GET, &get, Value::Null).await?));
+    assert_eq!(load_history(pool).await?.len(), 1);
+    let back = serde_json::to_value(card.column)?;
+    ok(&d, Method::PATCH, &uri, json!({"column": back})).await?;
+    assert_eq!(done_flags().await?, [false]);
+    assert!(to_do(&ok(&d, Method::GET, &get, Value::Null).await?));
+    assert!(load_history(pool).await?.is_empty());
     d.shutdown().await;
     Ok(())
 }

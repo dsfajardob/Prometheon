@@ -3284,7 +3284,7 @@ impl Driver {
             keep_outputs(&mut self.entry, details);
             self.record_usage_and_assets(&key, details).await?;
             if let Some(card_id) = &key.card_id {
-                Box::pin(self.record_card_run(card_id, &step.id, details)).await;
+                Box::pin(self.record_card_run(card_id, &run_id)).await;
             }
             self.event(event, Some(run_id)).await?;
         }
@@ -4207,91 +4207,45 @@ impl Driver {
     }
 
     async fn event(&self, event: SessionEvent, run: Option<RunId>) -> Result<(), DaemonError> {
-        let moved = if let SessionEvent::CardMoved {
-            card_id, from, to, ..
-        } = &event
-        {
-            Some((card_id.clone(), *from, *to))
-        } else {
-            None
-        };
+        let moved = matches!(event, SessionEvent::CardMoved { .. });
         commit_session_event(&self.store, &self.runs, &self.sid, run, event).await?;
-        // Boxed: the driver's futures stay as small as before.
-        let Some((card_id, from, to)) = moved else {
-            return Ok(());
-        };
-        Box::pin(async move {
-            let done = BoardColumn::Done;
-            if (from == done) != (to == done) {
-                let set =
-                    session_estimates::set_card_done(self.store.db().pool(), &card_id, to == done);
-                if let Err(err) = set.await {
-                    tracing::warn!(session = %self.sid, error = %err, "card_done not kept");
-                }
-            }
-            self.refresh_estimate().await;
-        })
-        .await;
+        if moved {
+            // Boxed: the driver's futures stay as small as before.
+            Box::pin(self.refresh_estimate()).await;
+        }
         Ok(())
     }
 
-    /// Stores the span of a card's finished run (FTR-ESTIMATE), then the estimate again.
-    async fn record_card_run(&self, card_id: &CardId, step: &StepId, details: &RunDetailsResponse) {
-        let stored = async {
-            let session = self.store.db().get_session(&self.sid, None).await?;
-            let harness_of = (self.runs)
-                .agent_harnesses(&self.store.paths().workspace_root)
-                .await?;
-            let row = session.as_ref().and_then(|s| {
-                let at = (&self.graph, step, card_id);
-                session_estimates::interval_row(s, at, details, &harness_of, now_utc_ms())
-            });
-            if let Some(row) = row {
-                session_estimates::insert_interval(self.store.db().pool(), &row).await?;
-            }
-            Ok::<(), DaemonError>(())
+    /// Stores the invocations of a card's finished run as its spans (FTR-ESTIMATE), then the
+    /// estimate again. A failure is logged and never fails the session.
+    async fn record_card_run(&self, card_id: &CardId, run_id: &RunId) {
+        let root = &self.store.paths().workspace_root;
+        let read = match self.harness_of {
+            Some(_) => None,
+            None => (self.runs.agent_harnesses(root).await).ok(),
         };
-        if let Err(err) = stored.await {
-            tracing::warn!(session = %self.sid, error = %err, "card run interval not kept");
-        }
-        self.refresh_estimate().await;
-    }
-
-    /// Recomputes the session's estimate and, when it changed, writes it (`first_estimate`
-    /// once) and logs `PlanEstimated`. A failure is logged and never fails the session.
-    async fn refresh_estimate(&self) {
-        let written = async {
+        let (none, known) = (BTreeMap::new(), self.harness_of.as_ref().or(read.as_ref()));
+        let harness_of = known.unwrap_or(&none);
+        let stored = async {
             let db = self.store.db();
             let Some(session) = db.get_session(&self.sid, None).await? else {
                 return Ok(());
             };
-            let root = &self.store.paths().workspace_root;
-            let harness_of = self.runs.agent_harnesses(root).await?;
-            let history = session_estimates::load_history(db.pool()).await?;
-            let registry = self.runs.harnesses();
-            let estimate = session_estimates::session_estimate(
-                &session,
-                &history,
-                &harness_of,
-                registry,
-                now_utc_ms(),
-            );
-            let stored = session.current_estimate.as_ref();
-            let Some(estimate) = estimate.and_then(|e| session_estimates::changed(e, stored))
-            else {
-                return Ok(());
-            };
-            self.edit(|s| {
-                s.first_estimate.get_or_insert_with(|| estimate.clone());
-                s.current_estimate = Some(estimate.clone());
-            })
-            .await?;
-            let event = SessionEvent::PlanEstimated { estimate };
-            commit_session_event(&self.store, &self.runs, &self.sid, None, event).await
+            let at = (card_id, run_id);
+            session_estimates::insert_run_intervals(db.pool(), &session, at, harness_of).await?;
+            Ok::<(), DaemonError>(())
         };
-        if let Err(err) = written.await {
-            tracing::warn!(session = %self.sid, error = %err, "session estimate not kept");
+        if let Err(err) = stored.await {
+            tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
         }
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
+            .await;
+    }
+
+    async fn refresh_estimate(&self) {
+        let harness_of = self.harness_of.as_ref();
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, harness_of)
+            .await;
     }
 
     async fn checkpoint(

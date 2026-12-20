@@ -1,11 +1,12 @@
-//! Card run intervals and the session estimate (FTR-ESTIMATE). The driver stores one
-//! `card_run_intervals` row per finished run of a card in the workspace store and keeps
-//! `card_done` with the card's column; [`session_estimate`] turns the session and this
-//! workspace's history into the estimate of its cards still to do, without the driver, so a
-//! read-only route computes the same thing.
+//! Card run intervals and the session estimate (FTR-ESTIMATE). When a card's run ends, the
+//! driver copies each invocation of that run from `invocations` into `card_run_intervals` in the
+//! workspace store; [`refresh_session_estimate`] keeps `card_done` with the Board and the
+//! session's estimate current, from the driver and from the one route that moves a card without
+//! the driver. [`session_estimate`] needs neither, so a read-only route computes the same thing.
 //!
-//! Human Review, a wait for an answer, a pause and the queue lie outside every run, so a row's
-//! span (run start to run end) is active work as it is.
+//! An invocation's clock starts after its run slot is granted and stops when its CLI ends, so a
+//! wait in line, a breakpoint hold, Human Review, a wait for an answer and a pause all lie
+//! outside every row: a row's span is active work as it is.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,8 +15,8 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentOverride, BoardColumn, CardId, CardSize, FlowGraph, FlowId, HarnessId,
-    HarnessRegistry, NodeId, NodeKind, ProjectId, RunDetailsResponse, RunId, Session, SessionId,
-    StepId, StepMode, session_runtime::SessionEstimate,
+    HarnessRegistry, NodeId, NodeKind, ProjectId, RunId, Session, SessionEvent, SessionId,
+    StepMode, session_runtime::SessionEstimate,
 };
 use flow_engine::session_engine::{
     estimates::{
@@ -28,7 +29,12 @@ use flow_engine::session_engine::{
 };
 use sqlx::{Row, SqlitePool};
 
-/// One row of `card_run_intervals`: one finished run of a card.
+use crate::{
+    error::DaemonError, run_manager::RunManager, session_driver::commit_session_event,
+    workspace_stores::WorkspaceStore,
+};
+
+/// One row of `card_run_intervals`: one invocation of a finished run of a card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IntervalRow {
     pub session_id: SessionId,
@@ -42,7 +48,7 @@ pub struct IntervalRow {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
-    /// The run's nodes of the step reported no tokens at all.
+    /// The invocation reported no tokens at all.
     pub usage_missing: bool,
     pub project_id: Option<ProjectId>,
     pub flow_id: Option<FlowId>,
@@ -77,61 +83,76 @@ fn parse_size(label: &str) -> Option<CardSize> {
     }
 }
 
-fn to_i64(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
-}
-
 fn to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// Stores one finished run of a card.
+/// Stores one row per invocation of the finished run `run_id` of `card_id`, unless the run's
+/// rows are already there (one statement: a repeat inserts nothing). A run cut before any agent
+/// started has no invocation and stores nothing. Returns the rows stored.
 ///
 /// # Errors
 /// The store refused the write.
-pub async fn insert_interval(pool: &SqlitePool, row: &IntervalRow) -> Result<(), sqlx::Error> {
-    sqlx::query(
+pub async fn insert_run_intervals(
+    pool: &SqlitePool,
+    session: &Session,
+    (card_id, run_id): (&CardId, &RunId),
+    harness_of: &BTreeMap<AgentId, HarnessId>,
+) -> Result<u64, sqlx::Error> {
+    let Some(card) = session.cards.iter().find(|c| &c.id == card_id) else {
+        return Ok(0);
+    };
+    let harnesses: BTreeMap<&str, &str> = (harness_of.iter())
+        .map(|(a, h)| (a.as_str(), h.as_str()))
+        .collect();
+    let harnesses = serde_json::to_string(&harnesses).unwrap_or_else(|_| "{}".to_owned());
+    let done = sqlx::query(
         "INSERT INTO card_run_intervals (session_id, card_id, run_id, card_size, harness_id, \
          model, started_at_utc_ms, ended_at_utc_ms, input_tokens, output_tokens, \
          cache_read_tokens, usage_missing, project_id, flow_id, agent_id, card_done) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+         SELECT ?1, ?2, i.run_id, ?3, (SELECT h.value FROM json_each(?4) h WHERE h.key = i.agent_id), \
+         (SELECT CASE WHEN COUNT(*) = 1 THEN NULLIF(TRIM(MAX(u.model)), '') END \
+          FROM invocation_usage u WHERE u.invocation_id = i.id), \
+         i.started_at_utc_ms, i.started_at_utc_ms + i.duration_ms, i.input_tokens, i.output_tokens, \
+         (SELECT COALESCE(SUM(u.cached_input_tokens), 0) FROM invocation_usage u \
+          WHERE u.invocation_id = i.id), \
+         i.input_tokens + i.output_tokens = 0, ?5, ?6, i.agent_id, ?7 \
+         FROM invocations i WHERE i.run_id = ?8 \
+         AND NOT EXISTS (SELECT 1 FROM card_run_intervals c WHERE c.run_id = ?8) \
+         ORDER BY i.started_at_utc_ms, i.id",
     )
-    .bind(row.session_id.as_str())
-    .bind(row.card_id.as_str())
-    .bind(row.run_id.as_str())
-    .bind(size_label(row.size))
-    .bind(row.harness_id.as_ref().map(HarnessId::as_str))
-    .bind(row.model.as_deref())
-    .bind(row.started_at_utc_ms)
-    .bind(row.ended_at_utc_ms)
-    .bind(to_i64(row.input_tokens))
-    .bind(to_i64(row.output_tokens))
-    .bind(to_i64(row.cache_read_tokens))
-    .bind(row.usage_missing)
-    .bind(row.project_id.as_ref().map(ProjectId::as_str))
-    .bind(row.flow_id.as_ref().map(FlowId::as_str))
-    .bind(row.agent_id.as_ref().map(AgentId::as_str))
-    .bind(row.card_done)
+    .bind(session.id.as_str())
+    .bind(card_id.as_str())
+    .bind(size_label(card.size))
+    .bind(harnesses)
+    .bind(session.project_id.as_ref().map(ProjectId::as_str))
+    .bind(session.flow_id.as_ref().map(FlowId::as_str))
+    .bind(card.column == BoardColumn::Done)
+    .bind(run_id.as_str())
     .execute(pool)
-    .await
-    .map(|_| ())
+    .await?;
+    Ok(done.rows_affected())
 }
 
-/// Marks every row of `card_id` as in Done (`done`) or out of it.
+/// Makes `card_done` of every row of `session` say whether its card is in Done now.
 ///
 /// # Errors
 /// The store refused the write.
-pub async fn set_card_done(
-    pool: &SqlitePool,
-    card_id: &CardId,
-    done: bool,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE card_run_intervals SET card_done = ?1 WHERE card_id = ?2")
-        .bind(done)
-        .bind(card_id.as_str())
-        .execute(pool)
-        .await
-        .map(|_| ())
+pub async fn sync_card_done(pool: &SqlitePool, session: &Session) -> Result<(), sqlx::Error> {
+    let done = (session.cards.iter())
+        .filter(|c| c.column == BoardColumn::Done)
+        .map(|c| c.id.as_str())
+        .collect::<Vec<_>>();
+    let done = serde_json::to_string(&done).unwrap_or_else(|_| "[]".to_owned());
+    sqlx::query(
+        "UPDATE card_run_intervals SET card_done = (card_id IN (SELECT value FROM json_each(?1))) \
+         WHERE session_id = ?2",
+    )
+    .bind(done)
+    .bind(session.id.as_str())
+    .execute(pool)
+    .await
+    .map(|_| ())
 }
 
 /// This workspace's Done cards as estimate history.
@@ -176,9 +197,9 @@ pub async fn load_history(pool: &SqlitePool) -> Result<Vec<DoneCardSample>, sqlx
     Ok(done_samples(&read))
 }
 
-/// One sample per Done card in `rows` (oldest row first): its runs' spans merged, tokens
-/// summed, the runs that reported no usage named; size, model, agent, project and flow from
-/// its latest row.
+/// One sample per Done card in `rows` (oldest row first): its rows' spans merged, tokens
+/// summed, the runs that reported no usage named; agent and model from its earliest row (the
+/// owner works first, a QA or review agent later), size, project and flow from its latest.
 #[must_use]
 pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
     let mut by_card: BTreeMap<&CardId, Vec<&IntervalRow>> = BTreeMap::new();
@@ -189,6 +210,7 @@ pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
         .into_values()
         .filter_map(|runs| {
             let latest = *runs.last()?;
+            let first = *runs.iter().min_by_key(|r| r.started_at_utc_ms)?;
             let spans: Vec<Span> = (runs.iter())
                 .map(|r| Span {
                     start_ms: r.started_at_utc_ms,
@@ -202,8 +224,8 @@ pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
                 session_id: latest.session_id.clone(),
                 project_id: latest.project_id.clone(),
                 flow_id: latest.flow_id.clone(),
-                agent_id: latest.agent_id.clone(),
-                model: latest.model.clone(),
+                agent_id: first.agent_id.clone(),
+                model: first.model.clone(),
                 size: latest.size,
                 active_ms: merge_overlapping_intervals(&spans, &[]),
                 input_tokens: sum(|r| r.input_tokens),
@@ -212,6 +234,8 @@ pub fn done_samples(rows: &[IntervalRow]) -> Vec<DoneCardSample> {
                 runs_missing_usage: (runs.iter())
                     .filter(|r| r.usage_missing)
                     .map(|r| r.run_id.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
                     .collect(),
             })
         })
@@ -269,61 +293,6 @@ pub fn node_agent(
         harness_id,
         model,
     }
-}
-
-/// The row of a finished run of `card_id` at `step_id`, or `None` when the card is gone. Its
-/// tokens are those of the run's nodes of the step; its agent is the step's first agent that
-/// ran.
-#[must_use]
-pub fn interval_row(
-    session: &Session,
-    (graph, step_id, card_id): (&FlowGraph, &StepId, &CardId),
-    details: &RunDetailsResponse,
-    harness_of: &BTreeMap<AgentId, HarnessId>,
-    now_utc_ms: i64,
-) -> Option<IntervalRow> {
-    let card = session.cards.iter().find(|c| &c.id == card_id)?;
-    let in_step = |id: &NodeId| {
-        let node = graph.nodes.iter().find(|n| &n.id == id);
-        node.and_then(|n| n.ui_meta.as_ref())
-            .and_then(|m| m.turn_id.as_ref())
-            == Some(step_id)
-    };
-    let nodes: Vec<_> = details
-        .nodes
-        .iter()
-        .filter(|n| in_step(&n.node_id))
-        .collect();
-    let agent = (nodes.iter())
-        .map(|n| node_agent(session, graph, &n.node_id, harness_of))
-        .find(|a| a.agent_id.is_some())
-        .unwrap_or_default();
-    let input = nodes.iter().map(|n| n.token_usage.input_tokens);
-    let output = nodes.iter().map(|n| n.token_usage.output_tokens);
-    let (input, output) = (
-        input.fold(0_u64, u64::saturating_add),
-        output.fold(0_u64, u64::saturating_add),
-    );
-    let ended = details.summary.finished_at_ms.map_or(now_utc_ms, to_i64);
-    Some(IntervalRow {
-        session_id: session.id.clone(),
-        card_id: card_id.clone(),
-        run_id: details.summary.run_id.clone(),
-        size: card.size,
-        harness_id: agent.harness_id,
-        model: agent.model,
-        started_at_utc_ms: to_i64(details.summary.started_at_ms),
-        ended_at_utc_ms: ended,
-        input_tokens: input,
-        output_tokens: output,
-        // The runs' node reports carry no cache reads apart from input.
-        cache_read_tokens: 0,
-        usage_missing: input == 0 && output == 0,
-        project_id: session.project_id.clone(),
-        flow_id: session.flow_id.clone(),
-        agent_id: agent.agent_id,
-        card_done: card.column == BoardColumn::Done,
-    })
 }
 
 /// The estimate of the session's cards still to do (every card not in Done), in the plan's
@@ -419,6 +388,61 @@ pub fn changed(
     (!same).then_some(estimate)
 }
 
+/// Keeps `card_done` with the Board, recomputes the session's estimate and, when it changed,
+/// writes it (`first_estimate` once, status untouched) and logs `PlanEstimated`. `harness_of`
+/// is read from the daemon when not given. A failure is logged and never fails the caller.
+pub(crate) async fn refresh_session_estimate(
+    store: &WorkspaceStore,
+    runs: &RunManager,
+    sid: &SessionId,
+    harness_of: Option<&BTreeMap<AgentId, HarnessId>>,
+) {
+    let refreshed = async {
+        let read;
+        let harness_of = match harness_of {
+            Some(map) => map,
+            None => {
+                read = runs.agent_harnesses(&store.paths().workspace_root).await?;
+                &read
+            }
+        };
+        let db = store.db();
+        for _ in 0..16 {
+            let Some(mut session) = db.get_session(sid, None).await? else {
+                return Ok(());
+            };
+            sync_card_done(db.pool(), &session).await?;
+            let history = load_history(db.pool()).await?;
+            let now = flow_contracts::now_utc_ms();
+            let estimate = session_estimate(&session, &history, harness_of, runs.harnesses(), now);
+            let stored = session.current_estimate.as_ref();
+            let Some(estimate) = estimate.and_then(|e| changed(e, stored)) else {
+                return Ok(());
+            };
+            let read_version = session.updated_at_utc_ms;
+            session
+                .first_estimate
+                .get_or_insert_with(|| estimate.clone());
+            session.current_estimate = Some(estimate.clone());
+            session.updated_at_utc_ms = now;
+            match db.update_session(&session, read_version).await {
+                Err(DaemonError::Conflict { .. }) => {}
+                written => {
+                    written?;
+                    let event = SessionEvent::PlanEstimated { estimate };
+                    return commit_session_event(store, runs, sid, None, event).await;
+                }
+            }
+        }
+        Err(DaemonError::Internal(format!(
+            "Session '{sid}' kept changing"
+        )))
+    };
+    if let Err(err) = refreshed.await {
+        tracing::warn!(session = %sid, error = %err, "session estimate not kept");
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -469,7 +493,85 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            [(2_500, 15, 15, Some("model-run_3".to_owned()), vec!["run_2"])]
+            [(2_500, 15, 15, Some("model-run_1".to_owned()), vec!["run_2"])]
         );
+    }
+
+    fn session(column: &str) -> Result<Session, serde_json::Error> {
+        let card = serde_json::json!({"id": "crd", "session_id": "ses", "code": "C-1", "title": "C",
+            "brief": "", "column": column, "group_name": null, "tags": [], "depends_on_codes": [],
+            "assigned_agent_name": null, "author_name": "A", "round": 1, "iteration": 1,
+            "max_iterations": 3, "size": "M", "branch_name": null, "commits_count": 0,
+            "passed_qa_first_try": false, "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 1});
+        serde_json::from_value(
+            serde_json::json!({"id": "ses", "project_name": "P", "title": "S",
+            "brief": "", "status": "Running", "yolo_enabled": false, "delivered_round": 0,
+            "current_round": 1, "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName",
+            "turns": [], "cards": [card], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1}),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_runs_invocations_become_its_rows_once_and_the_owner_names_the_sample()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::WorkspaceDb::connect(&dir.path().join("store.db")).await?;
+        let pool = db.pool();
+        // The QA agent works after the owner and reports two models.
+        let invocations = [
+            ("inv_qa", "agt_qa", 5_000, &["m-qa", "m-qa-2"][..]),
+            ("inv_dev", "agt_dev", 1_000, &["m-dev"][..]),
+        ];
+        for (id, agent, start, models) in invocations {
+            sqlx::query(
+                "INSERT INTO invocations (id, run_id, node_id, agent_id, started_at_utc_ms, \
+                 duration_ms, input_tokens, output_tokens) VALUES (?1, 'run_1', 'n', ?2, ?3, 2000, 5, 1)",
+            )
+            .bind(id)
+            .bind(agent)
+            .bind(start)
+            .execute(pool)
+            .await?;
+            for model in models {
+                sqlx::query(
+                    "INSERT INTO invocation_usage (invocation_id, model, cached_input_tokens) \
+                     VALUES (?1, ?2, 4)",
+                )
+                .bind(id)
+                .bind(model)
+                .execute(pool)
+                .await?;
+            }
+        }
+        let harness_of = BTreeMap::from([(AgentId::new("agt_dev"), HarnessId::new("Hermes"))]);
+        let at = (&CardId::new("crd"), &RunId::new("run_1"));
+        let done = session("Done")?;
+        assert_eq!(insert_run_intervals(pool, &done, at, &harness_of).await?, 2);
+        assert_eq!(insert_run_intervals(pool, &done, at, &harness_of).await?, 0);
+        let rows: Vec<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT harness_id, model FROM card_run_intervals ORDER BY id")
+                .fetch_all(pool)
+                .await?;
+        assert_eq!(
+            rows,
+            [
+                (Some("Hermes".to_owned()), Some("m-dev".to_owned())),
+                (None, None)
+            ]
+        );
+        let history = load_history(pool).await?;
+        let got: Vec<_> = (history.iter())
+            .map(|s| {
+                let agent = s.agent_id.as_ref().map(AgentId::as_str);
+                let tokens = (s.input_tokens, s.cache_read_tokens);
+                (agent, s.model.as_deref(), s.active_ms, tokens)
+            })
+            .collect();
+        assert_eq!(got, [(Some("agt_dev"), Some("m-dev"), 4_000, (10, 12))]);
+        // Taken out of Done on the Board: no longer history.
+        sync_card_done(pool, &session("InProgress")?).await?;
+        assert!(load_history(pool).await?.is_empty());
+        Ok(())
     }
 }
