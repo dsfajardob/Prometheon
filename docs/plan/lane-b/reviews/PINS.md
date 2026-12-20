@@ -19,10 +19,16 @@
 - **Domain & Canvas Hooks:** `packages/domain/src/{apiClient,definitionRegistry,flowConfigHelpers,flowGraphStore,harnessApiClient,invocationsApiClient,spec003ApiClient}.ts`, `packages/canvas/src/{WorkbenchToolbar.tsx,flows/DedicatedFlowGraphView.tsx,session/SummaryView.tsx}`.
 
 ## Non-Blocking Follow-Ups
-- `packages/canvas/src/session/RoundDashboardView.tsx:150-177`: add `reqSeqRef` / `activeSessionRef` guard in `mutatePins` against cross-session or out-of-order `GET`/`PUT` responses.
-- `packages/canvas/src/flows/FlowDefaultPinsDialog.tsx:55-91`: add inline client-side `findSecretPatternMatches` and `128`/`128`/`64` byte-cap feedback (daemon already enforces HC2).
-- `crates/flow-daemon/src/flow_configs.rs:178-262` & `packages/domain/src/definitionRegistry.ts:600-662`: align `default_pins` byte-cap validation (`128`/`128`/`64`) with `dashboard_routes.rs` and `tool_service.rs`.
-- `crates/flow-daemon/src/dashboard_db.rs:302-329` & `session_driver.rs:1940-1953`: `list_round_reported_kpis` returns all round rows rather than only `report_kpi`-origin rows.
-- `crates/flow-daemon/src/session_driver.rs:1933`: forward declared `DataFieldDef`s if available instead of `fields: None` so `extract_round_dashboard_points` uses declared types directly.
-- `packages/domain/src/invocationsApiClient.ts:17-20`: convert `AGENT_TOOL_NAMES` to an exhaustive mapped record.
-- `crates/flow-daemon/src/dashboard_routes.rs:37-52`: reject mixed replace/delta body fields and blank `label`/`unit` with 422 instead of silently normalizing.
+- ~~`packages/canvas/src/session/RoundDashboardView.tsx:150-177`: add `reqSeqRef` / `activeSessionRef` guard in `mutatePins` against cross-session or out-of-order `GET`/`PUT` responses.~~ *(Fixed in JOB 2 `4d0aee28`.)*
+- ~~`packages/canvas/src/flows/FlowDefaultPinsDialog.tsx:55-91`: add inline client-side `findSecretPatternMatches` and `128`/`128`/`64` byte-cap feedback (daemon already enforces HC2).~~ *(Fixed in JOB 2 `4d0aee28`.)*
+- `crates/flow-daemon/src/flow_configs.rs:178-262` & `packages/domain/src/definitionRegistry.ts:600-662`: align `default_pins` byte-cap validation (`128`/`128`/`64`) with `dashboard_routes.rs` and `tool_service.rs` *(Line A files, left untouched per JOB 2 scope)*.
+- ~~`crates/flow-daemon/src/dashboard_db.rs:302-329` & `session_driver.rs:1940-1953`: `list_round_reported_kpis` returns all round rows rather than only `report_kpi`-origin rows.~~ *(Fixed in JOB 2 `4d0aee28`.)*
+- ~~`crates/flow-daemon/src/session_driver.rs:1933`: forward declared `DataFieldDef`s if available instead of `fields: None` so `extract_round_dashboard_points` uses declared types directly.~~ *(Fixed in JOB 2 `4d0aee28` via `dashboard_recorder.rs`.)*
+- `packages/domain/src/invocationsApiClient.ts:17-20`: convert `AGENT_TOOL_NAMES` to an exhaustive mapped record *(Line A file, left untouched per JOB 2 scope)*.
+- ~~`crates/flow-daemon/src/dashboard_routes.rs:37-52`: reject mixed replace/delta body fields and blank `label`/`unit` with 422 instead of silently normalizing.~~ *(Fixed in JOB 2 `4d0aee28`.)*
+
+## Post-M1 JOB 2 Module Cleanup (`4d0aee28` + `e8f7d51d`)
+- Extracted `try_record_round_dashboard` body out of `crates/flow-daemon/src/session_driver.rs` (`-105/+6` lines) into `crates/flow-daemon/src/dashboard_recorder.rs` (`276` lines, `pub mod dashboard_recorder;` in `lib.rs`).
+- Replaced full session event replay (`replay(&filter, 0, u32::MAX)`) with direct SQL queries reading only `session.round_started` (`ORDER BY seq ASC`) and the finished round's `session.step_run_started` rows (zero `run.node_log_chunk` rows), and composed `AgentSnapshot` `OutputContract::Data { fields }` via `node_output_contract`.
+- Scoped `list_round_reported_kpis` to `(sid, round)`'s `invocations` + `tool_calls` (`tool = 'report_kpi' AND is_error = 0`) after round synthesis, switched all 4 `dashboard_db.rs` write transactions to `begin_with("BEGIN IMMEDIATE")` (eliminating WAL `SQLITE_BUSY_SNAPSHOT` 517), hardened `dashboard_routes.rs` 422 checks, added `activeSessionRef`/`reqSeqRef`/`busyState.reqSeq` guards in `RoundDashboardView.tsx`, and added `findSecretPatternMatches` + UTF-8 byte caps in `FlowDefaultPinsDialog.tsx`.
+- Fresh-context review (`dece5a24`) `FIX` -> re-review **`PASS`** (`b979e0c3` & `01fcccf8`); `gate.sh --rust` on `lane-b@e8f7d51d` exit **0** (`vitest 1127/1127`, `cargo test ok`).

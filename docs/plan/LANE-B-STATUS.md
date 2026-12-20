@@ -3,8 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **JOB 1 (`M1 FIX-1`) DONE & READY FOR LINE A REVIEW** (code merge `1382f1ba`, M1 checkpoint commit `a45cc491`, `gate.sh --rust` exit 0).
-- **JOB 2 (post-M1 module cleanups):** Task 1 (`ORPHANS` `processes_db.rs` extraction) merged (`b8113de9`); running Task 2 (`PINS` cleanup: extract `dashboard_recorder.rs`, scoped round event query, `PINS.md` follow-ups).
+- **STOPPED — JOB 1 (`M1 FIX-1`) & JOB 2 DONE** (`gate.sh --rust` exit 0 on `lane-b@e8f7d51d`); `B4–B15` wait on Line A handoffs `H2..H9`.
+- **M1 merge target:** `a45cc491` (code `1382f1ba`); **post-M1 JOB 2 cleanups:** `b8113de9` (`ORPHANS` `processes_db.rs`), `4d0aee28`+`e8f7d51d` (`PINS` `dashboard_recorder.rs` + follow-ups).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -58,8 +58,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | M1-FIX-1 (ORPHANS-03) | B | merged (`1382f1ba` / `a45cc491`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
-| JOB2-ORPHANS (ORPHANS-03) | B | merged (`b8113de9`) | PASS (`--fast`) | PASS | lane-b | 2026-12-20 |
-| JOB2-PINS (PINS-03) | B | fixing (`SQLITE_BUSY_SNAPSHOT` 517) | FAIL (`--rust` 517) | PASS | task/PINS-03 | 2026-12-20 |
+| JOB2-ORPHANS (ORPHANS-03) | B | merged (`b8113de9`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
+| JOB2-PINS (PINS-03) | B | merged (`4d0aee28` / `e8f7d51d`) | PASS (`--rust`) | PASS | lane-b | 2026-12-20 |
 
 ## Ledger
 - 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
