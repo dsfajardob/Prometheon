@@ -3161,7 +3161,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - GRAPHSEARCH: [x]KNOW-01 [x]KNOW-02 [x]KNOW-03 [x]KNOW-04
 - EMBED: [x]KNOW-05 [x]KNOW-06
 - STATE: [x]STATE-01 [x]STATE-02 [x]STATE-03 [x]STATE-04 [x]STATE-05
-- NOTES: [ ]KNOW-07 [ ]KNOW-08
+- NOTES: [x]KNOW-07 [x]KNOW-08
 - KNOWUI: [ ]KNOW-09 [ ]KNOW-10 [ ]KNOW-11
 
 **EPC-014**

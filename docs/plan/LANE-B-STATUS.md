@@ -4,14 +4,15 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 done (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED`, `STATE` done; `NOTES` (`KNOW-07..08`) in full gate + feature review.
-- Sub-agent: `NOTES` feature reviewer (fresh context).
+- B0 done (9/9). B1 EPC-010: `GRAPHSEARCH`, `EMBED`, `STATE`, `NOTES` (`13/16`) done; syncing `dev` then starting `KNOWUI`.
+- No sub-agents running.
 
 ## Done on lane-b
 - `B0` (9/9) — `oxlint` warnings (`7ecf11c7`), `AntigravityHarness` flags (`ffafd716`), corrupt `settings.json` (`12695bd0`), 3 flaky tests (`90fece8b`), Tauri download (`66221955`), trigger guards (`e5159dd6`), Prompt Lab follow-ups (`51ab6a06`, `1dfd4642`, `8828b935`).
 - `GRAPHSEARCH` (`KNOW-01..04`) — `knowledge` v2 plugin, hash index, IDF ranking, `knowledge_ground` (`docs/plan/lane-b/reviews/GRAPHSEARCH.md`, `PASS WITH FOLLOW-UPS`).
 - `EMBED` (`KNOW-05..06`) — chunking, OpenAI embeddings client, Qdrant/Chroma adapters, RRF fusion, `build_vector_index` (`docs/plan/lane-b/reviews/EMBED.md`, `PASS WITH FOLLOW-UPS`).
 - `STATE` (`STATE-01..05`) — locked `brain-state.v1` store, grant-gated tools/actions, host grants + `SKILL.md` filtering, `BrainPanel`/`TurnBrainWrites`, grant-gated toggles (`docs/plan/lane-b/reviews/STATE.md`, `PASS WITH FOLLOW-UPS`).
+- `NOTES` (`KNOW-07..08`) — grant-gated `brain_write`/`brain_undo_note`, frontmatter, user-edit sibling protection, crash-safe journal, contributed `agt_knowledge_writer` & optional `tpl_knowledge_notes` (`docs/plan/lane-b/reviews/NOTES.md`, `PASS WITH FOLLOW-UPS`).
 
 ## Ready for Line A review
 - `B0-01` (hook edit in Line A harness class): `crates/flow-harnesses/src/classes/antigravity.rs`, `definitions/harnesses/Antigravity.json` (`checked_versions: "1.6.1"`).
@@ -32,7 +33,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 | Order | Epic | Feature | Rows | Done | % | State | Starts when | Updated |
 |---|---|---|---|---|---|---|---|---|
 | B0 | — | Setup, flaky tests, backlog | 9 | 9 | 100% | done on lane-b | now | 2026-12-19 |
-| B1 | 010 | Knowledge plugin (5 features) | 16 | 11 | 69% | in progress | now | 2026-12-20 |
+| B1 | 010 | Knowledge plugin (5 features) | 16 | 13 | 81% | in progress | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 0 | 0% | queued | now | 2026-12-19 |
 | B3 | 012 | PINS | 4 | 0 | 0% | queued | now | 2026-12-19 |
 | B4 | 008 | PREVIEW, RESULTS | 7 | 0 | 0% | waiting | H2 | |
@@ -52,7 +53,7 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| NOTES | B | review | running | running | feature/EPC-010-NOTES | 2026-12-20 |
+| (none) | — | — | — | — | — | — |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
