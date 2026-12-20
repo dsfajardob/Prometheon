@@ -20,9 +20,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **feature/EPC-007-SIZE** (e1d9e659, holds all of ESTIMATE; both estimate reads carry
   `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B, 03 merged. Rulings: warn at 1.0 times the appetite;
   Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
-  step. Open: SIZE-03 (UI: its own write path for the policy; parse `appetite` and the session
-  fields in TS, `parseFlowConfigFile` drops `appetite`; let `AppetiteExceeded` through the
-  attention filter in `sessionStore.ts`), SIZE-04 (cleanup from the reviews) and SIZE-05 (a
+  step. Open:
+  SIZE-04 (cleanup from the reviews) and SIZE-05 (a
   step's value is the first output port in name order, so with a CLI that reports a JSON
   result an "approved" answer and a `Size:` line cannot be read, on `dev` too: choose the
   value by the step's kind).
