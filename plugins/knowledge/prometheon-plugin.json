@@ -141,7 +141,7 @@
     "transport": "stdio"
   },
   "contributes": {
-    "data_globs": ["paths/*.json", "index/*.json", "vectors/*.json", "brain/*.json", "notes/*.json"],
+    "data_globs": ["status.json", "paths/*.json", "index/*.json", "vectors/*.json", "brain/*.json", "notes/*.json", "checks/*.json"],
     "actions": [
       { "id": "reindex", "label": "Re-index knowledge", "tool": "knowledge_reindex", "timeout_seconds": 60, "arguments": [] },
       { "id": "build_vector_index", "label": "Build vector index", "tool": "knowledge_build_vector_index", "timeout_seconds": 300, "arguments": [] },
@@ -177,12 +177,41 @@
           { "key": "path", "label": "Note path", "field_type": "string", "description": "Relative path of the Brain note whose newest write to undo." },
           { "key": "seq", "label": "Write sequence", "field_type": "integer", "min": 1, "description": "Optional positive sequence number of the Brain note write to undo." }
         ]
+      },
+      {
+        "id": "keep_as_check",
+        "label": "Keep as check",
+        "tool": "keep_as_check",
+        "description": "Save a run's Knowledge path as a model-free retrieval check.",
+        "timeout_seconds": 30,
+        "arguments": [
+          { "key": "run_id", "label": "Run ID", "field_type": "string", "description": "Optional run ID whose paths/<run_id>.json trace to turn into a check." },
+          { "key": "question", "label": "Question", "field_type": "string", "description": "Optional check question (defaults to the run's recorded query)." },
+          { "key": "expected_notes", "label": "Expected notes", "field_type": "string", "description": "Optional comma or newline separated expected note paths or IDs (defaults to notes opened in the run)." },
+          { "key": "remark", "label": "Remark", "field_type": "string", "description": "Optional note explaining why this check matters." }
+        ]
+      },
+      {
+        "id": "run_checks",
+        "label": "Run knowledge checks",
+        "tool": "run_checks",
+        "description": "Run saved knowledge checks with fixed search and pinned context (no model, no CLI) and update the checks tables.",
+        "timeout_seconds": 60,
+        "arguments": []
       }
     ],
     "context_providers": [
       { "id": "pinned_knowledge", "label": "Pinned knowledge", "tool": "knowledge_ground", "max_tokens": 2000 }
     ],
     "surfaces": [
+      {
+        "id": "knowledge",
+        "title": "Knowledge",
+        "slot": "project_section",
+        "view": "key_value",
+        "data_file": "status.json",
+        "actions": ["reindex", "build_vector_index"]
+      },
       {
         "id": "brain",
         "title": "Brain",
@@ -199,6 +228,39 @@
         "view": "table",
         "data_file": "brain/history.json",
         "actions": ["brain_undo"]
+      },
+      {
+        "id": "knowledge_checks",
+        "title": "Knowledge checks",
+        "slot": "project_section",
+        "view": "table",
+        "data_file": "checks/latest.json",
+        "actions": ["run_checks"]
+      },
+      {
+        "id": "knowledge_checks_compare",
+        "title": "Knowledge checks comparison",
+        "slot": "project_section",
+        "view": "table",
+        "data_file": "checks/compare.json",
+        "actions": ["run_checks"]
+      },
+      {
+        "id": "knowledge_path",
+        "title": "Knowledge path",
+        "slot": "inspector_panel",
+        "view": "trace",
+        "data_file": "paths/default.json",
+        "actions": ["brain_undo", "brain_undo_note", "keep_as_check"]
+      },
+      {
+        "id": "turn_knowledge_line",
+        "title": "Knowledge used",
+        "slot": "session_view_section",
+        "session_view": "turn",
+        "view": "text",
+        "data_file": "paths/default.json",
+        "actions": []
       }
     ],
     "agents": [

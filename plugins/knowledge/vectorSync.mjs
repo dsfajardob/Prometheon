@@ -51,8 +51,8 @@ function checkVectorEnv(raw, env) {
 
 function loadNotesAndChunks(workspaceRootReal, dataDir, rawSettings, customIndexFile) {
   const disk = loadIndex(customIndexFile || indexFilePath(dataDir, workspaceRootReal), workspaceRootReal);
-  const { notesSubdir, ignoreGlobs, maxFiles, maxFileBytes } = parseSettings(rawSettings);
-  const scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, { ignoreGlobs, maxFiles, maxFileBytes });
+  const { notesSubdir, brainNotesDir, ignoreGlobs, maxFiles, maxFileBytes } = parseSettings(rawSettings);
+  const scan = scanWorkspaceFiles(workspaceRootReal, notesSubdir, { ignoreGlobs, maxFiles, maxFileBytes, brainNotesDir, pluginDataDir: dataDir });
   const { entries } = refreshEntries(scan.files, disk?.entries ?? {}, parseMarkdownNote);
   const [notesByPath, currentChunks] = [new Map(), new Map()];
   for (const relPath of Object.keys(entries).sort((a, b) => a.localeCompare(b))) {
@@ -156,6 +156,24 @@ function updateTraceForFusedHits(tracePath, safeRunId, qLower, fused, graphWasEm
   writeJsonAtomic(tracePath, { ...trace, updated_at_utc_ms: Date.now(), queries, entry_points_offered: offered, fallbacks });
 }
 
+export function vectorStatusPath(dataDir) {
+  return path.join(dataDir, 'vectors', 'status.json');
+}
+
+function writeVectorStatus(dataDir, workspaceRootReal, vectorStatus, meta = {}) {
+  if (!dataDir) return;
+  try {
+    writeJsonAtomic(vectorStatusPath(dataDir), {
+      schema_version: 1,
+      workspace_root: workspaceRootReal,
+      ...(meta.model ? { model: meta.model } : {}),
+      ...(meta.collection ? { collection: meta.collection } : {}),
+      updated_at_utc_ms: Date.now(),
+      vector_status: vectorStatus,
+    });
+  } catch { /* ignore unwritable vector status */ }
+}
+
 /** Inline-sync changed chunks (<= vector_inline_limit), query the user's vector store, and fuse with graph+keyword hits via RRF. */
 export async function searchWithVectors({
   workspaceRoot, pluginDataDir, runId = 'default', settings = {}, env = process.env, query = '', graphResult = { query: '', results: [] }, indexFile, pathFile, timeoutMs = 15_000,
@@ -168,14 +186,17 @@ export async function searchWithVectors({
   const dataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
   const safeRunId = sanitizeRunId(runId);
   const tracePath = pathFile || path.join(dataDir, 'paths', `${safeRunId}.json`);
+  let statusMeta = {};
   const failWithFallback = (code, reason, detail = null, extra = {}) => {
     appendTraceFallback(tracePath, safeRunId, { kind: FALLBACK_KINDS[code] ?? 'vector_error', reason, detail });
+    writeVectorStatus(dataDir, workspaceRootReal, { ok: false, reason, ...(extra.vector_behind_by !== undefined ? { behind_by: extra.vector_behind_by } : {}) }, statusMeta);
     return { ...graphResult, search_mode: 'graph_keyword', ...extra, fallback: { mode: 'graph_keyword', reason } };
   };
 
   try {
     const envCheck = checkVectorEnv(raw, env);
     if (!envCheck.ok) return failWithFallback(envCheck.code, envCheck.message, envCheck.env_var ? { env_var: envCheck.env_var } : null);
+    statusMeta = { model: envCheck.model, collection: collectionName(workspaceRootReal, envCheck.model) };
     const { notesByPath, currentChunks } = loadNotesAndChunks(workspaceRootReal, dataDir, raw, indexFile);
     const manifestFile = vectorManifestPath(dataDir, workspaceRootReal);
     const prevManifest = loadVectorManifest(manifestFile, workspaceRootReal);
@@ -218,6 +239,7 @@ export async function searchWithVectors({
     const graphHits = Array.isArray(graphResult.results) ? graphResult.results : [];
     const fused = fuseReciprocalRank(graphHits, vectorHits, 60, 8);
     updateTraceForFusedHits(tracePath, safeRunId, qText.toLowerCase(), fused, graphHits.length === 0);
+    writeVectorStatus(dataDir, workspaceRootReal, { ok: true, behind_by: 0 }, statusMeta);
     return { ...graphResult, results: fused, search_mode: 'hybrid_rrf' };
   } catch {
     return failWithFallback('vector_error', 'Vector retrieval failed unexpectedly.');
@@ -232,14 +254,19 @@ export async function buildVectorIndex({
   const emptyCounts = { embedded: 0, deleted: 0, skipped: 0, total_chunks: 0, collection: '', model: '', dimensions: 0, cancelled: false };
   if (vectorStore === 'none') return { status: 'disabled', reason: 'Vector store is disabled (vector_store is "none").', ...emptyCounts };
 
+  let workspaceRootReal = '';
+  let dataDir = '';
+  let statusMeta = {};
   try {
+    if (!workspaceRoot) return { status: 'error', code: 'vector_error', reason: 'Workspace root is required.', ...emptyCounts };
+    workspaceRootReal = realRoot(workspaceRoot);
+    dataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
     const envCheck = checkVectorEnv(raw, env);
-    if (!envCheck.ok) return { status: 'error', code: envCheck.code, reason: envCheck.message, ...emptyCounts };
-    const workspaceRootReal = realRoot(workspaceRoot);
-    const dataDir = pluginDataDir ? path.resolve(pluginDataDir) : path.join(workspaceRootReal, '.prometheon', 'plugins', 'knowledge');
+    if (!envCheck.ok) { writeVectorStatus(dataDir, workspaceRootReal, { ok: false, reason: envCheck.message }); return { status: 'error', code: envCheck.code, reason: envCheck.message, ...emptyCounts }; }
     const { currentChunks } = loadNotesAndChunks(workspaceRootReal, dataDir, raw);
     const manifestFile = vectorManifestPath(dataDir, workspaceRootReal);
     const diff = diffChunks(currentChunks, loadVectorManifest(manifestFile, workspaceRootReal), workspaceRootReal, envCheck.model);
+    statusMeta = { model: envCheck.model, collection: diff.collection };
     const skipped = currentChunks.size - diff.changed.length;
     const embeddingsClient = createEmbeddingsClient({ settings: raw, env, timeoutMs });
     const store = createVectorStore({ workspaceRoot: workspaceRootReal, settings: raw, env, model: envCheck.model, timeoutMs });
@@ -251,9 +278,11 @@ export async function buildVectorIndex({
     });
     const base = { embedded: res.embedded, deleted: res.deleted, skipped, total_chunks: currentChunks.size, collection: diff.collection, model: envCheck.model, dimensions: res.dimensions };
     if (res.cancelled) return { status: 'cancelled', ...base, cancelled: true };
-    if (!res.ok) return { status: 'error', code: res.code, reason: res.message, ...base, cancelled: false };
+    if (!res.ok) { writeVectorStatus(dataDir, workspaceRootReal, { ok: false, reason: res.message }, statusMeta); return { status: 'error', code: res.code, reason: res.message, ...base, cancelled: false }; }
+    writeVectorStatus(dataDir, workspaceRootReal, { ok: true, behind_by: 0 }, statusMeta);
     return { status: 'ok', ...base, cancelled: false };
   } catch {
+    if (dataDir) writeVectorStatus(dataDir, workspaceRootReal, { ok: false, reason: 'Vector index build failed unexpectedly.' }, statusMeta);
     return { status: 'error', code: 'vector_error', reason: 'Vector index build failed unexpectedly.', ...emptyCounts };
   }
 }

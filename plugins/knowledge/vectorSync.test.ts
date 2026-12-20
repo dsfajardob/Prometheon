@@ -211,4 +211,31 @@ describe('KNOW-06 vector sync, RRF fusion, batched build, fallbacks, and model c
     await new Promise((r) => setTimeout(r, 20));
     expect(written.join('')).toContain('"id":2');
   });
+
+  it('returns structured error for missing workspaceRoot and writes vector status separately from status.json', async () => {
+    const missingRes = await buildVectorIndex({
+      workspaceRoot: '',
+      settings: { vector_store: 'qdrant' },
+      env: {},
+    });
+    expect(missingRes).toMatchObject({ status: 'error', code: 'vector_error' });
+
+    const root = makeDir();
+    const data = path.join(root, '.prometheon', 'plugins', 'knowledge');
+    writeNote(root, 'Guide.md', '# Guide\nVector status isolation.\n');
+    const statusPath = path.join(data, 'status.json');
+    const originalStatus = JSON.stringify({ schema_version: 1, notes_count: 42, mode: 'graph_and_vectors', vector_configured: true });
+    writeNote(data, 'status.json', originalStatus);
+
+    const errRes = await buildVectorIndex({
+      workspaceRoot: root,
+      pluginDataDir: data,
+      settings: { vector_store: 'qdrant' },
+      env: {},
+    });
+    expect(errRes).toMatchObject({ status: 'error', code: 'env_not_set' });
+    expect(fs.readFileSync(statusPath, 'utf8')).toBe(originalStatus);
+    const vecStatus = JSON.parse(fs.readFileSync(path.join(data, 'vectors', 'status.json'), 'utf8'));
+    expect(vecStatus.vector_status?.ok).toBe(false);
+  });
 });

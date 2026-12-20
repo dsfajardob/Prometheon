@@ -166,7 +166,7 @@ export function PluginInspectorExtras(props: {
   }, [client, projectId, runId, nodeId, sources, traceKey]);
   const traces = loaded !== null && loaded.key === traceKey ? loaded.traces : [];
   const scope = useMemo<PluginSurfaceScope | null>(
-    () => (project === undefined ? null : { kind: 'inspector', workspace: project.root_path, nodeId }), [project, nodeId],
+    () => (project === undefined ? null : { kind: 'inspector', workspace: project.root_path, nodeId, ...(runId !== null ? { runId } : {}) }), [project, nodeId, runId],
   );
   if (scope === null) return null;
   return (
