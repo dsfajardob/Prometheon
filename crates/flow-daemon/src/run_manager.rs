@@ -101,7 +101,10 @@ const CANCEL_WAIT_TIMEOUT_MS: u64 = 1_900;
 pub const fn is_terminal_run_status(status: RunStatus) -> bool {
     match status {
         RunStatus::Queued | RunStatus::Running => false,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => true,
+        RunStatus::Succeeded
+        | RunStatus::Failed
+        | RunStatus::Cancelled
+        | RunStatus::Interrupted => true,
     }
 }
 

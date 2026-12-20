@@ -475,6 +475,11 @@ pub fn collect_types() -> Types {
         // STORE-01: storage version header and the versioned settings file
         .register::<crate::StorageVersionHeader>()
         .register::<crate::DaemonSettingsFile>()
+        // ORPHANS-01: workspace process registry and orphan sweep contracts
+        .register::<crate::OsProcessIdentity>()
+        .register::<crate::TrackedProcessState>()
+        .register::<crate::TrackedProcessRecord>()
+        .register::<crate::OrphanSweepDecision>()
         // SETTINGS-01: Preferences and the Settings screen
         .register::<crate::UserProfile>()
         .register::<crate::HourCycle>()

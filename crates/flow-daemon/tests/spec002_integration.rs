@@ -296,7 +296,10 @@ async fn poll_run_until_terminal(
             send_json(daemon, Method::GET, &format!("/api/runs/{run_id}"), None).await?;
         assert_eq!(status, StatusCode::OK);
         match details.summary.status {
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => return Ok(details),
+            RunStatus::Succeeded
+            | RunStatus::Failed
+            | RunStatus::Cancelled
+            | RunStatus::Interrupted => return Ok(details),
             RunStatus::Queued | RunStatus::Running => {
                 if started.elapsed() > timeout {
                     return Err(format!(
