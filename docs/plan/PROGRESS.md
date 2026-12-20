@@ -127,7 +127,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 |---|---|---|---|---|---|---|
 | ESTIMATE-03 | A | merged | green (fast; +502 non-test lines) | FIX, one fix run; re-review FIX, fixed by the orchestrator | feature/EPC-007-ESTIMATE (569b112a) | 2026-12-19 |
 | TEAM-01 | A | merged | green (fast) | SHIP | feature/EPC-007-TEAM | 2026-12-19 |
-| SIZE-02 | A | fix (run 2 of 2) | green (fast) | FIX: Auto never reads the Size line of a spec written to a file; a step after planning can be taken for the spec step | task/SIZE-02, .worktrees/SIZE-02 | 2026-12-19 |
+| SIZE-02 | A | re-review of the fix (acf94e97) | green (fast; +631 non-test lines of 650) | running (first: FIX) | task/SIZE-02, .worktrees/SIZE-02 | 2026-12-19 |
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
 | TEAM-02 | A | re-scoped (the existing `.seeded` marker stays the one record; no `seed_templates` switch; a list route for the offers), split into 02 and 02B; queued | — | — | — | 2026-12-19 |
 | ESTIMATE-04C | A | merged | green (fast) | SHIP | feature/EPC-007-ESTIMATE (efd7ca5c) | 2026-12-19 |
