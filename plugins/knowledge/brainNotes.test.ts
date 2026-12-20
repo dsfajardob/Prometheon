@@ -16,13 +16,8 @@ function makeWorkspace(extraEnv: Record<string, string> = {}) {
   tempDirs.push(workspaceRoot);
   fs.writeFileSync(path.join(workspaceRoot, 'UserNote.md'), '# User Note\nDo not touch.\n', 'utf8');
   return {
-    workspaceRoot,
-    dataDir,
-    env: {
-      PROMETHEON_WORKSPACE_ROOT: workspaceRoot, PROMETHEON_PLUGIN_DATA_DIR: dataDir,
-      PROMETHEON_RUN_ID: 'run_notes_1', PROMETHEON_SESSION_ID: 'ses_10', PROMETHEON_TURN_ID: 'trn_2', PROMETHEON_AGENT_ID: 'agt_writer',
-      ...extraEnv,
-    },
+    workspaceRoot, dataDir,
+    env: { PROMETHEON_WORKSPACE_ROOT: workspaceRoot, PROMETHEON_PLUGIN_DATA_DIR: dataDir, PROMETHEON_RUN_ID: 'run_notes_1', PROMETHEON_SESSION_ID: 'ses_10', PROMETHEON_TURN_ID: 'trn_2', PROMETHEON_AGENT_ID: 'agt_writer', ...extraEnv },
   };
 }
 
@@ -45,7 +40,6 @@ describe('Brain notes: grants, path safety, frontmatter, user-edit protection, u
     const on = createMcpDispatcher(makeWorkspace({ PROMETHEON_PLUGIN_GRANTS_JSON: JSON.stringify({ knowledge_enabled: true, brain_write: true }) }).env);
     expect(listTools(on)).toContain('brain_write');
     expect(listTools(on)).not.toContain('brain_undo_note');
-
     const action = createMcpDispatcher(makeWorkspace({ PROMETHEON_INVOCATION_KIND: 'action' }).env);
     expect(listTools(action)).toContain('brain_undo_note');
     expect(listTools(action)).not.toContain('brain_write');
@@ -81,7 +75,7 @@ describe('Brain notes: grants, path safety, frontmatter, user-edit protection, u
     expect(fs.readFileSync(path.join(workspaceRoot, 'UserNote.md'), 'utf8')).toBe('# User Note\nDo not touch.\n');
   });
 
-  it('writes Prometheon frontmatter (with optional card), preserves user edits via sibling note + Index.md link, and updates Log.md', () => {
+  it('writes Prometheon frontmatter, preserves user edits via sibling note + Index.md link, and updates Log.md', () => {
     const { workspaceRoot, env } = makeWorkspace({
       PROMETHEON_PLUGIN_GRANTS_JSON: JSON.stringify({ knowledge_enabled: true, brain_write: true }),
       PROMETHEON_PLUGIN_SETTINGS_JSON: JSON.stringify({ brain_notes_dir: 'brain-notes' }),
@@ -91,11 +85,7 @@ describe('Brain notes: grants, path safety, frontmatter, user-edit protection, u
     const authFile = path.join(workspaceRoot, 'brain-notes', 'decisions', 'auth.md');
     const text1 = fs.readFileSync(authFile, 'utf8');
     expect(text1).toContain('written_by: prometheon');
-    expect(text1).toContain('session: ses_10');
-    expect(text1).toContain('turn: trn_2');
-    expect(text1).toContain('card: crd_42');
-    expect(text1).toContain('agent: agt_writer');
-    expect(text1).toMatch(/^date: \d{4}-\d{2}-\d{2}T/m);
+    expect(text1).toMatch(/session: ses_10\nturn: trn_2\ncard: crd_42\nagent: agt_writer\ndate: \d{4}-\d{2}-\d{2}T/);
 
     expect(callTool(d, 'brain_write', { path: 'decisions/plain.md', content: '# Plain\nNo card.' }).isError).toBe(false);
     expect(fs.readFileSync(path.join(workspaceRoot, 'brain-notes', 'decisions', 'plain.md'), 'utf8')).not.toMatch(/^card:/m);

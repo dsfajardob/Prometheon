@@ -112,7 +112,8 @@ export function scanWorkspaceFiles(workspaceRootReal, notesSubdir = '.', limits 
   const rawBrain = typeof brainNotesDir === 'string' ? brainNotesDir.trim() : '';
   if (rawBrain) {
     const segs = rawBrain.replace(/[/\\]+$/, '').split(/[/\\]/);
-    const hasCtrl = [...rawBrain].some((c) => c.charCodeAt(0) < 32);
+    let hasCtrl = false;
+    for (let i = 0; i < rawBrain.length; i += 1) if (rawBrain.charCodeAt(i) < 32) hasCtrl = true;
     const safe = !hasCtrl && !rawBrain.startsWith('/') && !rawBrain.startsWith('\\') && !/^[A-Za-z]:/.test(rawBrain)
       && segs.length > 0 && segs.every((s) => s && s !== '.' && s !== '..' && !s.startsWith('.'));
     if (safe) {
