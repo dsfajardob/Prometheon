@@ -764,7 +764,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::decide::{
-        EngineCommand, decide,
+        EngineCommand, HoldReason, decide,
         tests::{Res, card, key, pass, run, turn},
     };
     use super::*;
@@ -951,7 +951,9 @@ mod tests {
     /// A card waiting on a returned card cannot run this round: it is Blocked with its
     /// prerequisite named (WORK-06) and the per-card steps complete without both (nothing stalls
     /// on the returned card), every attempt of the returned card leaves the round, and the next
-    /// round takes the returned card up again while the Blocked one waits for the person.
+    /// round takes the returned card up again while the Blocked one waits for the person: once
+    /// nothing else is left the session waits naming it, and after the person returns it the
+    /// following round builds it.
     #[test]
     fn a_card_waiting_on_a_returned_card_is_blocked_and_the_round_goes_on() -> Res<()> {
         let per_card = json!({"step_mode": "per_card_loop"});
@@ -959,7 +961,7 @@ mod tests {
             turn("build", 1, per_card.clone())?,
             turn("check", 2, per_card)?,
         ];
-        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let rounds = NonZeroU32::new(3).ok_or("three rounds")?;
         let started = [
             card("A", &[]),
             card("B", &["A"]),
@@ -1002,7 +1004,7 @@ mod tests {
             s,
             &[
                 EngineEvent::CardMoved {
-                    card_id: b_id,
+                    card_id: b_id.clone(),
                     to: blocked,
                 },
                 EngineEvent::TurnCompleted {
@@ -1030,6 +1032,26 @@ mod tests {
             }],
         )?;
         assert!(s.prerequisites_lost().is_empty() && starts(&s).is_empty());
+        let s = run(
+            s,
+            &[
+                EngineEvent::TurnCompleted {
+                    turn_id: build_a.turn_id.clone(),
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: check_a.turn_id.clone(),
+                },
+            ],
+        )?;
+        let held = EngineCommand::Hold {
+            turn_id: Some(check_a.turn_id.clone()),
+            reason: HoldReason::BlockedCards(vec!["B".into()]),
+        };
+        assert_eq!(decide(&s), [held]);
+        let s = run(s, &[EngineEvent::CardReturned { card_id: b_id }])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 3 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 3 }])?;
+        assert_eq!(starts(&s), [key("build", Some("B"), 1)?]);
         Ok(())
     }
 }

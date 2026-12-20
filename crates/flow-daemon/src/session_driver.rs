@@ -2233,17 +2233,7 @@ impl Driver {
         };
         let session = self.session().await?;
         let waited = session.cards.iter().find(|c| c.code == code);
-        let comment = match waited {
-            Some(w) => format!(
-                "It waits for {code} '{}', which can no longer be finished in this round; it \
-                 stays Blocked until you return it to the Backlog.",
-                w.title
-            ),
-            None => format!(
-                "It waits for {code}, which is no longer on the board; it stays Blocked until \
-                 you return it to the Backlog."
-            ),
-        };
+        let comment = waiting_comment(&code, waited.map(|w| w.title.as_str()));
         let cut = Box::pin(self.cut_card_runs(&card_id, PREREQUISITE_CUT)).await?;
         if !cut.is_empty() {
             let card_id = card_id.clone();
@@ -3765,7 +3755,8 @@ impl Driver {
     async fn card_failed(
         &mut self,
         key: &UnitKey,
-        ended: Option<RunStatus>,
+        ran: Option<RunStatus>,
+        saved: bool,
     ) -> Result<(), DaemonError> {
         let Some(card_id) = key.card_id.as_ref() else {
             return Ok(());
@@ -3778,15 +3769,7 @@ impl Driver {
             checks_owners(&self.graph, &step.id)
                 && route_of(&self.graph, &step.id, tag, folder).is_empty()
         });
-        let why = if unrouted {
-            "No agent of its step takes this card any more."
-        } else if ended == Some(RunStatus::Succeeded) {
-            "Its output did not pass the check."
-        } else if ended == Some(RunStatus::Cancelled) {
-            "Its run was cancelled."
-        } else {
-            "Its agent's run ended with an error."
-        };
+        let why = failed_sentence(unrouted, ran, saved);
         let (failed, why) = (CardMoveReason::Failed, Some(why.to_owned()));
         let moved = self.move_card(card_id, failed, Mover::Run, why, None, |_| {});
         // A card already Blocked or Done stays (the refusal is logged by `move_card`), and one
@@ -3994,6 +3977,7 @@ impl Driver {
             let snaps = d.result_branches.iter().flatten();
             unit_branch.is_some_and(|b| snaps.clone().any(|s| s.commit != b.base))
         });
+        let ran = result.as_ref().ok().map(|d| d.summary.status);
         let result = match (result, branch) {
             (Ok(details), Some(Some(branch))) if succeeded(&details) => {
                 let nodes = details.nodes.iter().rev();
@@ -4197,8 +4181,7 @@ impl Driver {
         )
         .await?;
         if state == Cp::Failed {
-            let ended = result.as_ref().ok().map(|d| d.summary.status);
-            Box::pin(self.card_failed(&key, ended)).await?;
+            Box::pin(self.card_failed(&key, ran, result.is_ok())).await?;
         }
         if state == Cp::Succeeded {
             Box::pin(self.end_card_loop(&key, ended)).await?;
@@ -7769,9 +7752,101 @@ pub(crate) fn contract_for(kind: OutputKind) -> OutputContract {
     serde_json::from_value(plain).unwrap_or(OutputContract::Any)
 }
 
+/// Why a card waiting on `code` is Blocked: its prerequisite, named with its `title` when a
+/// card of the board has that code, can no longer be finished, or is not on the board.
+fn waiting_comment(code: &str, title: Option<&str>) -> String {
+    let then = "it stays Blocked until you return it to the Backlog.";
+    match title {
+        Some(title) => format!(
+            "It waits for {code} '{title}', which can no longer be finished in this round; {then}"
+        ),
+        None => format!("It waits for {code}, which is not on the board; {then}"),
+    }
+}
+
+/// The one plain sentence a failed card's move carries: `unrouted` when no agent of its step
+/// takes it any more, `ran` how its run itself ended (`None` when it never ran), `saved` whether
+/// the work of a run that succeeded reached its branch.
+fn failed_sentence(unrouted: bool, ran: Option<RunStatus>, saved: bool) -> &'static str {
+    let succeeded = ran == Some(RunStatus::Succeeded);
+    if unrouted {
+        "No agent of its step takes this card any more."
+    } else if succeeded && !saved {
+        "Its work could not be saved to its branch."
+    } else if succeeded {
+        "Its output did not pass the check."
+    } else if ran == Some(RunStatus::Cancelled) {
+        "Its run was cancelled."
+    } else {
+        "Its agent's run ended with an error."
+    }
+}
+
 #[cfg(test)]
 mod card_write_tests {
     use super::*;
+
+    /// Each way a run can end gives its own sentence; a card no agent takes says so first.
+    #[test]
+    fn a_failed_card_says_in_one_sentence_how_its_run_ended() {
+        let ok = Some(RunStatus::Succeeded);
+        let cases = [
+            (
+                true,
+                ok,
+                true,
+                "No agent of its step takes this card any more.",
+            ),
+            (
+                false,
+                ok,
+                false,
+                "Its work could not be saved to its branch.",
+            ),
+            (false, ok, true, "Its output did not pass the check."),
+            (
+                false,
+                Some(RunStatus::Cancelled),
+                false,
+                "Its run was cancelled.",
+            ),
+            (
+                false,
+                Some(RunStatus::Failed),
+                true,
+                "Its agent's run ended with an error.",
+            ),
+            (false, None, false, "Its agent's run ended with an error."),
+        ];
+        for (unrouted, ran, saved, want) in cases {
+            assert_eq!(
+                failed_sentence(unrouted, ran, saved),
+                want,
+                "{ran:?} {saved}"
+            );
+        }
+    }
+
+    /// The prerequisite is named with its title, or said to be off the board.
+    #[test]
+    fn a_blocked_waiting_card_names_its_prerequisite() {
+        let then = "it stays Blocked until you return it to the Backlog.";
+        let cases = [
+            (
+                Some("Login"),
+                format!(
+                    "It waits for C-1 'Login', which can no longer be finished in this round; {then}"
+                ),
+            ),
+            (
+                None,
+                format!("It waits for C-1, which is not on the board; {then}"),
+            ),
+        ];
+        for (title, want) in cases {
+            assert_eq!(waiting_comment("C-1", title), want);
+        }
+    }
 
     /// A failed unit whose card was removed from the store meanwhile moves nothing and lets
     /// the driver go on; any other error still stops it.

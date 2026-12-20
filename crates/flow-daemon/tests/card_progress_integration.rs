@@ -298,7 +298,8 @@ fn git(dir: &std::path::Path, args: &[&str]) -> TestResult {
 /// workspace. A (passes), C (its developer cannot build it) and D (waits for A): C ends Blocked
 /// with a plain sentence and holds no step, so Implementation completes and Review runs and
 /// waits for the person at its gate; then A is returned to the Backlog while D waits, and D is
-/// Blocked by the run naming A, and stays so.
+/// Blocked by the run naming A, and stays so. The next round takes A up; after it the session
+/// waits for the person naming C and D (never Completed), and C returned is tried again.
 #[tokio::test]
 async fn a_blocked_card_holds_no_step_and_a_card_whose_prerequisite_is_returned_is_blocked()
 -> TestResult {
@@ -335,7 +336,7 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
     let project = json!({"name": "Notes", "description": "", "root_path": ws});
     let project = ok(d, Method::POST, "/api/projects", project).await?;
     let launch = json!({"project_id": project["id"], "flow_id": "tpl_software_factory", "title": "Notes",
-        "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user"});
+        "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user", "max_rounds": 3});
     let s = ok(d, Method::POST, "/api/sessions", launch).await?;
     let sid = s["id"].as_str().ok_or("no id")?.to_owned();
     let cards = [
@@ -458,5 +459,62 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
         "{comment}"
     );
     assert_eq!(column(&s, "D"), Some(BoardColumn::Blocked));
-    Ok(())
+    // The next round takes A up; once its review is approved and nothing else is left, the
+    // session waits for the person naming the Blocked cards and never ends Completed over them.
+    let held = |s: &Session| {
+        s.status == SessionStatus::NeedsYou
+            && column(s, "A") == Some(BoardColumn::Done)
+            && (s.turns.iter()).any(|t| {
+                t.title == "3 Implementation"
+                    && t.status == TurnStatus::WaitingForYou
+                    && (t.activity.iter()).any(|i| i.text.contains("cannot go on: C, D"))
+            })
+    };
+    let s = approving(d, &store, &sid, held).await?;
+    assert_ne!(s.status, SessionStatus::Completed);
+    // The person returns C: the next round tries it again.
+    let c = (s.cards.iter())
+        .find(|c| c.code == "C")
+        .ok_or("no C")?
+        .id
+        .clone();
+    let uri = format!("/api/sessions/{sid}/cards/{c}/return");
+    ok(d, Method::POST, &uri, json!({})).await?;
+    let again = |cps: &[flow_contracts::SessionCheckpoint]| {
+        (cps.iter()).any(|cp| cp.card_id.as_ref() == Some(&c) && cp.attempt.get() == 2)
+    };
+    for _ in 0..900 {
+        if again(&store.db().list_checkpoints(&s.id).await?) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("C was never tried again".into())
+}
+
+/// Waits like [`wait_for`], approving each gate that opens on the way.
+async fn approving(
+    d: &RunningDaemon,
+    store: &WorkspaceStore,
+    sid: &str,
+    done: impl Fn(&Session) -> bool,
+) -> TestResult<Session> {
+    let id = flow_contracts::SessionId::new(sid);
+    for _ in 0..900 {
+        let s: Session = serde_json::from_value(
+            ok(d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
+        )?;
+        if done(&s) {
+            return Ok(s);
+        }
+        let gates = store.db().list_gates(Some(&id)).await?;
+        if let Some(gate) = gates.into_iter().find_map(|(g, open)| open.then_some(g)) {
+            let uri = format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id);
+            let approve =
+                json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+            send(d, Method::POST, &uri, approve).await?;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session never got there".into())
 }
