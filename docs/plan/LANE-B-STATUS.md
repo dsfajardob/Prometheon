@@ -4,8 +4,8 @@ Live status of Line B (`docs/plan/LANE-B.md`). Line B keeps this file on branch 
 on `dev` is what Line A last merged. Under 6 KB.
 
 ## Now
-- B0 complete (9/9). Starting B1 EPC-010 (`GRAPHSEARCH`: `KNOW-01`..`KNOW-04`).
-- No sub-agents running.
+- B0 complete (9/9). EPC-010 `GRAPHSEARCH`: dispatching `KNOW-01` on `feature/EPC-010-GRAPHSEARCH`.
+- Sub-agent: `KNOW-01` (`claude-sonnet-5-5-high` while Gemini Weekly < 10%).
 
 ## Done on lane-b
 - `B0-00` — Fixed 4 pre-existing `oxlint 1.97.0` warnings on `dev@52294eaa` (`--fast` gate exit 0; `7ecf11c7`).
@@ -55,9 +55,10 @@ on `dev` is what Line A last merged. Under 6 KB.
 
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
-| KNOW-01 | B | queued | — | — | feature/EPC-010-GRAPHSEARCH | 2026-12-19 |
+| KNOW-01 | B | implementing | — | — | task/KNOW-01 | 2026-12-19 |
 
 ## Ledger
 - 2026-12-19 18:34 -05 (`agy usage`): Gemini Weekly 6% rem (resets 20:32 -05), 5h 99% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - 2026-12-19 19:50 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 97% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
+- 2026-12-19 20:01 -05 (`agy usage`): Gemini Weekly 3% rem (resets 20:32 -05), 5h 96% rem; Claude/GPT Weekly 100% rem, 5h 100% rem.
 - Runs per task: none yet (direct edits for B0-00..06).
