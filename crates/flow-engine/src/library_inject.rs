@@ -741,11 +741,7 @@ mod tests {
             &ctx(&node_id, PluginRunKind::Work, &on),
         );
         assert!(normal.system_prompt_append.is_empty());
-        assert!(
-            normal
-                .task_prompt_prepend
-                .contains("Knowledge")
-        );
+        assert!(normal.task_prompt_prepend.contains("Knowledge"));
         assert_eq!(
             normal.scratch_files[0].relative_path,
             "skills/knowledge/SKILL.md"
@@ -798,11 +794,7 @@ mod tests {
         assert!(!consult.permissions.shell);
         assert!(consult.mcp_servers.is_empty());
         assert!(consult.env.set.is_empty());
-        assert!(
-            consult
-                .task_prompt_prepend
-                .contains("Knowledge")
-        );
+        assert!(consult.task_prompt_prepend.contains("Knowledge"));
     }
 
     #[test]

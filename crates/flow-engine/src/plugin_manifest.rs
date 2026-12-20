@@ -488,7 +488,8 @@ mod tests {
         "skill_file": "SKILL.md",
         "inspector_trace": { "label": "Knowledge path", "relative_glob": "paths/*.json" }
     }"#;
-    const SHIPPED_KNOWLEDGE: &str = include_str!("../../../plugins/knowledge/prometheon-plugin.json");
+    const SHIPPED_KNOWLEDGE: &str =
+        include_str!("../../../plugins/knowledge/prometheon-plugin.json");
 
     fn v2() -> Value {
         json!({
