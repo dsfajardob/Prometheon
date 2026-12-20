@@ -455,7 +455,7 @@ function HomePage(props: {
         onCheckDirectory={onCheckDirectory}
         onCreateDirectory={onCreateDirectory}
         identityClient={identityClient}
-        harnessClient={harnessClient}
+        definitionUpdatesClient={harnessClient}
       />
     </div>
   );

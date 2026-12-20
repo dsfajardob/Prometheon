@@ -50,7 +50,7 @@ function renderFlows(client: HarnessConfigApiClient | undefined, templates: read
     onUseTemplate={vi.fn()} onDuplicateTemplate={vi.fn()} onDeleteTemplate={vi.fn()} harnessClient={client} onTemplatesChanged={onTemplatesChanged} /><Toaster /></>);
 }
 function renderHome(client: HarnessConfigApiClient | undefined, templates: readonly FlowGraph[] = [tplA, tplB]): void {
-  render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} templates={templates} harnessClient={client} />);
+  render(<HomeOverviewPage sessions={[]} agents={[]} projects={[]} onOpenSession={vi.fn()} onOpenProject={vi.fn()} onCreateProject={vi.fn()} onDeleteProject={vi.fn()} templates={templates} definitionUpdatesClient={client} />);
 }
 function renderAgents(client: HarnessConfigApiClient, versionsClient?: VersionsApiClient): void {
   render(<><AgentsTab projectId={null} agents={[agentA, agentB].flatMap((a) => (a !== undefined ? [a] : []))} harnesses={[]} onRefreshHarnesses={vi.fn()} onCreateAgent={vi.fn()} onUpdateAgent={vi.fn()} onDuplicateAgent={vi.fn()} onDeleteAgent={vi.fn()} harnessClient={client} versionsClient={versionsClient} /><Toaster /></>);

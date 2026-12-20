@@ -121,8 +121,9 @@ export interface HomeOverviewPageProps {
     | ((parentPath: string, name: string) => Promise<BrowseDirectoryResponse>)
     | undefined;
   readonly templates?: readonly FlowGraph[] | undefined;
-  /** Makes flows from templates and reads the offers of newer shipped templates; without it none are read. */
   readonly harnessClient?: HarnessConfigApiClient | undefined;
+  /** Reads the offers of newer shipped templates; without it none are read. */
+  readonly definitionUpdatesClient?: HarnessConfigApiClient | undefined;
   readonly builderClient?: BuilderApiClient | undefined;
   /** Reads the commit identity; without one nothing is read and no chip shows. */
   readonly identityClient?: GitDeliveryApiClient | undefined;
@@ -295,6 +296,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
     onCreateDirectory,
     templates,
     harnessClient,
+    definitionUpdatesClient,
     builderClient,
     identityClient,
     onOpenBuilder,
@@ -306,7 +308,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const identity = useIdentityOverviews(identityClient, identityProjectIds);
 
   const [pendingTemplateId, setPendingTemplateId] = useState<FlowId | null>(null);
-  const definitionUpdates = useDefinitionUpdates(harnessClient);
+  const definitionUpdates = useDefinitionUpdates(definitionUpdatesClient);
   const [builderPrompt, setBuilderPrompt] = useState<string>('');
   const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
   const [showNewProjectForm, setShowNewProjectForm] = useState<boolean>(false);
