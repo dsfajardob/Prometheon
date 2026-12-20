@@ -84,7 +84,13 @@ async fn session_estimate_route(
     let actuals = load_actuals(pool, &session, registry)
         .await
         .map_err(DaemonError::from)?;
-    Ok(Json(SessionEstimateResponse { estimate, actuals }))
+    let snap = session.launch_snapshot.as_ref();
+    let appetite_policy = Some(snap.and_then(|s| s.flow.appetite).unwrap_or_default());
+    Ok(Json(SessionEstimateResponse {
+        estimate,
+        actuals,
+        appetite_policy,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,8 +149,12 @@ async fn pre_run_estimate_route(
         (Some(_) | None, _) => (agent_clis(&state, None).await?, Vec::new(), Vec::new()),
     };
     // The agent the project assigns, with its own model unless the flow's node overrides it.
+    let appetite_policy = Some(flow.appetite.unwrap_or_default());
     let Some(agent) = flow_card_agent(&flow, &clis, &bindings) else {
-        return Ok(Json(PreRunEstimateResponse { sizes: Vec::new() }));
+        return Ok(Json(PreRunEstimateResponse {
+            sizes: Vec::new(),
+            appetite_policy,
+        }));
     };
     let model = agent.model;
     let registry = state.harness_registry.as_ref();
@@ -160,5 +170,7 @@ async fn pre_run_estimate_route(
         defaults: defaults.as_ref().map(|(h, d)| (*h, d)),
         price: model_price(registry, agent.harness_id.as_ref(), model.as_deref()),
     };
-    Ok(Json(pre_run_estimate(&context, &history)))
+    let mut answer = pre_run_estimate(&context, &history);
+    answer.appetite_policy = appetite_policy;
+    Ok(Json(answer))
 }
