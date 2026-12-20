@@ -601,7 +601,7 @@ function parseNullableContextMode(
   }
 }
 
-function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
+export function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
   const rec = expectRecord(value, field);
   return {
     harness_id: parseHarnessId(rec.harness_id, `${field}.harness_id`),
@@ -610,7 +610,7 @@ function parseFallbackEntry(value: unknown, field: string): FallbackEntry {
   };
 }
 
-function parsePluginOverride(value: unknown, field: string): PluginOverride {
+export function parsePluginOverride(value: unknown, field: string): PluginOverride {
   const rec = expectRecord(value, field);
   const out: PluginOverride = {};
   if (rec.enabled !== undefined) out.enabled = expectNullableBoolean(rec.enabled, `${field}.enabled`);

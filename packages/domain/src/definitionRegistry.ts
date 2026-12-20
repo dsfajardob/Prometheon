@@ -932,6 +932,9 @@ export function parseSessionTemplateConfigFile(
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTemplateTurnDef(item, `${field}.turns[${String(idx)}]`),
     ),
+    ...(rec['sort_index'] !== undefined
+      ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) }
+      : {}),
   };
 }
 
