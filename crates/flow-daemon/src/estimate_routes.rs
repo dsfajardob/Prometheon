@@ -2,8 +2,9 @@
 //! cards still to do, computed now, with what each card's runs took so far, and
 //! `GET /api/flows/{id}/pre-run-estimate?project_id=` answers one card of each size before a
 //! session of the flow has cards. Both only read: the workspace store through its read-only
-//! open (no lock, no schema upgrade, no `.prometheon/` created), the agents from the app's
-//! index and that store, prices and size defaults from the harness definition files.
+//! open (no lock, no schema upgrade, no `.prometheon/` created), the agents and the project's
+//! slot assignments from the app's index and that store, prices and size defaults from the
+//! harness definition files.
 
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
@@ -13,7 +14,7 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, FlowId, HarnessId, ProjectId, SessionId,
+    AgentProfile, AgentRuntimeConfig, FlowId, ProjectId, SessionId,
     session_runtime::{PreRunEstimateResponse, SessionEstimateResponse},
 };
 use flow_engine::session_engine::estimates::{CardContext, estimate_session, pre_run_estimate};
@@ -24,7 +25,7 @@ use crate::{
     flow_configs::{load_flow_config_document, load_flow_template_config_document},
     routes::AppState,
     session_estimates::{
-        flow_card_agent, load_actuals, load_history, model_price, session_estimate,
+        AgentClis, flow_card_agent, load_actuals, load_history, model_price, session_estimate,
     },
     workspace_stores::{WorkspaceLookup, WorkspaceStore},
 };
@@ -41,7 +42,7 @@ pub fn estimate_router() -> Router<AppState> {
 async fn agent_clis(
     state: &AppState,
     project: Option<(&WorkspaceStore, &ProjectId)>,
-) -> Result<BTreeMap<AgentId, (HarnessId, String)>, Spec002ApiError> {
+) -> Result<AgentClis, Spec002ApiError> {
     let mut agents: Vec<AgentProfile> = state.db.list_agents().await?;
     if let Some((store, pid)) = project {
         agents.extend(store.db().list_project_agents(pid).await?);
@@ -53,12 +54,6 @@ async fn agent_clis(
         AgentRuntimeConfig::CustomProgram { .. } => None,
     };
     Ok(agents.into_iter().filter_map(cli).collect())
-}
-
-fn harnesses(clis: &BTreeMap<AgentId, (HarnessId, String)>) -> BTreeMap<AgentId, HarnessId> {
-    (clis.iter())
-        .map(|(a, (h, _))| (a.clone(), h.clone()))
-        .collect()
 }
 
 async fn session_estimate_route(
@@ -78,11 +73,13 @@ async fn session_estimate_route(
         .await?;
     let (entry, store, session) = found.into_write_result(format!("Session '{sid}' not found"))?;
     let clis = agent_clis(&state, Some((&store, &entry.id))).await?;
+    let bindings = store.db().get_project_flow_bindings(&entry.id).await?;
     let pool = store.db().pool();
     let history = load_history(pool).await.map_err(DaemonError::from)?;
     let registry = state.harness_registry.as_ref();
     let now = flow_contracts::now_utc_ms();
-    let estimate = session_estimate(&session, &history, &harnesses(&clis), registry, now)
+    let agents = (&clis, bindings.as_slice());
+    let estimate = session_estimate(&session, &history, agents, registry, now)
         .unwrap_or_else(|| estimate_session(&[], &BTreeMap::new(), NonZeroU32::MIN, now));
     let actuals = load_actuals(pool, &session, registry)
         .await
@@ -137,22 +134,19 @@ async fn pre_run_estimate_route(
         Some(pid) => readable_store(&state, pid).await?,
         None => None,
     };
-    let (clis, history) = match (&store, &pid) {
+    let (clis, history, bindings) = match (&store, &pid) {
         (Some(store), Some(pid)) => (
             agent_clis(&state, Some((store, pid))).await?,
             (load_history(store.db().pool()).await).map_err(DaemonError::from)?,
+            store.db().get_project_flow_bindings(pid).await?,
         ),
-        (Some(_) | None, _) => (agent_clis(&state, None).await?, Vec::new()),
+        (Some(_) | None, _) => (agent_clis(&state, None).await?, Vec::new(), Vec::new()),
     };
-    let Some(agent) = flow_card_agent(&flow, &harnesses(&clis)) else {
+    // The agent the project assigns, with its own model unless the flow's node overrides it.
+    let Some(agent) = flow_card_agent(&flow, &clis, &bindings) else {
         return Ok(Json(PreRunEstimateResponse { sizes: Vec::new() }));
     };
-    let profile_model = (agent.agent_id.as_ref())
-        .and_then(|a| clis.get(a))
-        .map(|(_, m)| m.clone());
-    let model = (agent.model.clone())
-        .or(profile_model)
-        .filter(|m| !m.trim().is_empty());
+    let model = agent.model;
     let registry = state.harness_registry.as_ref();
     let defaults =
         (agent.harness_id.as_ref()).and_then(|h| Some((h, registry.estimate_defaults(h)?)));

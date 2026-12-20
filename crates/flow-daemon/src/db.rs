@@ -2320,9 +2320,9 @@ mod tests {
             [
                 "card_run_intervals",
                 "idx_card_run_intervals_card",
+                "idx_card_run_intervals_done",
                 "idx_card_run_intervals_run",
                 "idx_card_run_intervals_session",
-                "idx_card_run_intervals_size_model_ended",
             ]
         );
 

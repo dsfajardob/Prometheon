@@ -4238,14 +4238,11 @@ impl Driver {
         if let Err(err) = stored.await {
             tracing::warn!(session = %self.sid, error = %err, "card run intervals not kept");
         }
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, known)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn refresh_estimate(&self) {
-        let harness_of = self.harness_of.as_ref();
-        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid, harness_of)
-            .await;
+        session_estimates::refresh_session_estimate(&self.store, &self.runs, &self.sid).await;
     }
 
     async fn checkpoint(

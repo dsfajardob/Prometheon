@@ -11,10 +11,11 @@
 //! rough harness defaults into history, and neither a gate wait between two runs of a card nor
 //! a wait for a run slot is work. A card moved on the Board becomes history and stops being it.
 //! The estimate routes answer from what the cards took and the project's history, and only read.
+//! Every board write refreshes the estimate, made for the agent the project assigns.
 
 mod support;
 
-use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
@@ -22,8 +23,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, CardSize, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
-    HarnessDetection, HarnessId, LoginState, Session, SessionStatus,
+    AgentId, AgentProfile, CardSize, CliProviderDetector, FlowConfigFile, FlowEngineBackend,
+    FlowTemplateId, HarnessDetection, HarnessId, LoginState, ProjectFlowBinding, ProjectId,
+    Session, SessionStatus,
     session_runtime::{
         EstimateProvenance, PreRunEstimateResponse, SessionEstimateResponse, UsdMissing,
     },
@@ -135,24 +137,7 @@ async fn launch(
     let d =
         start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
     for (id, prompt) in [("agt_cards", "MAKE_CARDS"), ("agt_build", "BUILD")] {
-        let agent: AgentProfile = serde_json::from_value(json!({
-            "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
-            "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null,
-                "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
-            "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
-            "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
-        }))?;
-        let registry = d.state().harness_registry.as_ref();
-        persist_global_agent_profile_file_first(
-            &d.state().db,
-            dirs.0.path(),
-            &agent,
-            registry,
-            false,
-            None,
-        )
-        .await
-        .map_err(|e| format!("{e:?}"))?;
+        add_agent(&d, dirs, (id, "Hermes", "hermes-default"), prompt).await?;
     }
     let mut turns = vec![
         json!({"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"}),
@@ -187,6 +172,34 @@ async fn launch(
         "yolo_enabled": false, "turns": [], "max_rounds": 1, "delivery_policy": "Manual"});
     let s = ok(&d, Method::POST, "/api/sessions", req).await?;
     Ok((d, s["id"].as_str().ok_or("no id")?.to_owned()))
+}
+
+/// Saves the global agent `id` on the CLI `harness` with `model`.
+async fn add_agent(
+    d: &RunningDaemon,
+    dirs: &Dirs,
+    (id, harness, model): (&str, &str, &str),
+    prompt: &str,
+) -> TestResult {
+    let agent: AgentProfile = serde_json::from_value(json!({
+        "id": id, "project_id": null, "name": id, "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": harness, "model": model, "effort": null,
+            "system_prompt": "", "main_prompt": prompt, "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    persist_global_agent_profile_file_first(
+        &d.state().db,
+        dirs.0.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -503,6 +516,161 @@ async fn the_session_estimate_answers_what_a_card_took_and_the_gets_change_nothi
     )
     .await?;
     assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A flow whose card step waits for the user before it starts (2 cards at once), launched
+/// with the card `K-1` (S); returns once the session waits there, its id and its project's.
+async fn launch_held(dirs: &Dirs) -> TestResult<(RunningDaemon, String, String)> {
+    let cards = r#"[{"code":"K-1","title":"One","brief":"x","size":"S"}]"#;
+    let held = json!([{"id": "build", "order_index": 2, "title": "build", "description": "",
+        "output_kind": "Any", "step_mode": "per_card_loop", "max_parallel_cards": 2,
+        "gate": {"kind": "pre_turn_wait_for_me", "prompt": "Go?"}}]);
+    let (d, sid) = launch(dirs, (cards, 0), held).await?;
+    for _ in 0..300 {
+        let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
+        let gate = (items.as_array().into_iter().flatten())
+            .any(|i| i["session_id"] == json!(sid) && i["gate"].is_object());
+        let s = ok(
+            &d,
+            Method::GET,
+            &format!("/api/sessions/{sid}"),
+            Value::Null,
+        )
+        .await?;
+        if gate
+            && s["current_estimate"]["cards"]
+                .as_object()
+                .is_some_and(|c| c.len() == 1)
+        {
+            let pid = s["project_id"].as_str().ok_or("no project")?.to_owned();
+            return Ok((d, sid, pid));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("the session never waited at its card step".into())
+}
+
+fn card_id(s: &Value, title: &str) -> String {
+    let cards = s["cards"].as_array().into_iter().flatten();
+    let card = cards.into_iter().find(|c| c["title"] == title);
+    card.and_then(|c| c["id"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn every_board_write_refreshes_the_estimate_and_answers_with_it() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid, _) = launch_held(&dirs).await?;
+    let cards = format!("/api/sessions/{sid}/cards");
+    let card = |s: &Value, id: &str| s["current_estimate"]["cards"][id].clone();
+    let total = |s: &Value, of: &str| s["current_estimate"][of]["max"].as_u64().unwrap_or(0);
+    // Each write answers with the estimate made after it.
+    let body = json!({"title": "Hand", "brief": "", "column": "Backlog", "tags": [],
+        "depends_on_codes": [], "size": "S"});
+    let made = ok(&d, Method::POST, &cards, body).await?;
+    let hand = card_id(&made, "Hand");
+    let (small, one_s) = (card(&made, &hand), total(&made, "duration_secs"));
+    assert_eq!(small["size"], "S", "{made}");
+    let uri = format!("{cards}/{hand}");
+    let resized = ok(&d, Method::PATCH, &uri, json!({"size": "L"})).await?;
+    let large = card(&resized, &hand);
+    assert!(large["size"] == "L" && large["duration_secs"] != small["duration_secs"]);
+    let side_by_side = total(&resized, "duration_secs");
+    assert!(side_by_side > one_s, "{resized}");
+    // K-1 waits for the hand card: one after the other.
+    let k1 = card_id(&made, "One");
+    let deps = format!("{cards}/{k1}/dependencies");
+    let code = (made["cards"].as_array().into_iter().flatten())
+        .find(|c| c["id"] == json!(hand))
+        .map(|c| c["code"].clone());
+    let waits = ok(&d, Method::POST, &deps, json!({"prerequisite_code": code})).await?;
+    assert!(total(&waits, "duration_secs") > side_by_side, "{waits}");
+    let gone = ok(&d, Method::DELETE, &uri, Value::Null).await?;
+    assert!(card(&gone, &hand).is_null(), "{gone}");
+    assert!(total(&gone, "tokens") < total(&waits, "tokens"), "{gone}");
+    // Cards a turn hands over by a card sync are estimated too.
+    let turns = made["turns"].as_array().into_iter().flatten();
+    let plan = (turns.into_iter().find(|t| t["step_id"] == "plan")).ok_or("no plan turn")?;
+    let sync = format!(
+        "/api/sessions/{sid}/turns/{}/sync-cards",
+        plan["id"].as_str().unwrap_or_default()
+    );
+    let body =
+        json!({"author_name": "PM", "cards": [{"title": "Synced", "brief": "x", "size": "M"}]});
+    let synced = ok(&d, Method::POST, &sync, body).await?;
+    assert_eq!(
+        card(&synced, &card_id(&synced, "Synced"))["size"],
+        "M",
+        "{synced}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_estimate_is_for_the_agent_the_project_assigns() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid, pid) = launch_held(&dirs).await?;
+    add_agent(&d, &dirs, ("agt_other", "Codex", "codex-other"), "BUILD").await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let binding = ProjectFlowBinding {
+        project_id: ProjectId::new(pid.clone()),
+        flow_template_id: FlowTemplateId::new("flw_est"),
+        slot_assignments: HashMap::from([("n_1".to_owned(), AgentId::new("agt_other"))]),
+        updated_at_utc_ms: 1,
+    };
+    store.db().upsert_project_flow_binding(&binding).await?;
+    let by = |h: &str| EstimateProvenance::HarnessDefaults {
+        harness_id: HarnessId::new(h),
+    };
+    let s = ok(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}"),
+        Value::Null,
+    )
+    .await?;
+    let k1 = card_id(&s, "One");
+    let uri = format!("/api/sessions/{sid}/cards/{k1}");
+    let patched: Session =
+        serde_json::from_value(ok(&d, Method::PATCH, &uri, json!({"title": "Uno"})).await?)?;
+    let uri = format!("/api/sessions/{sid}/estimate");
+    let read: SessionEstimateResponse =
+        serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+    let no_price = Some(UsdMissing::NoPrice {
+        model: Some("codex-other".to_owned()),
+    });
+    for estimate in [
+        patched.current_estimate.ok_or("no estimate")?,
+        read.estimate,
+    ] {
+        let [estimate] = estimate.cards.values().collect::<Vec<_>>()[..] else {
+            return Err(format!("{estimate:?}").into());
+        };
+        assert_eq!(estimate.provenance, by("Codex"), "{estimate:?}");
+        assert!(
+            estimate.usd.is_some() || estimate.usd_missing == no_price,
+            "{estimate:?}"
+        );
+    }
+    for (query, harness) in [
+        (String::new(), "Hermes"),
+        (format!("?project_id={pid}"), "Codex"),
+    ] {
+        let uri = format!("/api/flows/flw_est/pre-run-estimate{query}");
+        let pre: PreRunEstimateResponse =
+            serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+        assert_eq!(pre.sizes.len(), 3, "{query}");
+        assert!(
+            pre.sizes.iter().all(|c| c.provenance == by(harness)),
+            "{query}: {pre:?}"
+        );
+    }
     d.shutdown().await;
     Ok(())
 }

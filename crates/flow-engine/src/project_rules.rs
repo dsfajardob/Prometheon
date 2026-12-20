@@ -940,6 +940,25 @@ fn compose_run_project_system_prompt(project: &Project) -> String {
     compose_system_prompt("", &run_project).rendered
 }
 
+/// Puts on each agent node of `graph` the agent its project's binding for `graph`'s flow (the
+/// one of `bindings` whose template id is the graph's id) assigns to it, and returns that
+/// binding. The node keeps its own overrides. A run start and every estimate of the cards a run
+/// will work apply it, so both name the agent that really starts.
+pub fn apply_slot_assignments<'a>(
+    graph: &mut FlowGraph,
+    bindings: &'a [ProjectFlowBinding],
+) -> Option<&'a ProjectFlowBinding> {
+    let binding = (bindings.iter()).find(|b| b.flow_template_id.as_str() == graph.id.as_str())?;
+    for node in &mut graph.nodes {
+        if let NodeKind::Agent { agent_id, .. } = &mut node.kind
+            && let Some(assigned_id) = binding.slot_assignments.get(node.id.as_str())
+        {
+            *agent_id = Some(assigned_id.clone());
+        }
+    }
+    Some(binding)
+}
+
 /// Shared pure binder applying optional project slot assignments, project system prompt (naming the
 /// node's runtime working directory rather than the user's checkout), static variables, and cached
 /// CLI provider binaries to an authored [`FlowGraph`] in one [`bind_agent_nodes`] pass.

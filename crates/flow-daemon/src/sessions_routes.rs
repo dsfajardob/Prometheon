@@ -90,6 +90,7 @@ use crate::{
         Answer, RUN_GONE, StoredCheck, card_repos, edit_session, findings_note, own_card_branch,
         remove_session_card_worktrees,
     },
+    session_estimates::refreshed_session,
     session_storage::SessionStorage,
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, attach_open_gates,
@@ -3100,6 +3101,7 @@ async fn create_session_card(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
@@ -3290,11 +3292,8 @@ async fn update_session_card(
             "Session '{session_id}' not found"
         )));
     };
-    // A move on the Board emits no `CardMoved`: the estimate and its history follow it here.
-    if req.column.is_some_and(|c| c != card_snapshot.column) {
-        let runs = &state.run_manager;
-        crate::session_estimates::refresh_session_estimate(&store, runs, &session_id, None).await;
-    }
+    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3610,6 +3609,7 @@ async fn edit_card_dependencies(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -3658,6 +3658,7 @@ async fn delete_session_card(
                 let saved = saved.ok_or_else(|| {
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
+                let saved = refreshed_session(&store, &state.run_manager, saved).await;
                 Ok(Json(with_stopped_by(&store, saved).await?))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
@@ -3686,6 +3687,7 @@ async fn delete_session_card(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -4106,6 +4108,7 @@ async fn sync_turn_cards(
             "Session '{session_id}' not found"
         )));
     };
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
     Ok(Json(with_stopped_by(&store, saved).await?))
 }
@@ -4968,6 +4971,7 @@ async fn revise_session_spec(
         .update_session(&session, read)
         .await?
         .ok_or_else(|| Spec002ApiError::not_found(format!("Session '{session_id}' not found")))?;
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
     // With the project's sync on, the driver commits the new documents onto the session's own
     // branch; a failure is said on the turn and never refuses the revision.
     if let Some(turn_id) = comment_turn_id.filter(|_| rewritten) {
