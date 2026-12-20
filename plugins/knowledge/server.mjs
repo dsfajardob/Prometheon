@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { createKnowledgeSession } from './graphCore.mjs';
 import { DEFAULT_GROUND_BUDGET_TOKENS, groundKnowledge } from './ground.mjs';
+import { buildVectorIndex, parseVectorSettings, searchWithVectors } from './vectorSync.mjs';
 
 const SERVER_INFO = { name: 'prometheon-knowledge', version: '1.0.0' };
 const DEFAULT_PROTOCOL_VERSION = '2024-11-05';
@@ -13,6 +14,9 @@ const defineTool = (name, description, properties, required = []) => ({
 
 export const MCP_TOOLS = [
   defineTool('knowledge_reindex', 'Rebuild the knowledge index from scratch (Markdown notes, .prometheon/documents/, file pointers) and return counts, duration_ms and any limits_hit.', {}),
+  defineTool('knowledge_build_vector_index', 'User-triggered action: embed all missing or changed note chunks into the configured vector database in bounded batches and return counts.', {
+    batch_size: { type: 'integer', minimum: 1, maximum: 128, description: 'Optional bounded batch size per embedding request (default 32).' },
+  }),
   defineTool('knowledge_ground', 'Build a deterministic pinned context pack by code (no model): top ranked entry points and 1-hop linked sections cut to budget_tokens, every line citing its note path and marking stale notes [stale]. Writes the pack and selection reasons to the run trace.', {
     query: { type: 'string', description: 'Question, brief, or keywords to ground from the knowledge index.' },
     budget_tokens: { type: 'integer', minimum: 1, description: 'Maximum estimated tokens for the context pack (default 2000).' },
@@ -20,7 +24,7 @@ export const MCP_TOOLS = [
     workspace: { type: 'string', description: 'Optional workspace path passed by the context provider host.' },
   }, ['query']),
   defineTool('brain_overview', 'Summarize the workspace Markdown knowledge graph: total notes/links, index hubs, most-linked notes, top folders, and top tags.', {}),
-  defineTool('brain_search', 'Find up to 8 ranked entry points (source, location, excerpt, how_reached, score) using title, alias, tag, rare-word IDF, identifier-splitting keywords, and small hub/index boosts. Never returns full note bodies.', { query: { type: 'string', description: 'Search keywords or phrase.' } }, ['query']),
+  defineTool('brain_search', 'Find up to 8 ranked entry points (source, location, excerpt, how_reached, score) using title, alias, tag, rare-word IDF, identifier-splitting keywords, and small hub/index boosts, fused with vector ranks when configured. Never returns full note bodies.', { query: { type: 'string', description: 'Search keywords or phrase.' } }, ['query']),
   defineTool('brain_open', 'Open a note (or a single section via Note#Heading or section) by id, path, title, or alias. Returns content, outline of remaining headings when reading a section, links, notes_left, tokens_left (estimated), and Knowledge Path. Reopening costs 0.', { note: { type: 'string', description: 'Note id, path, title, alias, or Note#Heading.' }, section: { type: 'string', description: 'Optional heading title or slug to read only that section plus an outline of the rest.' } }, ['note']),
   defineTool('brain_neighbors', 'Preview 1-hop and optional 2-hop linked neighbors ordered by how many already-read notes link to each candidate (with overlap_count and reason) without spending budgets.', { note: { type: 'string', description: 'Center note id, path, title, or alias.' }, depth: { type: 'integer', enum: [1, 2] } }, ['note']),
   defineTool('brain_trace', 'Return up to 3 shortest link paths (deterministic BFS) between two notes without spending budgets.', { from: { type: 'string', description: 'Starting note id, path, title, or alias.' }, to: { type: 'string', description: 'Target note id, path, title, or alias.' } }, ['from', 'to']),
@@ -28,17 +32,25 @@ export const MCP_TOOLS = [
 
 export function createMcpDispatcher(env = process.env) {
   let session = null;
+  const inflight = new Map();
+  const rawSettingsJson = env.PROMETHEON_PLUGIN_SETTINGS_JSON || '{}';
+  const vectorCfg = parseVectorSettings(rawSettingsJson);
   const getSession = () =>
     (session ??= createKnowledgeSession({
       workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
       pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
       runId: env.PROMETHEON_RUN_ID || 'default',
-      settings: env.PROMETHEON_PLUGIN_SETTINGS_JSON || '{}',
+      settings: rawSettingsJson,
     }));
 
   return (msg) => {
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' } };
+    }
+    if (msg.method === 'notifications/cancelled') {
+      const targetId = msg.params?.requestId;
+      if (targetId !== undefined) inflight.get(targetId)?.abort();
+      return null;
     }
     if (msg.method.startsWith('notifications/')) return null;
     const reply = (result) => (msg.id === undefined ? null : { jsonrpc: '2.0', id: msg.id, result });
@@ -52,33 +64,71 @@ export function createMcpDispatcher(env = process.env) {
     if (msg.method === 'tools/list') return reply({ tools: MCP_TOOLS });
     if (msg.method === 'tools/call') {
       const [toolName, args] = [msg.params?.name, msg.params?.arguments ?? {}];
+      const formatPayload = (payload) => {
+        const text = toolName === 'knowledge_ground' && typeof payload?.pack === 'string'
+          ? payload.pack
+          : JSON.stringify(payload, null, 2);
+        return reply({ content: [{ type: 'text', text }], structuredContent: payload, isError: payload?.error === 'note_not_found' || payload?.error === 'section_not_found' });
+      };
+      const formatError = (err) => {
+        if (err?.unavailable) return reply({ content: [{ type: 'text', text: err.message }], structuredContent: { status: 'unavailable', message: err.message }, isError: false });
+        return reply({ content: [{ type: 'text', text: JSON.stringify({ error: 'tool_execution_failed', message: err instanceof Error ? err.message : String(err) }) }], isError: true });
+      };
+      const controller = msg.id !== undefined ? new AbortController() : null;
       try {
         const handlers = {
           knowledge_reindex: () => getSession().reindex(),
+          knowledge_build_vector_index: () =>
+            buildVectorIndex({
+              workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
+              pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
+              settings: vectorCfg.raw,
+              env,
+              batchSize: args.batch_size,
+              signal: controller?.signal,
+            }),
           knowledge_ground: () =>
             groundKnowledge({
               workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT || (typeof args.workspace === 'string' ? args.workspace : undefined),
               pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
               runId: env.PROMETHEON_RUN_ID || 'default',
-              settings: env.PROMETHEON_PLUGIN_SETTINGS_JSON || '{}',
+              settings: rawSettingsJson,
               query: args.query,
               budgetTokens: args.budget_tokens ?? args.token_budget ?? DEFAULT_GROUND_BUDGET_TOKENS,
             }),
           brain_overview: () => getSession().overview(),
-          brain_search: () => getSession().search(args),
+          brain_search: () => {
+            const graphRes = getSession().search(args);
+            if (vectorCfg.vectorStore === 'none' || graphRes?.status === 'unavailable') return graphRes;
+            const stats = getSession().getStats();
+            return searchWithVectors({
+              workspaceRoot: env.PROMETHEON_WORKSPACE_ROOT,
+              pluginDataDir: env.PROMETHEON_PLUGIN_DATA_DIR,
+              runId: env.PROMETHEON_RUN_ID || 'default',
+              settings: vectorCfg.raw,
+              env,
+              query: args.query,
+              graphResult: graphRes,
+              indexFile: stats.indexFile,
+              pathFile: stats.pathFile,
+            });
+          },
           brain_open: () => getSession().open(args),
           brain_neighbors: () => getSession().neighbors(args),
           brain_trace: () => getSession().trace(args),
         };
         if (!Object.hasOwn(handlers, toolName)) return fail(-32602, `Unknown tool "${String(toolName ?? '')}".`);
-        const payload = handlers[toolName]();
-        const text = toolName === 'knowledge_ground' && typeof payload?.pack === 'string'
-          ? payload.pack
-          : JSON.stringify(payload, null, 2);
-        return reply({ content: [{ type: 'text', text }], structuredContent: payload, isError: payload?.error === 'note_not_found' || payload?.error === 'section_not_found' });
+        const resultOrPromise = handlers[toolName]();
+        if (resultOrPromise && typeof resultOrPromise.then === 'function') {
+          if (controller) inflight.set(msg.id, controller);
+          return resultOrPromise
+            .then((res) => { if (toolName === 'brain_search') getSession().reconcileTraceFromDisk(); return formatPayload(res); })
+            .catch((err) => { if (toolName === 'brain_search') getSession().reconcileTraceFromDisk(); return formatError(err); })
+            .finally(() => { if (controller) inflight.delete(msg.id); });
+        }
+        return formatPayload(resultOrPromise);
       } catch (err) {
-        if (err?.unavailable) return reply({ content: [{ type: 'text', text: err.message }], structuredContent: { status: 'unavailable', message: err.message }, isError: false });
-        return reply({ content: [{ type: 'text', text: JSON.stringify({ error: 'tool_execution_failed', message: err instanceof Error ? err.message : String(err) }) }], isError: true });
+        return formatError(err);
       }
     }
     return fail(-32601, `Method not found: ${msg.method}`);
@@ -88,13 +138,29 @@ export function createMcpDispatcher(env = process.env) {
 export function attachStdioServer(input = process.stdin, output = process.stdout, env = process.env) {
   const dispatch = createMcpDispatcher(env);
   let buf = Buffer.alloc(0);
+  let writeChain = Promise.resolve();
   const send = (obj, framing) => {
     const json = JSON.stringify(obj);
-    output.write(framing === 'content-length' ? `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}` : `${json}\n`);
+    const frame = framing === 'content-length' ? `Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}` : `${json}\n`;
+    writeChain = writeChain.then(() => {
+      try { output.write(frame); } catch { /* ignore closed pipe */ }
+    });
   };
   const processRaw = (rawJson, framing) => {
-    try { const res = dispatch(JSON.parse(rawJson)); if (res) send(res, framing); }
-    catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing); }
+    let parsed;
+    try { parsed = JSON.parse(rawJson); }
+    catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing); return; }
+    try {
+      const res = dispatch(parsed);
+      if (res && typeof res.then === 'function') {
+        res.then((resolved) => { if (resolved) send(resolved, framing); })
+          .catch(() => send({ jsonrpc: '2.0', id: parsed?.id ?? null, error: { code: -32603, message: 'Internal error' } }, framing));
+      } else if (res) {
+        send(res, framing);
+      }
+    } catch {
+      send({ jsonrpc: '2.0', id: parsed?.id ?? null, error: { code: -32603, message: 'Internal error' } }, framing);
+    }
   };
 
   input.on('data', (chunk) => {

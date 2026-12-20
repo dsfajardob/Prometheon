@@ -112,7 +112,7 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
       ui_module: 'knowledge',
       permissions: {
         runs: ['node'],
-        reads_env: [],
+        reads_env: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
         writes: ['.prometheon/plugins/knowledge'],
         network_hosts: [],
         uses_grants: ['brain_write', 'knowledge_enabled'],
@@ -124,10 +124,22 @@ describe('knowledge plugin manifest, core traversal, budgets, and safety boundar
         { key: 'ignore_globs', scopes: ['app', 'project'] },
         { key: 'max_files', scopes: ['app', 'project'] },
         { key: 'max_file_kb', scopes: ['app', 'project'] },
+        { key: 'vector_store', field_type: 'enum', options: ['none', 'qdrant', 'chroma'], default_value: 'none', scopes: ['app', 'project'] },
+        { key: 'embeddings_url_env', default_value: 'KNOWLEDGE_EMBEDDINGS_URL', scopes: ['app', 'project'] },
+        { key: 'embeddings_model_env', default_value: 'KNOWLEDGE_EMBEDDINGS_MODEL', scopes: ['app', 'project'] },
+        { key: 'embeddings_api_key_env', default_value: 'KNOWLEDGE_EMBEDDINGS_API_KEY', scopes: ['app', 'project'] },
+        { key: 'vector_url_env', default_value: 'KNOWLEDGE_VECTOR_URL', scopes: ['app', 'project'] },
+        { key: 'vector_inline_limit', field_type: 'integer', default_value: 64, min: 0, max: 1000, scopes: ['app', 'project'] },
       ],
-      contributes: { data_globs: ['paths/*.json', 'index/*.json'], actions: [{ id: 'reindex', tool: 'knowledge_reindex' }] },
+      contributes: {
+        data_globs: ['paths/*.json', 'index/*.json', 'vectors/*.json'],
+        actions: [
+          { id: 'reindex', tool: 'knowledge_reindex' },
+          { id: 'build_vector_index', tool: 'knowledge_build_vector_index' },
+        ],
+      },
       capabilities: ['mcp_tools', 'skill', 'inspector_trace'],
-      env_names: [],
+      env_names: ['KNOWLEDGE_EMBEDDINGS_URL', 'KNOWLEDGE_EMBEDDINGS_MODEL', 'KNOWLEDGE_EMBEDDINGS_API_KEY', 'KNOWLEDGE_VECTOR_URL'],
       skill_file: 'SKILL.md',
       inspector_trace: { label: 'Knowledge path', relative_glob: 'paths/*.json' },
     });
