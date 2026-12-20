@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 631 | 333 | **53%** | 9 epics on `dev` | — |
-| **Line A** (Claude Code) | 181 | 18 | 10% | A1 EPC-007: ESTIMATE on the epic; SIZE-03 merged, SIZE-05 (step value) in work, SIZE-04 next; TEAM-02B and TEAM-07A in work, TEAM-07B next, then TEAM-05, TEAM-07 and TEAM-08 | H2: COMMENT and INTEGRATION from 008 |
+| **Whole plan** | 631 | 334 | **53%** | 9 epics on `dev` | — |
+| **Line A** (Claude Code) | 181 | 19 | 10% | A1 EPC-007: ESTIMATE on the epic; SIZE-03 and SIZE-05 merged, SIZE-04 (cleanup) is the last SIZE row; TEAM-02B and TEAM-07A in review, TEAM-07B in work, then TEAM-05, TEAM-07 and TEAM-08 | H2: COMMENT and INTEGRATION from 008 |
 | **Line B** (second harness) | 145 | 0 | 0% | B0 setup not started | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -43,7 +43,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Epic | Rows | Done | % | State |
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 009, 023, 024 | 283 | 283 | 100% | on dev |
-| 007 Spec and planning | 40 | 32 | 80% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three) |
+| 007 Spec and planning | 40 | 33 | 83% | Line A, in progress (ESTIMATE-03 and 04 split into five rows plus a cleanup row and two rows from the feature review; SIZE-02 and TEAM-02 split in two; SIZE-05 for a driver bug a review confirmed; TEAM-07 split in three) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 8 | 30% | STORE, SECURITY, LOCK, CONSENT on dev |
 | 008 Card completion | 42 | 0 | 0% | waits for 007 TEAM |
@@ -61,7 +61,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | Order | Epic | Feature | Rows | Done | % | State | Branch | Updated |
 |---|---|---|---|---|---|---|---|---|
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | done, on the epic (6a94831d) | epic/EPC-007-specification-and-planning | 2026-12-19 |
-| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 4 | 67% | in progress | feature/EPC-007-SIZE (e1d9e659, holds all of ESTIMATE) | 2026-12-19 |
+| A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 5 | 83% | in progress | feature/EPC-007-SIZE (holds all of ESTIMATE) | 2026-12-19 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A, 07B, 07, 08) | 11 | 5 | 45% | in progress | feature/EPC-007-TEAM (764ca153, holds feature/EPC-007-SIZE up to 127f786a) | 2026-12-19 |
 | A2 | 008 | BOARD | 3 | 0 | 0% | queued | — | |
 | A2 | 008 | WORK | 6 | 0 | 0% | queued | — | |
@@ -131,9 +131,10 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | SIZE-02B | A | merged | green (fast) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
 | TEAM-02 | A | merged | green (fast, second run; the first was red only on the load-sensitive trigger test) | FIX (a copy with no version took today's shipped version on its next save), one fix run, checked by the orchestrator | feature/EPC-007-TEAM (764ca153) | 2026-12-19 |
 | SIZE-SYNC (ESTIMATE into SIZE) | A | merged (54cb82a4: two conflicts resolved by the orchestrator), plus one contract commit (f90dc25f: both estimate reads carry the minutes each appetite allows) | green (fmt, clippy, 6 daemon test files, daemon lib, flow-engine, tsc, vitest session, specta) | orchestrator | feature/EPC-007-SIZE | 2026-12-19 |
-| SIZE-05 | A | review (Opus) | the implementer's gate output named another task (a shared output file, it seems): the orchestrator is running the fast gate itself | running | task/SIZE-05, .worktrees/SIZE-05 (ddff915f) | 2026-12-19 |
+| SIZE-05 | A | merged | green (fast, run by the orchestrator: +36 non-test lines, +398 test lines) | SHIP | feature/EPC-007-SIZE | 2026-12-19 |
+| SIZE-04 | A | worktree open, waits for a free agent | — | — | task/SIZE-04, .worktrees/SIZE-04 | 2026-12-19 |
 | SIZE-03 | A | merged | green (fast, both runs; +222 non-test lines) | FIX (amber on the upper end, the warning tone on other notes, two times at the gate), one fix run, checked by the orchestrator | feature/EPC-007-SIZE (e1d9e659) | 2026-12-19 |
-| TEAM-02B | A | implemented (66d4ec4e); it also gave flow templates a history and a restore route, which the row assumed existed; the Opus review starts when a reviewer slot frees | green (fast; +370 non-test lines) | waiting | task/TEAM-02B, .worktrees/TEAM-02B | 2026-12-19 |
+| TEAM-02B | A | review (Opus); it also gave flow templates a history and a restore route, which the row assumed existed | green (fast; +370 non-test lines) | running | task/TEAM-02B, .worktrees/TEAM-02B (66d4ec4e) | 2026-12-19 |
 | TEAM-07 | A | planned (Opus planner) and re-scoped by the orchestrator: a role has one node per step it works in; the product spec becomes protectable (TEAM-07B); loops end on `approved == true` (TEAM-07A); no architect route in Implementation (its documents are locked after Spec and it cannot commit); waits for 07A and 07B | — | — | — | 2026-12-19 |
 | TEAM-07A | A | review (Opus) | green (fast; +60 non-test lines; 322 engine tests; no golden file changed) | running | task/TEAM-07A, .worktrees/TEAM-07A (8f1274e9) | 2026-12-19 |
 | TEAM-07B | A | implementing | — | — | task/TEAM-07B, .worktrees/TEAM-07B | 2026-12-19 |

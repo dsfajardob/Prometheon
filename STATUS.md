@@ -20,11 +20,9 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **feature/EPC-007-SIZE** (e1d9e659, holds all of ESTIMATE; both estimate reads carry
   `appetite_policy`, the one source of the minutes for the screens): SIZE-01, 02, 02B, 03 merged. Rulings: warn at 1.0 times the appetite;
   Auto with no `Size:` line is Medium; the spec step is looked for before the first Cards
-  step. Open:
-  SIZE-04 (cleanup from the reviews) and SIZE-05 (a
-  step's value is the first output port in name order, so with a CLI that reports a JSON
-  result an "approved" answer and a `Size:` line cannot be read, on `dev` too: choose the
-  value by the step's kind).
+  step. SIZE-05 merged: a step's value follows its output kind (it was the first output
+  port in name order, so a JSON-result CLI's "approved" and `Size:` line could not be read;
+  the same fault is on `dev` until this epic merges). Open: SIZE-04 (cleanup from the reviews).
 - **feature/EPC-007-TEAM** (764ca153, holds SIZE up to 127f786a): TEAM-01, 02, 03, 04, 06
   done (`GET /api/definition-updates` lists newer shipped definitions; `.seeded` stays the one
   record, no `seed_templates` switch). TEAM-02B holds the two install routes. TEAM-07 (the flow: version 2, "Standard product
@@ -72,6 +70,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-333 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
+334 of 631 plan rows done (53%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 009, 023, 024.
 In progress: 007 (A), 014 (A; COACH later), 018 (STORE, SECURITY, LOCK, CONSENT done).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
