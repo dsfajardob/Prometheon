@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn a_card_gate_decision_rebuilds_in_either_order() -> Result<(), String> {
         use super::super::decide::{
-            decide,
+            EngineCommand, HoldReason, decide,
             tests::{card, card_opened, decided, key, pass, run, sess, turn},
         };
         use super::super::restore::checkpoint_unit;
@@ -368,18 +368,21 @@ mod tests {
         let back = GateDecision::SendBack {
             note: "again".into(),
         };
-        for decision in [GateDecision::Approve, back] {
-            let opened = card_opened("g1", "review", "A")?;
-            let chose = decided("g1", 1, decision.clone())?;
+        // `None`: the gate is still open at the restart.
+        for decision in [Some(GateDecision::Approve), Some(back), None] {
+            let mut gate_events = vec![card_opened("g1", "review", "A")?];
+            if let Some(d) = decision.clone() {
+                gate_events.push(decided("g1", 1, d)?);
+            }
             let s = sess(plan.clone(), &[card("A", &[])])?;
             let s = pass(s, &key("impl", Some("A"), 1)?)?;
             let live = pass(s, &key("review", Some("A"), 1)?)?;
-            let live = run(live, &[opened.clone(), chose.clone()])?;
-            let rebuilt = run(sess(plan.clone(), &[card("A", &[])])?, &[opened, chose])?;
+            let live = run(live, &gate_events)?;
+            let rebuilt = run(sess(plan.clone(), &[card("A", &[])])?, &gate_events)?;
             let mut cps = vec![at_turn("trn_impl"), at_turn("trn_review")];
             // The decide route writes a send back's next attempts with its decision.
             let gate = (rebuilt.gates.first()).ok_or("no gate")?.gate.clone();
-            if decision != GateDecision::Approve {
+            if matches!(decision, Some(GateDecision::SendBack { .. })) {
                 cps.extend(send_back_checkpoints(&gate, &cps, 1, 9));
             }
             let mut rebuilt = rebuilt;
@@ -391,6 +394,14 @@ mod tests {
             }
             assert_eq!(decide(&rebuilt), decide(&live), "{decision:?}");
             assert!(!decide(&live).is_empty(), "{decision:?}");
+            let holds = decide(&live).iter().any(|c| {
+                matches!(c, EngineCommand::Hold { reason: HoldReason::Gate(g), .. } if g.as_str() == "g1")
+            });
+            assert_eq!(
+                holds,
+                decision.is_none(),
+                "an open gate holds after the rebuild"
+            );
         }
         Ok(())
     }

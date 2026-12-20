@@ -352,11 +352,16 @@ impl SessionState {
         line.take_while(|t| t.per_card()).collect()
     }
 
-    /// Whether every per-card step approved the card this round.
+    /// Whether every per-card step approved the card this round. A step with a card gate after
+    /// it counts once the card's unit there succeeded: the later gate's approval decides.
     #[must_use]
     pub fn passed(&self, card_id: &CardId) -> bool {
         let mut per_card = self.turns.iter().filter(|t| t.per_card()).peekable();
-        per_card.peek().is_some() && per_card.all(|t| self.approved(t, Some(card_id)))
+        per_card.peek().is_some()
+            && per_card.all(|t| {
+                self.approved(t, Some(card_id))
+                    || (self.gate_after(t) && self.succeeded(&t.turn_id, Some(card_id)))
+            })
     }
 
     /// Whether the current attempt of the whole review `review` looks at the card: the card
