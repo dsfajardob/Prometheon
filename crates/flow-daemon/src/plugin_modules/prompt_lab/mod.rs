@@ -6,6 +6,7 @@
 //! for it after that. Its records live in its own file in the plugin's data folder of the chosen
 //! workspace ([`store::LabStore`]).
 
+pub mod proposals;
 mod routes;
 pub mod runner;
 pub mod store;

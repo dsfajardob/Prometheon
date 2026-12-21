@@ -491,6 +491,7 @@ impl Lab {
             brief,
             agent: Some(Box::new(agent.clone())),
             lab: Some(lab),
+            review: None,
         };
         match self.state.run_manager.start_run(launch).await {
             Ok(started) => Some(started.run_id),
@@ -757,7 +758,7 @@ impl Lab {
             match step {
                 LabPlanStep::Cell(planned) => Box::pin(self.cell(planned, &mut p)).await,
                 LabPlanStep::Judge { case_id, compared } => {
-                    self.judge(case_id, compared, &mut p).await;
+                    Box::pin(self.judge(case_id, compared, &mut p)).await;
                 }
             }
         }
