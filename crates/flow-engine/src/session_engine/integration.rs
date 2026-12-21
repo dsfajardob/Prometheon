@@ -647,6 +647,9 @@ mod tests {
 
         // A FollowUp card explicitly selected by the user IS counted and holds integration until Done.
         let mut with_fu = sess(vec![impl_turn], &[card_kind("F", CardKind::FollowUp)])?;
+        if let Some(c) = with_fu.cards.iter_mut().find(|c| c.code == "F") {
+            c.selected = true;
+        }
         assert_eq!(integration_due(&with_fu), None);
         with_fu = pass(with_fu, &key("impl", Some("F"), 1)?)?;
         with_fu = run(with_fu, &[mv("F", BoardColumn::Done)])?;

@@ -1442,17 +1442,51 @@ async fn follow_ups_land_in_backlog_once_never_hold_round_and_yolo_approves_fixe
             json!({"expected_version": g_fu.version, "decision": GateDecision::Approve}),
         )
         .await?;
+        let (int_r2_hr, int_r2_gates) = wait_for(b.d()?, &b.ws, &sid2, |s, g| {
+            s.cards.iter().any(|c| {
+                c.kind == Some(CardKind::Integration)
+                    && c.round == 2
+                    && c.related_card_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&fu2.id))
+                    && (c.column == BoardColumn::Done
+                        || g.iter().any(|o| o.card_id.as_ref() == Some(&c.id)))
+            })
+        })
+        .await?;
+        let int_r2 = int_r2_hr
+            .cards
+            .iter()
+            .find(|c| c.kind == Some(CardKind::Integration) && c.round == 2)
+            .ok_or("missing round 2 Integration card for FollowUp")?;
+        if let Some(g_int2) = int_r2_gates
+            .iter()
+            .find(|o| o.card_id.as_ref() == Some(&int_r2.id))
+        {
+            send(
+                b.d()?,
+                Method::POST,
+                &format!("/api/sessions/{sid2}/gates/{}/decide", g_int2.gate_id),
+                json!({"expected_version": g_int2.version, "decision": GateDecision::Approve}),
+            )
+            .await?;
+        }
+        let int_r2_id = int_r2.id.clone();
         let (done3, _) = wait_for(b.d()?, &b.ws, &sid2, |s, _| {
             s.cards
                 .iter()
                 .any(|c| c.id == fu2.id && c.column == BoardColumn::Done)
+                && s.cards
+                    .iter()
+                    .any(|c| c.id == int_r2_id && c.column == BoardColumn::Done)
                 && !b.driving(&s.id)
         })
         .await?;
         assert_eq!(card(&done3, &fu2.code)?.column, BoardColumn::Done);
         assert!(
             done3.cards.iter().any(|c| {
-                c.kind == Some(CardKind::Integration)
+                c.id == int_r2_id
+                    && c.kind == Some(CardKind::Integration)
                     && c.round == 2
                     && c.column == BoardColumn::Done
                     && c.related_card_ids
