@@ -9,6 +9,7 @@ pub mod agent_cards;
 pub mod builder;
 pub mod catalog;
 pub mod chat;
+pub mod coordinator;
 pub mod delivery;
 pub mod disclaimer;
 pub mod export;
@@ -48,6 +49,11 @@ pub use chat::{
     ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
     ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
     DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
+};
+pub use coordinator::{
+    AgentAttribution, COORDINATOR_CHAT_HISTORY_MAX, COORDINATOR_NODE_ID, CoordinatorCommand,
+    CoordinatorCommandKind, CoordinatorForbiddenAction, CoordinatorSettings,
+    CoordinatorSettingsResponse, CoordinatorUnavailable,
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,

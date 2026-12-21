@@ -777,6 +777,14 @@ pub fn collect_types() -> Types {
         .register::<crate::chat::PostChatMessageRequest>()
         .register::<crate::chat::PostChatMessageResponse>()
         .register::<crate::chat::ChatMessagesResponse>()
+        // ORCHESTRATOR-01: coordinator commands, settings and attribution
+        .register::<crate::coordinator::CoordinatorCommandKind>()
+        .register::<crate::coordinator::CoordinatorForbiddenAction>()
+        .register::<crate::coordinator::CoordinatorCommand>()
+        .register::<crate::coordinator::AgentAttribution>()
+        .register::<crate::coordinator::CoordinatorSettings>()
+        .register::<crate::coordinator::CoordinatorUnavailable>()
+        .register::<crate::coordinator::CoordinatorSettingsResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

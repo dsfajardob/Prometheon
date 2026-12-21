@@ -311,6 +311,7 @@ export function agentConfigFileToProfile(
       ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
       ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
       ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
+      ...(config.coordinator_commands != null ? { coordinator_commands: [...config.coordinator_commands] } : {}),
     },
     ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
     created_at_utc_ms: tsMs,
@@ -1521,6 +1522,9 @@ function buildExportableAgentConfigFile(
     ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
     ...(agent.ui_meta?.plugins != null
       ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }
+      : {}),
+    ...(agent.ui_meta?.coordinator_commands != null
+      ? { coordinator_commands: [...agent.ui_meta.coordinator_commands] }
       : {}),
   };
 }

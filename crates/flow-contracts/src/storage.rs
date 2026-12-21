@@ -64,6 +64,10 @@ pub struct DaemonSettingsFile {
     /// Opt-in daily workspace backup schedule (`enabled` defaults to `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_backup: Option<DailyBackupSchedule>,
+    /// The app's coordinator settings. Only `PATCH /api/settings/orchestrator` changes the
+    /// key; every other settings write carries it over as stored. `None`: never set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<crate::CoordinatorSettings>,
     #[serde(flatten)]
     pub settings: AppSettings,
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]

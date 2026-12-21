@@ -71,6 +71,7 @@ import {
   parseAgentCategory,
   parseAgentProfile,
   parseContextMode,
+  parseCoordinatorCommands,
   parseHarnessId,
   parseInvocationBudgets,
   parseLoopGuard,
@@ -534,6 +535,7 @@ export function parseAgentConfigFile(
       : {}),
     ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
     ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
+    ...(rec['coordinator_commands'] !== undefined ? { coordinator_commands: parseCoordinatorCommands(rec['coordinator_commands'], `${field}.coordinator_commands`) } : {}),
   };
 }
 

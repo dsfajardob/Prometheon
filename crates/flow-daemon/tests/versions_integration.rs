@@ -470,6 +470,7 @@ async fn agent_and_flow_edit_twice_then_restore_v1_as_v4() -> TestResult {
             avatar_file: None,
             plugins: None,
             source_plugin_id: None,
+            coordinator_commands: None,
         });
     meta.avatar_file = Some("worker.png".to_owned());
     meta.archived = true;

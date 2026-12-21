@@ -11,8 +11,8 @@ use std::{
 
 use axum::{Json, Router, extract::State, routing::get};
 use flow_contracts::{
-    AppSettings, DaemonSettingsFile, DailyBackupSchedule, DisclaimerAcceptance,
-    FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
+    AppSettings, CoordinatorSettings, DaemonSettingsFile, DailyBackupSchedule,
+    DisclaimerAcceptance, FieldValidationError, HarnessId, SETTINGS_SCHEMA_VERSION, UnknownKeys,
 };
 use flow_engine::{validate_local_server_url, validate_preferences};
 use serde::de::DeserializeOwned;
@@ -62,6 +62,10 @@ const TRIGGERS_HELD_KEY: &str = "triggers_held_since_utc_ms";
 /// (`DaemonSettingsFile::daily_backup`). Carried across every settings write and changed only by
 /// `/api/storage/settings` or the daily backup scheduler.
 const DAILY_BACKUP_KEY: &str = "daily_backup";
+
+/// The settings key of the app's coordinator settings (`DaemonSettingsFile::coordinator`).
+/// Carried across every settings write; only `/api/settings/orchestrator` changes it.
+const COORDINATOR_KEY: &str = "coordinator";
 
 /// Returns `{data_dir}/settings.json`.
 #[must_use]
@@ -393,6 +397,7 @@ async fn write_settings(
         // Carried over like the acceptance: only the emergency stop's hold changes it.
         triggers_held_since_utc_ms: held_in(stored),
         daily_backup: daily_backup_in(stored),
+        coordinator: coordinator_in(stored),
         settings: on_disk,
         extra: UnknownKeys::new(),
     })
@@ -498,6 +503,11 @@ fn acceptance_in(file: &Map<String, Value>) -> Option<DisclaimerAcceptance> {
 
 fn daily_backup_in(file: &Map<String, Value>) -> Option<DailyBackupSchedule> {
     serde_json::from_value(file.get(DAILY_BACKUP_KEY)?.clone()).ok()
+}
+
+/// The coordinator settings of a settings file, `None` when it has none (or they do not parse).
+pub(crate) fn coordinator_in(file: &Map<String, Value>) -> Option<CoordinatorSettings> {
+    serde_json::from_value(file.get(COORDINATOR_KEY)?.clone()).ok()
 }
 
 /// Reads the persisted opt-in daily backup schedule without writing anything (defaults to disabled).
