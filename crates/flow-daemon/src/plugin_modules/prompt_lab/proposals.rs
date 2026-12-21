@@ -106,8 +106,10 @@ async fn fail_left_running(
     Ok(())
 }
 
-/// Keeps a review that starts: `running`, or `failed` when its run could not start. `live`: the
-/// reviews this daemon runs. Refused when its id is already kept.
+/// Keeps a review that starts: `running`, or `failed` when its run could not start. `live`: every
+/// review this daemon runs in this workspace now. Refused when its id is already kept for the
+/// same source. A review that never ran marks no other one: the daemon that keeps it may not be
+/// the one that holds the folder.
 pub async fn save_review(
     store: &LabStore,
     review: &LabReview,
@@ -119,7 +121,9 @@ pub async fn save_review(
     let write = async {
         let mut conn = store.write().await?;
         let mut tx = conn.begin().await?;
-        fail_left_running(&mut tx, (live, id)).await?;
+        if review.status == LabReviewStatus::Running {
+            fail_left_running(&mut tx, (live, id)).await?;
+        }
         sqlx::query("INSERT INTO reviews (experiment_id, k, json) VALUES (?1, ?2, ?3)")
             .bind(key)
             .bind(id.as_str())
@@ -134,7 +138,9 @@ pub async fn save_review(
 
 /// Finishes a running review with its outcome (`review`, its proposal count set here) and keeps
 /// its pending proposals, all in one transaction: either all of it lands or none. 409 when the
-/// review is not running (it finished already, or a stopped daemon left it).
+/// review finished already. A review that another write marked as left by a stopped daemon is
+/// still finished here: only the daemon that runs a review ever finishes it, so the mark was
+/// wrong, and its result is kept.
 pub async fn finish_review(
     store: &LabStore,
     review: &LabReview,
@@ -160,11 +166,14 @@ pub async fn finish_review(
         fail_left_running(&mut tx, (live, id)).await?;
         let updated = sqlx::query(
             "UPDATE reviews SET json = ?1 WHERE experiment_id = ?2 AND k = ?3 \
-             AND json_extract(json, '$.status') = 'running'",
+             AND (json_extract(json, '$.status') = 'running' \
+             OR (json_extract(json, '$.status') = 'failed' \
+             AND json_extract(json, '$.detail') = ?4))",
         )
         .bind(serde_json::to_string(&done)?)
         .bind(&key)
         .bind(id.as_str())
+        .bind(LEFT_RUNNING)
         .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {
@@ -399,6 +408,26 @@ mod tests {
         assert!(
             all.iter()
                 .all(|r| (r.status == running) != r.finished_at_utc_ms.is_some())
+        );
+        // A review that never ran marks nothing: `rev_0` and `rev_2` stay running.
+        let mut unstarted = review("rev_3");
+        (unstarted.status, unstarted.finished_at_utc_ms) = (LabReviewStatus::Failed, Some(5));
+        save_review(&store, &unstarted, &none).await.unwrap();
+        let all = reviews(&store, None).await.unwrap();
+        let still: Vec<_> = (all.iter().filter(|r| r.status == running))
+            .map(|r| r.review_id.as_str())
+            .collect();
+        assert_eq!(still, ["rev_2", "rev_0"]);
+        // The mark was wrong when the review's own daemon finishes it: its result is kept.
+        let one = [pending("p_1", 2)];
+        let kept = finish_review(&store, &done("rev_1"), &one, &live).await;
+        assert_eq!(kept.unwrap().status, LabReviewStatus::Succeeded);
+        assert_eq!(proposals(&store, None).await.unwrap(), one);
+        // A review that finished is not finished twice.
+        assert!(
+            finish_review(&store, &done("rev_1"), &[], &live)
+                .await
+                .is_err()
         );
     }
 
