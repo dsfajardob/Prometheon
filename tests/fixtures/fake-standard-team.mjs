@@ -51,6 +51,8 @@ const ASK_ARCHITECT = 'Ask the architect before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
 const INTEGRATION_ASK_FIX = 'Integration QA asks for a fix once.';
 const INTEGRATION_REJECT_ALWAYS = 'Integration QA rejects every round.';
+const INTEGRATION_REJECT_ROUND_ONE = 'Integration QA rejects round 1.';
+const INTEGRATION_SECRET_FINDING = 'Integration QA leaks a secret finding.';
 const INTEGRATION_FINDING = 'The note list and the store disagree on the note id.';
 const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
 
@@ -148,7 +150,10 @@ function commitWork(prompt) {
     }
     write('shared.txt', 'resolved\n');
   } else {
-    const shared = prompt.match(/Write shared\.txt with: ([^\n]+)/);
+    const intShared =
+      prompt.includes('Integrate the approved cards of ') &&
+      prompt.match(/Integration writes shared\.txt with: ([^\n]+)/);
+    const shared = intShared || prompt.match(/Write shared\.txt with: ([^\n]+)/);
     if (shared) {
       write('shared.txt', `${shared[1].trim()}\n`);
     }
@@ -285,20 +290,27 @@ async function play(prompt) {
     }
     if (isIntegrationCardPrompt(prompt)) {
       const followUps = integrationFollowUps(prompt);
+      const rejectRoundOne =
+        prompt.includes(INTEGRATION_REJECT_ROUND_ONE) &&
+        prompt.includes('Verify and integrate the approved work of round 1.');
       const reject =
         prompt.includes(INTEGRATION_REJECT_ALWAYS) ||
+        rejectRoundOne ||
         (prompt.includes(INTEGRATION_ASK_FIX) &&
           !prompt.includes('## Feedback from the person') &&
           !sentBackBefore());
+      const finding = prompt.includes(INTEGRATION_SECRET_FINDING)
+        ? `Leaked key ${['sk-', 'ant-api03-'].join('')}${'a1'.repeat(12)}`
+        : INTEGRATION_FINDING;
       if (followUps.length > 0) {
         return JSON.stringify(
           reject
-            ? { approved: false, finding: INTEGRATION_FINDING, follow_ups: followUps }
+            ? { approved: false, finding, follow_ups: followUps }
             : { approved: true, summary: 'Every integrated check holds.', follow_ups: followUps },
         );
       }
       return reject
-        ? `rejected\n${INTEGRATION_FINDING}`
+        ? `rejected\n${finding}`
         : 'approved\nEvery integrated check holds.\n\nFollow-ups\n- None.';
     }
     if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
@@ -312,7 +324,8 @@ async function play(prompt) {
   if (prompt.includes('Integrate the approved cards of ')) {
     if (
       prompt.includes(INTEGRATION_FINDING) ||
-      prompt.includes('## Feedback from the person')
+      prompt.includes('## Feedback from the person') ||
+      prompt.includes('Bring prometheon/session-')
     ) {
       commitWork(prompt);
       return 'Fixed what broke where the approved cards meet, and the project checks pass.';

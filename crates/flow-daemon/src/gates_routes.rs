@@ -13,10 +13,10 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    Actor, BoardColumn, CardExecutionState, CardId, EventStore, FieldValidationError, GateConflict,
-    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
-    NewEvent, OpenGate, ReviewCommentState, SelectCardsRequest, Session, SessionCard, SessionEvent,
-    SessionId, now_utc_ms,
+    Actor, BoardColumn, CardExecutionState, CardId, CardKind, EventStore, FieldValidationError,
+    GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest,
+    GateId, GateKind, NewEvent, OpenGate, ReviewCommentState, SelectCardsRequest, Session,
+    SessionCard, SessionEvent, SessionId, now_utc_ms,
 };
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
@@ -290,7 +290,28 @@ async fn decide_in_store_as_inner(
     let pending = match &decision {
         GateDecision::SendBack { .. } => {
             let cps = db.list_checkpoints(&session.id).await?;
-            send_back_checkpoints(&gate, &cps, session.current_round, record.decided_at_utc_ms)
+            // An Integration card's gate carries `card_id`, while the integration step's unit
+            // checkpoint is whole-step (`card_id: None`).
+            let is_integration_card = gate.card_id.as_ref().is_some_and(|id| {
+                session
+                    .cards
+                    .iter()
+                    .any(|c| &c.id == id && c.kind == Some(CardKind::Integration))
+            });
+            let effective_gate = if is_integration_card {
+                OpenGate {
+                    card_id: None,
+                    ..gate.clone()
+                }
+            } else {
+                gate.clone()
+            };
+            send_back_checkpoints(
+                &effective_gate,
+                &cps,
+                session.current_round,
+                record.decided_at_utc_ms,
+            )
         }
         GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => Vec::new(),
     };

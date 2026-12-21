@@ -18,23 +18,23 @@ use flow_contracts::{
     BoardColumn, BreakReason, CardExecutionState as Cp, CardFolderCommits, CardId, CardKind,
     CardMoveReason, CardSize, CardWorktree, CommitAuthorMode, ContractError, DeliverRequest,
     DeliveryDriver, DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload,
-    EventStore, FindingSeverity, FlowGateRole, FlowGraph, FlowSettings, FlowTurnDef, FlowValue,
-    FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind, GitIdentitySource,
-    HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind,
-    NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding, OutputKind,
-    OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse, RunEvent, RunId,
-    RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride, SessionStatus,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId, StoredEvent,
-    StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest, TakenBackMark,
-    TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord, TurnStatus,
-    UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
+    EventStore, FindingSeverity, FlowEngineBackend, FlowGateRole, FlowGraph, FlowSettings,
+    FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult, GateDecisionRecord, GateKind,
+    GitIdentitySource, HarnessId, LinkedFolder, MergeCardRequest, MergeOutcome, NewEvent, NodeId,
+    NodeKind, NodeRunStatus, OutputCheckContext, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OutputValidationRecord, QuotaStatus, RoundTeamSummary, RunDetailsResponse,
+    RunEvent, RunId, RunResultBranch, RunStatus, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCheckpoint, SessionCommand, SessionEvent, SessionId, SessionNodeOverride,
+    SessionStatus, SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StepGateDef, StepId,
+    StoredEvent, StructuredCardDraft, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
+    TakenBackMark, TimelineSpanKind, TokenUsage, ToolGrantSet, TurnId, TurnOutputRecord,
+    TurnStatus, UpdateSessionCardRequest, YoloConfig, card_branch_name, documents_of_record_paths,
     generate_prefixed_ulid, now_utc_ms, session_branch_name,
     session_runtime::{CardDependencyEdit, GateDecision, GateId, OpenGate, PauseReason},
     session_short_hash,
 };
 use flow_engine::{
-    CodeOutputCheck, PathChange,
+    CodeOutputCheck, PathChange, TurnRoundFlowEngine,
     coordinator::continuations_restarting_with_loop,
     evaluate_added_paths, output_check_for, review_feeders,
     session_engine::{
@@ -54,7 +54,8 @@ use flow_engine::{
         first_version::{FirstVersionFacts, guard_card_delete, record_first_version},
         gates::cards_under_review,
         integration::{
-            IntegrationEnd, integration_card, integration_due, integration_end, integration_step,
+            FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_card, follow_ups, integration_card,
+            integration_due, integration_end, integration_step, regression_of,
         },
         lifecycle::{Lifecycle, LifecycleRequest, is_ended, transition},
         restore::{checkpoint_unit, logged_rounds},
@@ -91,6 +92,7 @@ use crate::{
         HeldBreakpoints, HoldUnit, SessionBreakpoints, hold_attempt, release_run,
     },
     db::WorkspaceDb,
+    definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     gates_routes::{ALL_CARDS_DONE_SEND_BACK, Taken, decide_or_take_winner},
     limit_holds::active_holds,
@@ -1719,6 +1721,32 @@ impl Driver {
                 Err(err) => tracing::warn!(session = %sid, ?err, "a fix card was left out"),
             }
         }
+        // A regression card goes on selected, whatever a selection before it chose, keeping
+        // the column currently stored on the session.
+        for card_id in regression_cards_to_select(&log) {
+            let stored_col = session
+                .cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .map(|c| c.column);
+            let became = EngineEvent::CardBecameRegression {
+                card_id: card_id.clone(),
+            };
+            match flow_engine::session_engine::state::apply(state.clone(), &became) {
+                Ok(mut next) => {
+                    if let Some(to) = stored_col.filter(|c| *c != BoardColumn::Backlog)
+                        && let Ok(aligned) = flow_engine::session_engine::state::apply(
+                            next.clone(),
+                            &EngineEvent::CardMoved { card_id, to },
+                        )
+                    {
+                        next = aligned;
+                    }
+                    state = next;
+                }
+                Err(err) => tracing::warn!(session = %sid, ?err, "a regression card was left out"),
+            }
+        }
         state.round = logged.round;
         // A reopened session waits for its selection gate in the round it was given, as the
         // live path left it.
@@ -1917,7 +1945,10 @@ impl Driver {
                 attempt: cp.attempt,
             };
             let details = match &cp.run_id {
-                Some(run_id) => runs.get_run_details(run_id).await.ok().flatten(),
+                Some(run_id) => match runs.get_run_details(run_id).await.ok().flatten() {
+                    Some(d) => Some(d),
+                    None => db.get_run_details(run_id).await.ok().flatten(),
+                },
                 None => None,
             };
             Box::pin(driver.end_integration_unit(&key, details.as_ref())).await?;
@@ -4065,7 +4096,8 @@ impl Driver {
     /// gate of its own turn, a review gate its turn feeds, or its card's own review gate at
     /// any step (it runs every unit of the card again, each told why).
     fn feedback(&self, key: &UnitKey) -> Option<String> {
-        let card = key.card_id.as_ref();
+        let unit_card = self.unit_card_id(key);
+        let card = unit_card.as_ref();
         let latest = self.state.gates.iter().rev().find(|g| {
             let gate = &g.gate;
             let covers = (gate.card_id.as_ref()).is_none_or(|c| card.is_none_or(|k| k == c));
@@ -4122,20 +4154,24 @@ impl Driver {
             .map(|c| c.id.clone())
             .collect();
         for card_id in review_cards {
-            let mut retries: Vec<(u32, TurnId, NonZeroU32)> = (self.state.units.iter())
-                .filter(|((_, c), u)| {
-                    c.as_ref() == Some(&card_id) && u.round == round && u.phase == UnitPhase::Retry
-                })
-                .filter_map(|((t, _), u)| {
-                    let turn = self.state.turn(t)?;
-                    Some((turn.step.order_index, t.clone(), u.attempt))
-                })
-                .collect();
-            retries.sort_by_key(|(order, _, _)| *order);
-            let found = retries.iter().find_map(|(_, turn_id, attempt)| {
+            let mut retries: Vec<(u32, TurnId, Option<CardId>, NonZeroU32)> =
+                (self.state.units.iter())
+                    .filter(|((t, c), u)| {
+                        let matches_card = c.as_ref() == Some(&card_id)
+                            || (c.is_none()
+                                && self.integration_card_id(t).as_ref() == Some(&card_id));
+                        matches_card && u.round == round && u.phase == UnitPhase::Retry
+                    })
+                    .filter_map(|((t, c), u)| {
+                        let turn = self.state.turn(t)?;
+                        Some((turn.step.order_index, t.clone(), c.clone(), u.attempt))
+                    })
+                    .collect();
+            retries.sort_by_key(|(order, _, _, _)| *order);
+            let found = retries.iter().find_map(|(_, turn_id, slot_card, attempt)| {
                 let key = UnitKey {
                     turn_id: turn_id.clone(),
-                    card_id: Some(card_id.clone()),
+                    card_id: slot_card.clone(),
                     attempt: *attempt,
                 };
                 Some((turn_id.clone(), self.feedback(&key)?))
@@ -4753,7 +4789,11 @@ impl Driver {
                     format!("{value:?}")
                 }
             };
-            let summary = text.chars().take(280).collect();
+            let summary = if is_integration && ensure_no_secret(&text).is_err() {
+                SECRET_FINDING_REPLACEMENT.to_owned()
+            } else {
+                text.chars().take(280).collect()
+            };
             let id = generate_prefixed_ulid("out");
             t.outputs.push(TurnOutputRecord {
                 id,
@@ -5136,11 +5176,16 @@ impl Driver {
     ) -> Result<bool, DaemonError> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
-            .filter(|((_, c), u)| {
-                c.as_ref() == Some(card_id) && u.round == round && u.phase == UnitPhase::Succeeded
+            .filter(|((t, c), u)| {
+                let matches_card = c.as_ref() == Some(card_id)
+                    || (c.is_none() && self.integration_card_id(t).as_ref() == Some(card_id));
+                matches_card && u.round == round && u.phase == UnitPhase::Succeeded
             })
             .filter_map(|((t, c), _)| {
-                let turn = self.state.turn(t).filter(|p| p.per_card())?;
+                let turn = self
+                    .state
+                    .turn(t)
+                    .filter(|p| p.per_card() || self.state.is_integration_turn(p))?;
                 Some((turn.step.order_index, (t.clone(), c.clone())))
             })
             .collect();
@@ -5329,7 +5374,10 @@ impl Driver {
     fn card_turn(&self, card_id: &CardId, session: &Session) -> Option<TurnId> {
         let units = self.state.units.iter();
         let latest = units
-            .filter(|((_, c), _)| c.as_ref() == Some(card_id))
+            .filter(|((t, c), _)| {
+                c.as_ref() == Some(card_id)
+                    || (c.is_none() && self.integration_card_id(t).as_ref() == Some(card_id))
+            })
             .max_by_key(|(_, u)| u.seq)
             .map(|((t, _), _)| t.clone());
         latest.or_else(|| session.turns.first().map(|t| t.id.clone()))
@@ -6030,7 +6078,7 @@ impl Driver {
         is_round_card
             && matches!(
                 self.state.integration_end_for(turn_id),
-                Some(IntegrationEnd::Clean) | None
+                Some(IntegrationEnd::Clean)
             )
     }
 
@@ -6039,13 +6087,13 @@ impl Driver {
         turn_id: &TurnId,
         round: u32,
     ) -> Result<(), DaemonError> {
+        let linked_id = self.state.integration_cards.get(&round).cloned();
+        let is_round_int = |c: &SessionCard| {
+            c.round == round
+                && (c.kind == Some(CardKind::Integration) || Some(&c.id) == linked_id.as_ref())
+        };
         let session = self.session().await?;
-        if let Some(existing) = session
-            .cards
-            .iter()
-            .find(|c| c.kind == Some(CardKind::Integration) && c.round == round)
-            .cloned()
-        {
+        if let Some(existing) = session.cards.iter().find(|c| is_round_int(c)).cloned() {
             if !self.state.cards.iter().any(|c| c.id == existing.id) {
                 self.apply(EngineEvent::CardAdded {
                     card: engine_card(&existing),
@@ -6071,12 +6119,7 @@ impl Driver {
             Some(&self.blocked),
             (!self.finished, None),
             |s| {
-                if let Some(existing) = s
-                    .cards
-                    .iter()
-                    .find(|c| c.kind == Some(CardKind::Integration) && c.round == round)
-                    .cloned()
-                {
+                if let Some(existing) = s.cards.iter().find(|c| is_round_int(c)).cloned() {
                     chosen = Some(existing);
                     added = false;
                     return Ok(None);
@@ -6090,25 +6133,11 @@ impl Driver {
                     limit,
                     now_utc_ms(),
                 );
-                let draft = StructuredCardDraft {
-                    code: Some(code.clone()),
-                    title: card.title.clone(),
-                    brief: card.brief.clone(),
-                    acceptance_criteria: None,
-                    tags: Vec::new(),
-                    depends_on_codes: Vec::new(),
-                    assigned_agent_name: None,
-                    group_name: None,
-                    folder_id: None,
-                    group_id: None,
-                    size: Some(card.size),
-                    later: None,
-                };
                 let created = SessionEvent::CardCreated {
                     card_id: card.id.clone(),
                     turn_id: turn_id.clone(),
                     code,
-                    draft,
+                    draft: card_draft(&card),
                 };
                 let int_added = SessionEvent::IntegrationCardAdded {
                     card_id: card.id.clone(),
@@ -6173,40 +6202,254 @@ impl Driver {
         details: Option<&RunDetailsResponse>,
     ) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
-        let (outcome, last_verdict) = match (details, card_loop(&self.graph, &step.id)) {
+        let (outcome, last_verdict, drafts) = match (details, card_loop(&self.graph, &step.id)) {
             (Some(d), Some(l)) => {
-                let verdicts = d
+                let checker_values: Vec<FlowValue> = d
                     .nodes
                     .iter()
-                    .rev()
                     .filter(|n| l.checkers.contains(&n.node_id) && !n.outputs.is_empty())
-                    .filter_map(|n| step_value(OutputKind::Verdict, &n.outputs));
-                let last = verdicts
-                    .clone()
-                    .find(|v| read_verdict(Some(v)) == Ok(false))
-                    .or_else(|| verdicts.into_iter().next());
-                (loop_outcome(&l, &d.nodes), last)
+                    .filter_map(|n| step_value(OutputKind::Verdict, &n.outputs))
+                    .collect();
+                let drafts: Vec<FollowUp> = checker_values
+                    .iter()
+                    .flat_map(follow_ups)
+                    .take(MAX_FOLLOW_UPS)
+                    .collect();
+                let last = checker_values
+                    .iter()
+                    .rev()
+                    .find(|v| read_verdict(Some(*v)) == Ok(false))
+                    .or_else(|| checker_values.last())
+                    .cloned();
+                (loop_outcome(&l, &d.nodes), last, drafts)
             }
-            (Some(_) | None, Some(_) | None) => (LoopOutcome::NoChecker, None),
+            (Some(_) | None, Some(_) | None) => (LoopOutcome::NoChecker, None, Vec::new()),
         };
         let card_id = self.integration_card_id(&key.turn_id);
+        if let Some(id) = &card_id
+            && !drafts.is_empty()
+            && let Err(err) = Box::pin(self.ensure_follow_up_cards(&key.turn_id, id, &drafts)).await
+        {
+            tracing::warn!(session = %self.sid, card = %id, error = %err, "follow-up cards not added");
+        }
         let changed = match &card_id {
             Some(id) => self.card_changed(id).await?,
             None => false,
         };
-        if let Some(id) = &card_id {
-            self.edit(|s| {
-                if let Some(c) = s.cards.iter_mut().find(|c| &c.id == id) {
-                    loop_fields(c, &outcome);
-                }
-            })
-            .await?;
+        let mut end = integration_end(&outcome, changed, last_verdict.as_ref());
+        if let IntegrationEnd::NotFixed { finding } = &mut end {
+            *finding = sanitize_integration_finding(finding.take());
         }
-        let end = integration_end(&outcome, changed, last_verdict.as_ref());
+        let mut unroutable = None;
+        if let Some(id) = &card_id {
+            match &end {
+                IntegrationEnd::Clean | IntegrationEnd::FixesToReview => {
+                    self.edit(|s| {
+                        if let Some(c) = s.cards.iter_mut().find(|c| &c.id == id) {
+                            loop_fields(c, &outcome);
+                        }
+                    })
+                    .await?;
+                }
+                IntegrationEnd::NotFixed { finding } => {
+                    unroutable =
+                        Box::pin(self.turn_into_regression_card(id, &outcome, finding.as_deref()))
+                            .await?;
+                }
+            }
+        }
         self.apply(EngineEvent::IntegrationEnded {
             key: key.clone(),
             end,
-        })
+        })?;
+        if let (Some(id), Some(why)) = (&card_id, unroutable) {
+            let (turn_id, note) = (key.turn_id.clone(), why.clone());
+            let moved = self.move_card(
+                id,
+                CardMoveReason::Failed,
+                Mover::Run,
+                Some(why),
+                None,
+                |s| {
+                    if let Some(t) = s.turns.iter_mut().find(|t| t.id == turn_id) {
+                        t.activity
+                            .push(make_turn_activity_item(note.clone(), now_utc_ms()));
+                    }
+                },
+            );
+            let _ = moved_or_gone(Box::pin(moved).await)?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_follow_up_cards(
+        &mut self,
+        turn_id: &TurnId,
+        source_id: &CardId,
+        drafts: &[FollowUp],
+    ) -> Result<(), DaemonError> {
+        let filter = EventFilter {
+            session_id: Some(self.sid.clone()),
+            run_id: None,
+        };
+        let log = self
+            .store
+            .db()
+            .event_store()
+            .replay(&filter, 0, u32::MAX)
+            .await?;
+        let mut created_by_id: BTreeMap<CardId, (String, Option<String>)> = BTreeMap::new();
+        let mut existing_keys: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+        for stored in log {
+            let EventPayload::Session(event) = stored.payload else {
+                continue;
+            };
+            if let SessionEvent::CardCreated { card_id, draft, .. } = event {
+                created_by_id.insert(card_id, (draft.title, draft.folder_id));
+            } else if let SessionEvent::FollowUpCardAdded {
+                card_id,
+                from_card_id,
+            } = event
+                && &from_card_id == source_id
+                && let Some(key) = created_by_id.get(&card_id)
+            {
+                existing_keys.insert(key.clone());
+            }
+        }
+        let issued = self.store.db().card_code_high(&self.sid).await?;
+        let mut added_cards = Vec::new();
+        edit_session_logged(
+            self.store.db(),
+            &self.sid,
+            self.ended,
+            Some(&self.blocked),
+            (!self.finished, None),
+            |s| {
+                added_cards.clear();
+                let Some(source) = s.cards.iter().find(|c| &c.id == source_id).cloned() else {
+                    return Ok(None);
+                };
+                let mut seen = existing_keys.clone();
+                for c in &s.cards {
+                    if c.kind == Some(CardKind::FollowUp)
+                        && c.related_card_ids
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(source_id))
+                    {
+                        seen.insert((c.title.clone(), c.folder_id.clone()));
+                    }
+                }
+                let (now, mut events) = (now_utc_ms(), Vec::new());
+                for draft in drafts {
+                    if ensure_no_secret(&draft.title).is_err()
+                        || ensure_no_secret(&draft.brief).is_err()
+                    {
+                        continue;
+                    }
+                    let probe = follow_up_card(&source, String::new(), draft, now);
+                    if !seen.insert((probe.title.clone(), probe.folder_id.clone())) {
+                        continue;
+                    }
+                    let code = next_card_code(&s.cards, issued);
+                    let card = SessionCard {
+                        code: code.clone(),
+                        ..probe
+                    };
+                    let created = SessionEvent::CardCreated {
+                        card_id: card.id.clone(),
+                        turn_id: turn_id.clone(),
+                        code,
+                        draft: card_draft(&card),
+                    };
+                    let fu_added = SessionEvent::FollowUpCardAdded {
+                        card_id: card.id.clone(),
+                        from_card_id: source_id.clone(),
+                    };
+                    events.extend(
+                        [created, fu_added].map(|e| NewEvent::session(s.id.clone(), None, e)),
+                    );
+                    s.cards.push(card.clone());
+                    added_cards.push(card);
+                }
+                Ok((!events.is_empty()).then_some(events))
+            },
+        )
+        .await?;
+        if !added_cards.is_empty() {
+            for card in &added_cards {
+                if !self.state.cards.iter().any(|c| c.id == card.id) {
+                    self.apply(EngineEvent::CardAdded {
+                        card: engine_card(card),
+                    })?;
+                }
+            }
+            Box::pin(self.refresh_estimate()).await;
+        }
+        Ok(())
+    }
+
+    /// Converts the current round's Integration card `id` into a preselected `Backlog`
+    /// `Regression` card and logs `CardBecameRegression` in the same transaction as its
+    /// `NextRound` move. Returns `Some(why)` when no active agent of the per-card line can take
+    /// the regression card so the caller moves it to `Blocked`.
+    async fn turn_into_regression_card(
+        &mut self,
+        id: &CardId,
+        outcome: &LoopOutcome,
+        finding: Option<&str>,
+    ) -> Result<Option<String>, DaemonError> {
+        let session = self.session().await?;
+        let Some(stored) = session.cards.iter().find(|c| &c.id == id) else {
+            return Ok(None);
+        };
+        if stored.kind != Some(CardKind::Integration) {
+            return Ok(None);
+        }
+        let routing = resolve_regression_routing(&session, stored, &self.state, &self.graph);
+        let event_finding = finding
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Integration ended without approval.")
+            .to_owned();
+        let became = SessionEvent::CardBecameRegression {
+            card_id: id.clone(),
+            round: self.state.round,
+            finding: event_finding,
+        };
+        let along = Along {
+            events: vec![NewEvent::session(self.sid.clone(), None, became)],
+            ..Along::default()
+        };
+        let (owner_tag, resolved_folder, blocked_why) = match routing {
+            Ok((tag, folder)) => (tag, folder, None),
+            Err((folder, why)) => (None, folder, Some(why)),
+        };
+        let moved = self.move_card_with(
+            id,
+            CardMoveReason::NextRound,
+            Mover::Run,
+            finding.map(str::to_owned),
+            |s| {
+                if let Some(c) = s
+                    .cards
+                    .iter_mut()
+                    .find(|c| &c.id == id && c.kind == Some(CardKind::Integration))
+                {
+                    loop_fields(c, outcome);
+                    let reg = regression_of(c, finding);
+                    c.kind = reg.kind;
+                    c.preselected = reg.preselected;
+                    c.brief = reg.brief;
+                    c.owner_tag.clone_from(&owner_tag);
+                    if c.folder_id.is_none() {
+                        c.folder_id.clone_from(&resolved_folder);
+                    }
+                }
+            },
+            along,
+        );
+        moved_or_gone(Box::pin(moved).await)?;
+        Ok(blocked_why)
     }
 
     async fn remove_card_worktrees(&self, card_id: &CardId) -> Result<(), DaemonError> {
@@ -8033,6 +8276,164 @@ fn engine_card(card: &SessionCard) -> EngineCard {
     }
 }
 
+const SECRET_FINDING_REPLACEMENT: &str =
+    "The verifier's finding was withheld because it looked like a secret.";
+
+fn sanitize_integration_finding(finding: Option<String>) -> Option<String> {
+    finding.map(|raw| match ensure_no_secret(&raw) {
+        Ok(()) => raw,
+        Err(_) => SECRET_FINDING_REPLACEMENT.to_owned(),
+    })
+}
+
+fn regression_cards_to_select(log: &[SessionEvent]) -> Vec<CardId> {
+    let (mut selection_gates, mut cards) = (Vec::new(), Vec::new());
+    for event in log {
+        if let SessionEvent::GateOpened {
+            gate_id,
+            kind: GateKind::SelectItems,
+            ..
+        } = event
+        {
+            selection_gates.push(gate_id);
+        } else if let SessionEvent::GateResolved { gate_id, .. } = event
+            && selection_gates.contains(&gate_id)
+        {
+            cards.clear();
+        } else if let SessionEvent::CardBecameRegression { card_id, .. } = event
+            && !cards.contains(card_id)
+        {
+            cards.push(card_id.clone());
+        }
+    }
+    cards
+}
+
+fn card_draft(card: &SessionCard) -> StructuredCardDraft {
+    StructuredCardDraft {
+        code: Some(card.code.clone()),
+        title: card.title.clone(),
+        brief: card.brief.clone(),
+        acceptance_criteria: None,
+        tags: Vec::new(),
+        depends_on_codes: Vec::new(),
+        assigned_agent_name: None,
+        group_name: None,
+        folder_id: card.folder_id.clone(),
+        group_id: None,
+        size: Some(card.size),
+        later: None,
+    }
+}
+
+type RegressionRouting = Result<(Option<String>, Option<String>), (Option<String>, String)>;
+
+/// Resolves `(owner_tag, resolved_folder)` for an Integration card turning into a Regression
+/// card so the next round's per-card line can build it, or `Err((resolved_folder, sentence))`
+/// when `resolve_fix_card_owner` finds no owner or the resolved owner is switched off.
+fn resolve_regression_routing(
+    session: &Session,
+    card: &SessionCard,
+    state: &SessionState,
+    run_graph: &FlowGraph,
+) -> RegressionRouting {
+    let line = state.card_line();
+    let related_ids = card.related_card_ids.as_deref().unwrap_or_default();
+    let round_cards: Vec<SessionCard> = session
+        .cards
+        .iter()
+        .filter(|c| {
+            if related_ids.is_empty() {
+                c.id != card.id
+                    && !matches!(c.kind, Some(CardKind::Integration | CardKind::FollowUp))
+            } else {
+                related_ids.contains(&c.id)
+            }
+        })
+        .cloned()
+        .collect();
+    let resolved_folder = card.folder_id.clone().or_else(|| {
+        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for (idx, c) in round_cards.iter().enumerate() {
+            if let Some(fid) = c.folder_id.as_deref() {
+                counts.entry(fid).or_insert((0, idx)).0 += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .max_by(|a, b| a.1.0.cmp(&b.1.0).then(b.1.1.cmp(&a.1.1)))
+            .map(|(fid, _)| fid.to_owned())
+    });
+    let folder = resolved_folder.as_deref();
+    let blocked = |why: String| Err((resolved_folder.clone(), why));
+    if line.is_empty() {
+        return blocked(format!(
+            "No active per-card step can take regression card {}.",
+            card.code
+        ));
+    }
+    let compiled = session
+        .launch_snapshot
+        .as_ref()
+        .and_then(|snap| TurnRoundFlowEngine.compile_config_to_graph(&snap.flow).ok())
+        .unwrap_or_else(|| run_graph.clone());
+    let active: BTreeSet<&NodeId> = run_graph.nodes.iter().map(|n| &n.id).collect();
+    for turn in line.iter().filter(|t| !t.gates_cards()) {
+        let step_id = &turn.step.id;
+        let has_agent = run_graph.nodes.iter().any(|n| {
+            matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. })
+                && n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
+        });
+        if !has_agent {
+            return blocked(format!(
+                "No active agent in step '{}' can take regression card {}.",
+                turn.step.title, card.code
+            ));
+        }
+        if !checks_owners(&compiled, step_id) {
+            let owners = route_of(&compiled, step_id, None, folder);
+            if !owners.is_empty() && !owners.iter().any(|o| active.contains(&o.node_id)) {
+                return blocked(format!(
+                    "No active agent in step '{}' can take regression card {}: {} is switched off.",
+                    turn.step.title, card.code, owners[0].agent_name
+                ));
+            }
+        }
+    }
+    let checked: Vec<StepId> = line
+        .iter()
+        .map(|t| t.step.id.clone())
+        .filter(|id| checks_owners(&compiled, id))
+        .collect();
+    let mut owner_tag = None;
+    if !checked.is_empty() {
+        let Some(owner) = resolve_fix_card_owner(&compiled, &checked, folder, &round_cards) else {
+            return blocked(format!(
+                "No agent in the per-card steps can take regression card {}.",
+                card.code
+            ));
+        };
+        let tag = owner.tag.as_deref();
+        for step_id in &checked {
+            let targets = route_of(&compiled, step_id, tag, folder);
+            let any_active = targets.iter().any(|t| active.contains(&t.node_id));
+            let run_ok = !checks_owners(run_graph, step_id)
+                || !route_of(run_graph, step_id, tag, folder).is_empty();
+            if !active.contains(&owner.node_id) || !any_active || !run_ok {
+                let who = targets
+                    .first()
+                    .map_or(owner.agent_name.as_str(), |t| &t.agent_name);
+                return blocked(format!(
+                    "No active agent can take regression card {}: {who} is switched off.",
+                    card.code
+                ));
+            }
+        }
+        owner_tag = owner.tag;
+    }
+    Ok((owner_tag, resolved_folder))
+}
+
 fn add_tokens(total: &mut TokenUsage, used: TokenUsage) {
     total.input_tokens = total.input_tokens.saturating_add(used.input_tokens);
     total.output_tokens = total.output_tokens.saturating_add(used.output_tokens);
@@ -9683,6 +10084,170 @@ mod merge_tests {
                 assert_eq!(std::fs::read_to_string(wt.join("new.txt"))?, "work\n");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn integration_regression_helpers_scrub_secrets_replay_selection_and_block_unroutable_owners()
+    -> Res {
+        use std::collections::BTreeSet;
+        use std::num::NonZeroU32;
+
+        use flow_contracts::{
+            Actor, CardId, CardKind, FlowConfigFile, FlowEngineBackend as _, GateDecision, GateId,
+            GateKind, NodeId, Session, SessionEvent, SessionId, SessionLaunchSnapshot, TurnId,
+        };
+        use flow_engine::{
+            TurnRoundFlowEngine, bypass_disabled_nodes,
+            session_engine::{
+                integration::integration_card,
+                state::{PlannedTurn, SessionState},
+            },
+        };
+
+        use super::{
+            SECRET_FINDING_REPLACEMENT, regression_cards_to_select, resolve_regression_routing,
+            sanitize_integration_finding,
+        };
+
+        // 1. Secret scan on integration findings.
+        assert_eq!(sanitize_integration_finding(None), None);
+        assert_eq!(
+            sanitize_integration_finding(Some("Checkout 500.".to_owned())),
+            Some("Checkout 500.".to_owned())
+        );
+        let leaked = format!("Found {}{} in logs", "sk-ant-api03-", "a1".repeat(12));
+        assert_eq!(
+            sanitize_integration_finding(Some(leaked)),
+            Some(SECRET_FINDING_REPLACEMENT.to_owned())
+        );
+
+        // 2. Regression selection replay across selection gates.
+        let (r1, r2) = (CardId::new("crd_r1"), CardId::new("crd_r2"));
+        let g1 = GateId::new("gat_sel_1");
+        let log = [
+            SessionEvent::GateOpened {
+                gate_id: g1.clone(),
+                kind: GateKind::SelectItems,
+                turn_id: None,
+                card_id: None,
+                prompt: String::new(),
+            },
+            SessionEvent::CardBecameRegression {
+                card_id: r1.clone(),
+                round: 1,
+                finding: "f1".to_owned(),
+            },
+            SessionEvent::GateResolved {
+                gate_id: g1,
+                decision: GateDecision::Select {
+                    item_ids: Vec::new(),
+                },
+                by: Actor::User,
+                turn_id: None,
+                version: Some(NonZeroU32::MIN),
+            },
+            SessionEvent::CardBecameRegression {
+                card_id: r2.clone(),
+                round: 2,
+                finding: "f2".to_owned(),
+            },
+        ];
+        assert_eq!(regression_cards_to_select(&log), vec![r2]);
+
+        // 3. Owner routing for Regression cards: active owner, switched-off owner, and no route.
+        let raw = include_str!("../../../definitions/flows/tpl_software_factory.json");
+        let mut flow: FlowConfigFile = serde_json::from_str(raw)?;
+        let compiled = TurnRoundFlowEngine
+            .compile_config_to_graph(&flow)
+            .map_err(|e| format!("{e:?}"))?;
+        let planned: Vec<PlannedTurn> = flow
+            .turns
+            .iter()
+            .map(|s| PlannedTurn {
+                turn_id: TurnId::new(format!("trn_{}", s.id)),
+                step: s.clone(),
+            })
+            .collect();
+        let state = SessionState::new(planned.clone(), NonZeroU32::MIN);
+        let sid = SessionId::new("ses_1");
+        let mut work_a = integration_card(sid.clone(), 1, "A".to_owned(), Vec::new(), 3, 0);
+        work_a.kind = Some(CardKind::Work);
+        work_a.owner_tag = Some("backend".to_owned());
+        work_a.folder_id = Some("fld_1".to_owned());
+        let int_card = integration_card(
+            sid.clone(),
+            1,
+            "INT-1".to_owned(),
+            vec![work_a.id.clone()],
+            3,
+            0,
+        );
+        let make_session = |f: &FlowConfigFile,
+                            off: Option<Vec<NodeId>>|
+         -> Result<Session, Box<dyn std::error::Error>> {
+            let mut s: Session = serde_json::from_value(serde_json::json!({
+                "id": "ses_1", "project_id": null, "project_name": "P", "title": "T", "brief": "",
+                "status": "Running", "yolo_enabled": false, "delivered_round": 0,
+                "current_round": 1, "delivery_policy": "Manual",
+                "commit_author_mode": "KeepAgentName", "active_turn_id": null,
+                "linked_run_id": null, "turns": [],
+                "cards": [work_a.clone(), int_card.clone()], "assets": [], "timeline": [],
+                "created_at_utc_ms": 0, "updated_at_utc_ms": 0
+            }))?;
+            s.launch_snapshot = Some(serde_json::from_value::<SessionLaunchSnapshot>(
+                serde_json::json!({
+                    "flow": f,
+                    "skipped_step_ids": [],
+                    "disabled_node_ids": off,
+                    "launched_at_utc_ms": 0,
+                }),
+            )?);
+            Ok(s)
+        };
+
+        // Active owner -> Ok((Some("backend"), Some("fld_1"))).
+        let ok_sess = make_session(&flow, None)?;
+        assert_eq!(
+            resolve_regression_routing(&ok_sess, &int_card, &state, &compiled),
+            Ok((Some("backend".to_owned()), Some("fld_1".to_owned())))
+        );
+
+        // Switched-off owner (Backend Dev disabled, even though bypass connects router -> QA) -> Err.
+        let off = BTreeSet::from([NodeId::from("agent-backend-dev")]);
+        let bypassed = bypass_disabled_nodes(&compiled, &off);
+        let off_sess = make_session(&flow, Some(off.into_iter().collect()))?;
+        let err = resolve_regression_routing(&off_sess, &int_card, &state, &bypassed)
+            .err()
+            .ok_or("expected switched-off owner to block")?;
+        assert_eq!(err.0.as_deref(), Some("fld_1"));
+        assert!(
+            err.1.contains("switched off"),
+            "unexpected reason: {}",
+            err.1
+        );
+
+        // Router with no matching route (`resolve_fix_card_owner` gives None) -> Err.
+        if let Some(routers) = flow.routers.as_mut()
+            && let Some(r) = routers.first_mut()
+        {
+            for rule in &mut r.routes {
+                rule.is_default = false;
+            }
+        }
+        let strict_graph = TurnRoundFlowEngine
+            .compile_config_to_graph(&flow)
+            .map_err(|e| format!("{e:?}"))?;
+        let mut strict_sess = make_session(&flow, None)?;
+        strict_sess.cards[0].owner_tag = Some("docs".to_owned());
+        let none_err = resolve_regression_routing(&strict_sess, &int_card, &state, &strict_graph)
+            .err()
+            .ok_or("expected unroutable tag to block")?;
+        assert!(
+            none_err.1.contains("No agent in the per-card steps"),
+            "unexpected reason: {}",
+            none_err.1
+        );
         Ok(())
     }
 }

@@ -317,12 +317,12 @@ impl SessionState {
             return None;
         }
         let ready = match self.integration_end_for(turn_id) {
-            Some(IntegrationEnd::Clean) | None => true,
+            Some(IntegrationEnd::Clean) => true,
             Some(IntegrationEnd::FixesToReview) => {
                 self.card_gate(turn_id, &card.id).map(|g| &g.decision)
                     == Some(&Some(GateDecision::Approve))
             }
-            Some(IntegrationEnd::NotFixed { .. }) => false,
+            Some(IntegrationEnd::NotFixed { .. }) | None => false,
         };
         ready.then(|| card.id.clone())
     }
@@ -678,9 +678,8 @@ impl SessionState {
                 }
                 None => true,
             },
-            Some(IntegrationEnd::Clean) | None => {
-                card.is_none_or(|c| c.column == BoardColumn::Done)
-            }
+            Some(IntegrationEnd::Clean) => card.is_none_or(|c| c.column == BoardColumn::Done),
+            None => false,
         }
     }
 
@@ -1253,6 +1252,85 @@ mod tests {
         assert_eq!(decide(&s), [EngineCommand::StartRound { round: 3 }]);
         let s = run(s, &[EngineEvent::RoundStarted { round: 3 }])?;
         assert_eq!(starts(&s), [key("build", Some("B"), 1)?]);
+        Ok(())
+    }
+
+    /// An integration attempt whose end was never classified never counts as clean: it neither
+    /// moves the round's Integration card to `Done` nor completes the integration turn until
+    /// `IntegrationEnded` classifies it.
+    #[test]
+    fn unclassified_integration_end_neither_finishes_its_card_nor_completes_its_turn() -> Res<()> {
+        let turns = vec![
+            turn("build", 1, json!({"step_mode": "per_card_loop"}))?,
+            turn("int", 2, json!({"output_kind": "Verdict"}))?,
+        ];
+        let mut s = SessionState::new(turns, NonZeroU32::MIN);
+        s.set_integration_step(Some(&StepId::from("int")));
+        let int_card = EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new("crd_I1"),
+                code: "I1".to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::InProgress,
+                selected: false,
+                kind: CardKind::Integration,
+            },
+        };
+        let s = run(
+            s,
+            &[
+                card("A", &[]),
+                EngineEvent::RoundStarted { round: 1 },
+                int_card,
+            ],
+        )?;
+        let s = pass(s, &key("build", Some("A"), 1)?)?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_A"),
+                    to: BoardColumn::Done,
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: TurnId::new("trn_build"),
+                },
+            ],
+        )?;
+        let int_key = key("int", None, 1)?;
+        let unclassified = pass(s, &int_key)?;
+        let int_turn = unclassified.turn(&int_key.turn_id).ok_or("int")?;
+        assert_eq!(unclassified.integration_card_to_done(), None);
+        assert!(!unclassified.turn_done(int_turn));
+        assert!(
+            !decide(&unclassified).iter().any(|c| matches!(
+                c,
+                EngineCommand::MoveCard { .. } | EngineCommand::CompleteTurn { .. }
+            )),
+            "unclassified integration must not move Done or complete: {:?}",
+            decide(&unclassified)
+        );
+
+        let classified = run(
+            unclassified,
+            &[EngineEvent::IntegrationEnded {
+                key: int_key.clone(),
+                end: IntegrationEnd::Clean,
+            }],
+        )?;
+        assert_eq!(
+            classified.integration_card_to_done(),
+            Some(CardId::new("crd_I1"))
+        );
+        let done = run(
+            classified,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_I1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        let int_turn = done.turn(&int_key.turn_id).ok_or("int")?;
+        assert!(done.turn_done(int_turn));
         Ok(())
     }
 }
