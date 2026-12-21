@@ -329,6 +329,7 @@ mod tests {
             description: String::new(),
             default_target_branch: None,
             check_command: None,
+            junit_report_path: None,
             hooks_enabled: None,
             allow_submodule_commits: None,
             ignored_files_to_copy: None,

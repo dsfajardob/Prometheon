@@ -68,7 +68,8 @@ use crate::{
     SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
     StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
     StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
-    TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
+    TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
+    TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
@@ -230,6 +231,12 @@ pub fn collect_types() -> Types {
         .register::<ReviewComment>()
         .register::<NewReviewComment>()
         .register::<ReviewCommentPatch>()
+        .register::<TestRunnerFormat>()
+        .register::<TestCaseState>()
+        .register::<TestCaseEntry>()
+        .register::<TestIterationDelta>()
+        .register::<TestRunReport>()
+        .register::<TestResultsResponse>()
         .register::<SessionStatus>()
         .register::<DeliveryPolicy>()
         .register::<CommitAuthorMode>()

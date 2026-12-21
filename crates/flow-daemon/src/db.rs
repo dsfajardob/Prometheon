@@ -83,10 +83,11 @@ const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
     include_str!("../migrations/epc008_card_file_views.sql");
 const MIGRATION_EPC008_REVIEW_COMMENTS: &str =
     include_str!("../migrations/epc008_review_comments.sql");
+const MIGRATION_EPC008_TEST_RESULTS: &str = include_str!("../migrations/epc008_test_results.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 35;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 36;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1286,6 +1287,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC008_CARD_FILE_VIEWS).await?;
     // Line-anchored inline diff review comments on a card (step 35).
     apply_additive_migration(pool, MIGRATION_EPC008_REVIEW_COMMENTS).await?;
+    // Per-folder JUnit path plus test_runs and test_results tables (step 36).
+    apply_additive_migration(pool, MIGRATION_EPC008_TEST_RESULTS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2606,7 +2609,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (35, 35));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (36, 36));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2654,6 +2657,60 @@ mod tests {
         ]
         .map(|(name, pk)| (name.to_owned(), pk));
         assert_eq!(columns, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_35_upgrades_with_test_results() -> Result<(), Box<dyn std::error::Error>> {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql("DROP TABLE test_results; DROP TABLE test_runs; PRAGMA user_version = 35")
+            .execute(ws_db.pool())
+            .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (36, 36));
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: test_runs and test_results belong only in WorkspaceDb"
+        );
+        let junit_col: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = 'junit_report_path'",
+        )
+        .fetch_optional(upgraded.pool())
+        .await?;
+        assert_eq!(junit_col, Some(1));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%' ORDER BY name",
+        )
+        .fetch_all(upgraded.pool())
+        .await?;
+        assert_eq!(
+            names,
+            [
+                "idx_test_results_run",
+                "idx_test_runs_session_card_iter",
+                "idx_test_runs_session_recorded",
+                "sqlite_autoindex_test_results_1",
+                "sqlite_autoindex_test_runs_1",
+                "test_results",
+                "test_runs",
+            ]
+        );
         Ok(())
     }
 
