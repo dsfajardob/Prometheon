@@ -21,7 +21,7 @@ export interface ChatSessionState {
 /** One thread of an open session. */
 export interface ChatThreadState {
   readonly sessionId: SessionId;
-  /** The thread's messages in the order they arrived here, each id once. */
+  /** The thread's messages in the store's order (`seq`) when they all carry it, else as they arrived here; each id once. */
   readonly messages: readonly ChatMessage[];
   /** False until the thread's stored messages were listed (a new thread starts listed and empty). */
   readonly loaded: boolean;
@@ -65,7 +65,10 @@ function emptyThread(sessionId: SessionId, loaded: boolean): ChatThreadState {
   return { sessionId, messages: EMPTY_MESSAGES, loaded, awaitingReply: [] };
 }
 
-/** `base` followed by each message of `incoming` whose id it does not hold yet, in order. */
+/**
+ * `base` and each message of `incoming` whose id it does not hold yet, in the store's order when
+ * every one carries its `seq`, else `base` first and the new ones after it as they came.
+ */
 function mergeMessages(base: readonly ChatMessage[], incoming: readonly ChatMessage[]): readonly ChatMessage[] {
   const seen = new Set(base.map((m) => m.id));
   const added: ChatMessage[] = [];
@@ -75,7 +78,9 @@ function mergeMessages(base: readonly ChatMessage[], incoming: readonly ChatMess
       added.push(message);
     }
   }
-  return added.length === 0 ? base : [...base, ...added];
+  if (added.length === 0) return base;
+  const merged = [...base, ...added];
+  return merged.every((m) => m.seq != null) ? merged.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0)) : merged;
 }
 
 /** The thread holding `messages`; a message that answers one being waited on ends that wait. */

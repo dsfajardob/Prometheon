@@ -4,7 +4,7 @@ import type {
   SessionChatsResponse, SessionId,
 } from '@prometheon/contracts';
 import {
-  expectArray, expectBoolean, expectNullableString, expectNumber, expectRecord, expectString,
+  expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
   expectStringArray, fetchJson, normalizeBaseUrl,
 } from './wireHelpers';
 
@@ -51,6 +51,7 @@ export function parseChatMessage(value: unknown, field: string = 'ChatMessage'):
     ...(rec['in_reply_to'] !== undefined ? { in_reply_to: opt('in_reply_to') } : {}),
     ...(rec['invocation_id'] !== undefined ? { invocation_id: opt('invocation_id') } : {}),
     created_at_utc_ms: expectNumber(rec['created_at_utc_ms'], `${field}.created_at_utc_ms`),
+    ...(rec['seq'] !== undefined ? { seq: expectNullableNumber(rec['seq'], `${field}.seq`) } : {}),
   };
 }
 
