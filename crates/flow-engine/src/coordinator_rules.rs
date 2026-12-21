@@ -811,6 +811,7 @@ mod tests {
             invocation_id: None,
             created_at_utc_ms: 0,
             attribution: None,
+            seq: None,
         }
     }
 

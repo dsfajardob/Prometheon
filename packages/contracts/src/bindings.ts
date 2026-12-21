@@ -1244,6 +1244,12 @@ export type ChatMessage = {
 	 *  attributions existed.
 	 */
 	attribution?: AgentAttribution | null,
+	/**
+	 *  Its place in the store's order of messages (`chat_messages.seq`): a later message of a
+	 *  thread has a greater one. The daemon sets it on every message it answers or announces;
+	 *  a client shows a thread in this order, in order of arrival where it is missing.
+	 */
+	seq?: number | null,
 };
 
 /**  One chat message (`cmg_` and a ULID). */
