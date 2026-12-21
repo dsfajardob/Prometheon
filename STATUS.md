@@ -20,36 +20,15 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
    **Line B's M1 is on `dev`** (a1bccaea, 2026-12-20; reviewed in tab 3). B4 waits for H2.
 
 ## Line A now
-- **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM.
-  Full gate green with `dev` merged in (aa69522a); epic audit: one finding, caused by that
-  merge, fixed with a test (3ce969c0). **Workspace schema 31.** Its branches are removed.
-- **Rulings later work relies on:** warn at 1.0 times the appetite; Auto with no `Size:` line is
-  Medium; a step's value follows its output kind. The team: one node per role per step, a QA
-  checker node inside Spec, loops end on `approved == true`, Integration is an Any step (a
-  Verdict step again is carried to EPC-008). A locked document is put back on every finding,
-  and a check that cannot be made fails the unit.
-- **Now: A2, EPC-008 Card completion** (`epic/EPC-008-card-completion`, from `dev`). **Its data
-  model is ruled** (plan §5.1 row EPC-008, inlined in every brief): a card's state stays in the
-  session record; one driver method moves a card and writes the card and `CardMoved` in one
-  transaction; the event log is the move history; only `card_file_views` and `review_comments`
-  become tables. The rows of BOARD, WORK, QA, REVIEW and DIFF follow it (order: FTR-WORK's
-  paragraph); INTEGRATION-07 still names old ids: rewrite it first.
-- **Feature branches** (epic 1a07c618, part 11 green: every merged row is in it, schema 35).
-  On their branches since: ADVICE-05, INTEGRATION-08. In my gate: ADVICE-04. On Antigravity:
-  WORK-11. Running: the INTEGRATION review (Opus). Next: part 12 with those four, the epic
-  audit, then the epic into `dev` (H2).
-- **Feature reviews:** COMMENT, DIFF, WORK ship; REVIEW, QA, BOARD: fix first (every fix is
-  merged); ADVICE: fix first (ADVICE-04, 05); INTEGRATION: running; then the epic audit.
-- **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard
-  test trips at 1.5; then split `exec`'s arms).
-- Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6. Notes for dispatch
-  are in the session scratchpad only.
-- **Screenshots for a feature review:** `capture.sh` with a CDP driver; the team's fake CLI
-  (`tests/fixtures/fake-standard-team.mjs`) plays every role once the driver points the
-  `claude` and `codex` shims at it. The scratch workspace keeps its sessions between runs.
+- **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
+- **EPC-008 Card completion is on `dev`** (ff6bede5, 2026-12-20): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered to Line B**, **workspace schema 35** (`card_file_views` = 34, `review_comments` = 35). Final part 12 (`c38bcc04`, full gate `--rust` green, vitest 1253) included `ADVICE-04` (`c68e526f`), `ADVICE-05`, `WORK-11` (`ed373500`), `INTEGRATION-08`, and `INTEGRATION-09` (`ed0f6cb5`, all 4 must-fix + 5 should-fix + 2 polish findings from the critical `FTR-INTEGRATION` review plus `card_review_integration` wait fix). Line B builds B4 (`PREVIEW`, `RESULTS`).
+- **Next on Line A:** A3, EPC-012 (`EVENTS`, `INSPECT`, `LIVE`) — delivers H3.
+- **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5; then split `exec`'s arms).
+- Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
 
 ## Handoffs to Line B
 - **H1 delivered 2026-12-19:** EPC-014 Prompt Lab on `dev` (5c1cc801). Line B's B0-03 follow-ups can start.
+- **H2 delivered 2026-12-20:** EPC-008 Card completion on `dev` (ff6bede5; schema 35: `COMMENT`, `INTEGRATION`, `BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `ADVICE`). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked.
 
 ## Waiting on the user
 1. Merge `dev` into `main` (nothing is pushed; `dev` is about 1900 commits ahead).
@@ -79,6 +58,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-453 of 674 plan rows done (67%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
-In progress: 008 (A), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
+455 of 674 plan rows done (68%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS remain), 010, 012, 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.

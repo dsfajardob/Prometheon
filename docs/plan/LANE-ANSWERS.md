@@ -68,6 +68,7 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 
 ## Handoffs delivered to Line B
 - **H1 (2026-12-19):** EPC-014 Prompt Lab on `dev` at 5c1cc801 (schema 30). B0-03 is free.
+- **H2 (2026-12-20):** EPC-008 Card completion (`BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `COMMENT`, `ADVICE`, `INTEGRATION`) on `dev` at `ff6bede5` (workspace schema `35`; full gate `--rust` green at `c38bcc04`, vitest 1253). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked. Includes `INTEGRATION-09` (`ed0f6cb5`, review fixes for selected `FollowUp` integration, `StoppedAtLimit`/`BlockedCards` delivery, `folder_id` HC2 secret scan + 160-char cap, transitive `verified_by`, `None`/`None` clean guard, `!is_integration` verdict guard, removed dead `qa-verdict.json` glob on `agent-qa-int`, normalized dedup key, `BoardView` integration drag/menu guard) and `card_review_integration.rs` wait fix.
 
 ## Checkpoint findings
 - (none yet)

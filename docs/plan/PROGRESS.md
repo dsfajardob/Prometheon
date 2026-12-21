@@ -34,9 +34,9 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 674 | 453 | 67% | 10 epics on `dev` | — |
-| **Line A** (Claude Code) | 224 | 102 | 46% | A2 EPC-008 Card completion. The data model is ruled (plan §5.1, EPC-008): a card's state stays in the session record, one path in the driver moves a card and writes the card and its event together, the event log is the move history; of the nine tables the rows named only `card_file_views` and `review_comments` are built. BOARD rows rewritten (01, 02, 02B, 03); BOARD-01, DIFF-01 and WORK-07 merged into their features; DIFF-02 (the Git side of the diff) merged too; BOARD-02 (the one move path) implementing; the WORK, QA and REVIEW rows are being rewritten | H2: COMMENT and INTEGRATION from 008 |
-| **Line B** (second harness) | 145 | 36 | 25% | B0 to B3 are on `dev` with checkpoint M1 (a1bccaea); B4 waits for H2 | H5: EXPORT and SUMMARY from 012 |
+| **Whole plan** | 674 | 455 | 68% | 10 epics on `dev` (+ EPC-008 Line A on `dev` ff6bede5) | — |
+| **Line A** (Claude Code) | 224 | 104 | 46% | A2 EPC-008 Card completion **on `dev` (`ff6bede5`, schema 35; full gate `--rust` green at `c38bcc04`, vitest 1253)**. Next: A3 EPC-012 (`EVENTS`, `INSPECT`, `LIVE`) | H3: 012 EVENTS, INSPECT |
+| **Line B** (second harness) | 145 | 36 | 25% | B0 to B3 are on `dev` with checkpoint M1 (a1bccaea); **H2 delivered (`ff6bede5`) — B4 is unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
 
@@ -45,7 +45,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 15 | 10 | 67% | on dev except COACH (Line A, A7) |
 | 018 Local trust | 27 | 15 | 56% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev |
-| 008 Card completion | 75 | 66 | 88% | Line A, A2: starting with BOARD (PREVIEW and RESULTS are Line B's, B4) |
+| 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 52 | 4 | 8% | PINS on dev (M1); the rest is B5, after H3 |
 | 011 Human coordination | 27 | 0 | 0% | — |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
@@ -62,14 +62,14 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A1 | 007 | ESTIMATE (02, 03, 03B, 04, 04B, 04C, 06, 07, 08) | 9 | 9 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | SIZE (01, 02, 02B, 03, 04, 05) | 6 | 6 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
 | A1 | 007 | TEAM (01, 02, 02B, 03-06, 07A-07E, 07, 08, cleanup 09-12, 12B) | 21 | 21 | 100% | on dev (a5c678f4) | — | 2026-12-20 |
-| A2 | 008 | BOARD (01-06, 02B, 02C, 02D) | 9 | 9 | 100% | Rows 01 to 04 with 02B, 02C, 02D are in the epic (a4ae7c51). Feature review (Opus, 2026-12-20): FIX FIRST. A card's title, brief, criteria and a return's comment are stored without the secret scan or a limit; the Board offers Edit and Delete on a card the round holds, the daemon refuses, and no screen offers the way out. Both confirmed in the code: BOARD-05 (daemon, waits for a free session), then BOARD-06 (UI) Now: BOARD-05 and BOARD-06 merged on the branch (ef6314be): every fix of the review is in. Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-BOARD | 2026-12-20 |
-| A2 | 008 | WORK (01-12) | 12 | 11 | 92% | Rows 01 to 10 are in the epic (a4ae7c51). Feature review (Opus, 2026-12-20): ship, two should-fix findings confirmed in the code: a failed unit's checkpoint and its card's move are two writes and a restart between them leaves the card In progress (WORK-11, after part 11); the UI's agent export drops fallbacks, plugin settings and the loop guard (WORK-12, merged on the branch: 6b5bfc81) Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-WORK | 2026-12-20 |
-| A2 | 008 | QA (01-11) | 11 | 11 | 100% | Rows 01 to 09 are in the epic (a4ae7c51). Feature review (Opus, 2026-12-20): FIX FIRST. A run's start leaves a `.prometheon/` folder and an exclude line in every ReadWrite linked folder that is not the root (QA-10, merged on the branch: fb8f5949); with two checkers in a loop one approval ends it although the other rejected (QA-11, merged on the branch: d339f1c3). Both confirmed in the code Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-QA | 2026-12-20 |
-| A2 | 008 | DIFF (01-06, 05B) | 8 | 8 | 100% | Every row is on the branch (352e9d96): 01 to 06 and 05B in the epic, 07 (the cleanup of the feature review, which said ship) waits for part 11 Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-DIFF | 2026-12-20 |
-| A2 | 008 | REVIEW (01, 01B, 01C, 02, 02B, 02C, 03-05) | 10 | 10 | 100% | Rows 01 to 05 with 01B, 01C, 02B, 02C are in the epic (a4ae7c51). Feature review (Opus, 2026-12-20): FIX FIRST. A merge refused for a reason that is not a conflict is sent back to the agents with no limit (with YOLO on, a cycle with no bound); a card's gate stays open when the card leaves Human Review. Both confirmed in the code; REVIEW-06 (the fixes) is on Antigravity Now: REVIEW-06 merged on the branch (88f8129c). Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-REVIEW | 2026-12-20 |
-| A2 | 008 | COMMENT (H2) | 5 | 5 | 100% | Every row is on the branch (f36fff08): 01 to 03 in the epic, 04 and 05 (the cleanups of the feature review, which said ship) wait for part 11 Part 11 (1a07c618, full gate green): every row merged so far is in the epic. | feature/EPC-008-COMMENT | 2026-12-20 |
-| A2 | 008 | ADVICE | 5 | 4 | 80% | Every row is merged on the branch (e846b507); ADVICE-03 waits for the next full gate of the epic (part 11) and the feature review Feature review (Opus, 2026-12-20): FIX FIRST. Since ADVICE-02 only agent nodes advise, so a code node that hands in a Verdict in a card-gating step no longer stops YOLO when it rejects (before, the step's own verdict did): the card is approved and merged. Confirmed in the code, with three smaller findings (an unreadable answer of the adviser that finishes last fails the unit; a stale switch makes a flow unsavable and the editor hides it; a failed read of the run counts as a rejection). ADVICE-04 (daemon and engine) and ADVICE-05 (editor), both on Antigravity Part 11 (1a07c618, full gate green): every row merged so far is in the epic. ADVICE-05 merged (c890c1c6); ADVICE-04 delivered, read: PASS, in the fast gate. | feature/EPC-008-ADVICE | 2026-12-20 |
-| A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | INTEGRATION-01 to 07 merged on the branch (6a7a3e55; 01 and 02 are in the epic). On Antigravity: INTEGRATION-08 (a real agent's answer reaches `follow_ups` only when its whole text is one JSON object, so follow-ups work with the fake CLI only; and a follow-up repeats across rounds). The feature review follows it Part 11 (1a07c618, full gate green): every row merged so far is in the epic. INTEGRATION-08 merged (a6333d1d): every row is on the branch; the feature review (Opus) is running. | feature/EPC-008-INTEGRATION | 2026-12-20 |
+| A2 | 008 | BOARD (01-06, 02B, 02C, 02D) | 9 | 9 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
+| A2 | 008 | WORK (01-12) | 12 | 12 | 100% | on `dev` (`ff6bede5`, schema 35; WORK-11 tightened + merged `ed373500`) | — | 2026-12-20 |
+| A2 | 008 | QA (01-11) | 11 | 11 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
+| A2 | 008 | DIFF (01-06, 05B) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
+| A2 | 008 | REVIEW (01, 01B, 01C, 02, 02B, 02C, 03-05) | 10 | 10 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
+| A2 | 008 | COMMENT (H2) | 5 | 5 | 100% | on `dev` (`ff6bede5`, schema 35) | — | 2026-12-20 |
+| A2 | 008 | ADVICE | 5 | 5 | 100% | on `dev` (`ff6bede5`, schema 35; ADVICE-04 merged `c68e526f`) | — | 2026-12-20 |
+| A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35; INTEGRATION-09 critical review fixes `ed0f6cb5`) | — | 2026-12-20 |
 | A3 | 012 | EVENTS (H3) | 5 | 0 | 0% | queued | — | |
 | A3 | 012 | INSPECT (H3) | 5 | 0 | 0% | queued | — | |
 | A3 | 012 | LIVE | 5 | 0 | 0% | queued | — | |
@@ -111,7 +111,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | Id | From → to | What | State | Date |
 |---|---|---|---|---|
 | H1 | A → B | EPC-014 on `dev` | delivered | 2026-12-19 |
-| H2 | A → B | 008 COMMENT, INTEGRATION | waiting | |
+| H2 | A → B | 008 COMMENT, INTEGRATION | delivered (`ff6bede5`) | 2026-12-20 |
 | H3 | A → B | 012 EVENTS, INSPECT (LIVE later) | waiting | |
 | H4 | A → B | 011 ORCHESTRATOR, ATTENTION | waiting | |
 | H5 | B → A | 012 EXPORT, SUMMARY | waiting | |
