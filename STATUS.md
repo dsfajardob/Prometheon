@@ -57,6 +57,10 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Token counts, after the recordings of "Waiting on the user" 6: a per-message key on
   `CliHarnessBackend` (default method) so a fold keeps the latest usage per message instead of
   adding repeats (Claude), and a baseline for a resumed Codex session. About 40 lines each.
+- Each open session holds two sockets since the event stream is wired in the app (LIVE-06): the
+  shared stream and the one `watchSession` opens through `connectSessionEvents`. Join them.
+- A run started from the flow workbench names no session, so its nodes cannot show live activity
+  (the run start answer and `NodeStateChanged` carry only a run id).
 - LIVE: a custom program's run ticket and its `task_progress` helper; a hint on a failed run when a
   sign-in variable was held back (ENVIRONMENT); the Codex class still passes `-c` (marked
   deprecated in codex 0.179.0), re-read against that version's help.
@@ -76,6 +80,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-479 of 683 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+480 of 684 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
