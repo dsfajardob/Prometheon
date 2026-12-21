@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type {
   BreakReason,
+  InvocationProgressEvent,
   LimitHoldSummary,
   LogLineEntry,
   NodeId,
@@ -10,8 +11,15 @@ import type {
   RunEvent,
   RunId,
   RunStatus,
+  SessionId,
   TokenUsage,
 } from '@prometheon/contracts';
+import type { DurableEventFrame } from './eventStreamClient';
+import {
+  applyProgressFrame, chooseLiveFollows, endLiveInvocation, readLiveInvocationEnd,
+} from './liveProgress';
+import type { LiveInvocationView } from './liveProgress';
+import { useSessionStore } from './sessionStore';
 
 export type WebSocketConnectionState =
   | 'disconnected'
@@ -57,6 +65,20 @@ export interface RunTelemetryStoreState {
   /** CLIs held on a limit, as `GET /api/limits` last answered. Not cleared by `reset`: holds outlive runs. */
   readonly limitHolds: readonly LimitHoldSummary[];
   readonly setLimitHolds: (holds: readonly LimitHoldSummary[]) => void;
+  /**
+   * Live pictures by invocation id: one per followed invocation, and one at rest per finished
+   * invocation that a view still watches. Not cleared by `reset`: the watches belong to the views.
+   */
+  readonly liveByInvocationId: Readonly<Record<string, LiveInvocationView>>;
+  /** Watched running invocations past `MAX_LIVE_FOLLOWS`: on screen, not followed live. */
+  readonly liveOverflow: number;
+  /**
+   * A view on screen wants the live picture of a running invocation. Watches are counted per
+   * invocation, so many views share one follow. The result ends this watch: call it when the
+   * view leaves the screen or unmounts (a second call does nothing). The follow ends by itself on
+   * `invocation_finished`; the picture stays at rest until the last watch of it ends.
+   */
+  readonly watchLiveInvocation: (sessionId: SessionId, invocationId: string) => () => void;
 }
 
 const ZERO_TOKENS: TokenUsage = {
@@ -383,6 +405,9 @@ export const useRunTelemetryStore: UseBoundStore<
 > = create<RunTelemetryStoreState>((set) => ({
   ...createInitialData(),
   limitHolds: [],
+  liveByInvocationId: {},
+  liveOverflow: 0,
+  watchLiveInvocation: watchLive,
 
   setLimitHolds(holds: readonly LimitHoldSummary[]): void {
     set({ limitHolds: holds });
@@ -467,6 +492,127 @@ export const useRunTelemetryStore: UseBoundStore<
     set(createInitialData());
   },
 }));
+
+// Live activity: views watch invocations, at most MAX_LIVE_FOLLOWS of them are followed.
+interface LiveWatch {
+  readonly sessionId: SessionId;
+  readonly order: number;
+  count: number;
+  ended: boolean;
+  unfollow: (() => void) | null;
+}
+
+const liveWatches = new Map<string, LiveWatch>();
+const liveSessionStreams = new Map<SessionId, { watches: number; readonly close: () => void }>();
+let liveWatchOrder = 0;
+
+function setLiveView(
+  invocationId: string,
+  next: (prev: LiveInvocationView | undefined) => LiveInvocationView | undefined,
+): void {
+  useRunTelemetryStore.setState((state) => {
+    const prev = state.liveByInvocationId[invocationId];
+    const value = next(prev);
+    if (value === prev) return state;
+    const rest = Object.fromEntries(Object.entries(state.liveByInvocationId).filter(([id]) => id !== invocationId));
+    return { liveByInvocationId: value === undefined ? rest : { ...rest, [invocationId]: value } };
+  });
+}
+
+// Ends the follows that lost their place before it opens new ones, so never more than the cap are open.
+function rebalanceLiveFollows(): void {
+  const choice = chooseLiveFollows(
+    [...liveWatches].map(([invocationId, watch]) => ({ invocationId, order: watch.order, ended: watch.ended })),
+  );
+  const followed = new Set(choice.followed);
+  for (const [invocationId, watch] of liveWatches) {
+    if (!followed.has(invocationId) && watch.unfollow !== null) { watch.unfollow(); watch.unfollow = null; }
+  }
+  for (const [invocationId, watch] of liveWatches) {
+    if (followed.has(invocationId) && watch.unfollow === null) {
+      watch.unfollow = useSessionStore.getState().followInvocation(watch.sessionId, invocationId);
+    }
+  }
+  if (useRunTelemetryStore.getState().liveOverflow !== choice.overflow) useRunTelemetryStore.setState({ liveOverflow: choice.overflow });
+}
+
+function receiveLiveProgress(invocationId: string, frame: InvocationProgressEvent): void {
+  // Only a followed invocation holds a running picture: an overflow or finished one takes no frame.
+  const watch = liveWatches.get(invocationId);
+  if (watch === undefined || watch.unfollow === null) return;
+  const receivedAtMs = Date.now();
+  setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, frame, receivedAtMs));
+}
+
+function receiveLiveEnd(frame: DurableEventFrame): void {
+  const named = frame.event['invocation_id'];
+  const invocationId = typeof named === 'string' ? named : frame.invocation_id;
+  const watch = invocationId === null ? undefined : liveWatches.get(invocationId);
+  if (invocationId === null || watch === undefined || watch.ended) return;
+  watch.ended = true;
+  const end = readLiveInvocationEnd(frame.event);
+  setLiveView(invocationId, (prev) => (prev === undefined ? undefined : endLiveInvocation(prev, end)));
+  rebalanceLiveFollows();
+}
+
+// One listener per session that has watches, on that session's shared socket.
+function openLiveSessionStream(sessionId: SessionId): boolean {
+  const open = liveSessionStreams.get(sessionId);
+  if (open !== undefined) { open.watches += 1; return true; }
+  const client = useSessionStore.getState().eventStreamClient;
+  if (client === null) return false;
+  const handle = client.openSessionStream(sessionId, {
+    onEphemeral: (event): void => { if (event.payload.type === 'progress') receiveLiveProgress(event.invocation_id, event.payload); },
+    onEvent: (frame): void => { if (frame.stream === 'session' && frame.eventType === 'invocation_finished') receiveLiveEnd(frame); },
+  });
+  liveSessionStreams.set(sessionId, { watches: 1, close: (): void => { handle.close(); } });
+  return true;
+}
+
+function closeLiveSessionStream(sessionId: SessionId): void {
+  const open = liveSessionStreams.get(sessionId);
+  if (open === undefined) return;
+  open.watches -= 1;
+  if (open.watches > 0) return;
+  liveSessionStreams.delete(sessionId);
+  open.close();
+}
+
+function watchLive(sessionId: SessionId, invocationId: string): () => void {
+  const existing = liveWatches.get(invocationId);
+  if (existing !== undefined) existing.count += 1;
+  else {
+    if (!openLiveSessionStream(sessionId)) return (): void => {};
+    liveWatchOrder += 1;
+    liveWatches.set(invocationId, { sessionId, order: liveWatchOrder, count: 1, ended: false, unfollow: null });
+    rebalanceLiveFollows();
+  }
+  let released = false;
+  return (): void => {
+    if (released) return;
+    released = true;
+    const watch = liveWatches.get(invocationId);
+    if (watch === undefined) return;
+    watch.count -= 1;
+    if (watch.count > 0) return;
+    liveWatches.delete(invocationId);
+    watch.unfollow?.();
+    setLiveView(invocationId, () => undefined);
+    rebalanceLiveFollows();
+    closeLiveSessionStream(watch.sessionId);
+  };
+}
+
+export function selectLiveInvocation(
+  invocationId: string,
+): (state: RunTelemetryStoreState) => LiveInvocationView | undefined {
+  return (state: RunTelemetryStoreState): LiveInvocationView | undefined =>
+    state.liveByInvocationId[invocationId];
+}
+
+export function selectLiveOverflow(state: RunTelemetryStoreState): number {
+  return state.liveOverflow;
+}
 
 export function selectNodeRuntime(
   nodeId: NodeId,
