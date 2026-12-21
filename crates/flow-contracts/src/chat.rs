@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    AgentId, CardId, ContractResult, NodeId, SessionAttachment, SessionId, generate_prefixed_ulid,
-    impl_branded_id,
+    AgentAttribution, AgentId, CardId, ContractResult, NodeId, SessionAttachment, SessionId,
+    generate_prefixed_ulid, impl_branded_id,
 };
 
 /// The most characters the text of one chat message may have. A character is a Unicode scalar
@@ -124,6 +124,12 @@ pub struct ChatMessage {
     /// When the message was stored, in milliseconds since the Unix epoch (UTC).
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    /// Which agent, CLI and model wrote the message. Set by whoever ran the responder, on
+    /// every message a model wrote (`role` `Orchestrator` or `Agent`), and stored with the
+    /// message. `None` on a user's or a `System` message, and on a message stored before
+    /// attributions existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<AgentAttribution>,
 }
 
 /// An agent of the session's flow that a message can address with a leading `@`: an agent node
@@ -189,6 +195,13 @@ pub struct SessionChatsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_responder_agent_id: Option<AgentId>,
     pub limits: ChatLimits,
+    /// Who would answer a message that mentions nobody, as resolved when this was read: the
+    /// flow's default responder, else the app's coordinator ([`crate::CoordinatorSettings`]).
+    /// Filled by the coordinator runner without starting a process or storing anything; the
+    /// session's status plays no part. `None`: nobody can answer now, or no coordinator runner
+    /// is registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responder: Option<AgentAttribution>,
 }
 
 /// Body of `POST /api/sessions/{id}/chats`: one more thread for the session. Answers the new
@@ -277,6 +290,7 @@ mod tests {
             in_reply_to: (role != ChatRole::User).then(|| ChatMessageId::from("cmg_0")),
             invocation_id: (role == ChatRole::Agent).then(|| "inv_1".to_owned()),
             created_at_utc_ms: 1_700_000_000_000,
+            attribution: None,
         }
     }
 

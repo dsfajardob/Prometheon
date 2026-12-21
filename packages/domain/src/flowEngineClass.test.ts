@@ -1042,6 +1042,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     library_item_id: 'lib_writer', entry_rel_path: 'main.py', declared_env_names: ['PATH'], declared_timeout_secs: 60,
     model_hint: 'small', declaration_hash: 'def456', declared_inputs: [contractInput], declared_outputs: [contractOutput],
     loop_guard: loopGuard, definition_version: 2, plugins: { plg_notes: plugin },
+    coordinator_commands: ['session_state', 'request_cards_step'],
   };
 
   it('parseAgentConfigFile keeps every key of AgentConfigFile and names the field it refuses', () => {
@@ -1051,6 +1052,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     for (const [key, bad] of [
       ['fallbacks', [{ model: 'x' }]], ['context_mode', 'later'], ['env_names', 'HOME'], ['sort_index', 'x'], ['brain_write', 'yes'],
       ['custom_program_enabled', 1], ['declared_inputs', [{}]], ['loop_guard', { enabled: 'x' }], ['plugins', { plg_notes: { enabled: 'x' } }],
+      ['coordinator_commands', ['approve']],
     ] as const) {
       expect(() => parseAgentConfigFile({ ...fullAgent, [key]: bad })).toThrow(new RegExp(`AgentConfigFile\\.${key}`));
     }

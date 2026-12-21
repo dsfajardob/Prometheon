@@ -59,6 +59,32 @@ export type AfterRestartPolicy =
 /**  They continue on their own once the app is back. */
 "auto_resume";
 
+/**
+ *  Which agent, CLI and model wrote something: a chat message ([`crate::ChatMessage`]) or an
+ *  answer given for the user. Written once by the daemon code that ran the CLI, from the agent
+ *  as it was resolved for that run, and stored with the record it describes, so it stays true
+ *  after the agent, its CLI or the settings change. Shown as
+ *  `<agent_name> · <harness_display_name> · <model>`.
+ */
+export type AgentAttribution = {
+	/**  The agent definition that ran. */
+	agent_id: AgentId,
+	/**  The agent's name when it ran. */
+	agent_name: string,
+	/**
+	 *  The CLI harness of the attempt that answered (a fallback's when the run moved to one);
+	 *  the UI looks the model's label up in this harness's descriptor.
+	 */
+	harness_id: HarnessId,
+	/**  That harness's display name when it ran. */
+	harness_display_name: string,
+	/**
+	 *  The model id the CLI was asked for. `None`: no model was named and the CLI used its own
+	 *  default, which the UI shows as the CLI's default and not as a model name.
+	 */
+	model_id?: string | null,
+};
+
 export type AgentBackingKind = 
 /**  Direct raw CLI harness class instance (`agy`, `claude`, `codex`, `pi`, `opencode`). */
 "CliHarnessClass" | 
@@ -129,6 +155,14 @@ export type AgentConfigFile = {
 	definition_version?: number | null,
 	/**  Plugins this agent turns on or off, or whose settings it changes, by plugin id. */
 	plugins?: { [key in PluginId]: PluginOverride } | null,
+	/**
+	 *  The coordinator commands this agent has when it answers a session's chat as the
+	 *  coordinator (FTR-ORCHESTRATOR), by wire name. The definition file is the only place they
+	 *  are declared: no code lists them for an agent. `None` or empty: the agent declares none,
+	 *  so it is not offered as the app's coordinator; as a flow's default responder it still
+	 *  answers, with no command. Order and repeats mean nothing.
+	 */
+	coordinator_commands?: CoordinatorCommandKind[] | null,
 };
 
 export type AgentConfigFileDocument = {
@@ -421,6 +455,12 @@ export type AgentUiMetadata = {
 	 *  for shipped and user agents. Read-only: an edit writes the user's own copy.
 	 */
 	source_plugin_id?: PluginId | null,
+	/**
+	 *  The agent file's `AgentConfigFile::coordinator_commands`, kept through reads and writes
+	 *  as `plugins` is: the daemon fills it when it loads the file and writes it back to the
+	 *  file. `None`: the file has no such key.
+	 */
+	coordinator_commands?: CoordinatorCommandKind[] | null,
 };
 
 export type AgentUsageReference = {
@@ -1197,6 +1237,13 @@ export type ChatMessage = {
 	invocation_id?: string | null,
 	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
 	created_at_utc_ms: number,
+	/**
+	 *  Which agent, CLI and model wrote the message. Set by whoever ran the responder, on
+	 *  every message a model wrote (`role` `Orchestrator` or `Agent`), and stored with the
+	 *  message. `None` on a user's or a `System` message, and on a message stored before
+	 *  attributions existed.
+	 */
+	attribution?: AgentAttribution | null,
 };
 
 /**  One chat message (`cmg_` and a ULID). */
@@ -1448,6 +1495,148 @@ export type ConversationsResponse = {
 	messages?: AgentMessageRecord[],
 };
 
+/**
+ *  One command as a coordinator run calls it: `command` is the tool's name and the other keys
+ *  are the tool's arguments (a `tools/call` with `name` and `arguments` reads as this once the
+ *  name is put beside the arguments). Keys this version does not know are ignored.
+ */
+export type CoordinatorCommand = { command: "session_state" } | { command: "read_artifact"; 
+/**  An artifact of this session, by its id as `session_state` lists it. */
+artifact_id: string } | { command: "pause_session" } | { command: "resume_session" } | { command: "create_card"; title: string; 
+/**  What the card asks for. May be empty. */
+brief?: string; 
+/**  `None`: the card has no acceptance criteria. */
+acceptance_criteria?: string[] | null } | { command: "return_card_to_backlog"; 
+/**  The card's code as `session_state` lists it; letter case is ignored. */
+card_code: string; 
+/**  Why, shown on the card. `None`: no comment. */
+comment?: string | null } | { command: "request_cards_step"; 
+/**
+ *  What the user wants more cards for, passed on to the cards-producing agent as
+ *  written.
+ */
+request: string };
+
+/**
+ *  One command a coordinator may be given. An agent definition lists the ones it has in
+ *  `coordinator_commands`. The snake case wire name is what the definition file holds and the
+ *  name of the tool on the coordinator's tool server. A command acts on the session its run's
+ *  ticket was issued for and on no other.
+ */
+export type CoordinatorCommandKind = 
+/**  Reads the session: its status, its turns, its cards and what waits for the user. */
+"session_state" | 
+/**  Reads one artifact of the session. */
+"read_artifact" | 
+/**  Pauses the session as the user's Pause does: work already started finishes first. */
+"pause_session" | 
+/**  Resumes the session as the user's Resume does. */
+"resume_session" | 
+/**  Adds a card to the Backlog. The card's author is the user, never the coordinator. */
+"create_card" | 
+/**  Sends a card back to the Backlog as the user's own action does. */
+"return_card_to_backlog" | 
+/**
+ *  Asks the agent of the flow's cards-producing step for more cards; what it delivers is
+ *  put in the Backlog.
+ */
+"request_cards_step";
+
+/**
+ *  What no coordinator may do, whatever its definition declares: these stay the user's own
+ *  actions in the app. A coordinator asked for one answers where in the app it is done; the
+ *  tool server offers no tool for any of them and refuses a call that names one.
+ */
+export type CoordinatorForbiddenAction = 
+/**  Approving or rejecting a turn, a card or a review. */
+"approve" | 
+/**  Merging or delivering work. */
+"merge" | 
+/**  Choosing which cards are worked on. */
+"select_cards" | 
+/**  Cancelling or ending the session. */
+"cancel";
+
+/**
+ *  The app's coordinator: who answers a chat message that mentions nobody in a session whose
+ *  flow names no `default_responder_agent_id`, and on which CLI and model. App-level
+ *  configuration: the `coordinator` key of `{FLOW_DATA_DIR}/settings.json`, read and written
+ *  only through `GET` and `PATCH /api/settings/orchestrator` (the body of the `PATCH` is this
+ *  struct as a whole: a key left out is unset). No other settings route names the key and a
+ *  settings write that is not this route keeps it as it is. It holds ids only and never a
+ *  secret. A settings file without the key reads as the default: every field `None`.
+ * 
+ *  These choices apply to the app's coordinator only. A flow's own default responder runs as
+ *  its agent definition says.
+ */
+export type CoordinatorSettings = {
+	/**
+	 *  The agent definition that coordinates. It must exist and declare at least one of
+	 *  `coordinator_commands`. `None`: the global agent definition that declares some; among
+	 *  several, the one whose id sorts first.
+	 */
+	agent_id?: AgentId | null,
+	/**
+	 *  The CLI harness the coordinator runs on. `None`: the default CLI of Settings when one is
+	 *  chosen and installed, else the harness the agent definition names.
+	 */
+	default_harness_id?: HarnessId | null,
+	/**
+	 *  The model id for that harness. `None`: the default CLI's model when the harness came
+	 *  from that setting; the agent definition's model when the harness is the definition's
+	 *  own; otherwise the harness catalog's `default_model`. Where that is unset too, no model
+	 *  is named and the CLI uses its own default.
+	 */
+	model_override?: string | null,
+	/**  The effort level, one the chosen model accepts. `None`: found the same way as the model. */
+	effort_override?: EffortId | null,
+	/**
+	 *  What a coordinator run moves to, in order, when its CLI is cut by a quota or an outage:
+	 *  at most [`crate::MAX_FALLBACKS`] entries, each a CLI, a model and optionally an effort
+	 *  (the typed list the invocation runner walks, not a list of bare model ids). `None`: the
+	 *  agent definition's own fallbacks. An empty list: none.
+	 */
+	fallback_models?: FallbackList | null,
+};
+
+/**
+ *  What `GET` and `PATCH /api/settings/orchestrator` answer. Worked out when asked, from the
+ *  settings, the agent definitions and the installed CLIs; reading it starts no process and
+ *  stores nothing.
+ */
+export type CoordinatorSettingsResponse = {
+	/**  The settings as stored. */
+	settings: CoordinatorSettings,
+	/**
+	 *  Who would answer now, with every `None` of the settings filled in. `None`: nobody
+	 *  (`unavailable` says why).
+	 */
+	resolved?: AgentAttribution | null,
+	/**  The effort that run would use. `None`: the CLI's own default. */
+	resolved_effort?: EffortId | null,
+	/**
+	 *  The commands the resolved agent declares, in [`CoordinatorCommandKind::ALL`] order and
+	 *  without repeats. Empty when no agent is resolved.
+	 */
+	commands: CoordinatorCommandKind[],
+	/**  Set exactly when `resolved` is `None`. */
+	unavailable?: CoordinatorUnavailable | null,
+};
+
+/**  Why no coordinator can answer now. */
+export type CoordinatorUnavailable = 
+/**  No agent is chosen and no global agent definition declares `coordinator_commands`. */
+{ kind: "no_agent" } | 
+/**  The chosen agent does not exist (it was deleted) or declares no command. */
+{ kind: "unknown_agent"; agent_id: AgentId } | 
+/**  The agent cannot run on its CLI. */
+{ kind: "not_runnable"; reason: AgentNotRunnableReason } | 
+/**
+ *  The CLI cannot be given the coordinator's tool server (its harness capabilities have
+ *  no `mcp`).
+ */
+{ kind: "no_tool_server"; harness_id: HarnessId };
+
 export type CopySessionDocsRequest = {
 	folder_id: string,
 	/**  `SessionDocumentItem::relative_path`s to copy; all when missing. */
@@ -1680,6 +1869,11 @@ export type DaemonSettingsFile = {
 	triggers_held_since_utc_ms?: number | null,
 	/**  Opt-in daily workspace backup schedule (`enabled` defaults to `false`). */
 	daily_backup?: DailyBackupSchedule | null,
+	/**
+	 *  The app's coordinator settings. Only `PATCH /api/settings/orchestrator` changes the
+	 *  key; every other settings write carries it over as stored. `None`: never set.
+	 */
+	coordinator?: CoordinatorSettings | null,
 } & AppSettings;
 
 /**
@@ -5996,6 +6190,14 @@ export type SessionChatsResponse = {
 	/**  The flow's `default_responder_agent_id` as launched. `None`: the flow names none. */
 	default_responder_agent_id?: AgentId | null,
 	limits: ChatLimits,
+	/**
+	 *  Who would answer a message that mentions nobody, as resolved when this was read: the
+	 *  flow's default responder, else the app's coordinator ([`crate::CoordinatorSettings`]).
+	 *  Filled by the coordinator runner without starting a process or storing anything; the
+	 *  session's status plays no part. `None`: nobody can answer now, or no coordinator runner
+	 *  is registered.
+	 */
+	responder?: AgentAttribution | null,
 };
 
 /**

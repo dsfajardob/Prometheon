@@ -393,6 +393,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     brain_write: true,
     loop_guard: loopGuardOff,
     plugins: { plg_notes: pluginOverride },
+    coordinator_commands: ['session_state', 'create_card'],
   } satisfies CliProfileAgentFile;
 
   it('round-trips every CLI-harness field of AgentConfigFile through import and export, including fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index', () => {
@@ -404,6 +405,7 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     expect(imported.profile.ui_meta).toMatchObject({
       fallbacks: [fallback],
       plugins: { plg_notes: pluginOverride },
+      coordinator_commands: ['session_state', 'create_card'],
       brain_write: true,
       context_mode: 'resume',
       env_names: ['HOME', 'OPENAI_API_KEY'],
@@ -430,9 +432,9 @@ describe('definitionRegistry agent config import/export round-trip', () => {
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,
-      env_names: _en, sort_index: _si, brain_write: _bw, ...minimal
+      env_names: _en, sort_index: _si, brain_write: _bw, coordinator_commands: _cc, ...minimal
     } = fullCliAgent;
-    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write'] as const;
+    const omittedKeys = ['fallbacks', 'plugins', 'loop_guard', 'context_mode', 'env_names', 'sort_index', 'brain_write', 'coordinator_commands'] as const;
     const nulls = Object.fromEntries(omittedKeys.map((k) => [k, null]));
 
     for (const [label, input] of [

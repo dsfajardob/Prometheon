@@ -386,6 +386,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         avatar_file: None,
         plugins: None,
         source_plugin_id: None,
+        coordinator_commands: None,
     };
 
     let create_req = CreateAgentProfileRequest {
@@ -459,6 +460,7 @@ async fn agent_ui_metadata_round_trips_through_create_list_get_and_update() -> T
         avatar_file: None,
         plugins: None,
         source_plugin_id: None,
+        coordinator_commands: None,
     };
 
     let update_req = UpdateAgentProfileRequest {
