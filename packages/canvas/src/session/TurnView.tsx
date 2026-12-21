@@ -31,6 +31,8 @@ import { TurnGateBanner } from './TurnGateBanner';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { SessionInvocationContext, useRunInvocations } from './SessionWorkspace';
+import { LiveActivityLine, runningInvocationOf, useRunningInvocations } from './LiveActivityLine';
+import type { RunningInvocation } from './LiveActivityLine';
 import {
   formatDateTimeStamp,
   formatDurationCompact,
@@ -209,6 +211,7 @@ interface TurnViewBodyProps {
   readonly turn: SessionTurn;
   readonly agents: readonly AgentProfile[];
   readonly invocations: readonly InvocationRecord[];
+  readonly running: readonly RunningInvocation[];
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
   readonly boardVisible: boolean;
   readonly onOpenBoard: () => void;
@@ -225,6 +228,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     turn,
     agents,
     invocations,
+    running,
     onInspectInvocation,
     boardVisible,
     onOpenBoard,
@@ -890,12 +894,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center gap-4 text-[11px] tabular-nums text-muted-foreground">
-                    <span>
-                      {exec.duration_ms > 0
-                        ? formatDurationCompact(exec.duration_ms)
-                        : '—'}
-                    </span>
-                    <span>{formatTokensCompact(totalTok)} tok</span>
+                    <LiveActivityLine sessionId={session.id} invocationId={runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id })}>
+                      <span>
+                        {exec.duration_ms > 0
+                          ? formatDurationCompact(exec.duration_ms)
+                          : '—'}
+                      </span>
+                      <span>{formatTokensCompact(totalTok)} tok</span>
+                    </LiveActivityLine>
                     <span className={getStatusPillClass(exec.status)}>
                       {formatTurnStatusLabel(exec.status)}
                     </span>
@@ -1072,6 +1078,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
   const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);
+  const running = useRunningInvocations(session.id);
 
   const handleUpdateTurn = async (
     turnId: TurnId,
@@ -1099,6 +1106,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
         turn={turn}
         agents={agents}
         invocations={turnInvocations}
+        running={running}
         onInspectInvocation={effectiveOnInspectInvocation}
         boardVisible={visibleViewIds.includes('board')}
         onOpenBoard={() => {

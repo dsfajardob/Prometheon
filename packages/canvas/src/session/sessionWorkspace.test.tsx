@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -12,8 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, GitDeliveryApiClient } from '@prometheon/domain';
+import { createEventStreamClient, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -2186,5 +2187,119 @@ describe('BOARD-06: held Backlog card return, two-step commit delete, and 422 re
     expect(err.textContent).not.toContain(forbiddenCode);
     expect(screen.getByTestId('card-edit-dialog')).toBeTruthy();
     expect(inputValue(screen.getByPlaceholderText('Card title...'))).toBe('Draft with disallowed text');
+  });
+});
+
+describe('LIVE-05: live activity on the active agent rows and the in-progress cards', () => {
+  const S = 'ses_live05';
+  class LiveSocket implements EventWebSocketLike {
+    readyState = 0;
+    readonly sent: string[] = [];
+    readonly closeCalls: number[] = [];
+    private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+    send(data: string): void { this.sent.push(data); }
+    close(code?: number): void { this.readyState = 3; this.closeCalls.push(code ?? 0); }
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+      this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+    }
+    open(): void { act(() => { this.readyState = 1; for (const l of this.listeners.get('open') ?? []) l({}); }); }
+    emit(frame: unknown): void { act(() => { for (const l of this.listeners.get('message') ?? []) l({ data: JSON.stringify(frame) }); }); }
+  }
+  let sockets: LiveSocket[] = [];
+  let seq = 0;
+  const socket = (): LiveSocket => { const s = sockets[0]; if (s === undefined) throw new Error('no socket'); return s; };
+  const started = (id: string, agentId: string, scope: { readonly turn_id: string } | { readonly card_id: string }): unknown => {
+    seq += 1;
+    return { seq, ts_utc_ms: 1, session_id: S, invocation_id: id, ...scope, payload: { stream: 'session', event: { type: 'invocation_started', invocation_id: id, kind: 'work', run_id: 'run_l', node_id: 'n_l', agent_id: agentId, iteration: 1, harness_id: 'claude', ...scope } } };
+  };
+  const finished = (id: string): unknown => {
+    seq += 1;
+    return { seq, ts_utc_ms: 2, session_id: S, invocation_id: id, payload: { stream: 'session', event: { type: 'invocation_finished', invocation_id: id, run_id: 'run_l', node_id: 'n_l', succeeded: true, duration_ms: 9_000 } } };
+  };
+  const progress = (id: string, body: Readonly<Record<string, unknown>>): unknown => ({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: id, payload: { type: 'progress', ...body } });
+  const tick = (ms: number): void => { act(() => { vi.advanceTimersByTime(ms); }); };
+  const lineOf = (id: string): HTMLElement => screen.getByTestId(`live-activity-${id}`);
+  const LONG_ACTION = `Bash npm test -- --run ${'packages/canvas/src/session/'.repeat(6)}`;
+
+  beforeEach(() => {
+    sockets = [];
+    seq = 0;
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(1_765_000_000_000);
+    useSessionStore.getState().reset();
+    useSessionStore.getState().setEventStreamClient(createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321',
+      webSocketFactory: (): EventWebSocketLike => { const s = new LiveSocket(); sockets.push(s); return s; },
+    }));
+  });
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); vi.useRealTimers(); });
+
+  it('a running turn row shows state, time and last action from each frame on one shared clock, a silent run no tokens, and gives the slot back at the end', () => {
+    const turn = makeTurn({ id: 'trn_live', session_id: S, status: 'Running', agents: [
+      makeExec({ agent_id: 'agt_builder', agent_name: 'Builder', status: 'Running' }),
+      makeExec({ agent_id: 'agt_quiet', agent_name: 'Quiet', model_label: 'CustomProgram', status: 'Running' }),
+    ] });
+    const session = makeSession({ id: S, status: 'Running', turns: [turn] });
+    render(<TurnView session={session} agents={[]} flows={[]} selectedTurnId="trn_live" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
+    socket().open();
+    const builderRow = screen.getByText('Builder').closest('li');
+    const quietRow = screen.getByText('Quiet').closest('li');
+    if (builderRow === null || quietRow === null) throw new Error('expected agent rows');
+    socket().emit(started('inv_b', 'agt_builder', { turn_id: 'trn_live' }));
+    socket().emit(started('inv_q', 'agt_quiet', { turn_id: 'trn_live' }));
+    expect(socket().sent).toEqual(expect.arrayContaining(['{"follow":"inv_b"}', '{"follow":"inv_q"}']));
+    expect(within(builderRow).getByText('0 tok')).toBeTruthy();
+
+    socket().emit(progress('inv_b', { state: { kind: 'tool_call', tool_name: 'Bash' }, telemetry: 'reported', reported_tokens: { input_tokens: 1_200, output_tokens: 300 }, last_action: LONG_ACTION, elapsed_ms: 2_000 }));
+    socket().emit(progress('inv_q', { state: { kind: 'thinking' }, telemetry: 'unreported', elapsed_ms: 5_000 }));
+    expect(lineOf('inv_b').textContent).toBe(`Using Bash · 2 s · 1.5k tok · ${LONG_ACTION}`);
+    expect(lineOf('inv_b').title).toBe(LONG_ACTION);
+    expect(lineOf('inv_q').textContent).toBe('Thinking · 5 s');
+    expect(quietRow.textContent).not.toMatch(/tok/);
+    for (const line of [lineOf('inv_b'), lineOf('inv_q')]) {
+      expect(line.className.split(' ')).toEqual(expect.arrayContaining(['truncate', 'tabular-nums', 'text-muted-foreground']));
+      expect(line.outerHTML).not.toMatch(/(bg|text|border|ring)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{3,8}|transition-all|dark:/);
+    }
+
+    expect(vi.getTimerCount()).toBe(1);
+    tick(3_000);
+    expect(lineOf('inv_b').textContent).toContain('Using Bash · 5 s');
+    expect(lineOf('inv_q').textContent).toBe('Thinking · 8 s');
+    socket().emit(progress('inv_b', { state: { kind: 'writing' }, telemetry: 'reported', reported_tokens: { input_tokens: 2_000, output_tokens: 500 }, last_action: 'Edit src/app.ts', elapsed_ms: 5_400 }));
+    expect(lineOf('inv_b').textContent).toBe('Writing · 5 s · 2.5k tok · Edit src/app.ts');
+
+    const slot = lineOf('inv_b').parentElement;
+    socket().emit(finished('inv_b'));
+    socket().emit(finished('inv_q'));
+    expect(screen.queryByTestId('live-activity-inv_b')).toBeNull();
+    expect(screen.queryByTestId('live-activity-inv_q')).toBeNull();
+    expect(screen.getByText('Builder').closest('li')).toBe(builderRow);
+    expect(within(builderRow).getByText('0 tok').parentElement).toBe(slot);
+    expect(socket().sent).toEqual(expect.arrayContaining(['{"unfollow":"inv_b"}', '{"unfollow":"inv_q"}']));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 1 s · Read src/calc.ts'],
+    ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 4 s · 1.2k tok'],
+    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '7 s · Bash ls'],
+  ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected) => {
+    const working = makeCard({ id: 'crd_K-1', session_id: S, code: 'K-1', column: 'InProgress', assigned_agent_name: 'Builder', column_entered_at_utc_ms: 1_765_000_000_000 - 120_000 });
+    const waiting = makeCard({ id: 'crd_K-2', session_id: S, code: 'K-2', column: 'Backlog', assigned_agent_name: 'Builder' });
+    const session = makeSession({ id: S, status: 'Running', cards: [working, waiting], active_nodes: [{ node_id: 'n_l', card_ids: ['crd_K-1'], active_count: 1 }] });
+    const { unmount } = render(<BoardView session={session} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['board']} onSelectTurn={() => undefined} onOpenView={() => undefined} onAddTurn={() => undefined} />);
+    socket().open();
+    socket().emit(started('inv_k', 'agt_builder', { card_id: 'crd_K-1' }));
+    socket().emit(progress('inv_k', frame));
+    const facts = screen.getByTestId('board-card-facts-K-1');
+    expect(within(facts).getByTestId('live-activity-inv_k').textContent).toBe(expected);
+    expect(facts.textContent).not.toContain('Builder');
+    expect(facts.textContent?.includes('tok')).toBe(expected.includes('tok'));
+    expect(within(screen.getByTestId('board-card-K-2')).queryByTestId(/^live-activity-/)).toBeNull();
+
+    unmount();
+    expect(socket().sent.filter((s) => s.includes('inv_k'))).toEqual(['{"follow":"inv_k"}', '{"unfollow":"inv_k"}']);
+    expect(useRunTelemetryStore.getState().liveByInvocationId['inv_k']).toBeUndefined();
+    expect(socket().closeCalls).toEqual([1000]);
   });
 });
