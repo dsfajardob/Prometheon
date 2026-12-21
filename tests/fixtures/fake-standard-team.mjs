@@ -55,6 +55,7 @@ const INTEGRATION_REJECT_ROUND_ONE = 'Integration QA rejects round 1.';
 const INTEGRATION_SECRET_FINDING = 'Integration QA leaks a secret finding.';
 const INTEGRATION_FINDING = 'The note list and the store disagree on the note id.';
 const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
+const INTEGRATION_TEXT_FOLLOW_UPS = 'Integration QA answers in text with follow-ups.';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -303,6 +304,12 @@ async function play(prompt) {
         ? `Leaked key ${['sk-', 'ant-api03-'].join('')}${'a1'.repeat(12)}`
         : INTEGRATION_FINDING;
       if (followUps.length > 0) {
+        if (prompt.includes(INTEGRATION_TEXT_FOLLOW_UPS)) {
+          const tail = JSON.stringify({ follow_ups: followUps });
+          return reject
+            ? `rejected\n${finding}\n\n${tail}`
+            : `approved\nEvery integrated check holds.\n\n${tail}`;
+        }
         return JSON.stringify(
           reject
             ? { approved: false, finding, follow_ups: followUps }

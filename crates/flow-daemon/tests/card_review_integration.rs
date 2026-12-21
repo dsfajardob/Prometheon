@@ -468,8 +468,10 @@ async fn a_verdict_of_the_gated_step_only_advises_and_a_send_back_reaches_the_bu
     };
     let b = bench(gated_check, &[("A", "It works.")]).await?;
     let outcome = async {
-        let waits =
-            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let waits = |s: &Session, g: &[OpenGate]| {
+            card(s, "A")
+                .is_ok_and(|c| c.column == BoardColumn::HumanReview && gate_of(g, c).is_some())
+        };
         let (s, gates) = b.wait(false, waits).await?;
         let r = card(&s, "A")?;
         let got = (
@@ -746,8 +748,10 @@ fn whole_review_node(f: &mut Value) {
 async fn a_send_back_at_a_whole_review_with_all_cards_done_says_so_and_stays_open() -> TestResult {
     let b = bench(whole_review_node, &[("A", "It works.")]).await?;
     let outcome = async {
-        let waits =
-            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let waits = |s: &Session, g: &[OpenGate]| {
+            card(s, "A")
+                .is_ok_and(|c| c.column == BoardColumn::HumanReview && gate_of(g, c).is_some())
+        };
         let (s, gates) = b.wait(false, waits).await?;
         let a = card(&s, "A")?.clone();
         b.decide(
@@ -1033,8 +1037,10 @@ async fn a_send_back_whose_first_rerun_unit_ends_at_once_is_still_counted_and_lo
 {
     let b = bench(no_review, &[("A", "It works.")]).await?;
     let outcome = async {
-        let waits =
-            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let waits = |s: &Session, g: &[OpenGate]| {
+            card(s, "A")
+                .is_ok_and(|c| c.column == BoardColumn::HumanReview && gate_of(g, c).is_some())
+        };
         let (s, gates) = b.wait(false, waits).await?;
         let a = card(&s, "A")?.clone();
         let g1 = gate_of(&gates, &a).ok_or("no gate A")?.clone();
@@ -1362,8 +1368,10 @@ async fn returning_a_waiting_card_closes_its_gate_and_next_round_opens_one_gate_
     )
     .await?;
     let outcome = async {
-        let waits =
-            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let waits = |s: &Session, g: &[OpenGate]| {
+            card(s, "A")
+                .is_ok_and(|c| c.column == BoardColumn::HumanReview && gate_of(g, c).is_some())
+        };
         let (s, gates) = b.wait(false, waits).await?;
         let a = card(&s, "A")?.clone();
         let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
@@ -1579,8 +1587,10 @@ async fn approving_a_card_already_merged_into_session_branch_goes_done_without_s
 -> TestResult {
     let b = bench(no_review, &[("A", "It works.")]).await?;
     let outcome = async {
-        let waits =
-            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let waits = |s: &Session, g: &[OpenGate]| {
+            card(s, "A")
+                .is_ok_and(|c| c.column == BoardColumn::HumanReview && gate_of(g, c).is_some())
+        };
         let (s, gates) = b.wait(false, waits).await?;
         let a = card(&s, "A")?.clone();
         let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();

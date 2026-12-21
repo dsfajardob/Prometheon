@@ -310,15 +310,13 @@
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Check the integrated whole of {{project.name}} (the approved cards merged together) against the specification and the cards' acceptance criteria by running the project's own checks. Change no file except qa-verdict.json. Answer with the bare word approved or rejected on its own line, followed by your evidence — when rejecting, name the one finding the developers must fix in at most 600 characters. When you also have follow-ups to record, answer instead with only a single raw JSON object (no text before or after it, no code fence) — {\"approved\": true, \"summary\": \"...\", \"follow_ups\": [...]} or {\"approved\": false, \"finding\": \"<one finding, at most 600 characters>\", \"follow_ups\": [...]} — and write the same JSON to qa-verdict.json. List at most 10 follow_ups, each with title (at most 160 characters), brief (at most 2000 characters), and optional folder_id; a follow-up is work outside this round that can wait, never a way to approve a check that fails.\n\n{{brief}}"
+        "main_prompt": "Check the integrated whole of {{project.name}} (the approved cards merged together) against the specification and the cards' acceptance criteria by running the project's own checks. Change no file. Answer with the bare word approved or rejected on its own line, followed by your evidence — when rejecting, name the one finding the developers must fix in at most 600 characters. Only when there are follow-ups to record, end your answer with one JSON object {\"follow_ups\": [...]}. List at most 10 follow_ups, each with title (at most 160 characters), brief (at most 2000 characters), and optional folder_id; a follow-up is work outside this round that can wait, never a way to approve a check that fails.\n\n{{brief}}"
       },
       "turn_id": "turn_5_ship",
       "round_id": null,
       "parent_loop_id": "int-loop",
       "gate_role": null,
-      "output_globs": [
-        "qa-verdict.json"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1280,
         "y": 840
