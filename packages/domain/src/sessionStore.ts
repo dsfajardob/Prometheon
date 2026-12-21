@@ -30,11 +30,13 @@ import type {
   SessionPlanResponse,
   RouteTarget,
   SessionPreflightResponse,
+  SessionStatus,
   SessionTurn,
   SpecCheckAttempt,
   SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
+  TurnStatus,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
   UpdateSessionTurnRequest,
@@ -49,6 +51,7 @@ import {
   recomputeSessionStatus,
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
+import type { DurableEventFrame, EventStreamClient } from './eventStreamClient';
 import { GateConflictError } from './spec003ApiClient';
 import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
@@ -64,6 +67,7 @@ interface SessionStoreData {
   readonly errorMessage: string | null;
   readonly client: Spec003ApiClient | null;
   readonly artifactsClient: ArtifactsApiClient | null;
+  readonly eventStreamClient: EventStreamClient | null;
   /** The open gates the daemon reported with its attention items; null until first read. */
   readonly gates: readonly OpenGate[] | null;
   /**
@@ -325,6 +329,7 @@ export type AttentionResolutionDecision =
 export interface SessionStoreState extends SessionStoreData {
   readonly setClient: (client: Spec003ApiClient | null) => void;
   readonly setArtifactsClient: (client: ArtifactsApiClient | null) => void;
+  readonly setEventStreamClient: (streamClient: EventStreamClient | null) => void;
   readonly loadSessions: (
     client?: Spec003ApiClient,
     projectId?: ProjectId,
@@ -431,6 +436,10 @@ export interface SessionStoreState extends SessionStoreData {
    * events. Watching the same session again shares the stream; call the returned function to stop.
    */
   readonly watchSession: (sessionId: SessionId) => () => void;
+  /** Subscribes to `/ws/global` (shared across callers), patching status immediately and coalescing reloads. */
+  readonly watchGlobalSessions: () => () => void;
+  /** Follows an invocation's ephemeral stream on its session WebSocket (ref-counted); call disposer to unfollow. */
+  readonly followInvocation: (sessionId: SessionId, invocationId: string) => () => void;
   readonly resolveAttentionItem: (
     itemId: string,
     decision: AttentionResolutionDecision,
@@ -524,6 +533,55 @@ interface SessionWatch {
 }
 
 const sessionWatches = new Map<SessionId, SessionWatch>();
+let globalSessionWatch: SessionWatch | null = null;
+const invocationFollowCounts = new Map<string, number>();
+
+function tryParseSessionStatus(value: unknown): SessionStatus | null {
+  switch (value) {
+    case 'Running': case 'NeedsYou': case 'Pausing': case 'Paused': case 'Completed':
+    case 'Failed': case 'Stopped': case 'StoppedAtLimit': case 'Cancelled': case 'BlockedNeedsYou':
+      return value;
+    default: return null;
+  }
+}
+
+function tryParseTurnStatus(value: unknown): TurnStatus | null {
+  switch (value) {
+    case 'Pending': case 'Running': case 'WaitingForYou': case 'Done': case 'Skipped': case 'Failed':
+      return value;
+    default: return null;
+  }
+}
+
+function applyGlobalSessionEvent(sessions: readonly Session[], frame: DurableEventFrame): readonly Session[] | null {
+  if (frame.stream !== 'session') return null;
+  const sessionId = frame.session_id ?? (typeof frame.event['session_id'] === 'string' ? frame.event['session_id'] : null);
+  const target = sessionId === null ? undefined : sessions.find((s) => s.id === sessionId);
+  if (target === undefined) return null;
+  const turnId = (typeof frame.event['turn_id'] === 'string' ? frame.event['turn_id'] : null) ?? frame.turn_id;
+  let nextStatus: SessionStatus | null = null;
+  let turnPatch: { readonly turnId: TurnId; readonly status: TurnStatus } | null = null;
+  switch (frame.eventType) {
+    case 'session_started': case 'session_resumed': case 'session_reopened': nextStatus = 'Running'; break;
+    case 'session_pausing': nextStatus = 'Pausing'; break;
+    case 'session_paused': nextStatus = 'Paused'; break;
+    case 'session_finished': nextStatus = tryParseSessionStatus(frame.event['status']); break;
+    case 'turn_started': if (turnId !== null) turnPatch = { turnId, status: 'Running' }; break;
+    case 'turn_finished': { const s = tryParseTurnStatus(frame.event['status']); if (turnId !== null && s !== null) turnPatch = { turnId, status: s }; break; }
+    case 'turn_held': if (turnId !== null) turnPatch = { turnId, status: 'WaitingForYou' }; break;
+    case 'turn_skipped': if (turnId !== null) turnPatch = { turnId, status: 'Skipped' }; break;
+    default: return null;
+  }
+  let changed = false;
+  const turns = turnPatch === null ? target.turns : target.turns.map((turn) => {
+    if (turn.id !== turnPatch.turnId || turn.status === turnPatch.status) return turn;
+    changed = true;
+    return { ...turn, status: turnPatch.status };
+  });
+  const status = nextStatus ?? target.status;
+  if (status !== target.status) changed = true;
+  return changed ? sessions.map((session) => (session.id === target.id ? { ...target, status, turns } : session)) : null;
+}
 
 function createLocalId(prefix: string): string {
   localIdCounter += 1;
@@ -568,6 +626,7 @@ function createInitialData(): SessionStoreData {
     errorMessage: null,
     client: null,
     artifactsClient: null,
+    eventStreamClient: null,
     gates: null,
     daemonAttention: [],
     daemonNotices: [],
@@ -809,6 +868,10 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     setArtifactsClient(artifactsClient: ArtifactsApiClient | null): void {
       set({ artifactsClient });
+    },
+
+    setEventStreamClient(eventStreamClient: EventStreamClient | null): void {
+      set({ eventStreamClient });
     },
 
     async loadSessions(
@@ -1832,6 +1895,60 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       return release;
     },
 
+    watchGlobalSessions(): () => void {
+      let released = false;
+      const release = (): void => {
+        if (released || globalSessionWatch === null) return;
+        released = true;
+        globalSessionWatch.count -= 1;
+        if (globalSessionWatch.count === 0) { const stop = globalSessionWatch.stop; globalSessionWatch = null; stop(); }
+      };
+      if (globalSessionWatch !== null) { globalSessionWatch.count += 1; return release; }
+      const streamClient = get().eventStreamClient;
+      if (streamClient === null) return (): void => {};
+      let refreshing = false, again = false, refreshQueued = false;
+      const refreshAll = async (): Promise<void> => {
+        const activeClient = get().client;
+        if (activeClient === null) return;
+        if (refreshing) { again = true; return; }
+        refreshing = true;
+        try { do { again = false; await get().loadSessions(activeClient); } while (again); }
+        finally { refreshing = false; }
+      };
+      const queueGlobalRefresh = (): void => {
+        if (get().client === null || refreshQueued) return;
+        refreshQueued = true;
+        nextFrame(() => { refreshQueued = false; void refreshAll(); });
+      };
+      const stop = streamClient.subscribeGlobal({
+        onEvent: (frame): void => {
+          if (frame.stream !== 'session') return;
+          set((state) => { const patched = applyGlobalSessionEvent(state.sessions, frame); return patched === null ? {} : { sessions: patched }; });
+          if (frame.eventType !== 'node_queue_updated') queueGlobalRefresh();
+        },
+      });
+      globalSessionWatch = { count: 1, stop };
+      return release;
+    },
+
+    followInvocation(sessionId: SessionId, invocationId: string): () => void {
+      const streamClient = get().eventStreamClient;
+      if (streamClient === null) return (): void => {};
+      const key = `${sessionId}\0${invocationId}`;
+      const prev = invocationFollowCounts.get(key) ?? 0;
+      invocationFollowCounts.set(key, prev + 1);
+      if (prev === 0) streamClient.follow(sessionId, invocationId);
+      let released = false;
+      return (): void => {
+        if (released) return;
+        released = true;
+        const current = invocationFollowCounts.get(key);
+        if (current === undefined) return;
+        if (current <= 1) { invocationFollowCounts.delete(key); streamClient.unfollow(sessionId, invocationId); }
+        else invocationFollowCounts.set(key, current - 1);
+      };
+    },
+
     async loadGates(client?: Spec003ApiClient): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient === undefined) return false;
@@ -2166,6 +2283,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
     reset(): void {
       for (const watch of sessionWatches.values()) watch.stop();
       sessionWatches.clear();
+      if (globalSessionWatch !== null) {
+        globalSessionWatch.stop();
+        globalSessionWatch = null;
+      }
+      invocationFollowCounts.clear();
       deliveryReads.clear();
       planReads.clear();
       set(createInitialData());
