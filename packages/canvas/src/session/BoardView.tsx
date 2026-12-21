@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
@@ -16,6 +16,7 @@ import type {
   SessionViewProps,
 } from '@prometheon/contracts';
 import {
+  Spec002ApiError,
   cardDeletable,
   cardHasDiff,
   computeCardWaves,
@@ -180,9 +181,10 @@ function findFirstCardProducingTurn(
   });
 }
 
-/** Asks for an optional comment, then returns the card to the Backlog; a refusal stays here in the daemon's words. */
+/** Asks for an optional comment, then returns the card to the Backlog (or takes a held Backlog card out of this round); a refusal stays here in the daemon's words. */
 function ReturnDialog(props: { readonly session: Session; readonly card: SessionCard; readonly onClose: () => void }): ReactElement {
   const { session, card, onClose } = props;
+  const takingOut = card.column === 'Backlog' && card.chosen_for_round === true;
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -192,7 +194,9 @@ function ReturnDialog(props: { readonly session: Session; readonly card: Session
         <form
           onSubmit={(event) => {
             event.preventDefault();
+            if (busy) return;
             setBusy(true);
+            setError(null);
             void useSessionStore.getState().returnCard(session.id, card.id, comment.trim() || null).then((refused) => {
               setBusy(false);
               if (refused === null) onClose();
@@ -201,20 +205,117 @@ function ReturnDialog(props: { readonly session: Session; readonly card: Session
           }}
         >
           <DialogHeader>
-            <DialogTitle>Return <span className="font-mono tabular-nums">{card.code}</span> to the Backlog</DialogTitle>
-            <DialogDescription>Any work under way on it stops, and the round goes on without it.</DialogDescription>
+            <DialogTitle>
+              {takingOut
+                ? <>Take <span className="font-mono tabular-nums">{card.code}</span> out of this round</>
+                : <>Return <span className="font-mono tabular-nums">{card.code}</span> to the Backlog</>}
+            </DialogTitle>
+            <DialogDescription>
+              {takingOut
+                ? 'It stays on the Backlog, and the round goes on without it.'
+                : 'Any work under way on it stops, and the round goes on without it.'}
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 px-5 py-4">
-            <textarea aria-label="Comment" data-testid="board-return-comment" rows={3} autoFocus value={comment} onChange={(e) => { setComment(e.target.value); }} placeholder="Why it goes back (optional)" className={`${FIELD_CLASS} min-h-16 w-full py-1.5`} />
+            <textarea
+              aria-label="Comment"
+              data-testid="board-return-comment"
+              rows={3}
+              autoFocus
+              value={comment}
+              onChange={(e) => { setComment(e.target.value); }}
+              placeholder={takingOut ? 'Why it leaves this round (optional)' : 'Why it goes back (optional)'}
+              className={`${FIELD_CLASS} min-h-16 w-full py-1.5`}
+            />
             {error !== null ? <p role="alert" data-testid="board-return-error" className="text-xs text-status-error">{error}</p> : null}
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button type="submit" variant="primary" disabled={busy} testId="board-return-submit">Return</Button>
+            <Button type="submit" variant="primary" disabled={busy} testId="board-return-submit">{takingOut ? 'Take out' : 'Return'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Confirms deleting a Backlog card; when its branch holds commits or uncommitted work, asks once more before sending `confirmDeleteCommits`. */
+function DeleteCardDialog(props: { readonly session: Session; readonly card: SessionCard; readonly onClose: () => void }): ReactElement {
+  const { session, card, onClose } = props;
+  const [confirmCommits, setConfirmCommits] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!busy && (confirmCommits || error !== null)) {
+      footerRef.current?.querySelector<HTMLElement>('[data-testid="board-delete-cancel"]')?.focus();
+    }
+  }, [busy, confirmCommits, error]);
+
+  const confirm = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const store = useSessionStore.getState();
+    if (store.client === null) {
+      await store.removeCard(session.id, card.id);
+      setBusy(false);
+      onClose();
+      return;
+    }
+    try {
+      const updated = confirmCommits
+        ? await store.client.deleteSessionCard(session.id, card.id, true)
+        : await store.client.deleteSessionCard(session.id, card.id);
+      const latest = useSessionStore.getState();
+      const next = latest.sessions.some((s) => s.id === updated.id)
+        ? latest.sessions.map((s) => (s.id === updated.id ? updated : s))
+        : [...latest.sessions, updated];
+      latest.setSessions(next);
+      // No event follows a delete: the status bar is read again so it drops the card.
+      if (latest.deliveries[session.id] !== undefined) void latest.loadDeliveryStatus(session.id, store.client);
+      setBusy(false);
+      onClose();
+    } catch (err: unknown) {
+      setBusy(false);
+      const code = err instanceof Spec002ApiError ? err.fields[0]?.code : undefined;
+      if (!confirmCommits && (code === 'card_has_commits' || code === 'uncommitted_changes_would_be_lost')) {
+        setConfirmCommits(true);
+        return;
+      }
+      const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+      const sentence = first !== undefined && first.trim() !== '' ? first : err instanceof Spec002ApiError ? err.detail : 'The card could not be deleted.';
+      setError(sentence);
+    }
+  };
+
+  return (
+    <AlertDialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <AlertDialogContent testId="board-delete-dialog">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete <span className="font-mono tabular-nums">{card.code}</span>?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {confirmCommits
+              ? "This card's commits and uncommitted work will be lost for good."
+              : 'The card leaves the Backlog for good.'}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {error !== null ? (
+          <div className="px-5 py-3">
+            <p role="alert" data-testid="board-delete-error" className="text-xs text-status-error">{error}</p>
+          </div>
+        ) : null}
+        <div ref={footerRef}>
+          <AlertDialogFooter>
+            <Button variant="ghost" testId="board-delete-cancel" onClick={onClose}>Cancel</Button>
+            <Button variant="destructive" disabled={busy} testId="board-delete-confirm" onClick={() => { void confirm(); }}>
+              {confirmCommits ? 'Delete card and work' : 'Delete'}
+            </Button>
+          </AlertDialogFooter>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -630,6 +731,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const reviewGate = sessionGates.find((g) => g.card_id === card.id) ?? null;
                   const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
                   const isChosen = chosenCardIds.includes(card.id);
+                  const heldForRound = card.column === 'Backlog' && card.chosen_for_round === true;
                   const move = moves?.[card.id];
                   const light = cardLight(card, session.status, workedNow);
                   // The reason and comment of the card's last move stay while it went back for something.
@@ -844,10 +946,16 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
                         {(card.column === 'Backlog' ? !isChosen : card.column !== 'Done' || cardHasDiff(card)) ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
-                            {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
-                            {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
-                            {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
-                            {card.column !== 'Backlog' && card.column !== 'Done' ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
+                            {heldForRound ? (
+                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Take out of this round</DropdownMenuItem>
+                            ) : (
+                              <>
+                                {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
+                                {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
+                                {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
+                                {card.column !== 'Backlog' && card.column !== 'Done' ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
+                              </>
+                            )}
                           </ActionMenu>
                         ) : null}
                       </div>
@@ -866,27 +974,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
         <CardEditDialog session={session} agents={agents} card={editing.card} folders={writableScopedFolders} onClose={() => { setEditing(null); }} />
       ) : null}
       {returning !== null ? <ReturnDialog session={session} card={returning} onClose={() => { setReturning(null); }} /> : null}
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}>
-        <AlertDialogContent testId="board-delete-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleting?.code ?? ''}?</AlertDialogTitle>
-            <AlertDialogDescription>The card leaves the Backlog for good.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <Button variant="ghost" onClick={() => { setDeleting(null); }}>Cancel</Button>
-            <Button
-              variant="destructive"
-              testId="board-delete-confirm"
-              onClick={() => {
-                if (deleting !== null) void useSessionStore.getState().removeCard(session.id, deleting.id);
-                setDeleting(null);
-              }}
-            >
-              Delete
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {deleting !== null ? <DeleteCardDialog session={session} card={deleting} onClose={() => { setDeleting(null); }} /> : null}
     </div>
   );
 }
