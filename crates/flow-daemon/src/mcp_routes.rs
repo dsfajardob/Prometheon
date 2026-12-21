@@ -147,31 +147,20 @@ fn tool_def(tool: AgentToolName) -> Value {
 /// The `tools/list` entry of `task_progress`, which every ticket is offered (FTR-LIVE).
 fn task_progress_def() -> Value {
     let count = json!({ "type": "integer", "minimum": 0 });
+    let kind = |kinds: &[&str]| json!({ "type": "string", "enum": kinds });
     json!({
         "name": TASK_PROGRESS_TOOL_NAME,
         "description": "Say what this run is doing now. It is shown live, at most twice a second, and never stored.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "state": {
-                    "type": "object",
-                    "properties": {
-                        "kind": { "type": "string", "enum": ["thinking", "writing", "tool_call", "waiting_answer", "waiting_plan", "checking_output"] },
-                        "tool_name": { "type": "string" }
-                    },
-                    "required": ["kind"]
-                },
-                "last_action": { "type": "string", "description": "One line; longer text is cut." },
-                "reported_tokens": {
-                    "type": "object",
-                    "description": "Tokens used so far in this run: the running total.",
-                    "properties": { "input_tokens": count, "output_tokens": count },
-                    "required": ["input_tokens", "output_tokens"]
-                },
-                "model_turns": count
-            },
-            "required": []
-        }
+        "inputSchema": { "type": "object", "required": [], "properties": {
+            "state": { "description": "Thinking, writing, or calling the tool named.", "anyOf": [
+                { "type": "object", "properties": { "kind": kind(&["thinking", "writing"]) }, "required": ["kind"] },
+                { "type": "object", "properties": { "kind": kind(&["tool_call"]), "tool_name": { "type": "string" } }, "required": ["kind", "tool_name"] }
+            ] },
+            "last_action": { "type": "string", "description": "One line; longer text is cut." },
+            "reported_tokens": { "type": "object", "description": "Tokens used so far in this run: the running total.",
+                "properties": { "input_tokens": count, "output_tokens": count }, "required": ["input_tokens", "output_tokens"] },
+            "model_turns": count
+        } }
     })
 }
 
@@ -216,11 +205,15 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
                 .filter(|tool| ctx.grants.tools.contains(tool))
                 .map(|tool| tool_def(*tool))
                 .collect();
-            // A host module's tools, only where its plugin is on for this node.
+            // A host module's tools, only where its plugin is on for this node. As at
+            // `tools/call`, the app's own name wins: a module tool named so is never listed.
             let kind = crate::plugin_modules::run_kind(ctx.kind);
             let modules =
                 (state.tool_service.host_modules).tool_specs(&ctx.run_id, &ctx.node_id, kind);
-            let modules = modules.into_iter().map(|t| {
+            let modules = modules
+                .into_iter()
+                .filter(|t| t.name != TASK_PROGRESS_TOOL_NAME);
+            let modules = modules.map(|t| {
                 json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })
             });
             let own = std::iter::once(task_progress_def());

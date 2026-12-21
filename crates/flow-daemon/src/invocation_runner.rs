@@ -51,7 +51,7 @@ use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
     event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
-    live_progress::{LiveInput, LiveProgress},
+    live_progress::{LIVE_INPUT_SLOTS, LiveInput, LiveProgress, telemetry_note},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
     trial_runs::classify_file,
@@ -124,9 +124,11 @@ struct Trace {
     live: Box<LiveProgress>,
 }
 
-/// The daemon's clock for the live picture, in milliseconds.
+/// The monotonic clock (ms) of the live picture's 500 ms rule; the wall clock only stamps frames.
 fn live_now() -> u64 {
-    u64::try_from(now_utc_ms()).unwrap_or(0)
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let since = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What the guard makes of one stream event.
@@ -178,11 +180,11 @@ struct Watch {
     scope: (Option<TurnId>, Option<CardId>),
     started: Instant,
     last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
-    /// What the live picture measures against, whether an output check follows the CLI, and
-    /// the `task_progress` calls and open questions of the attempt's ticket.
-    budgets: InvocationBudgets,
+    /// The live picture's limits and time budget clock, whether an output check follows the
+    /// CLI, and the `task_progress` calls and open questions of the attempt's ticket.
+    budgets: (InvocationBudgets, Instant),
     checks: bool,
-    live: mpsc::UnboundedReceiver<LiveInput>,
+    live: mpsc::Receiver<LiveInput>,
 }
 
 impl Watch {
@@ -258,11 +260,14 @@ impl Watch {
         self.events.publish_ephemeral(self.ephemeral(payload));
     }
 
-    /// The live picture at `now`, as a progress frame; it counts as sent then.
-    fn live_frame(&self, trace: &mut Trace, now: u64) -> EphemeralPayload {
+    /// The live picture `ahead` ms from now, as a progress frame; it counts as sent then.
+    fn live_frame(&self, trace: &mut Trace, ahead: u64) -> EphemeralPayload {
         let stream = trace.usage.iter().map(|u| u.usage);
         let stream = stream.reduce(|a, b| a.saturating_add(&b));
-        let frame = trace.live.frame(now, stream, trace.turns, &self.budgets);
+        let (budgets, clock) = &self.budgets;
+        let used = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (now, used) = (live_now().saturating_add(ahead), used.saturating_add(ahead));
+        let frame = trace.live.frame(now, used, stream, trace.turns, budgets);
         EphemeralPayload::Progress(InvocationProgressEvent {
             active_card_id: self.scope.1.clone(),
             ..frame
@@ -274,9 +279,8 @@ impl Watch {
         if trace.stuck.is_some() {
             trace.live.stuck();
         }
-        let now = live_now();
-        if trace.live.due(now) {
-            let frame = self.live_frame(trace, now);
+        if trace.live.due(live_now()) {
+            let frame = self.live_frame(trace, 0);
             self.publish_ephemeral(frame);
         }
     }
@@ -402,19 +406,17 @@ async fn consume(
                 continue;
             }
         };
+        // A note feeds the live picture only, never the sealed log.
+        if let Some(note) = telemetry_note(&chunk) {
+            trace.live.observe_note(&note);
+            watch.progress(&mut trace);
+            continue;
+        }
         trace.raw.extend_from_slice(&chunk.bytes);
         let (pending, src) = match chunk.stream {
             LogStream::Stdout => (&mut out, StreamSource::Stdout),
             LogStream::Stderr => (&mut err, StreamSource::Stderr),
-            // Only the adapter's own stream carries telemetry notes: a CLI cannot forge one.
-            LogStream::System => {
-                let text = String::from_utf8_lossy(&chunk.bytes);
-                for note in text.lines().filter_map(HarnessTelemetryNote::from_log_line) {
-                    trace.live.observe_note(&note);
-                }
-                watch.progress(&mut trace);
-                continue;
-            }
+            LogStream::System => continue,
         };
         trace.first_output_at.get_or_insert_with(now_utc_ms);
         watch.tracker.observe(GuardSignal::Output, watch.now());
@@ -444,7 +446,7 @@ async fn consume(
     watch.progress(&mut trace);
     // The newest picture still goes out when it is due, unless the invocation has ended first.
     if let Some(wait) = trace.live.wait_ms(live_now()) {
-        let frame = watch.live_frame(&mut trace, live_now().saturating_add(wait));
+        let frame = watch.live_frame(&mut trace, wait);
         let (mut frame, events) = (watch.ephemeral(frame), Arc::clone(&watch.events));
         frame.ts_utc_ms = frame.ts_utc_ms.saturating_add_unsigned(wait);
         tokio::spawn(async move {
@@ -657,10 +659,11 @@ impl InvocationRunner {
         };
         let harness_id = &plan.agent_snapshot.provider;
         let usage = aggregate_usage_by_model(trace.usage.iter().map(|u| (harness_id, u)));
-        let cut = matches!(
+        // A cut run's usage, and a failed run's that holds an interim count, may fall short.
+        let incomplete = matches!(
             outcome.error_class(),
             Some(Class::Timeout | Class::Cancelled | Class::Stuck)
-        );
+        ) || (outcome.error_class().is_some() && trace.live.interim_kept());
         let stuck = (outcome.error_class() == Some(Class::Stuck))
             .then(|| trace.stuck.clone())
             .flatten()
@@ -685,7 +688,7 @@ impl InvocationRunner {
             meant_model: moves.reason.map(|_| moves.meant.model.clone()),
             moved_reason: moves.reason,
             attempt: None,
-            usage_incomplete: cut.then_some(true),
+            usage_incomplete: incomplete.then_some(true),
             cut_patch_artifact_id: moves.patch.clone(),
             stuck,
         };
@@ -969,7 +972,7 @@ impl InvocationRunner {
         let log_name = format!("{}.{}.log", &hex[..16], trace.records.len() + 1);
         (trace.turns, trace.turns_exceeded, trace.stuck) = (0, false, None);
         trace.attempt_usage_from = trace.usage.len();
-        let watch = self.watch(store, plan, backend.as_ref()).await;
+        let watch = self.watch(store, plan, backend.as_ref(), clock).await;
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation.model.clone();
@@ -1058,6 +1061,7 @@ impl InvocationRunner {
         store: &WorkspaceStore,
         plan: &InvocationPlan,
         backend: &dyn CliHarnessBackend,
+        clock: Instant,
     ) -> Watch {
         let app = app_settings(self.data_dir.as_deref()).await;
         let config = plan.agent_snapshot.loop_guard.unwrap_or_default();
@@ -1066,7 +1070,7 @@ impl InvocationRunner {
             .unwrap_or_default();
         let caps = backend.harness_capabilities();
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
-        let (live_tx, live) = mpsc::unbounded_channel();
+        let (live_tx, live) = mpsc::channel(LIVE_INPUT_SLOTS);
         self.tools.attach_live(&plan.invocation_id, &live_tx);
         Watch {
             tracker: LoopGuardTracker::new(settings, 0),
@@ -1080,7 +1084,7 @@ impl InvocationRunner {
             scope: (plan.turn_id.clone(), plan.card_id.clone()),
             started: Instant::now(),
             last: None,
-            budgets: plan.budgets.clone(),
+            budgets: (plan.budgets.clone(), clock),
             checks: plan.expected_output.is_some(),
             live,
         }

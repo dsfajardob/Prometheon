@@ -45,14 +45,14 @@ use sqlx::Row;
 
 use flow_contracts::traits::HostModuleScope;
 use flow_harnesses::{DEFAULT_PLUGIN_CALL_TIMEOUT, PluginCallLimits};
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
     error::DaemonError,
-    live_progress::{LiveInput, refusal},
+    live_progress::{LiveInput, cleaned, refusal},
     plugin_context::{
         PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
         StillAllowed, call_plugin_tool, plugin_still_allowed,
@@ -98,23 +98,34 @@ struct TicketEntry {
     submit_attempts: u32,
     submitted: Option<SubmitOutputPayload>,
     /// The live picture of the ticket's attempt, fed by `task_progress` and its open questions.
-    live: Option<mpsc::UnboundedSender<LiveInput>>,
+    live: Option<mpsc::Sender<LiveInput>>,
 }
 
-/// Holds an invocation at `WaitingAnswer` while one of its questions is open; when the call
-/// ends, answered, refused or dropped, the state before it comes back.
-struct OpenQuestion(Option<mpsc::UnboundedSender<LiveInput>>);
+/// Holds an invocation at `WaitingAnswer` while a question it put is open; when the call ends,
+/// answered, refused or dropped, the state before it comes back. The slot of the close is taken
+/// when it opens, so a full channel never loses the close: it only keeps the question unshown.
+struct OpenQuestion {
+    close: Option<mpsc::OwnedPermit<LiveInput>>,
+    /// The question made a consult.
+    counted: bool,
+}
 
 impl OpenQuestion {
-    fn open(live: Option<mpsc::UnboundedSender<LiveInput>>, to_agent: bool) -> Self {
-        Self(live.filter(|tx| tx.send(LiveInput::AskOpened { to_agent }).is_ok()))
+    fn open(live: Option<mpsc::Sender<LiveInput>>) -> Self {
+        let close = live.and_then(|tx| {
+            let close = tx.clone().try_reserve_owned().ok()?;
+            tx.try_send(LiveInput::AskOpened).ok().map(|()| close)
+        });
+        let counted = false;
+        Self { close, counted }
     }
 }
 
 impl Drop for OpenQuestion {
     fn drop(&mut self) {
-        if let Some(tx) = &self.0 {
-            let _ = tx.send(LiveInput::AskClosed);
+        let counted = self.counted;
+        if let Some(close) = self.close.take() {
+            close.send(LiveInput::AskClosed { counted });
         }
     }
 }
@@ -367,7 +378,7 @@ impl AgentToolService {
     }
 
     /// Points the live inputs of `invocation_id`'s ticket at the fold of its running attempt.
-    pub fn attach_live(&self, invocation_id: &str, live: &mpsc::UnboundedSender<LiveInput>) {
+    pub fn attach_live(&self, invocation_id: &str, live: &mpsc::Sender<LiveInput>) {
         let mut tickets = self.lock();
         let ours = tickets.values_mut();
         for entry in ours.filter(|e| e.ctx.invocation_id == invocation_id) {
@@ -375,16 +386,16 @@ impl AgentToolService {
         }
     }
 
-    fn live_of(&self, raw_ticket: &str) -> Option<mpsc::UnboundedSender<LiveInput>> {
+    fn live_of(&self, raw_ticket: &str) -> Option<mpsc::Sender<LiveInput>> {
         let tickets = self.lock();
         tickets
             .get(&digest(raw_ticket))
             .and_then(|e| e.live.clone())
     }
 
-    /// `task_progress`, offered to every ticket: what the agent says about its own run goes
-    /// into the next progress frame of its invocation, under the same rate limit. No tool call
-    /// row, no event, nothing stored.
+    /// `task_progress`, offered to every ticket: what the agent says about its own run goes,
+    /// cut to clean lines, into the next progress frame of its invocation, under the same rate
+    /// limit; a full channel drops it. No tool call row, no event, nothing stored.
     pub fn task_progress(&self, raw_ticket: &str, args: Value) -> Result<ToolReply, ToolCallError> {
         self.context(raw_ticket)
             .ok_or(ToolCallError::Unauthorized)?;
@@ -396,9 +407,15 @@ impl AgentToolService {
             return Ok(refused(why));
         }
         let live = self.live_of(raw_ticket);
-        Ok(match live.map(|tx| tx.send(LiveInput::Report(args))) {
+        let sent = live.map(|tx| tx.try_send(LiveInput::Report(cleaned(args))));
+        Ok(match sent {
             Some(Ok(())) => reply(&AgentToolResult::Accepted { note: None }, false),
-            Some(Err(_)) | None => refused("This run shows no live activity now; report again."),
+            Some(Err(TrySendError::Full(_))) => {
+                refused("Too many reports at once; this one was dropped.")
+            }
+            Some(Err(TrySendError::Closed(_))) | None => {
+                refused("This run shows no live activity now.")
+            }
         })
     }
 
@@ -472,9 +489,7 @@ impl AgentToolService {
             .then(|| serde_json::to_string(&args).unwrap_or_default());
         let args_json = log_text(&args, "text");
         let meta = self.before_call(&store, &ctx, tool, &args_json).await;
-        let mut consult_invocation_id = None;
-        let question = matches!(tool, AgentToolName::AskAgent | AgentToolName::AskUser)
-            .then(|| OpenQuestion::open(self.live_of(raw_ticket), tool == AgentToolName::AskAgent));
+        let (mut consult_invocation_id, mut question) = (None, None);
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
@@ -485,23 +500,25 @@ impl AgentToolService {
                 {
                     refused(why)
                 }
-                Ok(args) => match self.consultations.ask(&store, &ctx, args).await {
-                    Ok((text, thread, inv_id)) => {
-                        consult_invocation_id = Some(inv_id);
-                        let conversation_id = Some(thread);
-                        reply(
-                            &AgentToolResult::Answer {
+                Ok(args) => {
+                    // Waiting from here on: a question refused above never shows as waiting.
+                    question = Some(OpenQuestion::open(self.live_of(raw_ticket)));
+                    match self.consultations.ask(&store, &ctx, args).await {
+                        Ok((text, thread, inv_id)) => {
+                            consult_invocation_id = Some(inv_id);
+                            let conversation_id = Some(thread);
+                            let answer = AgentToolResult::Answer {
                                 text,
                                 conversation_id,
-                            },
-                            false,
-                        )
+                            };
+                            reply(&answer, false)
+                        }
+                        Err(err) => {
+                            consult_invocation_id = err.invocation_id;
+                            refused(err.reason)
+                        }
                     }
-                    Err(err) => {
-                        consult_invocation_id = err.invocation_id;
-                        refused(err.reason)
-                    }
-                },
+                }
                 Err(reply) => reply,
             },
             AgentToolName::ReportKpi => report_kpi(&store, &ctx, args).await,
@@ -512,6 +529,9 @@ impl AgentToolService {
             | AgentToolName::HostModuleTool
             | AgentToolName::PluginTool => refused("This tool is not served by this daemon yet."),
         };
+        if let Some(question) = question.as_mut() {
+            question.counted = consult_invocation_id.is_some();
+        }
         drop(question);
         let result_text = if tool == AgentToolName::GetArtifact {
             log_text(&reply.payload, "text")
@@ -1434,5 +1454,26 @@ mod tests {
         }
         let off = [NodeId::from("docs"), NodeId::from("web_2")];
         assert!(off_round_refusal(Some(false), &agents, &off, "writer").is_some());
+    }
+
+    #[test]
+    fn a_question_says_at_once_that_it_waits_and_its_end_is_never_lost() {
+        let (tx, mut rx) = mpsc::channel(3);
+        let mut question = OpenQuestion::open(Some(tx.clone()));
+        assert!(matches!(rx.try_recv(), Ok(LiveInput::AskOpened)));
+        // Reports take every free slot; the end of the question keeps its own.
+        let report = || LiveInput::Report(TaskProgressToolArgs::default());
+        while tx.try_send(report()).is_ok() {}
+        assert!(
+            OpenQuestion::open(Some(tx.clone())).close.is_none(),
+            "full: not shown"
+        );
+        question.counted = true;
+        drop(question);
+        let mut last = None;
+        while let Ok(input) = rx.try_recv() {
+            last = Some(input);
+        }
+        assert!(matches!(last, Some(LiveInput::AskClosed { counted: true })));
     }
 }

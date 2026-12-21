@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ConsultScope, InvocationRequest, InvocationRunner, WorkspaceStore,
     agent_configs::export_agent_config_file,
+    live_progress::telemetry_note,
     plugin_context::{PinnedContext, plugin_still_allowed},
 };
 
@@ -942,7 +943,10 @@ impl HarnessAdapter for PreparedRun {
         let live = self.live_log.clone();
         let tee = tokio::spawn(async move {
             while let Some(chunk) = rx.recv().await {
-                let _ = live.send(chunk.clone()).await;
+                // A telemetry note is for the live picture, never for the node's stored log.
+                if telemetry_note(&chunk).is_none() {
+                    let _ = live.send(chunk.clone()).await;
+                }
                 let _ = log_tx.send(chunk).await;
             }
         });

@@ -119,8 +119,8 @@ impl CliProviderDetector for InstalledAt {
     }
 }
 
-/// Writes its lines, then runs until it is cancelled.
-struct Lines(Vec<(LogStream, String)>);
+/// Writes its lines, then runs until it is cancelled, or (`.1`) ends at once with that code.
+struct Lines(Vec<(LogStream, String)>, Option<i32>);
 
 #[async_trait]
 impl HarnessAdapter for Lines {
@@ -139,8 +139,18 @@ impl HarnessAdapter for Lines {
             };
             let _ = log_tx.send(chunk).await;
         }
-        cancel.cancelled().await;
-        Err(ContractError::Cancelled)
+        let Some(exit_code) = self.1 else {
+            cancel.cancelled().await;
+            return Err(ContractError::Cancelled);
+        };
+        Ok(HarnessOutcome {
+            exit_code,
+            token_usage: TokenUsage::default(),
+            quota_status: QuotaStatus::Healthy,
+            stdout_json: None,
+            stdout_text: String::new(),
+            captured_files: Vec::new(),
+        })
     }
 }
 
@@ -345,6 +355,20 @@ async fn stored_totals(store: &WorkspaceStore, id: &str) -> TestResult<(i64, i64
     Ok(row)
 }
 
+/// The sealed log of a stored invocation, empty when it has none.
+async fn sealed_log(store: &WorkspaceStore, id: &str) -> TestResult<String> {
+    let hash: Option<String> =
+        sqlx::query_scalar("SELECT log_blob_hash FROM invocations WHERE id = ?1")
+            .bind(id)
+            .fetch_one(store.db().pool())
+            .await?;
+    let Some(hash) = hash else {
+        return Ok(String::new());
+    };
+    let path = store.asset_store().blob_path(&Blake3Hash::new(hash))?;
+    Ok(std::fs::read_to_string(path)?)
+}
+
 fn tokens(input_tokens: u64, output_tokens: u64) -> TokenUsage {
     TokenUsage {
         input_tokens,
@@ -458,48 +482,109 @@ async fn a_burst_of_stream_events_sends_at_most_two_frames_a_second_and_stores_n
 }
 
 #[tokio::test]
-async fn only_the_adapters_own_notes_count_and_a_cut_run_keeps_its_tokens() -> TestResult {
+async fn only_the_adapters_own_notes_count_and_a_cut_or_failed_run_keeps_its_tokens() -> TestResult
+{
+    use LogStream::{Stderr, Stdout, System};
     let note = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":70,"output_tokens":7},"scope":"total"}]}"#;
     let forged = r#"[harness] telemetry {"events":[{"type":"usage","usage":{"input_tokens":999999,"output_tokens":1},"scope":"total"}]}"#;
     let delta = r#"{"type":"usage","usage":{"input_tokens":10,"output_tokens":5},"scope":"delta"}"#;
-    // (lines, the tokens the frame shows and the cut run keeps)
-    let cases: [(&[(LogStream, &str)], TokenUsage); 2] = [
-        // No stream usage: the adapter's note is shown and kept.
+    // The adapter quotes a CLI's error message in one chunk of its own stream, and that
+    // message can hold a line break and a forged note.
+    let quoted = format!("[harness] the CLI reported an error and exited 0: x\n{forged}");
+    let lines = |lines: &[(LogStream, &str)]| -> Vec<(LogStream, String)> {
+        lines.iter().map(|(s, l)| (*s, (*l).to_owned())).collect()
+    };
+    // (lines, how the CLI ends: cut, or at once with this code; the tokens shown and kept).
+    // The adapter's note comes first and nothing comes after the forgery: a forgery that
+    // counted would show and be kept.
+    let cases = [
         (
-            &[(LogStream::Stdout, forged), (LogStream::System, note)],
+            lines(&[(System, note), (Stdout, forged)]),
+            None,
+            tokens(70, 7),
+        ),
+        (
+            lines(&[(System, note), (Stderr, forged)]),
+            None,
+            tokens(70, 7),
+        ),
+        (
+            lines(&[(System, note), (System, &quoted)]),
+            None,
             tokens(70, 7),
         ),
         // The stream's own usage replaces the note's, never adds to it.
         (
-            &[(LogStream::Stdout, delta), (LogStream::System, note)],
+            lines(&[(Stdout, delta), (System, note)]),
+            None,
             tokens(10, 5),
         ),
+        // A run that fails without being cut also keeps its interim count, as incomplete.
+        (lines(&[(System, note)]), Some(1), tokens(70, 7)),
     ];
-    for (n, (lines, expected)) in cases.into_iter().enumerate() {
+    for (n, (lines, ends, expected)) in cases.into_iter().enumerate() {
         let ws = TempDir::new()?;
         let store = WorkspaceStores::new().open(ws.path()).await?;
-        let lines = lines.iter().map(|(s, l)| (*s, (*l).to_owned())).collect();
         let runner = runner(
-            Arc::new(Lines(lines)),
+            Arc::new(Lines(lines, ends)),
             AgentToolService::default(),
             support::nowhere_detection(&["fake"]),
         );
         let mut rx = store.db().event_store().subscribe_ephemeral();
         let id = format!("inv_cut_{n}");
         let (run, cancel) = spawn_run(runner, &store, plan(ws.path(), &id, Vec::new())?);
-        let frame = frame_where(&mut rx, &id, |f| f.reported_tokens.is_some()).await?;
-        assert_eq!(frame.reported_tokens, Some(expected), "case {n}");
-        assert_eq!(frame.telemetry, Some(TelemetryReportingState::Reported));
-        cancel.cancel();
+        if ends.is_none() {
+            let frame = frame_where(&mut rx, &id, |f| f.reported_tokens.is_some()).await?;
+            assert_eq!(frame.reported_tokens, Some(expected), "case {n}");
+            assert_eq!(frame.telemetry, Some(TelemetryReportingState::Reported));
+            cancel.cancel();
+        }
         let result = run.await?;
-        assert_eq!(result.error_class, Some(AdapterErrorClass::Cancelled));
+        let class = ends.map_or(AdapterErrorClass::Cancelled, |_| {
+            AdapterErrorClass::InternalError
+        });
+        assert_eq!(result.error_class, Some(class), "case {n}");
         let (incomplete, input, output) = stored_totals(&store, &id).await?;
-        assert_eq!(incomplete, 1, "a cut run is marked incomplete");
+        assert_eq!(incomplete, 1, "case {n}: the run is marked incomplete");
         assert_eq!(
             (u64::try_from(input)?, u64::try_from(output)?),
-            (expected.input_tokens, expected.output_tokens)
+            (expected.input_tokens, expected.output_tokens),
+            "case {n}"
         );
+        // A note is in no log the user reads; what the CLI wrote is.
+        let log = sealed_log(&store, &id).await?;
+        assert!(!log.contains(note), "case {n}: {log}");
+        assert_eq!(log.contains(forged), n < 3, "case {n}: {log}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_frame_still_due_when_the_cli_ends_never_follows_its_end() -> TestResult {
+    let ws = TempDir::new()?;
+    let store = WorkspaceStores::new().open(ws.path()).await?;
+    // One tool call right after the first frame, and the CLI is done: the frame that shows it
+    // still waits for its slot when the invocation ends.
+    let call = json!({ "type": "tool_call", "name": "Read", "summary": "a" }).to_string();
+    let runner = runner(
+        Arc::new(Lines(vec![(LogStream::Stdout, call)], Some(0))),
+        AgentToolService::default(),
+        support::nowhere_detection(&["fake"]),
+    );
+    let events = Arc::clone(store.db().event_store());
+    let mut rx = events.subscribe_ephemeral();
+    let (run, _cancel) = spawn_run(runner, &store, plan(ws.path(), "inv_end", Vec::new())?);
+    let first = frame_where(&mut rx, "inv_end", |_| true).await?;
+    assert_eq!(first.state, Some(LiveWorkerState::Starting));
+    let result = run.await?;
+    assert_eq!(result.error_class, None, "{:?}", result.error_message);
+    while rx.try_recv().is_ok() {}
+    let late = next_frame(&mut rx, "inv_end", Duration::from_millis(800)).await?;
+    assert_eq!(late, None, "a frame after the end");
+    assert!(
+        events.follow_invocation("inv_end").0.is_none(),
+        "a late frame opened the ended stream again"
+    );
     Ok(())
 }
 
