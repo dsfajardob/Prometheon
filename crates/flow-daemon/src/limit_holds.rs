@@ -477,14 +477,14 @@ impl LimitHoldScheduler {
             };
             let pool = store.db().pool();
             let written = match result {
-                ProbeResult::Clear => sqlx::query(
-                    "UPDATE limit_events SET active = 0, updated_at_utc_ms = ?2 WHERE id = ?1",
-                )
-                .bind(&row.id)
-                .bind(now)
-                .execute(pool)
-                .await
-                .map(drop),
+                ProbeResult::Clear => {
+                    let q = "UPDATE limit_events SET active = 0, updated_at_utc_ms = ?2 WHERE id = ?1 AND active = 1";
+                    let res = sqlx::query(q).bind(&row.id).bind(now).execute(pool).await;
+                    if res.as_ref().is_ok_and(|d| d.rows_affected() > 0) {
+                        emit_limit_cleared(&store, harness.clone()).await;
+                    }
+                    res.map(drop)
+                }
                 ProbeResult::Held { reset_at_utc_ms } => {
                     let hit = LimitHit {
                         harness_id: harness.clone(),
@@ -591,5 +591,23 @@ impl LimitHoldScheduler {
             }
         };
         rows.into_iter().map(summary).collect()
+    }
+}
+
+async fn emit_limit_cleared(store: &WorkspaceStore, harness_id: HarnessId) {
+    let q = "SELECT id FROM sessions WHERE status NOT IN ('Completed', 'Failed', 'Stopped', 'Cancelled')";
+    let ids: Vec<(String,)> = sqlx::query_as(q)
+        .fetch_all(store.db().pool())
+        .await
+        .unwrap_or_default();
+    let ev = SessionEvent::LimitCleared {
+        harness_id,
+        detail: Some("CLI limit hold cleared.".into()),
+    };
+    let events = store.db().event_store();
+    for (id,) in ids {
+        let _ = events
+            .append(NewEvent::session(SessionId::new(id), None, ev.clone()))
+            .await;
     }
 }
