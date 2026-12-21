@@ -125,6 +125,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::LimitCleared { .. } => "session.limit_cleared",
             SessionEvent::SubagentStarted { .. } => "session.subagent_started",
             SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
+            SessionEvent::ProcessLeftRunning { .. } => "session.process_left_running",
             SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
         },
     }
