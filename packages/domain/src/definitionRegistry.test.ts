@@ -386,6 +386,31 @@ describe('definitionRegistry default_pins validation', () => {
       }
     }
   });
+
+  it('keeps a safe default_responder_agent_id, unknown agents included, and refuses unsafe or key-shaped ones', () => {
+    const shipped = checkedFlow();
+    const baseObj: unknown = JSON.parse(shipped.rawJson);
+    if (typeof baseObj !== 'object' || baseObj === null) throw new Error('expected flow object');
+    const cases: readonly (readonly [string, string | null])[] = [
+      ['agt_not_in_this_flow', null],
+      ['../escape', 'Invalid default_responder_agent_id "../escape"'],
+      [' agt_lead', 'Invalid default_responder_agent_id " agt_lead"'],
+      ['', 'Invalid default_responder_agent_id ""'],
+      ['sk-live-a1a1a1a1a1a1a1a1a1a1', 'sk-*'],
+    ];
+    for (const [responder, expectedError] of cases) {
+      const result = parseAndValidateFlowConfigJson(
+        JSON.stringify({ ...baseObj, default_responder_agent_id: responder }),
+        { knownAgents: shipped.agents },
+      );
+      if (expectedError === null) {
+        expect(result.ok, responder).toBe(true);
+        if (result.ok) expect(result.graph.ui_meta?.default_responder_agent_id).toBe(responder);
+      } else {
+        expect(result.ok ? '' : result.errors.join(' '), responder).toContain(expectedError);
+      }
+    }
+  });
 });
 
 // Keys of `AgentConfigFile` that the daemon's CLI-harness export (`export_agent_config_file`)
@@ -470,6 +495,19 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     const reimported = parseAndValidateAgentConfigJson(exportedFromProfile, 1);
     expect(reimported.ok).toBe(true);
     if (reimported.ok) expect(reimported.profile).toEqual(imported.profile);
+  });
+
+  it('refuses coordinator_commands on a custom program agent and accepts repeats on a CLI agent', () => {
+    const custom = { ...fullCliAgent, runtime_kind: 'custom_program', source_path: 'agent.py' };
+    for (const [label, input, refused] of [
+      ['custom program with commands', custom, true],
+      ['custom program without commands', { ...custom, coordinator_commands: [] }, false],
+      ['repeated commands', { ...fullCliAgent, coordinator_commands: ['create_card', 'create_card'] }, false],
+    ] as const) {
+      const result = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors.some((e) => e.includes('coordinator_commands')), label).toBe(refused);
+    }
   });
 
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
