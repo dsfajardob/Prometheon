@@ -2890,6 +2890,16 @@ async fn control_session(state: &AppState, sid: SessionId, control: SessionContr
     control_session_as(state, sid, control, PauseReason::User).await
 }
 
+/// The Pause asked for in the session's chat: the user's own Pause.
+pub(crate) async fn pause_session_as_coordinator(state: &AppState, sid: SessionId) -> Controlled {
+    control_session(state, sid, SessionControl::Pause).await
+}
+
+/// The Resume asked for in the session's chat: the user's own Resume.
+pub(crate) async fn resume_session_as_coordinator(state: &AppState, sid: SessionId) -> Controlled {
+    control_session(state, sid, SessionControl::Resume).await
+}
+
 /// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
 /// under way keeps its own reason, read under the lock.
 pub(crate) async fn stop_session_now_as(
@@ -3323,30 +3333,39 @@ async fn create_session_card(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CreateSessionCardRequest>,
 ) -> Result<(StatusCode, Json<Session>), Spec002ApiError> {
-    let session_id = SessionId::new(id);
-    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let (saved, _) = Box::pin(add_session_card(&state, &SessionId::new(id), req)).await?;
+    Ok((StatusCode::CREATED, Json(saved)))
+}
+
+/// Adds a card to the Backlog of `session_id` as the user's New card does and wakes the
+/// session's driver; answers the session and the new card's code.
+pub(crate) async fn add_session_card(
+    state: &AppState,
+    session_id: &SessionId,
+    req: CreateSessionCardRequest,
+) -> Result<(Session, String), Spec002ApiError> {
+    let (store, session) = find_session_store_for_write(state, session_id).await?;
     let mut tries = SessionTries::new(&store, session);
-    let saved = loop {
+    let (saved, code) = loop {
         let session = tries.next().await?;
         if let Some(saved) = create_session_card_once(&store, session, req.clone()).await? {
             break saved;
         }
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    wake_driver(&state, &store, &session_id).await;
-    Ok((
-        StatusCode::CREATED,
-        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
-    ))
+    wake_driver(state, &store, session_id).await;
+    let saved = with_stopped_by(&store, &state.session_drivers, saved).await?;
+    Ok((saved, code))
 }
 
 /// One try of [`create_session_card`]: its code, dependency check, folder and owner route are
-/// worked out on `session` as read; `Ok(None)` when its write met another write.
+/// worked out on `session` as read; `Ok(None)` when its write met another write. Answers the
+/// session as written and the new card's code.
 async fn create_session_card_once(
     store: &WorkspaceStore,
     mut session: Session,
     req: CreateSessionCardRequest,
-) -> Result<Option<Session>, Spec002ApiError> {
+) -> Result<Option<(Session, String)>, Spec002ApiError> {
     let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
 
@@ -3469,7 +3488,8 @@ async fn create_session_card_once(
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
-    write_session(store, &session, read).await
+    let written = write_session(store, &session, read).await?;
+    Ok(written.map(|saved| (saved, code)))
 }
 
 async fn update_session_card(
@@ -4165,10 +4185,6 @@ async fn delete_session_card(
     ))
 }
 
-/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
-/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
-/// work is cut and the round goes on without it. Without a flow only the board changes, under
-/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
 async fn return_session_card(
     State(state): State<AppState>,
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
@@ -4176,7 +4192,27 @@ async fn return_session_card(
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let raw_comment = body.and_then(|Json(b)| b.comment);
-    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    Box::pin(return_card_to_backlog(
+        &state,
+        &session_id,
+        card_id,
+        raw_comment,
+    ))
+    .await
+    .map(Json)
+}
+
+/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
+/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
+/// work is cut and the round goes on without it. Without a flow only the board changes, under
+/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
+pub(crate) async fn return_card_to_backlog(
+    state: &AppState,
+    session_id: &SessionId,
+    card_id: CardId,
+    raw_comment: Option<String>,
+) -> Result<Session, Spec002ApiError> {
+    let (store, session) = find_session_store_for_write(state, session_id).await?;
     let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
     if !session.cards.iter().any(|card| card.id == card_id) {
         return Err(missing());
@@ -4257,12 +4293,10 @@ async fn return_session_card(
             }
         }
     }
-    let saved = store.db().get_session(&session_id, None).await?;
+    let saved = store.db().get_session(session_id, None).await?;
     let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    Ok(Json(
-        with_stopped_by(&store, &state.session_drivers, saved).await?,
-    ))
+    Ok(with_stopped_by(&store, &state.session_drivers, saved).await?)
 }
 
 /// Tries the merge of a card that a failed merge left in Blocked again, through the session's

@@ -39,7 +39,7 @@ pub fn tool_calls_router() -> Router<AppState> {
     Router::new().route("/invocations/{id}/tool-calls", get(list_tool_calls))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return None;
@@ -49,20 +49,20 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn status_error(status: StatusCode, code: &str, message: &str) -> Response {
+pub(crate) fn status_error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({ "code": code, "message": message }))).into_response()
 }
 
-fn rpc_ok(id: Value, result: Value) -> Response {
+pub(crate) fn rpc_ok(id: Value, result: Value) -> Response {
     Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
 }
 
-fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
+pub(crate) fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Response {
     let error = json!({ "code": code, "message": message.into() });
     Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
 }
 
-fn tool_result(reply: ToolReply) -> Value {
+pub(crate) fn tool_result(reply: ToolReply) -> Value {
     let text = serde_json::to_string(&reply.payload).unwrap_or_default();
     json!({
         "content": [{ "type": "text", "text": text }],

@@ -50,6 +50,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     WorkspaceDb,
     consultations::ConsultationService,
+    coordinator_tools::CoordinatorScope,
     error::DaemonError,
     plugin_context::{
         PluginCallTarget, PluginCaller, PluginHold, PluginInFlight, SavedPluginLayers,
@@ -95,7 +96,17 @@ struct TicketEntry {
     expires_at: Instant,
     submit_attempts: u32,
     submitted: Option<SubmitOutputPayload>,
+    /// Set on the ticket of a run that answers a session's chat: valid only on the chat's tool
+    /// server, never on `/mcp`.
+    coordinator: Option<Arc<CoordinatorScope>>,
 }
+
+/// A live ticket's context, cancel token and plugin call slots.
+type LiveTicket = (
+    Arc<ToolContext>,
+    CancellationToken,
+    Arc<tokio::sync::Semaphore>,
+);
 
 /// Why a call was not answered at all (as opposed to a tool error the agent reads).
 #[derive(Debug)]
@@ -114,12 +125,12 @@ pub struct ToolReply {
     pub is_error: bool,
 }
 
-fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
+pub(crate) fn reply(payload: &impl Serialize, is_error: bool) -> ToolReply {
     let payload = serde_json::to_value(payload).unwrap_or(Value::Null);
     ToolReply { payload, is_error }
 }
 
-fn refused(reason: impl Into<String>) -> ToolReply {
+pub(crate) fn refused(reason: impl Into<String>) -> ToolReply {
     reply(
         &AgentToolResult::Refused {
             reason: reason.into(),
@@ -268,7 +279,7 @@ fn log_text(value: &Value, body_key: &str) -> String {
 }
 
 /// True for `.env` and `.env.*` files, which hold credentials and are never read for an agent.
-fn is_env_file(path: &Path) -> bool {
+pub(crate) fn is_env_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();
         name == ".env" || name.starts_with(".env.")
@@ -318,6 +329,27 @@ impl AgentToolService {
 
     /// Issues a fresh ticket (244 bits from the OS CSPRNG) for `ctx`, valid for `ttl`.
     pub fn issue(&self, ctx: ToolContext, ttl: Duration) -> RunTicket {
+        self.issue_entry(ctx, None, ttl)
+    }
+
+    /// Issues a ticket for a run that answers a session's chat, valid for `ttl`: it is accepted
+    /// only by [`crate::coordinator_tools::COORDINATOR_MCP_PATH`], for `scope` alone, and `/mcp`
+    /// refuses it. Kept in memory only, like every ticket.
+    pub fn issue_coordinator(
+        &self,
+        ctx: ToolContext,
+        scope: CoordinatorScope,
+        ttl: Duration,
+    ) -> RunTicket {
+        self.issue_entry(ctx, Some(Arc::new(scope)), ttl)
+    }
+
+    fn issue_entry(
+        &self,
+        ctx: ToolContext,
+        coordinator: Option<Arc<CoordinatorScope>>,
+        ttl: Duration,
+    ) -> RunTicket {
         let (a, b) = (uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let ticket = RunTicket::new(format!("ptk_{a}{b}"));
         let now = Instant::now();
@@ -338,6 +370,7 @@ impl AgentToolService {
                 expires_at: now + ttl,
                 submit_attempts: 0,
                 submitted: None,
+                coordinator,
             },
         );
         ticket
@@ -355,22 +388,32 @@ impl AgentToolService {
         entry.submitted
     }
 
-    /// The context of a live ticket; an expired ticket is dropped and answers `None`.
+    /// The context of a live worker ticket; an expired ticket is dropped and answers `None`,
+    /// and so does a coordinator's.
     #[must_use]
     pub fn context(&self, raw_ticket: &str) -> Option<Arc<ToolContext>> {
         self.live(raw_ticket).map(|(ctx, _, _)| ctx)
     }
 
-    /// A live ticket's context, cancel token and plugin call slots, read under one lock; an
-    /// expired ticket is dropped (its token cancelled) and answers `None`.
-    fn live(
+    /// The context and scope of a live coordinator ticket; a worker's ticket answers `None`.
+    #[must_use]
+    pub fn coordinator_context(
         &self,
         raw_ticket: &str,
-    ) -> Option<(
-        Arc<ToolContext>,
-        CancellationToken,
-        Arc<tokio::sync::Semaphore>,
-    )> {
+    ) -> Option<(Arc<ToolContext>, Arc<CoordinatorScope>)> {
+        let ((ctx, _, _), scope) = self.live_scoped(raw_ticket)?;
+        Some((ctx, scope?))
+    }
+
+    /// [`Self::live_scoped`] for a worker's ticket only.
+    fn live(&self, raw_ticket: &str) -> Option<LiveTicket> {
+        let (live, scope) = self.live_scoped(raw_ticket)?;
+        scope.is_none().then_some(live)
+    }
+
+    /// A live ticket's context, cancel token, plugin call slots and coordinator scope, read
+    /// under one lock; an expired ticket is dropped (its token cancelled) and answers `None`.
+    fn live_scoped(&self, raw_ticket: &str) -> Option<(LiveTicket, Option<Arc<CoordinatorScope>>)> {
         let key = digest(raw_ticket);
         let mut tickets = self.lock();
         let entry = tickets.get(&key)?;
@@ -386,7 +429,8 @@ impl AgentToolService {
             return None;
         }
         let calls = Arc::clone(&entry.plugin_calls);
-        Some((Arc::clone(&entry.ctx), entry.cancel.clone(), calls))
+        let scope = entry.coordinator.clone();
+        Some(((Arc::clone(&entry.ctx), entry.cancel.clone(), calls), scope))
     }
 
     /// Runs one tool call for the ticket's invocation and logs it in the workspace store.

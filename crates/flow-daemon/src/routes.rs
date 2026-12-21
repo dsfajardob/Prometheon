@@ -364,7 +364,9 @@ pub fn evaluate_origin_request(
         if *method != Method::GET
             && *method != Method::HEAD
             && !(*method == Method::POST
-                && (path == "/api/builder/mcp" || path == crate::mcp_routes::MCP_PATH))
+                && (path == "/api/builder/mcp"
+                    || path == crate::mcp_routes::MCP_PATH
+                    || path == crate::coordinator_tools::COORDINATOR_MCP_PATH))
         {
             return OriginDecision::Reject(
                 "State-changing requests require an allowed Origin header",
@@ -518,8 +520,9 @@ impl HarnessDetectionCache {
 
 async fn reject_builder_tokens_outside_mcp(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path();
-    let run_ticket_allowed =
-        path == crate::mcp_routes::MCP_PATH && !req.headers().contains_key("x-builder-token");
+    let run_ticket_allowed = (path == crate::mcp_routes::MCP_PATH
+        || path == crate::coordinator_tools::COORDINATOR_MCP_PATH)
+        && !req.headers().contains_key("x-builder-token");
     if path != "/api/builder/mcp"
         && !run_ticket_allowed
         && (req.headers().contains_key("x-builder-token")
@@ -639,6 +642,7 @@ pub fn build_router(
         .merge(builder_router())
         .merge(crate::artifacts_routes::artifacts_router())
         .merge(crate::chat_routes::chat_router())
+        .merge(crate::coordinator_tools::coordinator_tools_router())
         .merge(crate::mcp_routes::tool_calls_router())
         .merge(crate::invocations_routes::invocations_router())
         .merge(crate::conversations_routes::conversations_router())
