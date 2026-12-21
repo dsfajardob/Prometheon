@@ -55,11 +55,12 @@ impl fmt::Display for MoveRefused {
 }
 
 /// Where a move for `reason` puts a card of `kind` in `from`, made by `by`, or why it is
-/// refused. A `CardKind::Integration` card allows only the five moves of a round's integration
-/// (all by `Mover::Run`): `InProgress -> Done` (`Finished`), `InProgress -> HumanReview`
-/// (`PassedChecks`), `HumanReview -> InProgress` (`SentBack`), `HumanReview -> Done`
-/// (`Finished`), and `InProgress -> Backlog` (`NextRound`). Every other kind uses the standard
-/// board rules.
+/// refused. A `CardKind::Integration` card allows only the moves of a round's integration and
+/// of a refused merge of approved fixes (all by `Mover::Run`): `InProgress | HumanReview |
+/// Blocked -> Done` (`Finished`), `InProgress -> HumanReview` (`PassedChecks`), `HumanReview ->
+/// InProgress` (`SentBack`), `HumanReview | Blocked -> InProgress` (`SentBackToFix`),
+/// `InProgress | HumanReview -> Blocked` (`MergeBlocked`), and `InProgress -> Backlog`
+/// (`NextRound`). Every other kind uses the standard board rules.
 pub fn check_move_for(
     kind: CardKind,
     reason: CardMoveReason,
@@ -72,19 +73,31 @@ pub fn check_move_for(
     // For each reason: the columns it moves a card from, the column it moves it to, and who.
     let (allowed_from, to, mover) = match kind {
         CardKind::Integration => match reason {
-            CardMoveReason::Finished => {
-                (matches!(from, InProgress | HumanReview), Done, Mover::Run)
-            }
+            CardMoveReason::Finished => (
+                matches!(from, InProgress | HumanReview | Blocked),
+                Done,
+                Mover::Run,
+            ),
             CardMoveReason::PassedChecks => (from == InProgress, HumanReview, Mover::Run),
             CardMoveReason::SentBack => (from == HumanReview, InProgress, Mover::Run),
+            CardMoveReason::SentBackToFix => (
+                matches!(from, Blocked | HumanReview),
+                InProgress,
+                Mover::Run,
+            ),
+            CardMoveReason::MergeBlocked => (
+                matches!(from, InProgress | HumanReview),
+                Blocked,
+                Mover::Run,
+            ),
             CardMoveReason::NextRound => (from == InProgress, Backlog, Mover::Run),
             CardMoveReason::Requeued | CardMoveReason::Returned => (false, Backlog, Mover::Person),
-            CardMoveReason::SentBackToFix
-            | CardMoveReason::Started
-            | CardMoveReason::FindingsReturned => (false, InProgress, Mover::Run),
-            CardMoveReason::MergeBlocked
-            | CardMoveReason::Failed
-            | CardMoveReason::PrerequisiteBlocked => (false, Blocked, Mover::Run),
+            CardMoveReason::Started | CardMoveReason::FindingsReturned => {
+                (false, InProgress, Mover::Run)
+            }
+            CardMoveReason::Failed | CardMoveReason::PrerequisiteBlocked => {
+                (false, Blocked, Mover::Run)
+            }
             CardMoveReason::Checking => (false, ToTest, Mover::Run),
             CardMoveReason::ChecksNotPassed => (false, HumanReview, Mover::Run),
         },
@@ -491,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn integration_card_allows_only_its_five_moves() {
+    fn integration_card_allows_only_its_integration_and_merge_refusal_moves() {
         let reasons = [
             Finished,
             Requeued,
@@ -514,6 +527,11 @@ mod tests {
             (PassedChecks, Run, InProgress, HumanReview),
             (SentBack, Run, HumanReview, InProgress),
             (Finished, Run, HumanReview, Done),
+            (Finished, Run, Blocked, Done),
+            (SentBackToFix, Run, HumanReview, InProgress),
+            (SentBackToFix, Run, Blocked, InProgress),
+            (MergeBlocked, Run, InProgress, Blocked),
+            (MergeBlocked, Run, HumanReview, Blocked),
             (NextRound, Run, InProgress, Backlog),
         ];
         let mut got = Vec::new();

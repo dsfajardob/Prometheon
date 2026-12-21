@@ -1890,30 +1890,29 @@ pub(super) mod tests {
         let k = key("int", None, 1)?;
         let s = run(s, &[int_card("I1")])?;
         let s = pass(s, &k)?;
-        // Without IntegrationEnded, a succeeded integration unit counts as Clean.
+        // Without IntegrationEnded, a succeeded integration unit never counts as Clean.
+        assert!(!decide(&s).contains(&to_done("I1")));
         let s_clean = run(
-            s.clone(),
+            s,
             &[EngineEvent::IntegrationEnded {
                 key: k,
                 end: IntegrationEnd::Clean,
             }],
         )?;
-        for state in [s, s_clean] {
-            assert_eq!(decide(&state), [to_done("I1")]);
-            let done_i1 = EngineEvent::CardMoved {
-                card_id: CardId::new("crd_I1"),
-                to: BoardColumn::Done,
-            };
-            let state = run(state, &[done_i1])?;
-            assert_eq!(
-                decide(&state),
-                [EngineCommand::CompleteTurn {
-                    turn_id: int_id.clone()
-                }]
-            );
-            let state = run(state, &[complete(&int_id)])?;
-            assert_eq!(decide(&state), [EngineCommand::FinishSession]);
-        }
+        assert_eq!(decide(&s_clean), [to_done("I1")]);
+        let done_i1 = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_I1"),
+            to: BoardColumn::Done,
+        };
+        let state = run(s_clean, &[done_i1])?;
+        assert_eq!(
+            decide(&state),
+            [EngineCommand::CompleteTurn {
+                turn_id: int_id.clone()
+            }]
+        );
+        let state = run(state, &[complete(&int_id)])?;
+        assert_eq!(decide(&state), [EngineCommand::FinishSession]);
         // Round where no card went Done (returned to Backlog): integration is passed over.
         let s = int_sess(
             2,

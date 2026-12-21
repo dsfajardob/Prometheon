@@ -12,8 +12,8 @@ use std::{
 };
 
 use flow_contracts::{
-    BoardColumn, CardDependencyEdge, CardId, FlowTurnDef, PlanWave, SessionCard, SessionId,
-    SessionPlanResponse, StepMode,
+    BoardColumn, CardDependencyEdge, CardId, CardKind, FlowTurnDef, PlanWave, SessionCard,
+    SessionId, SessionPlanResponse, StepMode,
 };
 
 use super::decide::cards_at_once;
@@ -272,25 +272,34 @@ pub fn transitive_prerequisites(cards: &[SessionCard], code: &str) -> Vec<String
     g.codes(|i| seen.contains(&i))
 }
 
-/// The cards ticked in advance at the next selection: the Backlog cards of wave 1.
+const fn auto_pickable(kind: Option<CardKind>) -> bool {
+    match kind {
+        None | Some(CardKind::Work | CardKind::Regression | CardKind::ConflictFix) => true,
+        Some(CardKind::Integration | CardKind::FollowUp) => false,
+    }
+}
+
+/// The cards ticked in advance at the next selection: the Backlog cards of wave 1 (excluding
+/// Integration and FollowUp cards, which a flow never picks by itself).
 #[must_use]
 pub fn preselected_codes(cards: &[SessionCard]) -> Vec<String> {
     let g = Graph::new(cards);
     let first = analyse(&g).waves.into_iter().next().unwrap_or_default();
-    let backlog = |i: usize| {
+    let pickable = |i: usize| {
         g.cards
             .get(i)
-            .is_some_and(|c| c.column == BoardColumn::Backlog)
+            .is_some_and(|c| c.column == BoardColumn::Backlog && auto_pickable(c.kind))
     };
     // A card waiting on a missing card never runs, so it is never ticked in advance.
-    g.codes(|i| first.contains(&i) && backlog(i) && !g.missing_prerequisite(i))
+    g.codes(|i| first.contains(&i) && pickable(i) && !g.missing_prerequisite(i))
 }
 
-/// What YOLO chooses at a select-cards gate: every Backlog card not put off for later, or
+/// What YOLO chooses at a select-cards gate: every Backlog card not put off for later (excluding
+/// Integration and FollowUp cards, which a flow never picks by itself), or
 /// the end of YOLO when no other Backlog card remains (cards still at work aside). A card
 /// whose direct prerequisite is on the board, not Done and not picked (Blocked, in Human
-/// review, at work), and each card waiting on such a card, is left out: the choice passes the
-/// check a person's choice passes (`progress::unchosen_prerequisite`).
+/// review, at work, or an unpicked FollowUp card), and each card waiting on such a card, is left
+/// out: the choice passes the check a person's choice passes (`progress::unchosen_prerequisite`).
 #[must_use]
 pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
     let g = Graph::new(cards);
@@ -300,8 +309,9 @@ pub fn yolo_pick(cards: &[SessionCard]) -> YoloPick {
             .get(i)
             .is_some_and(|c| c.column == BoardColumn::Backlog)
     };
+    let pickable_kind = |i: usize| g.cards.get(i).is_some_and(|c| auto_pickable(c.kind));
     let mut pickable: Vec<usize> = (0..cards.len())
-        .filter(|&i| backlog(i) && !deferred.contains(&i))
+        .filter(|&i| backlog(i) && pickable_kind(i) && !deferred.contains(&i))
         .collect();
     let any_pickable = !pickable.is_empty();
     loop {
@@ -562,6 +572,32 @@ mod tests {
         ] {
             assert_eq!(yolo_pick(&cards), want);
         }
+
+        // FollowUp and Integration cards are never preselected or picked by YOLO, while
+        // Regression and ConflictFix cards are.
+        let with_kind = |code: &str, kind: CardKind| -> Res<SessionCard> {
+            let mut c = backlog(code, &[])?;
+            c.kind = Some(kind);
+            Ok(c)
+        };
+        let mut dep_on_fu = backlog("W2", &["FU"])?;
+        dep_on_fu.kind = Some(CardKind::Work);
+        let by_kind = vec![
+            with_kind("W1", CardKind::Work)?,
+            with_kind("REG", CardKind::Regression)?,
+            with_kind("CF", CardKind::ConflictFix)?,
+            with_kind("FU", CardKind::FollowUp)?,
+            with_kind("INT", CardKind::Integration)?,
+            dep_on_fu,
+        ];
+        assert_eq!(preselected_codes(&by_kind), strs(&["W1", "REG", "CF"]));
+        assert_eq!(
+            yolo_pick(&by_kind),
+            YoloPick::Cards(ids(&["W1", "REG", "CF"]))
+        );
+        let only_follow_up = vec![done("A", &[])?, with_kind("FU", CardKind::FollowUp)?];
+        assert_eq!(preselected_codes(&only_follow_up), Vec::<String>::new());
+        assert_eq!(yolo_pick(&only_follow_up), YoloPick::Cards(Vec::new()));
         Ok(())
     }
 
