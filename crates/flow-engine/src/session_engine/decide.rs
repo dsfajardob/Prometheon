@@ -12,11 +12,12 @@
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    BoardColumn, CardId, GateKind, SessionStatus, StepId, TurnId, session_runtime::GateId,
+    BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId, session_runtime::GateId,
 };
 
 use super::{
     gates::{GateStep, card_gate_step, declared_gates, gate_step},
+    integration::{IntegrationEnd, integration_due},
     state::{PlannedTurn, SessionState, UnitKey, UnitPhase},
 };
 
@@ -149,6 +150,12 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             to: BoardColumn::Done,
         });
     }
+    if let Some(card_id) = state.integration_card_to_done() {
+        out.push(EngineCommand::MoveCard {
+            card_id,
+            to: BoardColumn::Done,
+        });
+    }
     // Once the round's selection holds (every step before the per-card ones completed), a
     // chosen card whose prerequisite can no longer finish goes to Blocked.
     let line = state.turns.iter().position(PlannedTurn::per_card);
@@ -163,8 +170,9 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             continue;
         }
         let (before, after) = declared_gates(turn);
-        // A step that holds each card at a gate of its own opens no gate for the whole turn.
-        let after = after.filter(|_| !turn.gates_cards());
+        // A step that holds each card at a gate of its own (or the round's integration step)
+        // opens no gate for the whole turn.
+        let after = after.filter(|_| !turn.gates_cards() && !state.is_integration_turn(turn));
         let holds = card_gates(state, turn, &mut out);
         if state.turn_done(turn) {
             let gate = after.and_then(|kind| gate_command(state, turn, kind));
@@ -196,6 +204,10 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
             .units
             .iter()
             .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round);
+        // The round's integration step starts only once `integration_due` holds.
+        if state.is_integration_turn(turn) && !started && integration_due(state).is_none() {
+            continue;
+        }
         if let Some(wait) = before
             .filter(|_| !started)
             .and_then(|kind| gate_command(state, turn, kind))
@@ -284,9 +296,13 @@ fn reopened_wait(state: &SessionState) -> Option<EngineCommand> {
 fn round_over(state: &SessionState) -> EngineCommand {
     let last = state.turns.iter().rev().find(|t| t.per_card());
     let left = (state.open_cards()).any(|c| !state.blocked_out(c) && !state.card_approved(&c.id))
-        || (state.cards.iter()).any(|c| c.selected && state.returned.contains(&c.id));
+        || (state.cards.iter()).any(|c| {
+            c.selected && c.kind != CardKind::Integration && state.returned.contains(&c.id)
+        });
     let blocked: Vec<String> = (state.cards.iter())
-        .filter(|c| state.blocked_out(c) && !state.card_approved(&c.id))
+        .filter(|c| {
+            c.kind != CardKind::Integration && state.blocked_out(c) && !state.card_approved(&c.id)
+        })
         .map(|c| c.code.clone())
         .collect();
     match (last, left, state.round < state.max_rounds.get()) {
@@ -428,6 +444,30 @@ fn card_gates(
     out: &mut Vec<EngineCommand>,
 ) -> Vec<EngineCommand> {
     let mut holds = Vec::new();
+    if state.is_integration_turn(turn) {
+        if state.succeeded(&turn.turn_id, None)
+            && matches!(
+                state.integration_end_for(&turn.turn_id),
+                Some(IntegrationEnd::FixesToReview)
+            )
+            && let Some(card) = state.round_integration_card()
+            && card.kind == CardKind::Integration
+            && card.column != BoardColumn::Done
+        {
+            match card_gate_step(state, &turn.turn_id, &card.id) {
+                GateStep::Open(kind) => out.push(EngineCommand::OpenGate {
+                    turn_id: turn.turn_id.clone(),
+                    kind,
+                    card_id: Some(card.id.clone()),
+                }),
+                GateStep::Waiting(gate_id) => {
+                    holds.push(hold(Some(turn), HoldReason::Gate(gate_id)));
+                }
+                GateStep::Passed => {}
+            }
+        }
+        return holds;
+    }
     let left = state.open_cards().filter(|_| turn.gates_cards());
     for card in left.filter(|c| state.succeeded(&turn.turn_id, Some(&c.id))) {
         match card_gate_step(state, &turn.turn_id, &card.id) {
@@ -540,6 +580,7 @@ pub(super) mod tests {
                 depends_on_codes: deps.iter().map(|d| (*d).to_owned()).collect(),
                 column: BoardColumn::Backlog,
                 selected: true,
+                kind: CardKind::Work,
             },
         }
     }
@@ -1258,6 +1299,7 @@ pub(super) mod tests {
                 depends_on_codes: Vec::new(),
                 column: BoardColumn::Backlog,
                 selected: false,
+                kind: CardKind::Work,
             },
         };
         let cards = [card("C1", &[]), left_out, card("C3", &["D"])];
@@ -1772,6 +1814,337 @@ pub(super) mod tests {
             status: SessionStatus::StoppedAtLimit,
         };
         assert_eq!(decide(&s), [end]);
+        Ok(())
+    }
+
+    fn int_card(code: &str) -> EngineEvent {
+        EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(format!("crd_{code}")),
+                code: code.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::InProgress,
+                selected: true,
+                kind: CardKind::Integration,
+            },
+        }
+    }
+
+    fn follow_up(code: &str) -> EngineEvent {
+        EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(format!("crd_{code}")),
+                code: code.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::Backlog,
+                selected: true,
+                kind: CardKind::FollowUp,
+            },
+        }
+    }
+
+    fn int_sess(
+        rounds: u32,
+        int_extra: serde_json::Value,
+        cards: &[EngineEvent],
+    ) -> Res<SessionState> {
+        let plan = vec![
+            turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+            turn("int", 2, int_extra)?,
+        ];
+        let mut s = SessionState::new(plan, NonZeroU32::new(rounds).ok_or("rounds")?);
+        s.set_integration_step(Some(&StepId::from("int")));
+        let s = run(s, cards)?;
+        run(s, &[EngineEvent::RoundStarted { round: 1 }])
+    }
+
+    #[test]
+    fn integration_step_waits_for_due_passes_over_without_done_and_cleans_its_card() -> Res<()> {
+        let impl_id = TurnId::new("trn_impl");
+        let int_id = TurnId::new("trn_int");
+        let complete = |t: &TurnId| EngineEvent::TurnCompleted { turn_id: t.clone() };
+        // Verdict integration step does not block per-card work from going Done; an Integration
+        // card on the board never enters the per-card line.
+        let s = int_sess(
+            1,
+            json!({ "output_kind": "Verdict" }),
+            &[card("C1", &[]), int_card("PRE")],
+        )?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_impl".into(), Some("crd_C1".into()), 1)]
+        );
+        let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+        let s = run(s, &[complete(&impl_id)])?;
+        // C1 is not Done yet: integration neither starts nor passes over.
+        assert_eq!(decide(&s), [to_done("C1")]);
+        let s = run(
+            s,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_C1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        // Once C1 is Done, integration starts as a whole unit.
+        assert_eq!(started(&decide(&s)), [("trn_int".into(), None, 1)]);
+        let k = key("int", None, 1)?;
+        let s = run(s, &[int_card("I1")])?;
+        let s = pass(s, &k)?;
+        // Without IntegrationEnded, a succeeded integration unit never counts as Clean.
+        assert!(!decide(&s).contains(&to_done("I1")));
+        let s_clean = run(
+            s,
+            &[EngineEvent::IntegrationEnded {
+                key: k,
+                end: IntegrationEnd::Clean,
+            }],
+        )?;
+        assert_eq!(decide(&s_clean), [to_done("I1")]);
+        let done_i1 = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_I1"),
+            to: BoardColumn::Done,
+        };
+        let state = run(s_clean, &[done_i1])?;
+        assert_eq!(
+            decide(&state),
+            [EngineCommand::CompleteTurn {
+                turn_id: int_id.clone()
+            }]
+        );
+        let state = run(state, &[complete(&int_id)])?;
+        assert_eq!(decide(&state), [EngineCommand::FinishSession]);
+        // Round where no card went Done (returned to Backlog): integration is passed over.
+        let s = int_sess(
+            2,
+            json!({ "output_kind": "Verdict", "gate": { "kind": "approve_output" } }),
+            &[card("C1", &[])],
+        )?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardReturned {
+                    card_id: CardId::new("crd_C1"),
+                },
+                complete(&impl_id),
+            ],
+        )?;
+        assert_eq!(
+            decide(&s),
+            [EngineCommand::CompleteTurn {
+                turn_id: int_id.clone()
+            }]
+        );
+        let s = run(s, &[complete(&int_id)])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        Ok(())
+    }
+
+    #[test]
+    fn integration_fixes_open_card_gate_support_send_back_approval_and_yolo() -> Res<()> {
+        use super::super::yolo::{YoloContext, auto_decide};
+        use flow_contracts::YoloConfig;
+        let impl_id = TurnId::new("trn_impl");
+        let int_id = TurnId::new("trn_int");
+        let complete = |t: &TurnId| EngineEvent::TurnCompleted { turn_id: t.clone() };
+        // Whatever gate the integration step declares, FixesToReview opens ApproveCard on I1.
+        for extra in [
+            json!({ "output_kind": "Verdict" }),
+            json!({ "output_kind": "Verdict", "gate": { "kind": "approve_output" } }),
+            json!({ "output_kind": "Verdict", "gate": { "kind": "approve_fix" } }),
+        ] {
+            let s = int_sess(1, extra, &[card("C1", &[])])?;
+            let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+            let s = run(
+                s,
+                &[
+                    EngineEvent::CardMoved {
+                        card_id: CardId::new("crd_C1"),
+                        to: BoardColumn::Done,
+                    },
+                    complete(&impl_id),
+                    int_card("I1"),
+                ],
+            )?;
+            let k1 = key("int", None, 1)?;
+            let s = pass(s, &k1)?;
+            let s = run(
+                s,
+                &[
+                    EngineEvent::IntegrationEnded {
+                        key: k1,
+                        end: IntegrationEnd::FixesToReview,
+                    },
+                    EngineEvent::CardMoved {
+                        card_id: CardId::new("crd_I1"),
+                        to: BoardColumn::HumanReview,
+                    },
+                ],
+            )?;
+            assert_eq!(decide(&s), [gate_open("int", "I1")]);
+            let s = run(s, &[card_opened("g1", "int", "I1")?])?;
+            let int_turn = s.turns.get(1).cloned().ok_or("int")?;
+            assert_eq!(
+                decide(&s),
+                [hold(Some(&int_turn), HoldReason::Gate(GateId::new("g1")))]
+            );
+            // Send back starts attempt 2 of the integration whole unit (per-card stays done).
+            let back = GateDecision::SendBack {
+                note: "fix lint".into(),
+            };
+            let sent = run(s.clone(), &[decided("g1", 1, back)?])?;
+            assert_eq!(started(&decide(&sent)), [("trn_int".into(), None, 2)]);
+            // Approval moves I1 to Done and completes the step only once I1 is Done.
+            let approved = run(s.clone(), &[decided("g1", 1, GateDecision::Approve)?])?;
+            assert_eq!(decide(&approved), [to_done("I1")]);
+            let done = run(
+                approved,
+                &[EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_I1"),
+                    to: BoardColumn::Done,
+                }],
+            )?;
+            assert_eq!(
+                decide(&done),
+                [EngineCommand::CompleteTurn {
+                    turn_id: int_id.clone()
+                }]
+            );
+            // YOLO resolves the integration gate as any card gate.
+            let cfg = YoloConfig {
+                auto_resolve_gates: Some(vec![GateKind::ApproveCard]),
+                auto_answer_questions: None,
+            };
+            let blocked_ctx = YoloContext {
+                config: cfg.clone(),
+                ..YoloContext::default()
+            };
+            let blocked = auto_decide(s.clone(), &blocked_ctx).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(blocked.held, [CardId::new("crd_I1")]);
+            assert_eq!(
+                blocked.commands,
+                [EngineCommand::BlockSession {
+                    blocked_by: vec![CardId::new("crd_I1")]
+                }]
+            );
+            let pass_ctx = YoloContext {
+                config: cfg,
+                qa_passed: [CardId::new("crd_I1")].into_iter().collect(),
+                ..YoloContext::default()
+            };
+            let ok = auto_decide(s, &pass_ctx).map_err(|e| format!("{e:?}"))?;
+            assert_eq!(ok.auto_approved, [CardId::new("crd_I1")]);
+            assert_eq!(ok.commands, [to_done("I1")]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn integration_not_fixed_leaves_regression_for_next_round_stops_at_limit_and_follow_ups_wait()
+    -> Res<()> {
+        let impl_id = TurnId::new("trn_impl");
+        let int_id = TurnId::new("trn_int");
+        let complete = |t: &TurnId| EngineEvent::TurnCompleted { turn_id: t.clone() };
+        let run_not_fixed = |max_rounds: u32| -> Res<SessionState> {
+            let s = int_sess(
+                max_rounds,
+                json!({ "output_kind": "Verdict" }),
+                &[card("C1", &[]), follow_up("F1")],
+            )?;
+            // FollowUp is never selected by itself, so only C1 starts in round 1.
+            assert_eq!(
+                started(&decide(&s)),
+                [("trn_impl".into(), Some("crd_C1".into()), 1)]
+            );
+            let s = pass(s, &key("impl", Some("C1"), 1)?)?;
+            let s = run(
+                s,
+                &[
+                    EngineEvent::CardMoved {
+                        card_id: CardId::new("crd_C1"),
+                        to: BoardColumn::Done,
+                    },
+                    complete(&impl_id),
+                    int_card("I1"),
+                ],
+            )?;
+            let k1 = key("int", None, 1)?;
+            let s = pass(s, &k1)?;
+            let s = run(
+                s,
+                &[EngineEvent::IntegrationEnded {
+                    key: k1,
+                    end: IntegrationEnd::NotFixed {
+                        finding: Some("checkout 500".into()),
+                    },
+                }],
+            )?;
+            // Integration completes for round 1; I1 is now a selected Backlog Regression card.
+            assert_eq!(
+                decide(&s),
+                [EngineCommand::CompleteTurn {
+                    turn_id: int_id.clone()
+                }]
+            );
+            let reg = s
+                .cards
+                .iter()
+                .find(|c| c.id == CardId::new("crd_I1"))
+                .ok_or("I1")?;
+            assert_eq!(
+                (reg.kind, reg.column, reg.selected),
+                (CardKind::Regression, BoardColumn::Backlog, true)
+            );
+            run(s, &[complete(&int_id)])
+        };
+        // At round limit, stops as today with StoppedAtLimit.
+        let at_limit = run_not_fixed(1)?;
+        assert_eq!(
+            decide(&at_limit),
+            [EngineCommand::EndSession {
+                status: SessionStatus::StoppedAtLimit
+            }]
+        );
+        // With another round left, starts Round 2 where the Regression card runs in the per-card
+        // line and the FollowUp card stays unselected.
+        let s = run_not_fixed(2)?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 2 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 2 }])?;
+        assert_eq!(
+            started(&decide(&s)),
+            [("trn_impl".into(), Some("crd_I1".into()), 1)]
+        );
+        let s = pass(s, &key("impl", Some("I1"), 1)?)?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_I1"),
+                    to: BoardColumn::Done,
+                },
+                complete(&impl_id),
+            ],
+        )?;
+        // Round 2 integration runs on its own Integration card I2, ends Clean, and finishes
+        // despite the unselected FollowUp card F1 still in Backlog.
+        assert_eq!(started(&decide(&s)), [("trn_int".into(), None, 2)]);
+        let s = run(s, &[int_card("I2")])?;
+        let k2 = key("int", None, 2)?;
+        let s = pass(s, &k2)?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::IntegrationEnded {
+                    key: k2,
+                    end: IntegrationEnd::Clean,
+                },
+                EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_I2"),
+                    to: BoardColumn::Done,
+                },
+                complete(&int_id),
+            ],
+        )?;
+        assert_eq!(decide(&s), [EngineCommand::FinishSession]);
         Ok(())
     }
 }

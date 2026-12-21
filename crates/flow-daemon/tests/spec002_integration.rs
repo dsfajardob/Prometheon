@@ -3948,6 +3948,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             folder_commits: None,
             kind: None,
             related_card_ids: None,
+            chosen_for_round: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),

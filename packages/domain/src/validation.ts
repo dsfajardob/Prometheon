@@ -363,10 +363,7 @@ export function formatValidationError(
     return `${label}: output pattern ${pattern} must stay inside the workspace`;
   }
   if ('InvalidStopsYolo' in error) {
-    const nodeId = error.InvalidStopsYolo.node_id;
-    const matched = graph?.nodes.find((n) => n.id === nodeId);
-    const label = matched?.label.trim() || nodeId;
-    return `${label}: stops_yolo is only valid on an adviser node`;
+    return 'Only a review adviser can carry the Stops YOLO switch.';
   }
   return error satisfies never;
 }

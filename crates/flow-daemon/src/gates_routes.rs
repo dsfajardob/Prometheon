@@ -13,10 +13,10 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    Actor, BoardColumn, CardExecutionState, CardId, EventStore, FieldValidationError, GateConflict,
-    GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest, GateId, GateKind,
-    NewEvent, OpenGate, ReviewCommentState, SelectCardsRequest, Session, SessionCard, SessionEvent,
-    SessionId, now_utc_ms,
+    Actor, BoardColumn, CardExecutionState, CardId, CardKind, EventStore, FieldValidationError,
+    GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, GateDecisionRequest,
+    GateId, GateKind, NewEvent, OpenGate, ReviewCommentState, SelectCardsRequest, Session,
+    SessionCard, SessionEvent, SessionId, now_utc_ms,
 };
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
@@ -183,7 +183,6 @@ async fn decide_in_store_as_inner(
     by: Actor,
     confirm_open_comments: bool,
 ) -> Result<GateDecisionRecord, GateRouteError> {
-    let by_person = by == Actor::User;
     let gates = db.list_gates(Some(&session.id)).await?;
     let Some((gate, open)) = gates.into_iter().find(|(g, _)| g.gate_id == gate_id) else {
         return Err(Spec002ApiError::not_found(format!("Gate '{gate_id}' not found")).into());
@@ -290,7 +289,28 @@ async fn decide_in_store_as_inner(
     let pending = match &decision {
         GateDecision::SendBack { .. } => {
             let cps = db.list_checkpoints(&session.id).await?;
-            send_back_checkpoints(&gate, &cps, session.current_round, record.decided_at_utc_ms)
+            // An Integration card's gate carries `card_id`, while the integration step's unit
+            // checkpoint is whole-step (`card_id: None`).
+            let is_integration_card = gate.card_id.as_ref().is_some_and(|id| {
+                session
+                    .cards
+                    .iter()
+                    .any(|c| &c.id == id && c.kind == Some(CardKind::Integration))
+            });
+            let effective_gate = if is_integration_card {
+                OpenGate {
+                    card_id: None,
+                    ..gate.clone()
+                }
+            } else {
+                gate.clone()
+            };
+            send_back_checkpoints(
+                &effective_gate,
+                &cps,
+                session.current_round,
+                record.decided_at_utc_ms,
+            )
         }
         GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => Vec::new(),
     };
@@ -301,14 +321,6 @@ async fn decide_in_store_as_inner(
             reason: GateConflictReason::Stale,
             current_version: now.version,
         }));
-    }
-    // Only a person's send back releases the person's drafts; the system's own leaves them.
-    if matches!(decision, GateDecision::SendBack { .. })
-        && by_person
-        && let Some(card_id) = gate.card_id.as_ref()
-    {
-        db.promote_draft_review_comments(&session.id, card_id, record.decided_at_utc_ms)
-            .await?;
     }
     let event = SessionEvent::GateResolved {
         gate_id,

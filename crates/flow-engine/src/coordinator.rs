@@ -46,6 +46,7 @@ use crate::{
     loop_eval::evaluate_loop_break,
     session_engine::{
         breakpoints::{BreakpointPlan, BreakpointResolution, apply_run_edits, manual_outputs},
+        card_loop::is_checker_loopback_port,
         lifecycle::{GuardUsage, guard_breach, guard_cut},
         recovery::CONTINUATION_PORT,
     },
@@ -2170,29 +2171,23 @@ impl SchedulerState {
             run_tokens,
             quota: loop_state.iteration_worst_quota,
         };
-        let feedback_value = select_loop_feedback_value(&feedback_inputs, &loop_state.entry_value);
-
-        let mut break_reason = evaluate_loop_break(policy, &ctx, &eval_outputs);
-        let exit_when_matched = policy
-            .exit_when
-            .as_deref()
-            .map(str::trim)
-            .filter(|expr| !expr.is_empty())
-            .is_some_and(|expr| {
-                let primary = select_loop_eval_primary(&eval_outputs, &feedback_value);
-                let eval_ctx = crate::expr::build_eval_context(
-                    &primary,
-                    Some(&eval_outputs),
-                    None,
-                    ctx.iteration,
-                    Some(node_id),
-                );
-                crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
-            });
-        if exit_when_matched && !matches!(break_reason, Some(BreakReason::DataConditionMet { .. }))
-        {
-            break_reason = Some(BreakReason::DataConditionMet { predicate_index: 0 });
-        }
+        let (feedback_value, break_reason) = {
+            let checkers = self.collect_checker_feedback(topology, node_id);
+            let feedback_value = if checkers.len() >= 2 {
+                combine_checker_feedback(&checkers, &loop_state.entry_value)
+            } else {
+                select_loop_feedback_value(&feedback_inputs, &loop_state.entry_value)
+            };
+            let break_reason = evaluate_loop_round_break(
+                policy,
+                &ctx,
+                node_id,
+                &eval_outputs,
+                &feedback_value,
+                &checkers,
+            );
+            (feedback_value, break_reason)
+        };
 
         match break_reason {
             None => {
@@ -2669,6 +2664,54 @@ impl SchedulerState {
         inputs
     }
 
+    fn collect_checker_feedback<'a>(
+        &'a self,
+        topology: &'a GraphTopology,
+        node_id: &NodeId,
+    ) -> Vec<CheckerFeedback<'a>> {
+        let loopback_edges = topology
+            .loopback_in_edges
+            .get(node_id)
+            .map_or(&[][..], Vec::as_slice);
+        let mut checkers: Vec<CheckerFeedback<'a>> = Vec::new();
+        for edge in loopback_edges {
+            if !is_checker_loopback_port(&edge.source_port) {
+                continue;
+            }
+            let Some(EdgeDelivery::Ready { value, .. }) = self.edge_deliveries.get(&edge.id) else {
+                continue;
+            };
+            match value {
+                FlowValue::Text(_) | FlowValue::Json(_) => {}
+                FlowValue::Workspace(_) | FlowValue::Asset(_) | FlowValue::Skip => continue,
+            }
+            let Some(src_snap) = self.snapshots.get(&edge.source_node) else {
+                continue;
+            };
+            if let Some(existing) = checkers.iter_mut().find(|c| c.node_id == &edge.source_node) {
+                existing
+                    .delivered
+                    .insert(edge.target_port.clone(), value.clone());
+            } else {
+                let label = topology
+                    .nodes
+                    .get(&edge.source_node)
+                    .map(|n| n.label.trim())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| edge.source_node.as_str());
+                let mut delivered = BTreeMap::new();
+                delivered.insert(edge.target_port.clone(), value.clone());
+                checkers.push(CheckerFeedback {
+                    node_id: &edge.source_node,
+                    label,
+                    outputs: &src_snap.outputs,
+                    delivered,
+                });
+            }
+        }
+        checkers
+    }
+
     fn mark_forward_inputs_consumed(&mut self, topology: &GraphTopology, node_id: &NodeId) {
         if let Some(in_edges) = topology.forward_in_edges.get(node_id) {
             for edge in in_edges {
@@ -3009,6 +3052,159 @@ fn select_loop_eval_primary(
         }
     }
     fallback.clone()
+}
+
+struct CheckerFeedback<'a> {
+    node_id: &'a NodeId,
+    label: &'a str,
+    outputs: &'a BTreeMap<PortId, FlowValue>,
+    delivered: BTreeMap<PortId, FlowValue>,
+}
+
+fn checker_eval_outputs(checker: &CheckerFeedback<'_>) -> BTreeMap<PortId, FlowValue> {
+    let mut outputs = checker.outputs.clone();
+    for (port_id, val) in &checker.delivered {
+        if !val.is_skip() || !outputs.contains_key(port_id) {
+            outputs.insert(port_id.clone(), val.clone());
+        }
+    }
+    outputs
+}
+
+fn evaluate_loop_exit_when(
+    expr: &str,
+    loop_id: &NodeId,
+    iteration: u32,
+    eval_outputs: &BTreeMap<PortId, FlowValue>,
+    feedback_value: &FlowValue,
+    checkers: &[CheckerFeedback<'_>],
+) -> bool {
+    if checkers.len() >= 2 {
+        return checkers.iter().all(|checker| {
+            let c_outputs = checker_eval_outputs(checker);
+            let c_feedback = select_loop_feedback_value(&checker.delivered, &FlowValue::Skip);
+            let primary = select_loop_eval_primary(&c_outputs, &c_feedback);
+            let eval_ctx = crate::expr::build_eval_context(
+                &primary,
+                Some(&c_outputs),
+                None,
+                iteration,
+                Some(loop_id),
+            );
+            crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
+        });
+    }
+    let primary = select_loop_eval_primary(eval_outputs, feedback_value);
+    let eval_ctx = crate::expr::build_eval_context(
+        &primary,
+        Some(eval_outputs),
+        None,
+        iteration,
+        Some(loop_id),
+    );
+    crate::expr::eval_when(expr, &eval_ctx).unwrap_or(false)
+}
+
+fn evaluate_loop_round_break(
+    policy: &LoopPolicy,
+    ctx: &ExecutionContext,
+    loop_id: &NodeId,
+    eval_outputs: &BTreeMap<PortId, FlowValue>,
+    feedback_value: &FlowValue,
+    checkers: &[CheckerFeedback<'_>],
+) -> Option<BreakReason> {
+    let exit_when = policy
+        .exit_when
+        .as_deref()
+        .map(str::trim)
+        .filter(|expr| !expr.is_empty());
+    if checkers.len() >= 2 {
+        for (predicate_index, predicate) in policy.until_data.iter().enumerate() {
+            let single = LoopPolicy {
+                until_data: vec![predicate.clone()],
+                ..policy.clone()
+            };
+            let all_match = checkers.iter().all(|checker| {
+                let c_outputs = checker_eval_outputs(checker);
+                matches!(
+                    evaluate_loop_break(&single, ctx, &c_outputs),
+                    Some(BreakReason::DataConditionMet { .. })
+                )
+            });
+            if all_match {
+                return Some(BreakReason::DataConditionMet { predicate_index });
+            }
+        }
+        if let Some(expr) = exit_when
+            && evaluate_loop_exit_when(
+                expr,
+                loop_id,
+                ctx.iteration,
+                eval_outputs,
+                feedback_value,
+                checkers,
+            )
+        {
+            return Some(BreakReason::DataConditionMet { predicate_index: 0 });
+        }
+        let without_data = LoopPolicy {
+            until_data: Vec::new(),
+            ..policy.clone()
+        };
+        return evaluate_loop_break(&without_data, ctx, eval_outputs);
+    }
+
+    let mut break_reason = evaluate_loop_break(policy, ctx, eval_outputs);
+    let exit_when_matched = exit_when.is_some_and(|expr| {
+        evaluate_loop_exit_when(
+            expr,
+            loop_id,
+            ctx.iteration,
+            eval_outputs,
+            feedback_value,
+            checkers,
+        )
+    });
+    if exit_when_matched && !matches!(break_reason, Some(BreakReason::DataConditionMet { .. })) {
+        break_reason = Some(BreakReason::DataConditionMet { predicate_index: 0 });
+    }
+    break_reason
+}
+
+fn flow_value_feedback_text(value: &FlowValue) -> Option<String> {
+    match value {
+        FlowValue::Text(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        FlowValue::Json(v) => {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            } else if !v.is_null() {
+                serde_json::to_string_pretty(v).ok()
+            } else {
+                None
+            }
+        }
+        FlowValue::Asset(_) | FlowValue::Workspace(_) | FlowValue::Skip => None,
+    }
+}
+
+fn combine_checker_feedback(checkers: &[CheckerFeedback<'_>], fallback: &FlowValue) -> FlowValue {
+    let sections: Vec<String> = checkers
+        .iter()
+        .filter_map(|checker| {
+            let val = select_loop_feedback_value(&checker.delivered, &FlowValue::Skip);
+            let text = flow_value_feedback_text(&val)?;
+            Some(format!("### {}\n{text}", checker.label))
+        })
+        .collect();
+    if sections.is_empty() {
+        fallback.clone()
+    } else {
+        FlowValue::Text(sections.join("\n\n"))
+    }
 }
 
 fn select_loop_feedback_value(
@@ -7737,6 +7933,208 @@ mod tests {
                 .filter(|n| given.contains_key(&NodeId::from(*n)))
                 .collect();
             assert_eq!(ran.join(","), want, "{answer}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loop_with_two_checkers_ends_only_when_both_approve_and_passes_both_feedbacks()
+    -> TestResult {
+        use std::sync::Mutex;
+
+        let build_graph = |with_dev_ws_loopback: bool| {
+            let mut edges = vec![
+                make_edge(
+                    "e_in",
+                    "start",
+                    ports::START_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "dev",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_dev_a",
+                    "dev",
+                    ports::HARNESS_OUT_TEXT,
+                    "check_a",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_dev_b",
+                    "dev",
+                    ports::HARNESS_OUT_TEXT,
+                    "check_b",
+                    ports::HARNESS_IN_PROMPT,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_back_a",
+                    "check_a",
+                    ports::HARNESS_OUT_TEXT,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+                make_edge(
+                    "e_back_b",
+                    "check_b",
+                    ports::HARNESS_OUT_TEXT,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+            ];
+            if with_dev_ws_loopback {
+                edges.push(make_edge(
+                    "e_back_ws",
+                    "dev",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ));
+            }
+            FlowGraph {
+                id: FlowId::from("two-checkers"),
+                name: "Two checkers".to_owned(),
+                description: String::new(),
+                nodes: vec![
+                    make_node("start", NodeKind::Start {}),
+                    make_node(
+                        "loop_ctrl",
+                        NodeKind::LoopController {
+                            policy: LoopPolicy {
+                                max_iterations: nz(3),
+                                max_duration_ms: None,
+                                max_loop_tokens: None,
+                                max_run_tokens: None,
+                                break_on_quota_warning: false,
+                                until_data: Vec::new(),
+                                exit_when: Some("approved == true".to_owned()),
+                            },
+                        },
+                    ),
+                    {
+                        let mut dev = make_harness("dev");
+                        if let NodeKind::Harness {
+                            args_template,
+                            prompt_template,
+                            ..
+                        } = &mut dev.kind
+                        {
+                            *args_template = vec!["--json".to_owned(), "{{prompt}}".to_owned()];
+                            *prompt_template = "work: {{feedback}}".to_owned();
+                        }
+                        dev
+                    },
+                    make_harness("check_a"),
+                    make_harness("check_b"),
+                    make_node("end", NodeKind::End {}),
+                ],
+                edges,
+                ui_meta: None,
+            }
+        };
+
+        // Case 1: check_a rejects in round 1 while check_b (later edge) approves; round 2 gets
+        // both feedbacks and ends when both approve.
+        // Case 2: check_a rejects every round while check_b (later edge) approves every round;
+        // loop runs all 3 rounds and breaks on MaxIterationsReached.
+        // Case 3: dev also has a workspace LoopBack edge; both checkers approve in round 1 and
+        // dev's non-approval text does not block DataConditionMet.
+        for (reject_a_rounds, with_ws, want_rounds, want_reason) in [
+            (
+                1_u32,
+                false,
+                2_u32,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
+            (3_u32, false, 3_u32, BreakReason::MaxIterationsReached),
+            (
+                0_u32,
+                true,
+                1_u32,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
+        ] {
+            let tmp = TempDir::new()?;
+            let dev_prompts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let dev_prompts_ref = Arc::clone(&dev_prompts);
+            let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+                let dev_prompts = Arc::clone(&dev_prompts_ref);
+                async move {
+                    tokio::fs::write(&req.log_file, "ok\n").await?;
+                    let text = match req.node_id.as_str() {
+                        "dev" => {
+                            if let Ok(mut guard) = dev_prompts.lock() {
+                                guard.push(req.command_line.args.join(" "));
+                            }
+                            "built".to_owned()
+                        }
+                        "check_a" => {
+                            if req.iteration <= reject_a_rounds {
+                                "rejected: FIND-A1 missing unit tests".to_owned()
+                            } else {
+                                "approved\nTests pass.".to_owned()
+                            }
+                        }
+                        "check_b" => "approved\nFIND-B1 security ok".to_owned(),
+                        _ => "ok".to_owned(),
+                    };
+                    Ok(HarnessOutcome {
+                        exit_code: 0,
+                        token_usage: TokenUsage::default(),
+                        quota_status: QuotaStatus::Healthy,
+                        stdout_json: None,
+                        stdout_text: text,
+                        captured_files: Vec::new(),
+                    })
+                }
+            }));
+            let coordinator = FlowCoordinator::new(
+                CoordinatorConfig::default(),
+                CoordinatorServices {
+                    worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                    asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                    harness_adapter: harness,
+                    event_sink: Arc::new(NoopEventSink),
+                },
+            );
+            let report = coordinator
+                .execute_flow(
+                    RunId::from("run-two-checkers"),
+                    WorkspacePaths::of(tmp.path()),
+                    build_graph(with_ws),
+                    CancellationToken::new(),
+                )
+                .await?;
+            let snap = report
+                .nodes
+                .get(&NodeId::from("loop_ctrl"))
+                .ok_or("missing loop_ctrl")?;
+            assert_eq!(
+                (snap.iteration, snap.break_reason.clone()),
+                (want_rounds, Some(want_reason)),
+                "reject_a_rounds={reject_a_rounds} with_ws={with_ws}"
+            );
+            if reject_a_rounds == 1 {
+                let prompts = dev_prompts.lock().map_err(|_| "lock poisoned")?.clone();
+                assert_eq!(prompts.len(), 2, "expected 2 dev rounds: {prompts:?}");
+                assert!(
+                    prompts[1].contains("FIND-A1") && prompts[1].contains("FIND-B1"),
+                    "round 2 dev feedback should include both checkers: {}",
+                    prompts[1]
+                );
+            }
         }
         Ok(())
     }

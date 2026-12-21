@@ -35,6 +35,15 @@ use crate::{
 
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
+/// Maximum length of a review comment body in Unicode scalar values (characters).
+pub(crate) const MAX_COMMENT_BODY_CHARS: usize = 4_000;
+/// Maximum length of a review comment file path in Unicode scalar values (characters).
+pub(crate) const MAX_COMMENT_PATH_CHARS: usize = 1_024;
+/// Maximum inclusive number of lines one review comment may span.
+pub(crate) const MAX_COMMENT_RANGE_LINES: u32 = 200;
+/// Maximum number of review comments held on a single card.
+pub(crate) const MAX_COMMENTS_PER_CARD: u64 = 200;
+
 pub fn card_comments_router() -> Router<AppState> {
     Router::new()
         .route(
@@ -100,8 +109,38 @@ fn validate_body(body: &str) -> ApiResult<()> {
     if body.trim().is_empty() {
         return Err(bad("body", "empty_body", "Comment body must not be empty."));
     }
+    if body.chars().count() > MAX_COMMENT_BODY_CHARS {
+        return Err(bad(
+            "body",
+            "body_too_long",
+            "Comment body must be at most 4,000 characters.",
+        ));
+    }
     if let Err(mut err) = ensure_no_secret(&body) {
         err.field = "body".to_owned();
+        return Err(Spec002ApiError::from(err));
+    }
+    Ok(())
+}
+
+fn validate_path(path: &str) -> ApiResult<()> {
+    if path.chars().count() > MAX_COMMENT_PATH_CHARS {
+        return Err(bad(
+            "path",
+            "path_too_long",
+            "File path must be at most 1,024 characters.",
+        ));
+    }
+    if path.chars().any(char::is_control) {
+        return Err(bad(
+            "path",
+            "path_control_char",
+            "File path must not contain control characters.",
+        ));
+    }
+    safe_path(path)?;
+    if let Err(mut err) = ensure_no_secret(&path) {
+        err.field = "path".to_owned();
         return Err(Spec002ApiError::from(err));
     }
     Ok(())
@@ -132,14 +171,7 @@ async fn create_comment(
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
     let (store, session, card) = find_card_for_write(&state, &session_id, &card_id).await?;
     validate_body(&req.body)?;
-    if req.line_text.trim().is_empty() {
-        return Err(bad(
-            "line_text",
-            "empty_line_text",
-            "Quoted lines must not be empty.",
-        ));
-    }
-    safe_path(&req.path)?;
+    validate_path(&req.path)?;
     if req.commit_sha.trim().is_empty() {
         return Err(bad(
             "commit_sha",
@@ -159,6 +191,29 @@ async fn create_comment(
             "end_line",
             "invalid_line_range",
             "End line must be at least start line.",
+        ));
+    }
+    let expected_lines = u64::from(req.end_line) - u64::from(req.start_line) + 1;
+    if expected_lines > u64::from(MAX_COMMENT_RANGE_LINES) {
+        return Err(bad(
+            "end_line",
+            "line_range_too_large",
+            "A comment can cover at most 200 lines.",
+        ));
+    }
+    if req.line_text.trim().is_empty() {
+        return Err(bad(
+            "line_text",
+            "empty_line_text",
+            "Quoted lines must not be empty.",
+        ));
+    }
+    let quoted_lines = u64::try_from(req.line_text.split('\n').count()).unwrap_or(u64::MAX);
+    if quoted_lines != expected_lines {
+        return Err(bad(
+            "line_text",
+            "line_text_count_mismatch",
+            "Quoted lines must match the selected line range.",
         ));
     }
     let folder_id = match req.folder_id {
@@ -192,7 +247,19 @@ async fn create_comment(
         created_at_ms: now,
         updated_at_ms: now,
     };
-    store.db().insert_review_comment(&comment).await?;
+    if !store
+        .db()
+        .insert_review_comment_capped(&comment, MAX_COMMENTS_PER_CARD)
+        .await?
+    {
+        return Err(refused(
+            "comments",
+            "too_many_comments",
+            format!(
+                "This card already has {MAX_COMMENTS_PER_CARD} comments; delete one before adding another."
+            ),
+        ));
+    }
     Ok((StatusCode::CREATED, Json(comment)))
 }
 

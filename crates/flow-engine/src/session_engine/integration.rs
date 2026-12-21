@@ -3,8 +3,6 @@
 //! integration is due, classifying how the integration loop ended, reading follow-up cards from
 //! a JSON verdict, and building the round's Integration, Regression and FollowUp cards.
 
-use std::collections::BTreeMap;
-
 use flow_contracts::{
     BoardColumn, CardId, CardKind, CardSize, FlowGraph, FlowTurnDef, FlowValue, NodeId,
     SessionCard, SessionId, StepId, StepMode,
@@ -119,23 +117,31 @@ fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
     })
 }
 
+/// Whether every selected work, regression or conflict-fix card of the current round is
+/// settled (`Done`, `Blocked` with no pending retry, or back in the `Backlog` because it was
+/// returned, sent back or deferred).
+#[must_use]
+pub fn all_settled(state: &SessionState) -> bool {
+    state.round > 0
+        && state
+            .cards
+            .iter()
+            .filter(|c| c.selected && counts_for_integration(c.kind))
+            .all(|c| is_settled(state, c))
+}
+
 /// `Some(related)` once every card selected for the current round is settled (`Done`, `Blocked`
 /// with no pending retry, or back in the `Backlog` because it was returned, sent back or
 /// deferred) and at least one went `Done` in this round; `related` are the ids of those `Done`
-/// cards, in board order. A card of kind `Integration` or `FollowUp` is never counted; cards
-/// absent from `kinds` default to `CardKind::Work`.
+/// cards, in board order. A card of kind `Integration` or `FollowUp` is never counted.
 #[must_use]
-pub fn integration_due(
-    state: &SessionState,
-    kinds: &BTreeMap<CardId, CardKind>,
-) -> Option<Vec<CardId>> {
+pub fn integration_due(state: &SessionState) -> Option<Vec<CardId>> {
     if state.round == 0 {
         return None;
     }
     let mut related = Vec::new();
     for card in &state.cards {
-        let kind = kinds.get(&card.id).copied().unwrap_or(CardKind::Work);
-        if !card.selected || !counts_for_integration(kind) {
+        if !card.selected || !counts_for_integration(card.kind) {
             continue;
         }
         if !is_settled(state, card) {
@@ -255,6 +261,7 @@ fn blank_card(
         folder_commits: None,
         kind: Some(kind),
         related_card_ids: None,
+        chosen_for_round: None,
     }
 }
 
@@ -488,8 +495,18 @@ mod tests {
         };
         let impl_turn = turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?;
         let pre = SessionState::new(vec![impl_turn.clone()], std::num::NonZeroU32::MIN);
-        assert_eq!(integration_due(&pre, &BTreeMap::new()), None);
+        assert_eq!(integration_due(&pre), None);
 
+        let card_kind = |code: &str, kind: CardKind| EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new(format!("crd_{code}")),
+                code: code.to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::Backlog,
+                selected: true,
+                kind,
+            },
+        };
         // Mixed board in round 1: A (Done), B (Blocked), C (returned), D (sent back),
         // E (deferred on D), R (Regression Done), I (Integration InProgress), F (FollowUp Backlog).
         let cards = [
@@ -498,15 +515,10 @@ mod tests {
             card("C", &[]),
             card("D", &[]),
             card("E", &["D"]),
-            card("R", &[]),
-            card("I", &[]),
-            card("F", &[]),
+            card_kind("R", CardKind::Regression),
+            card_kind("I", CardKind::Integration),
+            card_kind("F", CardKind::FollowUp),
         ];
-        let kinds = BTreeMap::from([
-            (CardId::new("crd_R"), CardKind::Regression),
-            (CardId::new("crd_I"), CardKind::Integration),
-            (CardId::new("crd_F"), CardKind::FollowUp),
-        ]);
         let mut s = sess(vec![impl_turn], &cards)?;
         for c in ["A", "R", "D"] {
             s = pass(s, &key("impl", Some(c), 1)?)?;
@@ -526,7 +538,7 @@ mod tests {
             ],
         )?;
         let expected = Some(vec![CardId::new("crd_A"), CardId::new("crd_R")]);
-        assert_eq!(integration_due(&s, &kinds), expected);
+        assert_eq!(integration_due(&s), expected);
 
         // Unselected active card does not block; retrying Blocked card & wave-2 card DO block.
         let mut with_unselected = s.clone();
@@ -536,8 +548,9 @@ mod tests {
             depends_on_codes: Vec::new(),
             column: BoardColumn::InProgress,
             selected: false,
+            kind: CardKind::Work,
         });
-        assert_eq!(integration_due(&with_unselected, &kinds), expected);
+        assert_eq!(integration_due(&with_unselected), expected);
         let mut retrying_blocked = s.clone();
         retrying_blocked.units.insert(
             (
@@ -552,9 +565,9 @@ mod tests {
                 seq: 99,
             },
         );
-        assert_eq!(integration_due(&retrying_blocked, &kinds), None);
+        assert_eq!(integration_due(&retrying_blocked), None);
         assert_eq!(
-            integration_due(&run(s.clone(), &[card("W2", &["A"])])?, &kinds),
+            integration_due(&run(s.clone(), &[card("W2", &["A"])])?),
             None
         );
 
@@ -569,7 +582,7 @@ mod tests {
             if active_col != BoardColumn::Backlog {
                 active = run(active, &[mv("W", active_col)])?;
             }
-            assert_eq!(integration_due(&active, &kinds), None, "{active_col:?}");
+            assert_eq!(integration_due(&active), None, "{active_col:?}");
         }
 
         // Round 2: round-1 Done cards and round-2 Integration Done are ignored; new round-2 Done triggers.
@@ -581,14 +594,11 @@ mod tests {
             r2,
             &[mv("I", BoardColumn::Done), ret("C"), ret("D"), ret("E")],
         )?;
-        assert_eq!(integration_due(&r2, &kinds), None);
+        assert_eq!(integration_due(&r2), None);
         let mut r2_done = run(r2, &[card("N", &[])])?;
         r2_done = pass(r2_done, &key("impl", Some("N"), 1)?)?;
         r2_done = run(r2_done, &[mv("N", BoardColumn::Done)])?;
-        assert_eq!(
-            integration_due(&r2_done, &kinds),
-            Some(vec![CardId::new("crd_N")])
-        );
+        assert_eq!(integration_due(&r2_done), Some(vec![CardId::new("crd_N")]));
         Ok(())
     }
 

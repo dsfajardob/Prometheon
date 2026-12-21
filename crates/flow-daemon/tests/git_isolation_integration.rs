@@ -27,8 +27,8 @@ use flow_contracts::{
     Actor, AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CardMoveReason,
     CliProviderDetector, CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind,
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
-    FlowId, FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId,
-    IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
+    FlowId, FlowNode, FolderLinkStatus, GitIdentityReading, GitIdentitySource, HarnessDetection,
+    HarnessId, IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
     OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCard,
     SessionCheckpoint, SessionEvent, SessionStatus, ToolPermissions, TurnStatus, card_branch_name,
     default_ports_for_kind, ports, session_branch_name,
@@ -2257,5 +2257,114 @@ async fn workspace_run_start_probe_keeps_git_status_clean() -> TestResult {
     }
 
     assert_eq!(checkout_state(&ws)?, before_checkout);
+    Ok(())
+}
+
+/// A project with two extra ReadWrite linked folders (one Git, one non-Git): starting and
+/// finishing a run writes nothing into either non-root folder (no `.prometheon` entry, clean
+/// `git status --porcelain -uall`, and byte-identical `.git/info/exclude`), while their
+/// branch, Git, and link facts remain populated.
+#[tokio::test]
+async fn run_start_writes_nothing_into_non_root_linked_folders() -> TestResult {
+    if !isolated_git("run_start_writes_nothing_into_non_root_linked_folders")? {
+        return Ok(());
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, extra_git, extra_plain) = (
+        user_repo(&root, true)?,
+        root.join("extra_git"),
+        root.join("extra_plain"),
+    );
+    for dir in [&extra_git, &extra_plain] {
+        std::fs::create_dir_all(dir)?;
+    }
+    for args in [
+        &["init", "-q", "-b", "develop"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&extra_git, args)?;
+    }
+    std::fs::write(extra_git.join("README.md"), "linked\n")?;
+    git(&extra_git, &["add", "README.md"])?;
+    git(&extra_git, &["commit", "-q", "-m", "init"])?;
+    let exclude = extra_git.join(".git/info/exclude");
+    let before_exclude = std::fs::read(&exclude)?;
+
+    let cli = root.join("hermes");
+    std::fs::write(&cli, "#!/bin/sh\necho done\n")?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
+    let project: Project = serde_json::from_value(
+        send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            Some(json!({ "name": "L", "description": "", "root_path": ws })),
+        )
+        .await?
+        .1,
+    )?;
+    let uri = format!("/api/projects/{}/folders", project.id);
+    for (label, path) in [("extra-git", &extra_git), ("extra-plain", &extra_plain)] {
+        let body = json!({ "path": path, "label": label, "is_primary_output": false, "access": "ReadWrite", "description": "" });
+        let (status, linked) = send(&d, Method::POST, &uri, Some(body)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{linked}");
+    }
+
+    let worker = agent(&d, "Hermes", "hermes-default", "Worker").await?;
+    let details = run_to_end(&d, &ws, flow_of(&[worker])).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+
+    assert!(ws.join(".prometheon").is_dir());
+    for dir in [&extra_git, &extra_plain] {
+        assert!(
+            std::fs::symlink_metadata(dir.join(".prometheon")).is_err(),
+            "{}",
+            dir.display()
+        );
+    }
+    assert_eq!(git(&extra_git, &["status", "--porcelain", "-uall"])?, "");
+    assert_eq!(std::fs::read(&exclude)?, before_exclude);
+
+    let (status, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refreshed: Project = serde_json::from_value(body)?;
+    for (path, is_git, branch, link_status) in [
+        (&ws, true, Some("main"), FolderLinkStatus::Ready),
+        (&extra_git, true, Some("develop"), FolderLinkStatus::Ready),
+        (&extra_plain, false, None, FolderLinkStatus::NonGit),
+    ] {
+        let f = refreshed
+            .linked_folders
+            .iter()
+            .find(|f| f.path == *path)
+            .ok_or("missing folder")?;
+        assert!(f.is_writable_on_disk, "{f:?}");
+        assert_eq!(f.is_git_repo, Some(is_git), "{f:?}");
+        assert_eq!(f.git_branch.as_deref(), branch, "{f:?}");
+        assert_eq!(f.link_status, Some(link_status), "{f:?}");
+    }
+    assert!(std::fs::symlink_metadata(extra_git.join(".prometheon")).is_err());
+    assert!(std::fs::symlink_metadata(extra_plain.join(".prometheon")).is_err());
+    assert_eq!(std::fs::read(&exclude)?, before_exclude);
+
+    d.shutdown().await;
     Ok(())
 }

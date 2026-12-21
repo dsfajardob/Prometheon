@@ -1094,6 +1094,9 @@ function parseFlowNodeUiMeta(value: unknown, field: string): FlowNodeUiMeta {
     ...(rec.owned_paths !== undefined
       ? { owned_paths: rec.owned_paths === null ? null : expectStringArray(rec.owned_paths, `${field}.owned_paths`) }
       : {}),
+    ...(rec.stops_yolo !== undefined
+      ? { stops_yolo: expectNullableBoolean(rec.stops_yolo, `${field}.stops_yolo`) }
+      : {}),
   };
 }
 
@@ -1625,6 +1628,20 @@ function parseValidationError(value: unknown, field: string): ValidationError {
         pattern: expectString(
           payload.pattern,
           `${field}.InvalidOutputGlob.pattern`,
+        ),
+      },
+    };
+  }
+  if (Object.hasOwn(rec, 'InvalidStopsYolo')) {
+    const payload = expectRecord(
+      rec.InvalidStopsYolo,
+      `${field}.InvalidStopsYolo`,
+    );
+    return {
+      InvalidStopsYolo: {
+        node_id: expectString(
+          payload.node_id,
+          `${field}.InvalidStopsYolo.node_id`,
         ),
       },
     };

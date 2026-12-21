@@ -40,6 +40,7 @@ import {
   deriveDefaultStepOutputName,
   turnRoundFlowEngine,
 } from './flowEngineClass';
+import { mayCarryStopsYolo } from './reviewAdvisers';
 import {
   detectLoopExecutionGroups,
   ESTIMATED_NODE_CARD_WIDTH,
@@ -189,6 +190,7 @@ export interface FlowGraphStoreState {
   readonly addNode: (node: FlowNode) => void;
   readonly updateNode: (updated: FlowNode) => void;
   readonly setNodeEnabled: (nodeId: NodeId, enabled: boolean) => void;
+  readonly setNodeStopsYolo: (nodeId: NodeId, stops: boolean) => void;
   readonly updateNodePosition: (nodeId: NodeId, position: NodePosition) => void;
   readonly updateNodePositions: (
     updates: readonly NodePositionUpdate[],
@@ -1584,6 +1586,34 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           undoStack: [...state.undoStack.slice(-14), snapshot],
           redoStack: [],
         };
+      });
+    },
+
+    setNodeStopsYolo(nodeId: NodeId, stops: boolean): void {
+      set((state) => {
+        const target = state.nodes.find((node) => node.id === nodeId);
+        if (target === undefined || !('Agent' in target.kind)) {
+          return state;
+        }
+        const snapshot = buildFlowGraph(state);
+        if (!mayCarryStopsYolo(snapshot, target)) {
+          return state;
+        }
+        if (target.ui_meta?.stops_yolo === stops) {
+          return state;
+        }
+        const nextNodes = state.nodes.map((node) =>
+          node.id === nodeId
+            ? {
+                ...node,
+                ui_meta: {
+                  ...(node.ui_meta ?? {}),
+                  stops_yolo: stops,
+                },
+              }
+            : node,
+        );
+        return commitNodeGraphMutation(state, nextNodes, snapshot);
       });
     },
 

@@ -2046,3 +2046,145 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
   });
 });
+
+describe('BOARD-06: held Backlog card return, two-step commit delete, and 422 refusals', () => {
+  type FetchStub = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+  const S = 'ses_b06';
+  const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  const urlOf = (input: RequestInfo | URL): string => (typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+  const sessionOf = (cards: readonly ReturnType<typeof makeCard>[]): Session =>
+    makeSession({ id: S, project_id: 'prj_01JCALCULADORA', project_name: 'calculadora', status: 'Running', cards: [...cards] });
+  const inputValue = (el: HTMLElement): string => {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
+    throw new Error('expected input or textarea');
+  };
+  function LiveBoard(): ReactElement | null {
+    const live = useSessionStore((state) => state.sessions.find((s) => s.id === S));
+    return live === undefined ? null : (
+      <BoardView session={live} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['board']} onSelectTurn={() => undefined} onOpenView={() => undefined} onAddTurn={() => undefined} />
+    );
+  }
+  function stubDaemon(handler: FetchStub): Mock<FetchStub> {
+    const spy = vi.fn<FetchStub>(handler);
+    vi.stubGlobal('fetch', spy);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4310'), connectSessionEvents: () => () => {} });
+    return spy;
+  }
+
+  beforeEach(() => { useSessionStore.getState().reset(); useProjectStore.setState({ projects: [makeStarterProject()] }); });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); useProjectStore.getState().reset(); });
+
+  it('keeps chosen_for_round in the parser, shows only Take out of this round while held, and restores Edit and Delete once returned', async () => {
+    const heldCard = makeCard({ id: 'crd_a', session_id: S, code: 'K-1', column: 'Backlog', chosen_for_round: true });
+    const freeCard = makeCard({ id: 'crd_b', session_id: S, code: 'K-2', column: 'Backlog' });
+    const releasedCard = makeCard({ id: 'crd_a', session_id: S, code: 'K-1', column: 'Backlog' });
+    let returnCalls = 0;
+    const spy = stubDaemon((input, init) => {
+      const url = urlOf(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.endsWith(`/api/sessions/${S}`)) return Promise.resolve(json(sessionOf([heldCard, freeCard])));
+      if (method === 'POST' && url.endsWith(`/api/sessions/${S}/cards/crd_a/return`)) {
+        returnCalls += 1;
+        return Promise.resolve(returnCalls === 1
+          ? json({ status: 422, detail: 'Validation failed', fields: [{ field: 'comment', code: 'too_long', message: 'Text must be at most 4000 characters' }] }, 422)
+          : json(sessionOf([releasedCard, freeCard])));
+      }
+      return Promise.resolve(json([]));
+    });
+
+    const client = useSessionStore.getState().client;
+    if (client === null) throw new Error('expected client');
+    const fetched = await client.getSession(S);
+    expect(fetched.cards[0]?.chosen_for_round).toBe(true);
+    expect(fetched.cards[1] !== undefined && 'chosen_for_round' in fetched.cards[1]).toBe(false);
+
+    useSessionStore.getState().setSessions([fetched]);
+    render(<LiveBoard />);
+
+    fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
+    expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual(['Take out of this round']);
+    expect(screen.queryByTestId('board-edit-K-1')).toBeNull();
+    expect(screen.queryByTestId('board-delete-K-1')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('board-return-K-1'));
+    fireEvent.change(await screen.findByTestId('board-return-comment'), { target: { value: 'Hold off for next round' } });
+    fireEvent.click(screen.getByTestId('board-return-submit'));
+    expect((await screen.findByTestId('board-return-error')).textContent).toBe('Text must be at most 4000 characters');
+    expect(screen.getByTestId('board-return-dialog')).toBeTruthy();
+    expect(inputValue(screen.getByTestId('board-return-comment'))).toBe('Hold off for next round');
+
+    fireEvent.click(screen.getByTestId('board-return-submit'));
+    await waitFor(() => { expect(screen.queryByTestId('board-return-dialog')).toBeNull(); });
+    expect(document.activeElement).toBe(screen.getByTestId('board-card-menu-K-1'));
+    expect(spy.mock.calls.some(([input, init]) => init?.method === 'POST' && urlOf(input).endsWith(`/api/sessions/${S}/cards/crd_a/return`))).toBe(true);
+
+    fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
+    expect(screen.getByTestId('board-edit-K-1')).toBeTruthy();
+    expect(screen.getByTestId('board-delete-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-return-K-1')).toBeNull();
+  });
+
+  it('deletes in two steps on card_has_commits, cancels without deleting, and sends confirm_delete_commits=true second', async () => {
+    const cardA = makeCard({ id: 'crd_a', session_id: S, code: 'K-1', column: 'Backlog' });
+    const deleted: string[] = [];
+    stubDaemon((input, init) => {
+      const url = urlOf(input);
+      if (init?.method !== 'DELETE') return Promise.resolve(json([]));
+      deleted.push(url);
+      if (!url.includes('confirm_delete_commits=true')) {
+        return Promise.resolve(json({ status: 409, detail: "Card K-1's branch holds 2 commit(s) not in the session", fields: [{ field: 'card_id', code: 'card_has_commits', message: "Card K-1's branch holds 2 commit(s) not in the session" }] }, 409));
+      }
+      return Promise.resolve(json(sessionOf([])));
+    });
+
+    useSessionStore.getState().setSessions([sessionOf([cardA])]);
+    render(<LiveBoard />);
+
+    fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
+    fireEvent.click(screen.getByTestId('board-delete-K-1'));
+    fireEvent.click(screen.getByTestId('board-delete-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('board-delete-dialog').textContent).toContain('commits and uncommitted work will be lost'); });
+    expect(screen.getByTestId('board-delete-dialog').contains(document.activeElement)).toBe(true);
+
+    fireEvent.click(screen.getByTestId('board-delete-cancel'));
+    expect(screen.queryByTestId('board-delete-dialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('board-card-menu-K-1'));
+    expect(screen.getByTestId('board-card-K-1')).toBeTruthy();
+    expect(deleted).toEqual([`http://127.0.0.1:4310/api/sessions/${S}/cards/crd_a`]);
+
+    deleted.length = 0;
+    fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
+    fireEvent.click(screen.getByTestId('board-delete-K-1'));
+    fireEvent.click(screen.getByTestId('board-delete-confirm'));
+    await waitFor(() => { expect(screen.getByTestId('board-delete-dialog').textContent).toContain('commits and uncommitted work will be lost'); });
+    fireEvent.click(screen.getByTestId('board-delete-confirm'));
+    await waitFor(() => { expect(screen.queryByTestId('board-delete-dialog')).toBeNull(); });
+    expect(screen.queryByTestId('board-card-K-1')).toBeNull();
+    expect(deleted).toEqual([
+      `http://127.0.0.1:4310/api/sessions/${S}/cards/crd_a`,
+      `http://127.0.0.1:4310/api/sessions/${S}/cards/crd_a?confirm_delete_commits=true`,
+    ]);
+  });
+
+  it.each([
+    ['field message', { status: 422, detail: 'Card update validation failed', fields: [{ field: 'title', code: 'forbidden_secret', message: 'Remove the secret value before saving.' }] }, 'Remove the secret value before saving.', 'forbidden_secret'],
+    ['detail fallback', { status: 422, detail: 'Text must be at most 300 characters', fields: [] }, 'Text must be at most 300 characters', 'too_long'],
+  ])('shows a 422 sentence (%s) in the edit dialog and keeps what the person typed', async (_label, payload, expected, forbiddenCode) => {
+    const cardA = makeCard({ id: 'crd_a', session_id: S, code: 'K-1', column: 'Backlog' });
+    stubDaemon((_input, init) => Promise.resolve(init?.method === 'PATCH' ? json(payload, 422) : json([])));
+
+    useSessionStore.getState().setSessions([sessionOf([cardA])]);
+    render(<LiveBoard />);
+
+    fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
+    fireEvent.click(screen.getByTestId('board-edit-K-1'));
+    fireEvent.change(screen.getByPlaceholderText('Card title...'), { target: { value: 'Draft with disallowed text' } });
+    fireEvent.click(screen.getByTestId('card-edit-save'));
+
+    const err = await screen.findByTestId('card-edit-error');
+    expect(err.textContent).toBe(expected);
+    expect(err.textContent).not.toContain(forbiddenCode);
+    expect(screen.getByTestId('card-edit-dialog')).toBeTruthy();
+    expect(inputValue(screen.getByPlaceholderText('Card title...'))).toBe('Draft with disallowed text');
+  });
+});

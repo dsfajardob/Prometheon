@@ -1808,4 +1808,45 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('code-node-output-pill-code_sh').textContent).toBe('cards');
     expect(screen.queryByTestId('code-node-unreviewed-badge-code_sh')).toBeNull();
   });
+
+  it('shows the Stops YOLO switch only on a review adviser, defaults on when absent, and calls onStopsYoloChange', () => {
+    const ConfigEditor = agentNodePlugin.ConfigEditorComponent;
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) return;
+
+    const node = agentNodePlugin.createDefaultNode('adviser_node', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const onStopsYoloChange = vi.fn<(stops: boolean) => void>();
+
+    // Non-adviser: switch is absent.
+    const { rerender } = render(
+      <ConfigEditor node={node} onChange={onChange} isReviewAdviser={false} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    expect(screen.queryByTestId('agent-node-stops-yolo-switch')).toBeNull();
+
+    // Adviser with stops_yolo absent: switch is rendered and defaults to on.
+    rerender(
+      <ConfigEditor node={node} onChange={onChange} isReviewAdviser={true} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    const toggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Stops YOLO when it rejects' });
+    expect(toggle.checked).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    const describedById = toggle.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    expect(document.getElementById(describedById ?? '')?.textContent).toContain('YOLO');
+
+    fireEvent.click(toggle);
+    expect(onStopsYoloChange).toHaveBeenCalledWith(false);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Adviser with stops_yolo=false renders off and toggles back on.
+    const softNode: FlowNode = { ...node, ui_meta: { ...(node.ui_meta ?? {}), stops_yolo: false } };
+    rerender(
+      <ConfigEditor node={softNode} onChange={onChange} isReviewAdviser={true} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    const softToggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Stops YOLO when it rejects' });
+    expect(softToggle.checked).toBe(false);
+    fireEvent.click(softToggle);
+    expect(onStopsYoloChange).toHaveBeenCalledWith(true);
+  });
 });

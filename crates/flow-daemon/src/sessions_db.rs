@@ -11,12 +11,12 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
+    Actor, AgentProfile, AgentRuntimeConfig, AssetHandle, AttemptEnd, AttentionItem, AttentionKind,
     Blake3Hash, BoardColumn, CardExecutionState, CardId, CreateSessionTurnInput, EventStore,
-    GateDecisionRecord, GateId, NewEvent, NodeId, OpenGate, ProjectId, ProjectSpecStatus,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentSide,
-    ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint, SessionEvent,
-    SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
+    GateDecision, GateDecisionRecord, GateId, GateKind, NewEvent, NodeId, OpenGate, ProjectId,
+    ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+    ReviewCommentSide, ReviewCommentState, RunId, Session, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TokenUsage,
     TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus, generate_prefixed_ulid, now_utc_ms,
     session_runtime::CutRunRecord,
 };
@@ -177,8 +177,26 @@ pub const fn keeps_ended_status(session: &Session) -> bool {
     }
 }
 
-/// Why `gate` no longer waits for a decision although its row is open: its session ended or
-/// its turn was deleted. `None` while it still holds the session.
+/// Why an `ApproveCard` gate naming a card no longer holds `session`: its card was deleted or
+/// is no longer in Human Review.
+#[must_use]
+pub fn card_gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
+    if gate.kind != GateKind::ApproveCard {
+        return None;
+    }
+    let id = gate.card_id.as_ref()?;
+    match session.cards.iter().find(|c| &c.id == id) {
+        None => Some("Closed: its card was deleted"),
+        Some(c) if c.column != BoardColumn::HumanReview => {
+            Some("Closed: its card left Human Review")
+        }
+        Some(_) => None,
+    }
+}
+
+/// Why `gate` no longer waits for a decision although its row is open: its session ended,
+/// its turn was deleted, or (for a card review gate) its card is gone or left Human Review.
+/// `None` while it still holds the session.
 #[must_use]
 pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str> {
     let ended = match session.status {
@@ -202,7 +220,7 @@ pub fn gate_closed_by(session: &Session, gate: &OpenGate) -> Option<&'static str
     } else if turn_gone {
         Some("Closed: its turn was deleted")
     } else {
-        None
+        card_gate_closed_by(session, gate)
     }
 }
 
@@ -571,12 +589,15 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
 }
 
 /// The JSON a session is stored as: without what a read derives (active nodes, each turn's
-/// card progress), whoever filled it on the copy written.
+/// card progress, each card's round-selection mark), whoever filled it on the copy written.
 fn stored_session_json(session: &Session) -> serde_json::Result<String> {
     let mut stored = session.clone();
     stored.active_nodes = None;
     for turn in &mut stored.turns {
         turn.card_progress = None;
+    }
+    for card in &mut stored.cards {
+        card.chosen_for_round = None;
     }
     serde_json::to_string(&stored)
 }
@@ -1064,7 +1085,16 @@ impl WorkspaceDb {
         if let Some(gate) = gate {
             insert_gate(&mut tx, gate).await?;
         }
-        close_stale_gates(&mut tx, &session).await?;
+        if close_stale_gates(&mut tx, &mut session).await? {
+            let session_json = stored_session_json(&session)?;
+            sqlx::query("UPDATE sessions SET status = ?1, session_json = ?2 WHERE id = ?3")
+                .bind(session_status_to_str(session.status))
+                .bind(&session_json)
+                .bind(session.id.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
+        delete_removed_card_rows(&mut tx, &session).await?;
         tx.commit().await?;
         stored.iter().for_each(|event| log.announce(event));
         Ok(Some(session))
@@ -1261,32 +1291,37 @@ impl WorkspaceDb {
 
     /// Inserts a new inline diff review comment into `review_comments`.
     pub async fn insert_review_comment(&self, comment: &ReviewComment) -> Result<(), DaemonError> {
-        sqlx::query(
-            "INSERT INTO review_comments (
-                id, session_id, card_id, folder_id, commit_sha, path, side,
-                start_line, end_line, line_text, body, state, developer_answer,
-                anchor_status, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        let mut conn = self.pool().acquire().await?;
+        insert_review_comment_on(&mut conn, comment).await
+    }
+
+    /// Inserts a new inline diff review comment if the card currently holds fewer than
+    /// `max_per_card` comments, in one transaction. Returns `Ok(true)` when inserted and
+    /// `Ok(false)` when the card is already at the cap.
+    pub async fn insert_review_comment_capped(
+        &self,
+        comment: &ReviewComment,
+        max_per_card: u64,
+    ) -> Result<bool, DaemonError> {
+        // The count is read before the insert, so the write lock is taken first: a deferred
+        // transaction that reads and then writes fails with SQLITE_BUSY_SNAPSHOT when another
+        // writer (a running session) commits in between.
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
         )
-        .bind(comment.id.as_str())
         .bind(comment.session_id.as_str())
         .bind(comment.card_id.as_str())
-        .bind(&comment.folder_id)
-        .bind(&comment.commit_sha)
-        .bind(&comment.path)
-        .bind(review_comment_side_to_str(comment.side))
-        .bind(i64::from(comment.start_line))
-        .bind(i64::from(comment.end_line))
-        .bind(&comment.line_text)
-        .bind(&comment.body)
-        .bind(review_comment_state_to_str(comment.state))
-        .bind(comment.developer_answer.as_deref())
-        .bind(review_comment_anchor_status_to_str(comment.anchor_status))
-        .bind(comment.created_at_ms)
-        .bind(comment.updated_at_ms)
-        .execute(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
-        Ok(())
+        let count = u64::try_from(count)
+            .map_err(|_| DaemonError::Database(format!("negative count: {count}")))?;
+        if count >= max_per_card {
+            return Ok(false);
+        }
+        insert_review_comment_on(&mut tx, comment).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Updates a review comment's `body` and/or `state`, returning the updated row or `None` if
@@ -1389,17 +1424,14 @@ impl WorkspaceDb {
         card_id: &CardId,
         updated_at_ms: i64,
     ) -> Result<u64, DaemonError> {
-        let result = sqlx::query(
-            "UPDATE review_comments
-             SET state = 'Open', updated_at_ms = ?3
-             WHERE session_id = ?1 AND card_id = ?2 AND state = 'Draft'",
+        let mut conn = self.pool().acquire().await?;
+        promote_draft_review_comments_on(
+            &mut conn,
+            session_id.as_str(),
+            card_id.as_str(),
+            updated_at_ms,
         )
-        .bind(session_id.as_str())
-        .bind(card_id.as_str())
-        .bind(updated_at_ms)
-        .execute(self.pool())
-        .await?;
-        Ok(result.rows_affected())
+        .await
     }
 
     /// Records a gate the driver opened; recording it again changes nothing.
@@ -1492,10 +1524,11 @@ impl WorkspaceDb {
         Ok(())
     }
 
-    /// Closes the gate `record` decides in one transaction, with its audit row and the `pending`
-    /// checkpoints a send back starts: only a gate still open at `record.version` closes (its
-    /// version grows by one). When another write came first nothing is written and the gate is
-    /// answered as it now stands, with whether it is open.
+    /// Closes the gate `record` decides in one transaction, with its audit row, the `pending`
+    /// checkpoints a send back starts, and—for a person's send back on a card gate—the promotion
+    /// of that card's draft inline review comments to Open: only a gate still open at
+    /// `record.version` closes (its version grows by one). When another write came first nothing
+    /// is written and the gate is answered as it now stands, with whether it is open.
     pub async fn decide_gate(
         &self,
         record: &GateDecisionRecord,
@@ -1505,19 +1538,20 @@ impl WorkspaceDb {
         let mut tx = self.pool().begin().await?;
         // Only the version changes in the stored gate: a run that took the gate over meanwhile
         // keeps it.
-        let updated = sqlx::query(
+        let closed_card: Option<(Option<String>,)> = sqlx::query_as(
             "UPDATE session_gates SET version = ?1, is_open = 0,
                 gate_json = json_set(gate_json, '$.version', ?1), updated_at_utc_ms = ?2
-             WHERE gate_id = ?3 AND session_id = ?4 AND is_open = 1 AND version = ?5",
+             WHERE gate_id = ?3 AND session_id = ?4 AND is_open = 1 AND version = ?5
+             RETURNING card_id",
         )
         .bind(i64::from(version.get()))
         .bind(record.decided_at_utc_ms)
         .bind(record.gate_id.as_str())
         .bind(record.session_id.as_str())
         .bind(i64::from(record.version.get()))
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if updated.rows_affected() == 0 {
+        let Some((card_id,)) = closed_card else {
             let now: Option<(String, bool)> =
                 sqlx::query_as("SELECT gate_json, is_open FROM session_gates WHERE gate_id = ?1")
                     .bind(record.gate_id.as_str())
@@ -1527,7 +1561,7 @@ impl WorkspaceDb {
                 DaemonError::NotFound(format!("Gate '{}' not found", record.gate_id))
             })?;
             return Ok(Some((serde_json::from_str(&raw)?, open)));
-        }
+        };
         sqlx::query(
             "INSERT INTO session_gate_decisions (gate_id, session_id, version, decision_json,
                 decided_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1541,6 +1575,19 @@ impl WorkspaceDb {
         .await?;
         for cp in pending {
             save_checkpoint_on(&mut tx, cp).await?;
+        }
+        // Only a person's send back releases the person's drafts; the system's own leaves them.
+        if matches!(record.decision, GateDecision::SendBack { .. })
+            && record.by == Actor::User
+            && let Some(card_id) = card_id.as_deref().filter(|id| !id.is_empty())
+        {
+            promote_draft_review_comments_on(
+                &mut tx,
+                record.session_id.as_str(),
+                card_id,
+                record.decided_at_utc_ms,
+            )
+            .await?;
         }
         tx.commit().await?;
         Ok(None)
@@ -1636,23 +1683,39 @@ async fn insert_gate(conn: &mut SqliteConnection, gate: &OpenGate) -> Result<(),
     Ok(())
 }
 
-/// Closes the open gates of `session` that no longer hold it (its turn was deleted or the
-/// session ended), each with a note of why, so "Needs you" drops them and a decision on one
-/// answers 409.
+/// Closes the open gates of `session` that no longer hold it (its turn was deleted, its card
+/// left Human Review or was deleted, or the session ended), each with a note of why, so
+/// "Needs you" drops them and a decision on one answers 409. When closing a card's gate leaves
+/// its turn with no open gate, releases the turn and session status from waiting on it (`true`
+/// when `session` changed).
 async fn close_stale_gates(
     conn: &mut SqliteConnection,
-    session: &Session,
-) -> Result<(), DaemonError> {
+    session: &mut Session,
+) -> Result<bool, DaemonError> {
     let rows: Vec<(String,)> =
         sqlx::query_as("SELECT gate_json FROM session_gates WHERE session_id = ?1 AND is_open = 1")
             .bind(session.id.as_str())
             .fetch_all(&mut *conn)
             .await?;
+    let mut closed_card_turns = BTreeSet::new();
+    let mut closed_cards = BTreeSet::new();
+    let mut open_turns = BTreeSet::new();
     for (raw,) in rows {
         let gate: OpenGate = serde_json::from_str(&raw)?;
         let Some(note) = gate_closed_by(session, &gate) else {
+            if let Some(turn_id) = gate.turn_id {
+                open_turns.insert(turn_id);
+            }
             continue;
         };
+        if gate.kind == GateKind::ApproveCard
+            && let Some(card_id) = gate.card_id.clone()
+        {
+            closed_cards.insert(card_id);
+            if let Some(turn_id) = gate.turn_id.clone() {
+                closed_card_turns.insert(turn_id);
+            }
+        }
         let closed = OpenGate {
             version: gate.version.saturating_add(1),
             closed_note: Some(note.to_owned()),
@@ -1668,6 +1731,167 @@ async fn close_stale_gates(
         .bind(closed.gate_id.as_str())
         .execute(&mut *conn)
         .await?;
+    }
+    let ended = matches!(
+        session.status,
+        SessionStatus::Completed
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Cancelled
+            | SessionStatus::Failed
+    );
+    if ended || (closed_card_turns.is_empty() && closed_cards.is_empty()) {
+        return Ok(false);
+    }
+    let mut changed = false;
+    if let Some(blocked) = &mut session.blocked_by {
+        let before = blocked.len();
+        blocked.retain(|id| {
+            !closed_cards.contains(id)
+                || session.cards.iter().any(|c| {
+                    &c.id == id && !matches!(c.column, BoardColumn::Backlog | BoardColumn::Done)
+                })
+        });
+        changed |= blocked.len() != before;
+        if blocked.is_empty() {
+            session.blocked_by = None;
+        }
+    }
+    let driving = session.pause_reason.is_none()
+        && session.status != SessionStatus::Pausing
+        && session.launch_snapshot.is_some()
+        && !finished_by_user(session);
+    let released_to = if driving {
+        TurnStatus::Running
+    } else {
+        TurnStatus::Pending
+    };
+    for turn in &mut session.turns {
+        if closed_card_turns.contains(&turn.id)
+            && !open_turns.contains(&turn.id)
+            && turn.status == TurnStatus::WaitingForYou
+            && check_failed(turn).is_none()
+        {
+            apply_turn_status_transition(turn, released_to, session.updated_at_utc_ms);
+            changed = true;
+        }
+    }
+    let held = session.pause_reason.is_some()
+        || session.status == SessionStatus::Pausing
+        || finished_by_user(session);
+    if !held {
+        let computed = compute_session_status(&session.turns, &session.cards);
+        let blocked = session.blocked_by.as_ref().is_some_and(|b| !b.is_empty());
+        let next = if blocked {
+            SessionStatus::BlockedNeedsYou
+        } else if session.launch_snapshot.is_some() && computed == SessionStatus::Completed {
+            SessionStatus::Running
+        } else {
+            computed
+        };
+        if next != session.status {
+            session.status = next;
+            changed = true;
+        }
+    }
+    if changed {
+        let active = [
+            TurnStatus::Pending,
+            TurnStatus::Running,
+            TurnStatus::WaitingForYou,
+        ];
+        session.active_turn_id = session
+            .turns
+            .iter()
+            .find(|t| active.contains(&t.status))
+            .map(|t| t.id.clone());
+    }
+    Ok(changed)
+}
+
+/// Inserts one review comment on `conn`, inside a caller's transaction or on its own.
+async fn insert_review_comment_on(
+    conn: &mut SqliteConnection,
+    comment: &ReviewComment,
+) -> Result<(), DaemonError> {
+    sqlx::query(
+        "INSERT INTO review_comments (
+            id, session_id, card_id, folder_id, commit_sha, path, side,
+            start_line, end_line, line_text, body, state, developer_answer,
+            anchor_status, created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+    )
+    .bind(comment.id.as_str())
+    .bind(comment.session_id.as_str())
+    .bind(comment.card_id.as_str())
+    .bind(&comment.folder_id)
+    .bind(&comment.commit_sha)
+    .bind(&comment.path)
+    .bind(review_comment_side_to_str(comment.side))
+    .bind(i64::from(comment.start_line))
+    .bind(i64::from(comment.end_line))
+    .bind(&comment.line_text)
+    .bind(&comment.body)
+    .bind(review_comment_state_to_str(comment.state))
+    .bind(comment.developer_answer.as_deref())
+    .bind(review_comment_anchor_status_to_str(comment.anchor_status))
+    .bind(comment.created_at_ms)
+    .bind(comment.updated_at_ms)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Promotes every `Draft` review comment of `(session_id, card_id)` to `Open` on `conn`.
+async fn promote_draft_review_comments_on(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    card_id: &str,
+    updated_at_ms: i64,
+) -> Result<u64, DaemonError> {
+    let result = sqlx::query(
+        "UPDATE review_comments
+         SET state = 'Open', updated_at_ms = ?3
+         WHERE session_id = ?1 AND card_id = ?2 AND state = 'Draft'",
+    )
+    .bind(session_id)
+    .bind(card_id)
+    .bind(updated_at_ms)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Deletes `review_comments` and `card_file_views` rows belonging to cards no longer on
+/// `session`, inside the caller's transaction.
+async fn delete_removed_card_rows(
+    conn: &mut SqliteConnection,
+    session: &Session,
+) -> Result<(), DaemonError> {
+    let present: HashSet<&str> = session.cards.iter().map(|c| c.id.as_str()).collect();
+    for (select, delete) in [
+        (
+            "SELECT DISTINCT card_id FROM review_comments WHERE session_id = ?1",
+            "DELETE FROM review_comments WHERE session_id = ?1 AND card_id = ?2",
+        ),
+        (
+            "SELECT DISTINCT card_id FROM card_file_views WHERE session_id = ?1",
+            "DELETE FROM card_file_views WHERE session_id = ?1 AND card_id = ?2",
+        ),
+    ] {
+        let card_ids: Vec<(String,)> = sqlx::query_as(select)
+            .bind(session.id.as_str())
+            .fetch_all(&mut *conn)
+            .await?;
+        for (card_id,) in card_ids {
+            if !present.contains(card_id.as_str()) {
+                sqlx::query(delete)
+                    .bind(session.id.as_str())
+                    .bind(&card_id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
     }
     Ok(())
 }
@@ -1834,6 +2058,7 @@ mod tests {
             folder_commits: None,
             kind: None,
             related_card_ids: None,
+            chosen_for_round: None,
         }
     }
 
@@ -1988,12 +2213,15 @@ mod tests {
             let progress = flow_contracts::TurnCardProgress { moved_on, selected };
             turn.card_progress = Some(progress);
         }
+        for card in &mut filled.cards {
+            card.chosen_for_round = Some(true);
+        }
         (db.update_session(&filled, shrunk.updated_at_utc_ms).await?).ok_or("no session")?;
         let raw: String = sqlx::query_scalar("SELECT session_json FROM sessions WHERE id = ?1")
             .bind(sid.as_str())
             .fetch_one(db.pool())
             .await?;
-        for key in ["active_nodes", "card_progress"] {
+        for key in ["active_nodes", "card_progress", "chosen_for_round"] {
             assert!(!raw.contains(key), "{key} in {raw}");
         }
 
@@ -2177,6 +2405,293 @@ mod tests {
         assert!(db.delete_session(&sid).await?);
         assert!(ro.list_review_comments(&sid, &card_a).await?.is_empty());
         assert!(ro.list_review_comments(&sid, &card_b).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn decide_gate_promotes_drafts_in_same_commit_and_ignores_stale_or_non_user_send_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let sid = SessionId::generate();
+        let (card_a, card_b) = (CardId::generate(), CardId::generate());
+        let make_comment = |card_id: &CardId, state: ReviewCommentState| ReviewComment {
+            id: ReviewCommentId::generate(),
+            session_id: sid.clone(),
+            card_id: card_id.clone(),
+            folder_id: "fld_1".to_owned(),
+            commit_sha: "aaa111".to_owned(),
+            path: "src/app.rs".to_owned(),
+            side: ReviewCommentSide::New,
+            start_line: 1,
+            end_line: 1,
+            line_text: "fn main() {}".to_owned(),
+            body: "Note".to_owned(),
+            state,
+            developer_answer: None,
+            anchor_status: ReviewCommentAnchorStatus::Anchored,
+            created_at_ms: 100,
+            updated_at_ms: 100,
+        };
+        let draft_a = make_comment(&card_a, ReviewCommentState::Draft);
+        let resolved_a = make_comment(&card_a, ReviewCommentState::Resolved);
+        let draft_b = make_comment(&card_b, ReviewCommentState::Draft);
+        for c in [&draft_a, &resolved_a, &draft_b] {
+            db.insert_review_comment(c).await?;
+        }
+        let open_card_gate = |gid: &str| OpenGate {
+            gate_id: GateId::new(gid),
+            session_id: sid.clone(),
+            kind: flow_contracts::GateKind::ApproveCard,
+            version: NonZeroU32::MIN,
+            prompt: "Review".to_owned(),
+            turn_id: None,
+            card_id: Some(card_a.clone()),
+            node_id: None,
+            opened_at_utc_ms: 100,
+            closed_note: None,
+            run_id: None,
+            sends_back: None,
+        };
+        let g1 = open_card_gate("gat_1");
+        db.open_gate(&g1).await?;
+
+        // Stale version on a person's send back promotes nothing.
+        let stale = GateDecisionRecord {
+            gate_id: g1.gate_id.clone(),
+            session_id: sid.clone(),
+            version: NonZeroU32::MIN.saturating_add(1),
+            decision: GateDecision::SendBack {
+                note: String::new(),
+            },
+            by: Actor::User,
+            decided_at_utc_ms: 200,
+        };
+        assert!(matches!(
+            db.decide_gate(&stale, &[]).await?,
+            Some((_, true))
+        ));
+        assert_eq!(db.count_open_review_comments(&sid, &card_a).await?, 0);
+
+        // System send back closes the gate but leaves drafts untouched.
+        let system_sb = GateDecisionRecord {
+            version: NonZeroU32::MIN,
+            by: Actor::System,
+            decided_at_utc_ms: 210,
+            ..stale.clone()
+        };
+        assert!(db.decide_gate(&system_sb, &[]).await?.is_none());
+        assert_eq!(db.count_open_review_comments(&sid, &card_a).await?, 0);
+
+        // User approval closes the gate but leaves drafts untouched.
+        let g2 = open_card_gate("gat_2");
+        db.open_gate(&g2).await?;
+        let approve = GateDecisionRecord {
+            gate_id: g2.gate_id.clone(),
+            session_id: sid.clone(),
+            version: NonZeroU32::MIN,
+            decision: GateDecision::Approve,
+            by: Actor::User,
+            decided_at_utc_ms: 220,
+        };
+        assert!(db.decide_gate(&approve, &[]).await?.is_none());
+        assert_eq!(db.count_open_review_comments(&sid, &card_a).await?, 0);
+
+        // User send back closes the gate, stores the decision, and promotes card_a's drafts in one commit.
+        let g3 = open_card_gate("gat_3");
+        db.open_gate(&g3).await?;
+        let user_sb = GateDecisionRecord {
+            gate_id: g3.gate_id.clone(),
+            session_id: sid.clone(),
+            version: NonZeroU32::MIN,
+            decision: GateDecision::SendBack {
+                note: String::new(),
+            },
+            by: Actor::User,
+            decided_at_utc_ms: 300,
+        };
+        assert!(db.decide_gate(&user_sb, &[]).await?.is_none());
+        let rows_a = db.list_review_comments(&sid, &card_a).await?;
+        assert!(rows_a.iter().any(|c| c.id == draft_a.id
+            && c.state == ReviewCommentState::Open
+            && c.updated_at_ms == 300));
+        assert!(
+            rows_a
+                .iter()
+                .any(|c| c.id == resolved_a.id && c.state == ReviewCommentState::Resolved)
+        );
+        let rows_b = db.list_review_comments(&sid, &card_b).await?;
+        assert_eq!(rows_b[0].state, ReviewCommentState::Draft);
+
+        // A stale repeat on the now-closed gate promotes nothing added afterwards.
+        let late_draft = make_comment(&card_a, ReviewCommentState::Draft);
+        db.insert_review_comment(&late_draft).await?;
+        assert!(matches!(
+            db.decide_gate(&user_sb, &[]).await?,
+            Some((_, false))
+        ));
+        let after = db.list_review_comments(&sid, &card_a).await?;
+        assert!(
+            after
+                .iter()
+                .any(|c| c.id == late_draft.id && c.state == ReviewCommentState::Draft)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn deleting_a_card_removes_its_comments_and_file_views_in_the_same_transaction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let sid = SessionId::generate();
+        let card_a = sample_card(&sid, "C-1", BoardColumn::Backlog);
+        let card_b = sample_card(&sid, "C-2", BoardColumn::Backlog);
+        let mut session: Session = serde_json::from_value(serde_json::json!({
+            "id": sid.as_str(),
+            "project_name": "P", "title": "S", "brief": "", "status": "Running",
+            "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName",
+            "turns": [], "cards": [], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 1
+        }))?;
+        session.cards = vec![card_a.clone(), card_b.clone()];
+        db.create_session(&session).await?;
+
+        for card_id in [&card_a.id, &card_b.id] {
+            db.insert_review_comment(&ReviewComment {
+                id: ReviewCommentId::generate(),
+                session_id: sid.clone(),
+                card_id: card_id.clone(),
+                folder_id: "fld_1".to_owned(),
+                commit_sha: "aaa111".to_owned(),
+                path: "src/app.rs".to_owned(),
+                side: ReviewCommentSide::New,
+                start_line: 1,
+                end_line: 1,
+                line_text: "fn main() {}".to_owned(),
+                body: "Keep".to_owned(),
+                state: ReviewCommentState::Draft,
+                developer_answer: None,
+                anchor_status: ReviewCommentAnchorStatus::Anchored,
+                created_at_ms: 10,
+                updated_at_ms: 10,
+            })
+            .await?;
+            db.set_card_file_views(
+                &sid,
+                card_id,
+                "fld_1",
+                &[flow_contracts::ViewedFile {
+                    path: "src/app.rs".to_owned(),
+                    patch_hash: Blake3Hash::new("hash_1"),
+                    viewed: true,
+                }],
+            )
+            .await?;
+        }
+
+        // A stale write removing card_a leaves its rows untouched.
+        let mut without_a = session.clone();
+        without_a.cards.retain(|c| c.id != card_a.id);
+        assert!(matches!(
+            db.update_session(&without_a, 999).await,
+            Err(DaemonError::Conflict { .. })
+        ));
+        assert_eq!(db.list_review_comments(&sid, &card_a.id).await?.len(), 1);
+        assert_eq!(db.card_file_views(&card_a.id, "fld_1").await?.len(), 1);
+
+        // The valid write removes card_a's comments and viewed marks while keeping card_b's.
+        db.update_session(&without_a, 1)
+            .await?
+            .ok_or("no session")?;
+        assert!(db.list_review_comments(&sid, &card_a.id).await?.is_empty());
+        assert!(db.card_file_views(&card_a.id, "fld_1").await?.is_empty());
+        assert_eq!(db.list_review_comments(&sid, &card_b.id).await?.len(), 1);
+        assert_eq!(db.card_file_views(&card_b.id, "fld_1").await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn open_card_gate_closes_when_card_leaves_review_or_is_deleted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        for (after_col, want_open, want_note, want_status) in [
+            (
+                Some(BoardColumn::HumanReview),
+                true,
+                None,
+                SessionStatus::NeedsYou,
+            ),
+            (
+                Some(BoardColumn::Backlog),
+                false,
+                Some("Closed: its card left Human Review"),
+                SessionStatus::Paused,
+            ),
+            (
+                Some(BoardColumn::Blocked),
+                false,
+                Some("Closed: its card left Human Review"),
+                SessionStatus::NeedsYou,
+            ),
+            (
+                None,
+                false,
+                Some("Closed: its card was deleted"),
+                SessionStatus::Paused,
+            ),
+        ] {
+            let sid = SessionId::generate();
+            let turn = sample_turn(&sid, "Review", TurnStatus::WaitingForYou);
+            let card = sample_card(&sid, "C-1", BoardColumn::HumanReview);
+            let gate = OpenGate {
+                gate_id: GateId::new(format!("gat_{sid}")),
+                session_id: sid.clone(),
+                kind: GateKind::ApproveCard,
+                version: std::num::NonZeroU32::MIN,
+                prompt: "Review C-1".to_owned(),
+                turn_id: Some(turn.id.clone()),
+                card_id: Some(card.id.clone()),
+                node_id: None,
+                opened_at_utc_ms: 100,
+                closed_note: None,
+                run_id: None,
+                sends_back: None,
+            };
+            let mut session: Session = serde_json::from_value(serde_json::json!({
+                "id": sid.as_str(),
+                "project_name": "P", "title": "S", "brief": "", "status": "NeedsYou",
+                "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+                "delivery_policy": "Manual", "commit_author_mode": "KeepAgentName",
+                "turns": [turn], "cards": [card], "timeline": [], "assets": [],
+                "created_at_utc_ms": 1, "updated_at_utc_ms": 1
+            }))?;
+            db.create_session(&session).await?;
+            let saved = db
+                .update_session_opening(&session, 1, Vec::new(), Some(&gate))
+                .await?
+                .ok_or("missing session")?;
+            session = saved;
+            match after_col {
+                Some(col) => session.cards[0].column = col,
+                None => session.cards.clear(),
+            }
+            let read = session.updated_at_utc_ms;
+            let saved = db
+                .update_session(&session, read)
+                .await?
+                .ok_or("missing session")?;
+            assert_eq!(saved.status, want_status);
+            let listed = db.list_gates(Some(&sid)).await?;
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].1, want_open);
+            assert_eq!(listed[0].0.closed_note.as_deref(), want_note);
+        }
         Ok(())
     }
 }

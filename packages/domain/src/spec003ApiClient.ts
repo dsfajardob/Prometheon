@@ -14,10 +14,12 @@ import type {
   BreakpointActionRequest,
   BreakpointTarget,
   BrowseDirectoryResponse,
+  CardAdvice,
   CardDiffFile,
   CardDiffResponse,
   CardFolderCommits,
   CardId,
+  CardKind,
   CardMoveReason,
   CardReviewEntry,
   CardsBy,
@@ -391,6 +393,8 @@ export interface Spec003ApiClient {
   setCardViewedFiles?: (sessionId: SessionId, cardId: CardId, folder: string | null, files: readonly ViewedFile[]) => Promise<void>;
   /** A card's review history, oldest first (`GET …/cards/{card_id}/reviews`). */
   getCardReviews?: (sessionId: SessionId, cardId: CardId) => Promise<CardReviewEntry[]>;
+  /** A card's review advisers' latest verdicts (`GET …/cards/{card_id}/advice`). */
+  getCardAdvice?: (sessionId: SessionId, cardId: CardId) => Promise<CardAdvice[]>;
   /** Inline review comments on a card's diff (`GET …/cards/{card_id}/comments`), already re-anchored. */
   listCardComments?: (sessionId: SessionId, cardId: CardId) => Promise<ReviewComment[]>;
   /** Adds a new Draft inline review comment (`POST …/cards/{card_id}/comments`). */
@@ -461,6 +465,25 @@ function parseCardReviewEntry(value: unknown, field: string): CardReviewEntry {
     decision: parseGateDecision(rec['decision'], `${field}.decision`), by: parseActor(rec['by'], `${field}.by`),
     decided_at_utc_ms: expectNumber(rec['decided_at_utc_ms'], `${field}.decided_at_utc_ms`),
     ...(rec['merge_commit'] !== undefined ? { merge_commit: expectNullableString(rec['merge_commit'], `${field}.merge_commit`) } : {}),
+  };
+}
+
+function parseCardAdvice(value: unknown, field: string): CardAdvice {
+  const rec = expectRecord(value, field);
+  const attempt = expectNumber(rec['attempt'], `${field}.attempt`);
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    throw new Error(`${field}.attempt must be a positive integer`);
+  }
+  return {
+    step_id: expectString(rec['step_id'], `${field}.step_id`),
+    node_id: expectString(rec['node_id'], `${field}.node_id`),
+    agent_label: expectString(rec['agent_label'], `${field}.agent_label`),
+    approved: expectBoolean(rec['approved'], `${field}.approved`),
+    ...(rec['finding'] !== undefined
+      ? { finding: expectNullableString(rec['finding'], `${field}.finding`) }
+      : {}),
+    stops_yolo: expectBoolean(rec['stops_yolo'], `${field}.stops_yolo`),
+    attempt,
   };
 }
 
@@ -1137,6 +1160,19 @@ function parseSpecCheckAttempt(value: unknown, field: string): SpecCheckAttempt 
   };
 }
 
+function parseCardKind(value: unknown, field: string): CardKind {
+  switch (value) {
+    case 'work':
+    case 'integration':
+    case 'regression':
+    case 'conflict_fix':
+    case 'follow_up':
+      return value;
+    default:
+      throw new Error(`Invalid CardKind for ${field}`);
+  }
+}
+
 function parseSessionCard(value: unknown, field: string): SessionCard {
   const rec = expectRecord(value, field);
   return {
@@ -1199,7 +1235,10 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['owner_tag'] !== undefined ? { owner_tag: expectNullableString(rec['owner_tag'], `${field}.owner_tag`) } : {}),
     ...(rec['column_entered_at_utc_ms'] !== undefined ? { column_entered_at_utc_ms: expectNullableNumber(rec['column_entered_at_utc_ms'], `${field}.column_entered_at_utc_ms`) } : {}),
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
+    ...(rec['chosen_for_round'] !== undefined ? { chosen_for_round: parseNullableBoolean(rec['chosen_for_round'], `${field}.chosen_for_round`) } : {}),
     ...(rec['folder_commits'] != null ? { folder_commits: expectArray(rec['folder_commits'], `${field}.folder_commits`).map((c, i) => parseCardFolderCommits(c, `${field}.folder_commits[${String(i)}]`)) } : {}),
+    ...(rec['kind'] != null ? { kind: parseCardKind(rec['kind'], `${field}.kind`) } : {}),
+    ...(rec['related_card_ids'] != null ? { related_card_ids: expectStringArray(rec['related_card_ids'], `${field}.related_card_ids`) } : {}),
   };
 }
 
@@ -2220,6 +2259,12 @@ export function createSpec003ApiClient(
     getCardReviews(sessionId: SessionId, cardId: CardId): Promise<CardReviewEntry[]> {
       return fetchJson(`${cardUrl(sessionId, cardId)}/reviews`, { method: 'GET' }, (raw) =>
         expectArray(raw, 'CardReviewEntry[]').map((e, i) => parseCardReviewEntry(e, `CardReviewEntry[${String(i)}]`)),
+      );
+    },
+
+    getCardAdvice(sessionId: SessionId, cardId: CardId): Promise<CardAdvice[]> {
+      return fetchJson(`${cardUrl(sessionId, cardId)}/advice`, { method: 'GET' }, (raw) =>
+        expectArray(raw, 'CardAdvice[]').map((e, i) => parseCardAdvice(e, `CardAdvice[${String(i)}]`)),
       );
     },
 
