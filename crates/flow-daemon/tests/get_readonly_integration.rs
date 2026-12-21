@@ -122,7 +122,12 @@ fn discover_source_get_routes() -> TestResult<BTreeSet<String>> {
                 let route_path = &snippet[q1 + 1..q1 + 1 + q2];
                 let after_path = &snippet[q1 + 2 + q2..];
                 if after_path.contains("get(") {
-                    routes.insert(format!("/api{route_path}"));
+                    let full = if route_path.starts_with("/ws/") {
+                        route_path.to_owned()
+                    } else {
+                        format!("/api{route_path}")
+                    };
+                    routes.insert(full);
                 }
             }
         }
@@ -918,6 +923,21 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
         (
             "/api/sessions/{id}/ws",
             format!("/api/sessions/{}/ws", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ws/sessions/{id}",
+            format!("/ws/sessions/{}", session.id),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ws/global",
+            "/ws/global".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ws/invocations/{id}",
+            "/ws/invocations/inv_missing".to_owned(),
             StatusCode::BAD_REQUEST,
         ),
         (
