@@ -64,6 +64,10 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - LIVE: a custom program's run ticket and its `task_progress` helper; a hint on a failed run when a
   sign-in variable was held back (ENVIRONMENT); the Codex class still passes `-c` (marked
   deprecated in codex 0.179.0), re-read against that version's help.
+- QUESTIONS: after an answer the node always runs again from the start with the answers in its
+  prompt; resuming inside the CLI's own session ("04C") is not in the plan. The unused
+  `AgentToolCall::AskUser`, `GetAnswer` and `AgentToolResult::Pending` (a call that waits) are
+  retired or kept at the feature review.
 - FTR-RECOVERY: CLI conversation resume is never planned; TURN later items; QUEUE QueueWait gap
   (see the archive for details).
 
@@ -80,6 +84,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-488 of 687 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+489 of 692 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
