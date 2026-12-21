@@ -2,17 +2,24 @@
 //! user's message is checked against, and whom a message is for.
 //!
 //! Pure: no I/O, no clock, no globals. Whom a leading `@` can address comes only from the flow
-//! the session was launched with (`Session::launch_snapshot.flow`), never from names in code.
+//! the session was launched with (`Session::launch_snapshot`), never from names in code.
+
+use std::collections::BTreeSet;
 
 use flow_contracts::{
     AgentId, CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
     ChatId, ChatLimits, ChatMentionTarget, ChatRoute, ChatThread, DEFAULT_CHAT_ID_PREFIX,
-    FlowConfigFile, SessionId,
+    FlowAgentBindingDef, FlowConfigFile, NodeId, SessionId, SessionLaunchSnapshot,
 };
 use thiserror::Error;
 
+use crate::session_engine::run_graph::session_run_graph;
+
 /// What the thread switcher shows for a session's default thread.
 const DEFAULT_CHAT_TITLE: &str = "Chat";
+
+/// The longest title of a thread, in characters once trimmed.
+pub const CHAT_THREAD_TITLE_MAX_CHARS: usize = 80;
 
 /// The id of a session's default thread: [`DEFAULT_CHAT_ID_PREFIX`] and the session's id.
 #[must_use]
@@ -68,6 +75,15 @@ pub enum ChatInputError {
         max = CHAT_MESSAGE_MAX_ATTACHMENTS
     )]
     TooManyAttachments { count: usize },
+    #[error("A chat message must not hold control characters other than line breaks and tabs")]
+    ControlCharacters,
+    #[error(
+        "A thread title may have at most {max} characters; this one has {chars}",
+        max = CHAT_THREAD_TITLE_MAX_CHARS
+    )]
+    TitleTooLong { chars: usize },
+    #[error("A thread title must not hold control characters")]
+    TitleControlCharacters,
 }
 
 impl ChatInputError {
@@ -78,6 +94,8 @@ impl ChatInputError {
             Self::Empty => "empty_message",
             Self::TooLong { .. } => "message_too_long",
             Self::TooManyAttachments { .. } => "too_many_attachments",
+            Self::ControlCharacters | Self::TitleControlCharacters => "control_characters",
+            Self::TitleTooLong { .. } => "title_too_long",
         }
     }
 
@@ -85,15 +103,17 @@ impl ChatInputError {
     #[must_use]
     pub const fn field(&self) -> &'static str {
         match self {
-            Self::Empty | Self::TooLong { .. } => "content",
+            Self::Empty | Self::TooLong { .. } | Self::ControlCharacters => "content",
             Self::TooManyAttachments { .. } => "attachments",
+            Self::TitleTooLong { .. } | Self::TitleControlCharacters => "title",
         }
     }
 }
 
 /// Checks a user's message: text or at least one file (text of only whitespace is no text), at
-/// most [`CHAT_MESSAGE_MAX_CHARS`] characters (Unicode scalar values) and at most
-/// [`CHAT_MESSAGE_MAX_ATTACHMENTS`] files. The size of each file is the daemon's check.
+/// most [`CHAT_MESSAGE_MAX_CHARS`] characters (Unicode scalar values), no control character but
+/// line breaks and tabs, and at most [`CHAT_MESSAGE_MAX_ATTACHMENTS`] files. The size of each
+/// file is the daemon's check.
 ///
 /// # Errors
 /// The first rule the message breaks, in that order.
@@ -108,10 +128,38 @@ pub fn validate_chat_message_input(
     if exceeds(chars, CHAT_MESSAGE_MAX_CHARS) {
         return Err(ChatInputError::TooLong { chars });
     }
+    if has_control_characters(content) {
+        return Err(ChatInputError::ControlCharacters);
+    }
     if exceeds(attachment_count, CHAT_MESSAGE_MAX_ATTACHMENTS) {
         return Err(ChatInputError::TooManyAttachments {
             count: attachment_count,
         });
+    }
+    Ok(())
+}
+
+/// Whether `text` holds a control character other than a line break or a tab: refused in a
+/// message's text and its files' names (a NUL would fail a later CLI argument).
+#[must_use]
+pub fn has_control_characters(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+/// Checks the title asked for a new thread, trimmed as it is stored: at most
+/// [`CHAT_THREAD_TITLE_MAX_CHARS`] characters and no control character at all (one line).
+///
+/// # Errors
+/// [`ChatInputError::TitleTooLong`] or [`ChatInputError::TitleControlCharacters`].
+pub fn validate_chat_thread_title(title: &str) -> Result<(), ChatInputError> {
+    let title = title.trim();
+    let chars = title.chars().count();
+    if chars > CHAT_THREAD_TITLE_MAX_CHARS {
+        return Err(ChatInputError::TitleTooLong { chars });
+    }
+    if title.chars().any(char::is_control) {
+        return Err(ChatInputError::TitleControlCharacters);
     }
     Ok(())
 }
@@ -124,9 +172,30 @@ fn exceeds(count: usize, max: u32) -> bool {
 /// that is not a gate and is not switched off, in file order, named by its label.
 #[must_use]
 pub fn chat_mention_targets(flow: &FlowConfigFile) -> Vec<ChatMentionTarget> {
+    mention_targets(flow, |node| node.enabled != Some(false))
+}
+
+/// Whom a leading `@` can address in the session launched as `snap`: the agent nodes with an
+/// agent bound that are not gates and that its run starts, in file order. The session decides
+/// which nodes are on as its run does ([`session_run_graph`]): the set of switched-off nodes
+/// frozen at launch when there is one (a node off in the file may be back on), else the flow's
+/// off flags and the session's override switches. A flow that does not compile starts nobody.
+#[must_use]
+pub fn session_mention_targets(snap: &SessionLaunchSnapshot) -> Vec<ChatMentionTarget> {
+    let Ok(graph) = session_run_graph(snap) else {
+        return Vec::new();
+    };
+    let runs: BTreeSet<&NodeId> = graph.nodes.iter().map(|node| &node.id).collect();
+    mention_targets(&snap.flow, |node| runs.contains(&node.node_id))
+}
+
+fn mention_targets(
+    flow: &FlowConfigFile,
+    is_on: impl Fn(&FlowAgentBindingDef) -> bool,
+) -> Vec<ChatMentionTarget> {
     flow.agents
         .iter()
-        .filter(|node| node.gate_role.is_none() && node.enabled != Some(false))
+        .filter(|node| node.gate_role.is_none() && is_on(node))
         .filter_map(|node| {
             node.agent_id.as_ref().map(|agent_id| ChatMentionTarget {
                 node_id: node.node_id.clone(),
@@ -141,17 +210,20 @@ pub fn chat_mention_targets(flow: &FlowConfigFile) -> Vec<ChatMentionTarget> {
 /// mention: the text after it must start with a target's name or node id, letter case ignored,
 /// and the match must end the text or be followed by a character that is not a letter, digit,
 /// `_` or `-`. The longest match wins (a name may hold spaces), then file order. A message that
-/// mentions nobody is for `default_responder` (the flow's `default_responder_agent_id`).
+/// mentions nobody is for `default_responder` (the flow's `default_responder_agent_id`), and so
+/// is one whose `@` and first word are followed by `/` or `(` (a package name, a decorator),
+/// unless a target's own name goes on past that word.
 #[must_use]
 pub fn resolve_chat_route(
     content: &str,
     targets: &[ChatMentionTarget],
     default_responder: Option<&AgentId>,
 ) -> ChatRoute {
+    let default = || ChatRoute::DefaultResponder {
+        agent_id: default_responder.cloned(),
+    };
     let Some(mention) = content.trim_start().strip_prefix('@') else {
-        return ChatRoute::DefaultResponder {
-            agent_id: default_responder.cloned(),
-        };
+        return default();
     };
     let mut best: Option<(&ChatMentionTarget, usize)> = None;
     for target in targets {
@@ -162,6 +234,16 @@ pub fn resolve_chat_route(
                 best = Some((target, end));
             }
         }
+    }
+    // The names are compared first: a target called "UI/UX Designer" is still a mention. The
+    // package rule holds only when no name reaches past the first word.
+    let word_end = mention.find(|c| !is_word_char(c)).unwrap_or(mention.len());
+    let looks_like_code = word_end > 0
+        && mention
+            .get(word_end..)
+            .is_some_and(|rest| rest.starts_with(['/', '(']));
+    if looks_like_code && best.is_none_or(|(_, end)| end <= word_end) {
+        return default();
     }
     match best {
         Some((target, end)) => {
@@ -246,8 +328,11 @@ mod tests {
     /// Acceptance 1 and 4: text or a file, at most 20,000 characters, at most 10 files.
     #[test]
     fn message_input_is_checked_at_its_boundaries() {
-        use ChatInputError::{Empty, TooLong, TooManyAttachments};
-        let cases: [(String, usize, Option<ChatInputError>); 11] = [
+        use ChatInputError::{
+            ControlCharacters, Empty, TitleControlCharacters, TitleTooLong, TooLong,
+            TooManyAttachments,
+        };
+        let cases: [(String, usize, Option<ChatInputError>); 14] = [
             (String::new(), 0, Some(Empty)),
             (" \n\t".to_owned(), 0, Some(Empty)),
             (String::new(), 1, None),
@@ -260,6 +345,10 @@ mod tests {
             ("hi".to_owned(), 10, None),
             ("hi".to_owned(), 11, Some(TooManyAttachments { count: 11 })),
             (String::new(), 11, Some(TooManyAttachments { count: 11 })),
+            // Line breaks and tabs are text; any other control character is refused.
+            ("one\r\ntwo\tthree\n".to_owned(), 0, None),
+            ("a\u{0}b".to_owned(), 0, Some(ControlCharacters)),
+            ("bell\u{7}".to_owned(), 1, Some(ControlCharacters)),
         ];
         for (content, files, expected) in cases {
             let label = format!("{} chars, {files} files", content.chars().count());
@@ -269,16 +358,41 @@ mod tests {
                 "{label}"
             );
         }
-        let codes = [Empty, TooLong { chars: 1 }, TooManyAttachments { count: 1 }]
-            .map(|err| (err.code(), err.field()));
+        let codes = [
+            Empty,
+            TooLong { chars: 1 },
+            TooManyAttachments { count: 1 },
+            ControlCharacters,
+            TitleTooLong { chars: 81 },
+            TitleControlCharacters,
+        ]
+        .map(|err| (err.code(), err.field()));
         assert_eq!(
             codes,
             [
                 ("empty_message", "content"),
                 ("message_too_long", "content"),
-                ("too_many_attachments", "attachments")
+                ("too_many_attachments", "attachments"),
+                ("control_characters", "content"),
+                ("title_too_long", "title"),
+                ("control_characters", "title"),
             ]
         );
+        // A thread title: at most 80 characters once trimmed, on one line.
+        let titles = [
+            (format!("  {}  ", "é".repeat(80)), None),
+            ("é".repeat(81), Some(TitleTooLong { chars: 81 })),
+            (" Plans \n".to_owned(), None),
+            ("Plans\nand more".to_owned(), Some(TitleControlCharacters)),
+            ("tab\there".to_owned(), Some(TitleControlCharacters)),
+        ];
+        for (title, expected) in titles {
+            assert_eq!(
+                validate_chat_thread_title(&title).err(),
+                expected,
+                "{title:?}"
+            );
+        }
     }
 
     /// Acceptance 2 and 4: a leading mention of a name or node id of the flow as launched, the
@@ -361,6 +475,12 @@ mod tests {
             // A blank label is no name.
             ("@ dev", unknown()),
             ("@Gate approve", unknown()),
+            // A package name or a decorator is no mention.
+            ("@types/node is broken", default.clone()),
+            ("@Component(selector)", default.clone()),
+            ("@dev/ops", default.clone()),
+            ("@dev (now)", to("dev", "(now)")),
+            ("@/x", unknown()),
             ("a@b.c", default.clone()),
             ("hi @dev", default.clone()),
             ("", default.clone()),
@@ -373,6 +493,102 @@ mod tests {
         flow.default_responder_agent_id = None;
         let route = resolve_chat_route("hello", &targets, flow.default_responder_agent_id.as_ref());
         assert_eq!(route, ChatRoute::DefaultResponder { agent_id: None });
+        Ok(())
+    }
+
+    /// A name that itself holds `/` or `(` can be mentioned; a package name or a decorator that
+    /// only starts like a target still goes to the default responder.
+    #[test]
+    fn a_name_with_a_slash_or_a_bracket_can_be_mentioned() {
+        let target = |id: &str, name: &str| ChatMentionTarget {
+            node_id: NodeId::from(id),
+            name: name.to_owned(),
+            agent_id: AgentId::from(format!("agt_{id}")),
+        };
+        let targets = [
+            target("ux", "UI/UX Designer"),
+            target("be", "Dev(backend)"),
+            target("ui", "UI"),
+        ];
+        let coordinator = AgentId::from("agt_coordinator");
+        let to = |id: &str, question: &str| ChatRoute::DirectConsult {
+            node_id: NodeId::from(id),
+            agent_id: AgentId::from(format!("agt_{id}")),
+            question: question.to_owned(),
+        };
+        let default = ChatRoute::DefaultResponder {
+            agent_id: Some(coordinator.clone()),
+        };
+        let cases = [
+            ("@UI/UX Designer look", to("ux", "look")),
+            ("@ui/ux designer: look", to("ux", "look")),
+            ("@Dev(backend) fix it", to("be", "fix it")),
+            ("@UI look", to("ui", "look")),
+            // No name reaches past the first word: a package name, a decorator.
+            ("@UI/kit is broken", default.clone()),
+            ("@Dev(x)", default.clone()),
+        ];
+        for (content, expected) in cases {
+            let route = resolve_chat_route(content, &targets, Some(&coordinator));
+            assert_eq!(route, expected, "{content:?}");
+        }
+    }
+
+    /// Who can be mentioned is decided by the session as its run decides who starts: the set
+    /// frozen at launch is exact, else the file's off flags and the session's override switches.
+    #[test]
+    fn session_mention_targets_follow_the_session_switches() -> TestResult {
+        let at = json!({ "x": 0.0, "y": 0.0 });
+        let agent = |id: &str, extra: serde_json::Value| {
+            let mut node = json!({ "node_id": id, "label": id.to_uppercase(),
+                "agent_id": format!("agt_{id}"), "position": at });
+            for (key, value) in extra.as_object().into_iter().flatten() {
+                node[key] = value.clone();
+            }
+            node
+        };
+        let anchor = |id: &str| json!({ "node_id": id, "label": id, "position": at });
+        let flow = json!({
+            "schema_version": 1, "flow_id": "flw_chat", "name": "Chat", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": anchor("start"), "end_node": anchor("end"),
+            "turns": [], "inputs": [], "loops": [], "connections": [],
+            "agents": [
+                agent("dev", json!({})),
+                agent("qa", json!({ "enabled": false })),
+                agent("ops", json!({ "overrides": { "enabled": false } })),
+                agent("doc", json!({ "override_patch": { "enabled": false } })),
+                agent("lead", json!({})),
+                agent("gate", json!({ "gate_role": "HumanReview" })),
+            ],
+        });
+        let off = json!([{ "node_id": "lead", "changes": { "enabled": false } }]);
+        let cases = [
+            // An older session: the file's flags.
+            (json!({}), vec!["dev", "lead"]),
+            // ...and the session's own override switches on top.
+            (json!({ "node_overrides": off }), vec!["dev"]),
+            // The launch's set is exact: nodes off in the file may be back on.
+            (
+                json!({ "disabled_node_ids": ["dev"] }),
+                vec!["qa", "ops", "doc", "lead"],
+            ),
+            (
+                json!({ "disabled_node_ids": [] }),
+                vec!["dev", "qa", "ops", "doc", "lead"],
+            ),
+        ];
+        for (extra, expected) in cases {
+            let mut snap = json!({ "flow": flow, "skipped_step_ids": [], "launched_at_utc_ms": 1 });
+            for (key, value) in extra.as_object().into_iter().flatten() {
+                snap[key] = value.clone();
+            }
+            let snap: SessionLaunchSnapshot = serde_json::from_value(snap)?;
+            let ids: Vec<String> = (session_mention_targets(&snap).into_iter())
+                .map(|t| t.node_id.as_str().to_owned())
+                .collect();
+            assert_eq!(ids, expected, "{extra}");
+        }
         Ok(())
     }
 }

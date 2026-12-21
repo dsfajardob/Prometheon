@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   ChatMessage, ChatThread, PostChatMessageResponse, SessionChatsResponse, SessionEvent,
 } from '@prometheon/contracts';
-import { createChatApiClient, type ChatApiClient } from './chatApiClient';
+import { createChatApiClient, parseChatMessage, type ChatApiClient } from './chatApiClient';
 import { createChatStore } from './chatStore';
 import { parseDurableEventFrame, type DurableEventFrame } from './eventStreamClient';
 
@@ -144,6 +144,37 @@ describe('chatStore', () => {
     expect(waiting()).toBe(before);
     store.getState().applyFrame(chatFrame(reply('cmg_r', 'cmg_1')));
     expect(waiting()).toBe(after);
+  });
+
+  it('shows messages in the store\'s order when they carry it, whatever order they arrive in', async () => {
+    const post = deferred<PostChatMessageResponse>();
+    const client = fakeClient(() => post.promise, [msg('cmg_0', { seq: 1 })]);
+    const store = await openStore(client);
+    const sending = store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'hi' });
+    // Another writer's message is stored after this one and announced before its POST answers.
+    store.getState().applyFrame(chatFrame(msg('cmg_other', { seq: 3 })));
+    post.resolve(answer(msg('cmg_1', { seq: 2 }), false));
+    await sending;
+    expect(idsOf(store)).toEqual(['cmg_0', 'cmg_1', 'cmg_other']);
+    // Parsed from the wire as the daemon sends it.
+    const parsed = parseChatMessage(JSON.parse(JSON.stringify(msg('cmg_9', { seq: 9 }))));
+    expect(parsed.seq).toBe(9);
+  });
+
+  it('marks only the lagged session\'s threads unread, and a new read brings what the stream missed', async () => {
+    const client = fakeClient(() => Promise.resolve(answer(msg('cmg_1'), true)), [msg('cmg_1'), reply('cmg_r', 'cmg_1')]);
+    const store = createChatStore();
+    await store.getState().openSession(client, SESSION);
+    await store.getState().sendMessage(client, DEFAULT_CHAT, { content: 'hi' });
+    store.setState((state) => ({ threads: { ...state.threads, cht_other: { sessionId: 'ses_2', messages: [], loaded: true, awaitingReply: [] } } }));
+
+    store.getState().markStale(SESSION);
+    expect(store.getState().threads[DEFAULT_CHAT]).toMatchObject({ loaded: false, awaitingReply: ['cmg_1'] });
+    expect(idsOf(store)).toEqual(['cmg_1']);
+    expect(store.getState().threads['cht_other']?.loaded).toBe(true);
+    await store.getState().loadMessages(client, DEFAULT_CHAT);
+    expect(store.getState().threads[DEFAULT_CHAT]).toMatchObject({ loaded: true, awaitingReply: [] });
+    expect(idsOf(store)).toEqual(['cmg_1', 'cmg_r']);
   });
 
   it('drops a malformed frame and keeps taking the stream', async () => {
