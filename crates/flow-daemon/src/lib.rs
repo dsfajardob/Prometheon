@@ -103,6 +103,7 @@ pub mod trial_runs;
 pub mod triggers_routes;
 pub mod triggers_service;
 pub mod workspace_stores;
+pub mod ws_routes;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 

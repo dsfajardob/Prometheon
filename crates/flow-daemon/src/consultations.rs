@@ -267,10 +267,23 @@ async fn consult(
     };
     let (ask, inv) = (&args.question, &ctx.invocation_id);
     let (turn, card) = (ctx.turn_id.as_ref(), ctx.card_id.as_ref());
+    let invocation_id = format!("inv_{}", uuid::Uuid::new_v4().simple());
     let question = message((asker, target), Kind::Question, ask, inv);
     db.insert_agent_message(&question, turn, card)
         .await
         .map_err(fail)?;
+    let asked = SessionEvent::ConsultAsked {
+        conversation_id: conversation.id.clone(),
+        thread_id: thread_id.clone(),
+        from_node: asker.clone(),
+        to_node: target.clone(),
+        from_invocation_id: Some(inv.clone()),
+        consult_invocation_id: Some(invocation_id.clone()),
+        preview: crate::event_store::preview_240(ask),
+    };
+    crate::event_store::append_ctx(db, ctx, asked)
+        .await
+        .map_err(|e| (true, internal(e)))?;
 
     let snapshot = &peer.snapshot;
     let backend = scope.runner.harnesses.get(&snapshot.provider);
@@ -300,7 +313,6 @@ async fn consult(
         "{asker} consults you while it works. Answer from what you know and can read; change \
          nothing.{note}\n\nQuestion: {ask}"
     );
-    let invocation_id = format!("inv_{}", uuid::Uuid::new_v4().simple());
     let paths = store.paths();
     let scratch_dir = (paths.run_scratch_dir(&ctx.run_id, target))
         .unwrap_or_else(|| paths.runs.clone())
@@ -386,6 +398,17 @@ async fn consult(
     let keep = |err: crate::DaemonError| (false, internal(err));
     let recorded = db.insert_agent_message(&answer, turn, card).await;
     recorded.map_err(keep)?;
+    let answered = SessionEvent::ConsultAnswered {
+        conversation_id: conversation.id.clone(),
+        thread_id: thread_id.clone(),
+        from_node: target.clone(),
+        to_node: asker.clone(),
+        consult_invocation_id: Some(invocation_id.clone()),
+        preview: crate::event_store::preview_240(&text),
+    };
+    crate::event_store::append_ctx(db, ctx, answered)
+        .await
+        .map_err(|e| (false, internal(e)))?;
     if let (true, Some(session_id)) = (last, &ctx.session_id) {
         let event = SessionEvent::LimitReached {
             kind: LimitKind::Conversation,
