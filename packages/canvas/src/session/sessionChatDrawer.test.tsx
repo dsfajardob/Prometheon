@@ -7,6 +7,7 @@ import { useChatStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { SessionChatDrawer } from './SessionChatDrawer';
+import type { ChatDrafts } from './SessionChatDrawer';
 import { SessionWorkspace } from './SessionWorkspace';
 
 const FORBIDDEN_TOKEN_RE = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
@@ -304,6 +305,25 @@ describe('Session chat drawer (1440x900)', () => {
     fireEvent.keyDown(type('@Ana hi'), { key: 'Enter' });
     await screen.findByTestId('chat-message-cmg_note');
     expect(screen.queryByTestId('chat-reply-state')).toBeNull();
+  });
+
+  it('does not bring a sent message back as a draft when the drawer closed during the send', async () => {
+    const client = fakeClient(notDispatched);
+    let answerPost = (): void => {};
+    client.postMessage.mockImplementation((_chatId, request) => new Promise((resolve) => { answerPost = (): void => { resolve(notDispatched(request)); }; }));
+    const drafts: ChatDrafts = new Map();
+    const drawer = <SessionChatDrawer sessionId={SESSION_ID} client={client} streamClient={null} drafts={drafts} onClose={() => {}} />;
+    const first = render(drawer);
+    await screen.findByTestId('chat-new-thread');
+    fireEvent.keyDown(type('sent once'), { key: 'Enter' });
+    await waitFor(() => { expect(client.postMessage).toHaveBeenCalledTimes(1); });
+    first.unmount();
+    expect(drafts.get(SESSION_ID)?.text).toBe('sent once');
+    answerPost();
+    await waitFor(() => { expect(drafts.get(SESSION_ID)?.text).toBe(''); });
+    render(drawer);
+    await screen.findByTestId('chat-new-thread');
+    expect(composer().value).toBe('');
   });
 
   it('opens beside the session views from the header, stays across every view, C toggles only when nobody types and off a diff line, and closing keeps the draft', async () => {

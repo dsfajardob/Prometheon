@@ -211,7 +211,8 @@ fn mention_targets(
 /// and the match must end the text or be followed by a character that is not a letter, digit,
 /// `_` or `-`. The longest match wins (a name may hold spaces), then file order. A message that
 /// mentions nobody is for `default_responder` (the flow's `default_responder_agent_id`), and so
-/// is one whose `@` and first word are followed by `/` or `(` (a package name, a decorator).
+/// is one whose `@` and first word are followed by `/` or `(` (a package name, a decorator),
+/// unless a target's own name goes on past that word.
 #[must_use]
 pub fn resolve_chat_route(
     content: &str,
@@ -224,14 +225,6 @@ pub fn resolve_chat_route(
     let Some(mention) = content.trim_start().strip_prefix('@') else {
         return default();
     };
-    let word_end = mention.find(|c| !is_word_char(c)).unwrap_or(mention.len());
-    if word_end > 0
-        && mention
-            .get(word_end..)
-            .is_some_and(|rest| rest.starts_with(['/', '(']))
-    {
-        return default();
-    }
     let mut best: Option<(&ChatMentionTarget, usize)> = None;
     for target in targets {
         for key in [target.name.trim(), target.node_id.as_str()] {
@@ -241,6 +234,16 @@ pub fn resolve_chat_route(
                 best = Some((target, end));
             }
         }
+    }
+    // The names are compared first: a target called "UI/UX Designer" is still a mention. The
+    // package rule holds only when no name reaches past the first word.
+    let word_end = mention.find(|c| !is_word_char(c)).unwrap_or(mention.len());
+    let looks_like_code = word_end > 0
+        && mention
+            .get(word_end..)
+            .is_some_and(|rest| rest.starts_with(['/', '(']));
+    if looks_like_code && best.is_none_or(|(_, end)| end <= word_end) {
+        return default();
     }
     match best {
         Some((target, end)) => {
@@ -491,6 +494,44 @@ mod tests {
         let route = resolve_chat_route("hello", &targets, flow.default_responder_agent_id.as_ref());
         assert_eq!(route, ChatRoute::DefaultResponder { agent_id: None });
         Ok(())
+    }
+
+    /// A name that itself holds `/` or `(` can be mentioned; a package name or a decorator that
+    /// only starts like a target still goes to the default responder.
+    #[test]
+    fn a_name_with_a_slash_or_a_bracket_can_be_mentioned() {
+        let target = |id: &str, name: &str| ChatMentionTarget {
+            node_id: NodeId::from(id),
+            name: name.to_owned(),
+            agent_id: AgentId::from(format!("agt_{id}")),
+        };
+        let targets = [
+            target("ux", "UI/UX Designer"),
+            target("be", "Dev(backend)"),
+            target("ui", "UI"),
+        ];
+        let coordinator = AgentId::from("agt_coordinator");
+        let to = |id: &str, question: &str| ChatRoute::DirectConsult {
+            node_id: NodeId::from(id),
+            agent_id: AgentId::from(format!("agt_{id}")),
+            question: question.to_owned(),
+        };
+        let default = ChatRoute::DefaultResponder {
+            agent_id: Some(coordinator.clone()),
+        };
+        let cases = [
+            ("@UI/UX Designer look", to("ux", "look")),
+            ("@ui/ux designer: look", to("ux", "look")),
+            ("@Dev(backend) fix it", to("be", "fix it")),
+            ("@UI look", to("ui", "look")),
+            // No name reaches past the first word: a package name, a decorator.
+            ("@UI/kit is broken", default.clone()),
+            ("@Dev(x)", default.clone()),
+        ];
+        for (content, expected) in cases {
+            let route = resolve_chat_route(content, &targets, Some(&coordinator));
+            assert_eq!(route, expected, "{content:?}");
+        }
     }
 
     /// Who can be mentioned is decided by the session as its run decides who starts: the set

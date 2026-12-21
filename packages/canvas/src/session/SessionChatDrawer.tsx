@@ -344,6 +344,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
       followRef.current = true;
       editDraft('', 0);
       setFiles([]);
+      // A drawer closed while this was on its way kept the text as a draft: it is sent now.
+      drafts?.set(sessionId, { text: '', files: [] });
       const unknown = answer.route.kind === 'unknown_mention';
       setLastSent({ chatId, id: answer.message.id, unanswered: !answer.dispatched && !unknown });
       // The note listing whom one can ask is stored with the message: fetch it if the stream is late.
