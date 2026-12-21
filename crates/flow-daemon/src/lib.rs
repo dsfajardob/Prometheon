@@ -497,6 +497,7 @@ async fn start_daemon_inner(
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
+        chat_dispatch: Arc::default(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;

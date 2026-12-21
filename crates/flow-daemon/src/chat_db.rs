@@ -6,12 +6,13 @@
 )]
 
 //! A session's chat threads and messages (FTR-CHAT): the `chats` and `chat_messages` tables of
-//! the workspace store (`<workspace>/.prometheon/store.db`, HC8). [`post_chat_message`] is the
-//! only place a chat message is stored.
+//! the workspace store (`<workspace>/.prometheon/store.db`, HC8). A message's files are
+//! `attachment` artifacts of its thread whose bytes are in the workspace's content-addressed
+//! store. [`post_chat_message`] is the only place a chat message is stored.
 
 use flow_contracts::{
-    ChatId, ChatMessage, ChatMessageId, ChatRole, ChatThread, NewEvent, NodeId, Session,
-    SessionEvent, SessionId, now_utc_ms,
+    AssetHandle, AssetKind, AssetStore, ChatId, ChatMessage, ChatMessageId, ChatRole, ChatThread,
+    NewEvent, NodeId, Session, SessionEvent, SessionId, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_engine::{default_chat_id, default_chat_thread};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
@@ -181,10 +182,12 @@ pub(crate) struct NewChatMessage {
     pub in_reply_to: Option<ChatMessageId>,
     /// The CLI run that wrote it.
     pub invocation_id: Option<String>,
+    /// Its files, decoded and checked, in the order they were attached.
+    pub files: Vec<ChatFile>,
 }
 
 impl NewChatMessage {
-    /// A message of `role` that answers nothing and names no node or run.
+    /// A message of `role` without files that answers nothing and names no node or run.
     pub(crate) const fn new(role: ChatRole, content: String) -> Self {
         Self {
             role,
@@ -192,23 +195,63 @@ impl NewChatMessage {
             content,
             in_reply_to: None,
             invocation_id: None,
+            files: Vec::new(),
         }
     }
+}
+
+/// One file of a [`NewChatMessage`]: a plain file name and its bytes, within the limits.
+pub(crate) struct ChatFile {
+    pub name: String,
+    pub kind: AssetKind,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Records the file `blob` (already in the content-addressed store) as attachment `id` of the
+/// thread `chat_id`: an artifact of no turn whose bytes are not in the row.
+async fn insert_attachment(
+    conn: &mut SqliteConnection,
+    id: &str,
+    session_id: &SessionId,
+    chat_id: &ChatId,
+    blob: &AssetHandle,
+    created_at_utc_ms: i64,
+) -> Result<(), DaemonError> {
+    sqlx::query(
+        "INSERT INTO artifacts (id, session_id, turn_id, card_id, chat_id, invocation_id,
+            producer, iteration, name, relative_path, artifact_type, mime, blake3_hash,
+            size_bytes, created_at_utc_ms, content_text, offloaded)
+         VALUES (?1, ?2, '', NULL, ?3, NULL, ?4, 0, ?5, ?5, 'attachment', ?6, ?7, ?8, ?9, '', 1)",
+    )
+    .bind(id)
+    .bind(session_id.as_str())
+    .bind(chat_id.as_str())
+    .bind(blob.producer_node.as_str())
+    .bind(&blob.filename)
+    .bind(&blob.mime)
+    .bind(blob.hash.as_str())
+    .bind(i64::try_from(blob.size_bytes).unwrap_or(i64::MAX))
+    .bind(created_at_utc_ms)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Stores `new` in the thread `chat_id` of `session` and announces it: the one place a chat
 /// message is written, whoever wrote it (the user, the coordinator, an agent, the app).
 ///
-/// In this order: takes the store's event write lock, begins a transaction, stores the session's
-/// default thread when `chat_id` is its id and it is not stored yet, stores the message and its
-/// `session.chat_message` event, commits, and only then broadcasts the event (scoped to the
-/// session, and to the agent's node and run when they are set). A message is never stored
-/// without its event, and the event is never broadcast before it is committed. Any other thread
-/// must be stored already.
+/// In this order: puts the files' bytes in the workspace's content-addressed store, takes the
+/// store's event write lock, begins a transaction, stores the session's default thread when
+/// `chat_id` is its id and it is not stored yet, the files' `attachment` artifacts (made by the
+/// message's author), the message and its `session.chat_message` event, commits, and only then
+/// broadcasts the event (scoped to the session, and to the agent's node and run when they are
+/// set). A message is never stored without its event or its files' records, and the event is
+/// never broadcast before it is committed. Any other thread must be stored already.
 ///
 /// # Errors
 /// An agent's message without its node or another message with one, or a store failure; then
-/// nothing is stored.
+/// no row is stored (bytes already in the content-addressed store stay, unreferenced).
 pub(crate) async fn post_chat_message(
     store: &WorkspaceStore,
     session: &Session,
@@ -220,13 +263,21 @@ pub(crate) async fn post_chat_message(
             "a chat message names a node exactly when an agent wrote it".to_owned(),
         ));
     }
+    let author = (new.agent_node_id.clone()).unwrap_or_else(|| NodeId::from(role_str(new.role)));
+    let mut blobs = Vec::with_capacity(new.files.len());
+    for file in &new.files {
+        let blob = (store.asset_store().inner())
+            .put_bytes(&file.bytes, &file.name, file.kind, &file.mime, &author)
+            .await?;
+        blobs.push((generate_prefixed_ulid("art"), blob));
+    }
     let message = ChatMessage {
         id: ChatMessageId::generate(),
         chat_id: chat_id.clone(),
         role: new.role,
         agent_node_id: new.agent_node_id,
         content: new.content,
-        attachment_ids: Vec::new(),
+        attachment_ids: blobs.iter().map(|(id, _)| id.clone()).collect(),
         in_reply_to: new.in_reply_to,
         invocation_id: new.invocation_id,
         created_at_utc_ms: now_utc_ms(),
@@ -253,6 +304,10 @@ pub(crate) async fn post_chat_message(
     if *chat_id == default_chat_id(&session.id) {
         let thread = default_chat_thread(&session.id, session.created_at_utc_ms);
         insert_thread(&mut tx, &thread).await?;
+    }
+    for (id, blob) in &blobs {
+        let at = message.created_at_utc_ms;
+        insert_attachment(&mut tx, id, &session.id, chat_id, blob, at).await?;
     }
     sqlx::query(
         "INSERT INTO chat_messages (id, chat_id, role, agent_node_id, content, attachment_ids,

@@ -9,19 +9,24 @@
 //! open one more, `GET`/`POST /api/chats/{id}/messages` list a thread's messages and post one of
 //! the user's. A `GET` opens the workspace store read-only, takes no lock and stores nothing: a
 //! session's default thread is listed before it is stored and is stored with its first message.
+//!
+//! A posted message is routed by the flow the session was launched with: a leading mention of
+//! no agent of it gets a `System` note listing whom it can mention, and asks nobody; any other
+//! message goes, once stored, to the registered [`ChatDispatchHook`], if there is one.
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use flow_contracts::{
-    ChatId, ChatMessagesResponse, ChatRole, ChatThread, CreateChatThreadRequest,
+    CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, ChatDispatchHook, ChatDispatchRequest,
+    ChatId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
     FieldValidationError, PostChatMessageRequest, PostChatMessageResponse, Session,
-    SessionChatsResponse, SessionId,
+    SessionAttachment, SessionChatsResponse, SessionId,
 };
 use flow_engine::{
     ChatInputError, chat_limits, chat_mention_targets, default_chat_id, default_chat_thread,
@@ -29,19 +34,25 @@ use flow_engine::{
 };
 
 use crate::{
-    chat_db::{NewChatMessage, post_chat_message},
+    chat_db::{ChatFile, NewChatMessage, post_chat_message},
     error::Spec002ApiError,
     routes::AppState,
-    sessions_routes::find_session_store_for_write,
+    sessions_routes::{data_url_mime, decode_attachments, find_session_store_for_write},
     workspace_stores::{WorkspaceSearch, WorkspaceStore},
 };
+
+/// The largest message body: every file base64-encoded, plus 1 MiB for the text and the rest.
+const MESSAGE_BODY_LIMIT: usize = CHAT_MESSAGE_MAX_ATTACHMENTS as usize
+    * (CHAT_ATTACHMENT_MAX_BYTES as usize / 3 * 4 + 128)
+    + (1 << 20);
 
 pub fn chat_router() -> Router<AppState> {
     Router::new()
         .route("/sessions/{id}/chats", get(list_chats).post(create_chat))
         .route(
             "/chats/{id}/messages",
-            get(list_messages).post(post_message),
+            get(list_messages)
+                .merge(post(post_message).layer(DefaultBodyLimit::max(MESSAGE_BODY_LIMIT))),
         )
 }
 
@@ -134,13 +145,62 @@ async fn list_messages(
     Ok(Json(ChatMessagesResponse { messages }))
 }
 
+/// The message's files decoded and checked as a launch's are (a plain file name, base64 of at
+/// most 10 MiB, which is [`CHAT_ATTACHMENT_MAX_BYTES`]): else 400 naming the file at fault.
+/// Nothing is written.
+fn decode_files(list: &[SessionAttachment]) -> Result<Vec<ChatFile>, Spec002ApiError> {
+    let decoded = decode_attachments(list).map_err(|Spec002ApiError(mut envelope)| {
+        envelope.status = StatusCode::BAD_REQUEST.as_u16();
+        Spec002ApiError(envelope)
+    })?;
+    let files = decoded.into_iter().map(|(file, bytes)| {
+        let mime = data_url_mime(&file.path).unwrap_or("application/octet-stream");
+        let (name, kind, mime) = (file.name, file.kind, mime.to_owned());
+        ChatFile {
+            name,
+            kind,
+            mime,
+            bytes,
+        }
+    });
+    Ok(files.collect())
+}
+
+/// The `System` note on a message whose leading mention names no agent of the session's flow.
+fn unknown_mention_note(available_names: &[String]) -> String {
+    if available_names.is_empty() {
+        return "Nobody was asked: this session has no agent to mention.".to_owned();
+    }
+    format!(
+        "Nobody was asked: no agent of this session has that name. You can mention {}.",
+        available_names.join(", ")
+    )
+}
+
+/// Hands a stored message to `hook`: whether someone will answer it. With no hook registered,
+/// or when the hook fails (logged), nobody does; the message stays stored either way.
+async fn dispatch(hook: Option<&Arc<dyn ChatDispatchHook>>, request: ChatDispatchRequest) -> bool {
+    let Some(hook) = hook else {
+        return false;
+    };
+    let chat_id = request.message.chat_id.clone();
+    match hook.dispatch(request).await {
+        Ok(dispatched) => dispatched,
+        Err(err) => {
+            tracing::warn!(%chat_id, error = %err, "chat dispatch failed; nobody answers");
+            false
+        }
+    }
+}
+
 async fn post_message(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PostChatMessageRequest>,
 ) -> Result<Json<PostChatMessageResponse>, Spec002ApiError> {
-    let files = req.attachments.as_deref().unwrap_or_default();
-    validate_chat_message_input(&req.content, files.len()).map_err(input_error)?;
+    let attachments = req.attachments.as_deref().unwrap_or_default();
+    validate_chat_message_input(&req.content, attachments.len()).map_err(input_error)?;
+    let files = decode_files(attachments)?;
     let chat_id = ChatId::new(id);
     let session_id = match session_of_default_chat(&chat_id) {
         Some(session_id) => session_id,
@@ -152,16 +212,38 @@ async fn post_message(
         }
     };
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    let new = NewChatMessage::new(ChatRole::User, req.content);
+    let new = NewChatMessage {
+        files,
+        ..NewChatMessage::new(ChatRole::User, req.content)
+    };
     let message = post_chat_message(&store, &session, &chat_id, new).await?;
 
     let flow = session.launch_snapshot.as_ref().map(|launch| &launch.flow);
     let targets = flow.map(chat_mention_targets).unwrap_or_default();
     let responder = flow.and_then(|flow| flow.default_responder_agent_id.as_ref());
     let route = resolve_chat_route(&message.content, &targets, responder);
+    let dispatched = match &route {
+        ChatRoute::UnknownMention { available_names } => {
+            let note = NewChatMessage {
+                in_reply_to: Some(message.id.clone()),
+                ..NewChatMessage::new(ChatRole::System, unknown_mention_note(available_names))
+            };
+            post_chat_message(&store, &session, &chat_id, note).await?;
+            false
+        }
+        ChatRoute::DirectConsult { .. } | ChatRoute::DefaultResponder { .. } => {
+            let request = ChatDispatchRequest {
+                session_id: session.id.clone(),
+                message: message.clone(),
+                route: route.clone(),
+                active_card_id: req.active_card_id,
+            };
+            dispatch(state.chat_dispatch.get(), request).await
+        }
+    };
     Ok(Json(PostChatMessageResponse {
         message,
         route,
-        dispatched: false,
+        dispatched,
     }))
 }

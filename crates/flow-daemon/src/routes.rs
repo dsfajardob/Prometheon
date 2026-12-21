@@ -569,6 +569,9 @@ pub struct AppState {
     pub git_identity: crate::git_identity_cache::GitIdentityCache,
     /// `DaemonConfig::plugin_clone_dir`.
     pub plugin_clone_dir: PathBuf,
+    /// Whoever answers session chat messages, set once when it registers. Until then a message
+    /// is stored and nobody is asked (`dispatched: false`).
+    pub chat_dispatch: Arc<std::sync::OnceLock<Arc<dyn flow_contracts::ChatDispatchHook>>>,
 }
 
 #[derive(Serialize)]
