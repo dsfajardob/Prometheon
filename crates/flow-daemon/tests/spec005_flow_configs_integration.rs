@@ -509,6 +509,7 @@ async fn created_flow_config_file_duplicate_delete_and_start_harness_end_executi
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
         }),
     };
 
@@ -782,6 +783,7 @@ fn build_single_agent_test_flow(
             prerequisites: None,
             sort_index: None,
             default_pins: None,
+            default_responder_agent_id: None,
         }),
     }
 }

@@ -348,6 +348,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             // writes the file keeps them.
             appetite: None,
             default_pins: graph_ui.and_then(|meta| meta.default_pins.clone()),
+            default_responder_agent_id: graph_ui
+                .and_then(|meta| meta.default_responder_agent_id.clone()),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -593,6 +595,7 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 prerequisites: config.prerequisites.clone(),
                 sort_index: config.sort_index,
                 default_pins: config.default_pins.clone(),
+                default_responder_agent_id: config.default_responder_agent_id.clone(),
             }),
         };
 
@@ -1006,6 +1009,7 @@ mod tests {
                 prerequisites: None,
                 sort_index: None,
                 default_pins: None,
+                default_responder_agent_id: None,
             }),
         };
 
@@ -1102,6 +1106,7 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1363,6 +1368,30 @@ mod tests {
         Ok(())
     }
 
+    /// The flow's chat default responder is on the compiled graph and comes back when the graph
+    /// is written to a file again, so saving a flow from the editor keeps it.
+    #[test]
+    fn the_default_responder_survives_compiling_and_extracting() -> TestResult {
+        let config: FlowConfigFile = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "flow_id": "flw_chat", "name": "C", "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+            "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 500.0, "y": 0.0 } },
+            "turns": [], "inputs": [], "agents": [], "loops": [], "connections": [],
+            "default_responder_agent_id": "agt_lead"
+        }))?;
+        let lead = Some(flow_contracts::AgentId::from("agt_lead"));
+        let graph = default_flow_engine().compile_config_to_graph(&config)?;
+        let on_graph = graph
+            .ui_meta
+            .as_ref()
+            .and_then(|m| m.default_responder_agent_id.clone());
+        assert_eq!(on_graph, lead);
+        let file = default_flow_engine().extract_config_file(&graph, false)?;
+        assert_eq!(file.default_responder_agent_id, lead);
+        Ok(())
+    }
+
     #[test]
     fn round_trips_routers_talk_lines_turn_tasks_prerequisites_sort_index_and_exit_when()
     -> TestResult {
@@ -1375,6 +1404,7 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_pins: None,
+            default_responder_agent_id: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

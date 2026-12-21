@@ -763,6 +763,20 @@ pub fn collect_types() -> Types {
         .register::<LabScoreCaution>()
         .register::<VariantScore>()
         .register::<LabAdoptResponse>()
+        // CHAT-01: session chat threads, messages, routing and route bodies
+        .register::<crate::chat::ChatId>()
+        .register::<crate::chat::ChatMessageId>()
+        .register::<crate::chat::ChatThread>()
+        .register::<crate::chat::ChatRole>()
+        .register::<crate::chat::ChatMessage>()
+        .register::<crate::chat::ChatMentionTarget>()
+        .register::<crate::chat::ChatRoute>()
+        .register::<crate::chat::ChatLimits>()
+        .register::<crate::chat::SessionChatsResponse>()
+        .register::<crate::chat::CreateChatThreadRequest>()
+        .register::<crate::chat::PostChatMessageRequest>()
+        .register::<crate::chat::PostChatMessageResponse>()
+        .register::<crate::chat::ChatMessagesResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

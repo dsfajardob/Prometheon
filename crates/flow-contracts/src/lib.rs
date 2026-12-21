@@ -8,6 +8,7 @@
 pub mod agent_cards;
 pub mod builder;
 pub mod catalog;
+pub mod chat;
 pub mod delivery;
 pub mod disclaimer;
 pub mod export;
@@ -41,6 +42,12 @@ pub use builder::*;
 pub use catalog::{
     EffortId, HarnessCommandDef, HarnessDefinitionFile, HarnessModelDef, LocalServerProbe,
     ModelPrice,
+};
+pub use chat::{
+    CHAT_ATTACHMENT_MAX_BYTES, CHAT_MESSAGE_MAX_ATTACHMENTS, CHAT_MESSAGE_MAX_CHARS,
+    ChatDispatchHook, ChatDispatchRequest, ChatId, ChatLimits, ChatMentionTarget, ChatMessage,
+    ChatMessageId, ChatMessagesResponse, ChatRole, ChatRoute, ChatThread, CreateChatThreadRequest,
+    DEFAULT_CHAT_ID_PREFIX, PostChatMessageRequest, PostChatMessageResponse, SessionChatsResponse,
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
@@ -867,6 +874,10 @@ pub struct FlowGraphUiMeta {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// `FlowConfigFile::default_responder_agent_id`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1112,6 +1123,12 @@ pub struct FlowConfigFile {
     /// Default round dashboard pins declared by this flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pins: Option<Vec<FlowDefaultPinDef>>,
+    /// The agent that answers a session chat message that mentions nobody, by the id of its
+    /// definition (`agents/<id>.json`); it need not be a node of the flow. `None`: the flow
+    /// names none and the app's coordinator answers. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_responder_agent_id: Option<AgentId>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2012,6 +2029,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let config = FlowConfigFile {
             appetite: None,
+            default_responder_agent_id: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),

@@ -209,6 +209,11 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(recompiled.ui_meta?.config_file_path).toBe(
       'flow-templates/tpl_software_factory.json',
     );
+
+    // The flow's chat default responder goes to the graph and comes back to the file.
+    const withResponder = turnRoundFlowEngine.compileConfigToGraph({ ...config, default_responder_agent_id: 'agt_lead' });
+    expect(withResponder.ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    expect(turnRoundFlowEngine.extractConfigFile(withResponder).default_responder_agent_id).toBe('agt_lead');
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
@@ -997,6 +1002,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
         { name: 'pass_rate', label: 'Pass Rate', source: { kind: 'kpi', kpi_name: 'pass_rate' }, value_kind: 'number', unit: '%' },
       ],
       definition_version: 2,
+      default_responder_agent_id: 'agt_lead',
     };
     const parsed = parseFlowConfigFile(JSON.parse(JSON.stringify(full)) as unknown);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(full).sort());
@@ -1007,6 +1013,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     const sent = { ...graph, nodes: graph.nodes.map((n) => ('Agent' in n.kind ? { ...n, kind: { Agent: { ...n.kind.Agent, overrides: { provider: 'codex' } } } } : n)) };
     const read = parseFlowGraph(JSON.parse(JSON.stringify(sent)) as unknown, 'FlowGraph');
     expect(read.nodes.flatMap((n) => ('Agent' in n.kind ? [n.kind.Agent.overrides?.provider] : []))).toContain('codex');
+    // And the flow's chat default responder, which a save from the editor writes back to the file.
+    const withResponder = { ...sent, ui_meta: { ...sent.ui_meta, default_responder_agent_id: 'agt_lead' } };
+    expect(parseFlowGraph(JSON.parse(JSON.stringify(withResponder)) as unknown, 'FlowGraph').ui_meta?.default_responder_agent_id).toBe('agt_lead');
 
     // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
     expect(cloneTurnDef(turn)).toEqual(turn);

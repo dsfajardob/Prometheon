@@ -1016,6 +1016,9 @@ export function parseFlowConfigFile(
     ...(rec['definition_version'] !== undefined
       ? { definition_version: expectNullableNumber(rec['definition_version'], `${field}.definition_version`) }
       : {}),
+    ...(rec['default_responder_agent_id'] !== undefined
+      ? { default_responder_agent_id: expectNullableString(rec['default_responder_agent_id'], `${field}.default_responder_agent_id`) }
+      : {}),
     // The flow's own minutes per size: dropped here, an import through the UI lost them.
     ...(rawAppetite !== undefined
       ? { appetite: rawAppetite === null ? null : parseFlowFileAppetite(rawAppetite, `${field}.appetite`) }

@@ -293,7 +293,7 @@ function cloneDefaultPins(
 
 export function extractGraphMetaExtras(
   uiMeta: FlowGraphUiMeta | null | undefined,
-): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
+): Pick<FlowConfigFile, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id'> {
   return {
     ...(uiMeta?.talk_lines !== undefined ? { talk_lines: cloneTalkLines(uiMeta.talk_lines) } : {}),
     ...(uiMeta?.prerequisites !== undefined
@@ -303,12 +303,15 @@ export function extractGraphMetaExtras(
     ...(uiMeta?.default_pins !== undefined
       ? { default_pins: cloneDefaultPins(uiMeta.default_pins) }
       : {}),
+    ...(uiMeta?.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: uiMeta.default_responder_agent_id }
+      : {}),
   };
 }
 
 export function compileConfigMetaExtras(
   config: FlowConfigFile,
-): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins'> {
+): Pick<FlowGraphUiMeta, 'talk_lines' | 'prerequisites' | 'sort_index' | 'default_pins' | 'default_responder_agent_id'> {
   return {
     ...(config.talk_lines !== undefined ? { talk_lines: cloneTalkLines(config.talk_lines) } : {}),
     ...(config.prerequisites !== undefined
@@ -317,6 +320,9 @@ export function compileConfigMetaExtras(
     ...(config.sort_index !== undefined ? { sort_index: config.sort_index } : {}),
     ...(config.default_pins !== undefined
       ? { default_pins: cloneDefaultPins(config.default_pins) }
+      : {}),
+    ...(config.default_responder_agent_id !== undefined
+      ? { default_responder_agent_id: config.default_responder_agent_id }
       : {}),
   };
 }

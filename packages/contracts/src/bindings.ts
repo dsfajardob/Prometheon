@@ -1126,6 +1126,154 @@ export type CatalogRefreshDiff = {
 	removed: CatalogDiffModelEntry[],
 };
 
+/**
+ *  One chat thread of a session: `cht_` and a ULID, or [`DEFAULT_CHAT_ID_PREFIX`] and the
+ *  session's id for the default thread. Attached files name it in `ArtifactRecord::chat_id`.
+ */
+export type ChatId = string;
+
+/**
+ *  The limits a chat message is checked against, sent with the thread list so the composer
+ *  checks the same numbers the daemon does.
+ */
+export type ChatLimits = {
+	/**  [`CHAT_MESSAGE_MAX_CHARS`]. */
+	max_chars: number,
+	/**  [`CHAT_MESSAGE_MAX_ATTACHMENTS`]. */
+	max_attachments: number,
+	/**  [`CHAT_ATTACHMENT_MAX_BYTES`]. */
+	max_attachment_bytes: number,
+};
+
+/**
+ *  An agent of the session's flow that a message can address with a leading `@`: an agent node
+ *  of the flow as launched that has an agent bound, is switched on and is not a gate.
+ */
+export type ChatMentionTarget = {
+	/**  The agent's node in the flow; `@<node_id>` addresses it. */
+	node_id: NodeId,
+	/**
+	 *  The node's label in the flow; `@<name>` addresses it. Letter case is ignored, and where
+	 *  more than one name or id fits the start of a message the longest wins.
+	 */
+	name: string,
+	/**  The agent definition bound to the node. */
+	agent_id: AgentId,
+};
+
+/**
+ *  One message of a thread, as the API gives it and as [`crate::SessionEvent::ChatMessage`]
+ *  carries it. A row of the workspace store's `chat_messages` table; never changed once stored.
+ *  Messages of a thread are listed in the order they were stored.
+ */
+export type ChatMessage = {
+	id: ChatMessageId,
+	chat_id: ChatId,
+	role: ChatRole,
+	/**  The flow node whose agent wrote the message. Set exactly when `role` is `Agent`. */
+	agent_node_id?: NodeId | null,
+	/**
+	 *  The text as written, at most [`CHAT_MESSAGE_MAX_CHARS`] characters for a user's
+	 *  message. Empty only when the message carries files.
+	 */
+	content: string,
+	/**
+	 *  The message's files in the order they were attached: ids of `ArtifactRecord`s of type
+	 *  `attachment` whose `chat_id` is this thread (`GET /api/artifacts?chat_id=` lists them,
+	 *  `GET /api/artifacts/{id}/content` serves one). Empty when it has none.
+	 */
+	attachment_ids: string[],
+	/**
+	 *  The user's message this one answers or closes: set on the reply of the coordinator or
+	 *  an agent and on a `System` note about a message nobody was asked for. `None` on a user's
+	 *  message and on a `System` message nobody asked for. A user's message that was dispatched
+	 *  is waiting until a message with its id here arrives.
+	 */
+	in_reply_to?: ChatMessageId | null,
+	/**
+	 *  The CLI run that wrote the message (`GET /api/invocations/{id}`), written by whoever ran
+	 *  the responder. `None` on a user's or a `System` message.
+	 */
+	invocation_id?: string | null,
+	/**  When the message was stored, in milliseconds since the Unix epoch (UTC). */
+	created_at_utc_ms: number,
+};
+
+/**  One chat message (`cmg_` and a ULID). */
+export type ChatMessageId = string;
+
+/**
+ *  What `GET /api/chats/{id}/messages` answers: the thread's messages in the order they were
+ *  stored. Empty for a default thread that has no message yet.
+ */
+export type ChatMessagesResponse = {
+	messages: ChatMessage[],
+};
+
+/**  Who wrote a chat message. */
+export type ChatRole = 
+/**  The person using the app. */
+"user" | 
+/**
+ *  The coordinator: whoever answers a message that mentions nobody (the flow's default
+ *  responder, else the app's coordinator).
+ */
+"orchestrator" | 
+/**  An agent of the session's flow answering a message that mentioned it. */
+"agent" | 
+/**
+ *  The app itself: the result of a command ("Paused session") or a note that nobody was
+ *  asked. Never the output of a model.
+ */
+"system";
+
+/**
+ *  Whom a user's message is for, read from its start and the session's flow. Worked out by the
+ *  pure chat rules; never stored.
+ */
+export type ChatRoute = 
+/**
+ *  The message starts with `@` and a mention target: that node's agent is asked, as a
+ *  read-only consult from the user.
+ */
+{ kind: "direct_consult"; node_id: NodeId; agent_id: AgentId; 
+/**
+ *  The message without its mention, trimmed: what the agent is asked. Empty when only
+ *  files follow the mention.
+ */
+question: string } | 
+/**
+ *  The message starts with `@` and names no mention target. Nobody is asked; a `System`
+ *  message lists `available_names` (the mention targets' names, in flow order).
+ */
+{ kind: "unknown_mention"; available_names: string[] } | 
+/**
+ *  The message mentions nobody: it is for the coordinator. `agent_id` is the flow's
+ *  `default_responder_agent_id` as launched; `None` leaves the choice to the app.
+ */
+{ kind: "default_responder"; agent_id?: AgentId | null };
+
+/**
+ *  One conversation of a session. Every session has exactly one default thread and any number
+ *  of further ones the user opened. A row of the workspace store's `chats` table.
+ */
+export type ChatThread = {
+	id: ChatId,
+	session_id: SessionId,
+	/**  What the thread switcher shows. Never empty: the daemon names a thread made without one. */
+	title: string,
+	/**
+	 *  The session's default thread: the one the drawer opens on and the one the app itself
+	 *  posts to. It is listed from the session's first read on and stored with its first message.
+	 */
+	is_default: boolean,
+	/**
+	 *  When the thread was made, in milliseconds since the Unix epoch (UTC). For a default
+	 *  thread not stored yet: when its session was created.
+	 */
+	created_at_utc_ms: number,
+};
+
 /**  What a folder's check command did. Gathered by the daemon, judged by the pure check. */
 export type CheckCommandEvidence = {
 	command: string,
@@ -1357,6 +1505,15 @@ export type CreateBackupRequest = {
 export type CreateBackupResponse = {
 	archive_path: string,
 	manifest: BackupArchiveManifest,
+};
+
+/**
+ *  Body of `POST /api/sessions/{id}/chats`: one more thread for the session. Answers the new
+ *  [`ChatThread`].
+ */
+export type CreateChatThreadRequest = {
+	/**  `None` or blank: the daemon names the thread. */
+	title?: string | null,
 };
 
 export type CreateDirectoryRequest = {
@@ -2150,6 +2307,13 @@ export type FlowConfigFile = {
 	appetite?: FlowAppetitePolicy | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**
+	 *  The agent that answers a session chat message that mentions nobody, by the id of its
+	 *  definition (`agents/<id>.json`); it need not be a node of the flow. `None`: the flow
+	 *  names none and the app's coordinator answers. A session reads it from the flow as
+	 *  launched, so a later edit does not change a running session.
+	 */
+	default_responder_agent_id?: AgentId | null,
 	/**  The version of this definition, raised by whoever ships a new one; missing means 1. */
 	definition_version?: number | null,
 };
@@ -2247,6 +2411,11 @@ export type FlowGraphUiMeta = {
 	requested_brain_write_node_ids?: NodeId[] | null,
 	/**  Default round dashboard pins declared by this flow. */
 	default_pins?: FlowDefaultPinDef[] | null,
+	/**
+	 *  `FlowConfigFile::default_responder_agent_id`, carried on the graph so saving the graph
+	 *  keeps it.
+	 */
+	default_responder_agent_id?: AgentId | null,
 };
 
 export type FlowId = string;
@@ -4775,6 +4944,38 @@ export type PortSpec = {
 	is_loop_feedback: boolean,
 };
 
+/**  Body of `POST /api/chats/{id}/messages`: a message of the user. It needs text or a file. */
+export type PostChatMessageRequest = {
+	/**  The text, at most [`CHAT_MESSAGE_MAX_CHARS`] characters. Blank only with a file. */
+	content: string,
+	/**
+	 *  The files to attach, at most [`CHAT_MESSAGE_MAX_ATTACHMENTS`] of at most
+	 *  [`CHAT_ATTACHMENT_MAX_BYTES`] each. As at launch, a file is named by a plain file name
+	 *  and carries its content as base64 (or a `data:` URL) in `path`.
+	 */
+	attachments?: SessionAttachment[] | null,
+	/**
+	 *  The card open in the UI when the message was sent. Transient: read when the message
+	 *  is routed to a consult and never stored with the message.
+	 */
+	active_card_id?: CardId | null,
+};
+
+/**
+ *  What `POST /api/chats/{id}/messages` answers. The message also reaches every client as
+ *  [`crate::SessionEvent::ChatMessage`].
+ */
+export type PostChatMessageResponse = {
+	/**  The user's message as stored. */
+	message: ChatMessage,
+	route: ChatRoute,
+	/**
+	 *  Whether someone was asked to answer. `false` for an unknown mention and while nobody
+	 *  answers that route: the UI then waits for no reply.
+	 */
+	dispatched: boolean,
+};
+
 /**
  *  The estimate shown before a session starts, when it has no cards yet: one card of each
  *  size, S first.
@@ -5783,6 +5984,20 @@ export type SessionCard = {
 	chosen_for_round?: boolean | null,
 };
 
+/**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
+export type SessionChatsResponse = {
+	/**
+	 *  The session's threads: the default one first, then the others, oldest first. Never
+	 *  empty.
+	 */
+	chats: ChatThread[],
+	/**  Whom a leading `@` can address, in flow order. Empty for a session without a flow. */
+	mention_targets: ChatMentionTarget[],
+	/**  The flow's `default_responder_agent_id` as launched. `None`: the flow names none. */
+	default_responder_agent_id?: AgentId | null,
+	limits: ChatLimits,
+};
+
 /**
  *  One attempt at one unit of a turn's work, kept in the workspace store's
  *  `session_checkpoints` table under (session_id, turn_id, card_id, attempt).
@@ -6147,7 +6362,13 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null } | 
+/**
+ *  A message was added to one of the session's chat threads, by the user, the coordinator,
+ *  an agent or the app. Carries the message as the API gives it and is stored in the same
+ *  transaction as the message's row. The session engine does not act on it.
+ */
+{ type: "chat_message"; message: ChatMessage };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in

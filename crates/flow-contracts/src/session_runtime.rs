@@ -1640,6 +1640,12 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         details: Option<String>,
     },
+    /// A message was added to one of the session's chat threads, by the user, the coordinator,
+    /// an agent or the app. Carries the message as the API gives it and is stored in the same
+    /// transaction as the message's row. The session engine does not act on it.
+    ChatMessage {
+        message: crate::chat::ChatMessage,
+    },
 }
 
 /// What the session engine wants done next. The engine only decides; the driver
