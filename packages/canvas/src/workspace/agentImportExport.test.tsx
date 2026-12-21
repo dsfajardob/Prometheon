@@ -738,4 +738,67 @@ describe('AgentsTab Declarative Agent JSON Import & Export', () => {
     });
     expect(screen.queryByTestId('cli-missing-badge')).toBeNull();
   });
+
+  it('keeps fallbacks, plugins, loop_guard, brain_write, context_mode, env_names and sort_index through AgentsTab import and Export .json', async () => {
+    const richFields = {
+      fallbacks: [{ harness_id: 'Codex', model: 'gpt-5.4', effort: 'low' }],
+      plugins: { plg_notes: { enabled: false, settings: { depth: 2 }, context_providers: ['recent'] } },
+      loop_guard: { enabled: false, repeat_threshold: 4 },
+      brain_write: true,
+      context_mode: 'resume' as const,
+      env_names: ['HOME'],
+      sort_index: 5,
+    };
+    const richConfig = makeSprintPlannerConfig(richFields);
+    const importAgentConfigMock = vi
+      .fn<(config: AgentConfigFile) => Promise<AgentProfile>>()
+      .mockImplementation((config) => Promise.resolve(agentConfigFileToProfile(config, 1_765_000_000_000)));
+    const harnessClient = makeMockHarnessClient(importAgentConfigMock);
+
+    render(
+      <AgentsTab
+        projectId={null}
+        agents={[]}
+        onRefreshHarnesses={vi.fn()}
+        onCreateAgent={vi.fn()}
+        onUpdateAgent={vi.fn()}
+        onDuplicateAgent={vi.fn()}
+        onDeleteAgent={vi.fn()}
+        harnessClient={harnessClient}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('agents-more-actions'));
+    fireEvent.click(screen.getByTestId('agents-import-json-button'));
+    const modal = screen.getByTestId('agent-import-json-modal');
+    fireEvent.change(within(modal).getByTestId('agent-import-json-textarea'), {
+      target: { value: JSON.stringify(richConfig, null, 2) },
+    });
+    fireEvent.click(within(modal).getByTestId('agent-import-submit'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-import-json-modal')).toBeNull();
+    });
+
+    const card = screen.getByTestId('agent-card-agt_custom_sprint_planner');
+    fireEvent.click(within(card).getByTestId('agent-edit-agt_custom_sprint_planner'));
+    const exportButton = await screen.findByTestId('agent-export-json-button');
+
+    const capturedBlobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource): string => {
+      if (obj instanceof Blob) capturedBlobs.push(obj);
+      return 'blob:prometheon-rich-export';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation((): void => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation((): void => undefined);
+
+    fireEvent.click(exportButton);
+
+    const exportedBlob = capturedBlobs[0];
+    expect(exportedBlob).toBeDefined();
+    if (exportedBlob !== undefined) {
+      const exportedObj: unknown = JSON.parse(await exportedBlob.text());
+      expect(exportedObj).toMatchObject(richFields);
+    }
+  });
 });
