@@ -22,7 +22,14 @@ import type {
   NodeRuntimeState,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, FIELD_CLASS, NodeStatusBadge } from '@prometheon/ui';
+import {
+  Badge,
+  FIELD_CLASS,
+  Field,
+  FieldDescription,
+  FieldLabel,
+  NodeStatusBadge,
+} from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { ArrowLeftRight, Play, Terminal, User } from 'lucide-react';
 import { getOutputKindBadgeStyle } from './agentHelpers';
@@ -607,7 +614,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
 }
 
 function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
-  const { node, onChange, rosterAgents } = props;
+  const { node, onChange, rosterAgents, isReviewAdviser, onStopsYoloChange } = props;
   const flowSteps = useContext(FlowStepsContext);
   const activeOutputGlobs =
     'Agent' in node.kind
@@ -692,6 +699,7 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
     currentTurnId.length === 0 ||
     flowSteps.some((step) => step.id === currentTurnId);
   const currentGateRole: FlowGateRole | '' = node.ui_meta?.gate_role ?? '';
+  const stopsYolo = node.ui_meta?.stops_yolo ?? true;
 
   function emitAgentUpdate(
     patch: Partial<{
@@ -779,6 +787,37 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           ) : null}
         </select>
       </div>
+
+      {isReviewAdviser === true ? (
+        <Field>
+          <div className="flex items-center justify-between gap-3">
+            <FieldLabel htmlFor={`agent-node-stops-yolo-${node.id}`}>
+              Stops YOLO when it rejects
+            </FieldLabel>
+            <input
+              id={`agent-node-stops-yolo-${node.id}`}
+              data-testid="agent-node-stops-yolo-switch"
+              type="checkbox"
+              role="switch"
+              aria-checked={stopsYolo}
+              aria-describedby={`agent-node-stops-yolo-desc-${node.id}`}
+              checked={stopsYolo}
+              onChange={(event): void => {
+                const next = event.currentTarget.checked;
+                if (onStopsYoloChange !== undefined) {
+                  onStopsYoloChange(next);
+                } else {
+                  updateUiMeta({ stops_yolo: next });
+                }
+              }}
+              className="size-3.5 shrink-0 cursor-pointer accent-primary focus:ring-ring"
+            />
+          </div>
+          <FieldDescription id={`agent-node-stops-yolo-desc-${node.id}`}>
+            When on, YOLO holds the card for you if this adviser rejects it.
+          </FieldDescription>
+        </Field>
+      ) : null}
 
       {/* Gate Role Selector */}
       <div className="space-y-1">

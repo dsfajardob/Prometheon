@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
-import type { Actor, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard } from '@prometheon/contracts';
+import type { Actor, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
 import type { Spec003ApiClient } from '@prometheon/domain';
+import { ReviewAdvicePanel } from '@prometheon/inspectors';
 import {
   AlertDialog,
   AlertDialogContent,
@@ -86,6 +87,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
 
   const [identity, setIdentity] = useState<{ readonly key: string; readonly name: string | null } | null>(null);
   const [reviews, setReviews] = useState<readonly CardReviewEntry[]>([]);
+  const [adviceState, setAdviceState] = useState<{ readonly key: string; readonly items: readonly CardAdvice[] }>({ key: '', items: [] });
   const [comments, setComments] = useState<readonly ReviewComment[]>([]);
   const [commentsVersion, setCommentsVersion] = useState<number>(0);
   const [openCommentsDialog, setOpenCommentsDialog] = useState<MergeCommentsDialog | null>(null);
@@ -95,6 +97,9 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
   const [busy, setBusy] = useState<boolean>(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const reviewReq = useRef(0);
+  const adviceReq = useRef(0);
+  const adviceKey = `${session.id}:${card.id}`;
+  const advice = adviceState.key === adviceKey ? adviceState.items : [];
 
   const draftCount = comments.filter((c) => c.state === 'Draft').length;
   const openCount = comments.filter((c) => c.state === 'Open').length;
@@ -118,10 +123,25 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
     }).catch(() => undefined);
   }, [client, session.id, card.id]);
 
+  const fetchAdvice = useCallback((): void => {
+    const get = client?.getCardAdvice;
+    if (get === undefined) return;
+    adviceReq.current += 1;
+    const asked = adviceReq.current;
+    const key = `${session.id}:${card.id}`;
+    void get(session.id, card.id).then((list) => {
+      if (asked === adviceReq.current) setAdviceState({ key, items: list });
+    }).catch(() => undefined);
+  }, [client, session.id, card.id]);
+
   useEffect(() => {
     fetchReviews();
-    return (): void => { reviewReq.current += 1; };
-  }, [fetchReviews]);
+    fetchAdvice();
+    return (): void => {
+      reviewReq.current += 1;
+      adviceReq.current += 1;
+    };
+  }, [fetchReviews, fetchAdvice]);
 
   useEffect(() => {
     const getIdentity = client?.getGitIdentity;
@@ -154,6 +174,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
         setNote('');
         setOpenCommentsDialog(null);
         fetchReviews();
+        fetchAdvice();
         setCommentsVersion((v) => v + 1);
         return;
       }
@@ -183,7 +204,7 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a merge conflict.'
         : null;
 
-  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || reviews.length > 0;
+  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || reviews.length > 0;
   const showHistory = historyExpanded ?? reviews.length <= 3;
 
   const topBar = hasBar ? (
@@ -236,6 +257,8 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
           ))}
         </div>
       ) : null}
+
+      <ReviewAdvicePanel advice={advice} />
 
       {reviews.length > 0 ? (
         <div data-testid="card-review-history" className="border-t border-border pt-2">
