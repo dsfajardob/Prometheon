@@ -53,7 +53,8 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 
 ## Known flaky tests (rerun once; a second failure is real)
 `steps_progress_in_order_and_prerequisites_hold`, `turn_transitions_integration::a_stopped_daemons…`,
-`provider_detect::timeout_guard_aborts_hanging_probe…` (Line B's B0-02 takes them).
+`provider_detect::timeout_guard_aborts_hanging_probe…` (Line B's B0-02 takes them),
+`cards_board_integration::card_text_routes_refuse_secrets_control_chars_and_oversize_values` (seen 2026-12-21 under load).
 
 ## Process lessons
 - Never `git stash` (shared by every worktree); never `while pgrep -f` loops (they match
@@ -63,6 +64,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-468 of 676 plan rows done (69%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+469 of 677 plan rows done (69%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
