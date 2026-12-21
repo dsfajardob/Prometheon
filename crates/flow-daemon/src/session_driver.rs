@@ -4326,7 +4326,7 @@ impl Driver {
     /// and the card's new round, in one store write. Any other event, an event already read and
     /// one of a run not watched (another card's) change nothing.
     async fn round_event(&mut self, event: StoredEvent) -> Result<(), DaemonError> {
-        let (card_id, found, unchanged) = {
+        let (card_id, card_kind, found, unchanged) = {
             let run = event
                 .run_id
                 .as_ref()
@@ -6446,7 +6446,7 @@ impl Driver {
                         || ensure_no_secret(&draft.brief).is_err()
                         || draft
                             .folder_id
-                            .as_deref()
+                            .as_ref()
                             .is_some_and(|f| ensure_no_secret(f).is_err())
                     {
                         continue;

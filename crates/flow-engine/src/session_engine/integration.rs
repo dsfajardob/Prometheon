@@ -624,7 +624,7 @@ mod tests {
                 },
             },
         ];
-        let mut s = sess(vec![impl_turn], &cards)?;
+        let mut s = sess(vec![impl_turn.clone()], &cards)?;
         for c in ["A", "R", "D"] {
             s = pass(s, &key("impl", Some(c), 1)?)?;
         }
