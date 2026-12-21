@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 679 | 475 | 70% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 229 | 124 | 54% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 680 | 476 | 70% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 230 | 125 | 54% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -46,7 +46,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 014 Prompt Lab | 17 | 11 | 65% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
 | 018 Local trust | 28 | 17 | 61% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
-| 012 Run visibility | 53 | 17 | 32% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
+| 012 Run visibility | 54 | 18 | 33% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 28 | 4 | 14% | CHAT in progress (contract on the epic branch); ORCHESTRATOR contract in progress |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
@@ -72,7 +72,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A2 | 008 | INTEGRATION (H2) | 8 | 8 | 100% | on `dev` (`ff6bede5`, schema 35; INTEGRATION-09 critical review fixes `ed0f6cb5`) | — | 2026-12-20 |
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
-| A3 | 012 | LIVE (01-05, 04B) | 6 | 3 | 50% | in progress (01, 04, 05 merged; 02 in review; 03, 04B implementing) | `feature/EPC-012-LIVE` | 2026-12-21 |
+| A3 | 012 | LIVE (01-06, 04B) | 7 | 4 | 57% | in progress (01, 04, 04B, 05 merged; 02 in review; 03 and 06 implementing) | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-04, 04B) | 5 | 4 | 80% | in progress (01, 02, 04, 04B merged; 03 implementing) | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4) | 7 | 0 | 0% | in progress (ORCHESTRATOR-01 contract) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
@@ -128,7 +128,8 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | LIVE-02 | A | built, in review (Fable) | PASS (fast) | — | `task/LIVE-02` | 2026-12-21 |
 | LIVE-03 | A | implementing (Opus xhigh) | — | — | `task/LIVE-03` | 2026-12-21 |
 | LIVE-04 | A | merged (`4cc961dc`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
-| LIVE-04B | A | implementing (Opus xhigh) | — | — | `task/LIVE-04B` | 2026-12-21 |
+| LIVE-04B | A | merged (`9f59b383`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
+| LIVE-06 | A | implementing (Opus xhigh): one clock, one store, and the stream client the app never set | — | — | `task/LIVE-06` | 2026-12-21 |
 | LIVE-05 | A | merged (`2f81f4ac`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
 | CHAT-01 | A | merged (`eea1717a`; also on the epic branch) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-02 | A | merged (`c2e78a01`) | PASS (fast) | SHIP (orchestrator read the routing; one fix added) | `feature/EPC-011-CHAT` | 2026-12-21 |
