@@ -209,6 +209,11 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(recompiled.ui_meta?.config_file_path).toBe(
       'flow-templates/tpl_software_factory.json',
     );
+
+    // The flow's chat default responder goes to the graph and comes back to the file.
+    const withResponder = turnRoundFlowEngine.compileConfigToGraph({ ...config, default_responder_agent_id: 'agt_lead' });
+    expect(withResponder.ui_meta?.default_responder_agent_id).toBe('agt_lead');
+    expect(turnRoundFlowEngine.extractConfigFile(withResponder).default_responder_agent_id).toBe('agt_lead');
   });
 
   it('computes non-overlapping TurnContainerLayouts with consult footers on Software Factory', () => {
