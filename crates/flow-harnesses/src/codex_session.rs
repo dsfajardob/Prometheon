@@ -94,8 +94,8 @@ pub(crate) struct RecordFollower {
 }
 
 impl RecordFollower {
-    /// Follows until `stop`, then returns the counts read after its last note (empty when
-    /// nothing changed). The run aborts it instead when it ends by itself.
+    /// Follows until `stop`, then returns the newest count it read, sent before or not (empty
+    /// when none), for the cut run's last note. The run aborts it instead when it ends by itself.
     pub(crate) fn spawn(self) -> JoinHandle<Vec<HarnessStreamEvent>> {
         tokio::spawn(self.follow())
     }
@@ -111,16 +111,22 @@ impl RecordFollower {
         let Some(locator) = self.backend.session_record_locator(&session_id) else {
             return Vec::new();
         };
-        let dirs: Vec<PathBuf> = (locator.search_dirs.iter())
-            .filter_map(|dir| self.env.resolve(dir))
-            .collect();
+        // Only the first folder that resolves, as the CLI does: with its home variable set, the
+        // default folder is never looked through.
+        let resolved = locator
+            .search_dirs
+            .iter()
+            .find_map(|dir| self.env.resolve(dir));
+        let Some(dir) = resolved else {
+            return Vec::new();
+        };
         let (mut record, started) = (None, self.run_started);
         for look in 0..MAX_LOOKS {
             if look > 0 && wait_or_stop(&self.stop).await {
                 return Vec::new();
             }
-            let (dirs, suffix) = (dirs.clone(), locator.file_name_suffix.clone());
-            let search = move || find_record(&dirs, &suffix, started);
+            let (dir, suffix) = (dir.clone(), locator.file_name_suffix.clone());
+            let search = move || find_record(&dir, &suffix, started);
             record = tokio::task::spawn_blocking(search).await.ok().flatten();
             if record.is_some() {
                 break;
@@ -133,15 +139,10 @@ impl RecordFollower {
         loop {
             let stopped = wait_or_stop(&self.stop).await;
             record.read_new(self.backend.as_ref()).await;
-            let changed = record.picture != sent;
             if stopped {
-                return if changed {
-                    record.picture.events()
-                } else {
-                    Vec::new()
-                };
+                return record.picture.events();
             }
-            if changed {
+            if record.picture != sent {
                 sent = record.picture.clone();
                 let note = HarnessTelemetryNote {
                     events: sent.events(),
@@ -214,6 +215,8 @@ struct Record {
     offset: u64,
     /// The start of a line the CLI has not finished writing.
     pending: Vec<u8>,
+    /// An overlong line's start was dropped: the rest of it, to its line break, is dropped too.
+    skipping: bool,
     picture: Picture,
 }
 
@@ -239,23 +242,30 @@ impl Record {
             .offset
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(MAX_READ_BYTES));
         self.pending.extend_from_slice(&bytes);
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            for event in backend.parse_session_record_line(line.trim_end()) {
-                self.picture.take(event);
+        // Split once at the last line break; the unfinished tail waits for the next read.
+        if let Some(last) = self.pending.iter().rposition(|byte| *byte == b'\n') {
+            let tail = self.pending.split_off(last + 1);
+            let lines = std::mem::replace(&mut self.pending, tail);
+            let skip = usize::from(std::mem::take(&mut self.skipping));
+            for line in lines.split(|byte| *byte == b'\n').skip(skip) {
+                let line = String::from_utf8_lossy(line);
+                for event in backend.parse_session_record_line(line.trim_end()) {
+                    self.picture.take(event);
+                }
             }
+        }
+        if u64::try_from(self.pending.len()).unwrap_or(u64::MAX) > MAX_READ_BYTES {
+            self.pending = Vec::new();
+            self.skipping = true;
         }
     }
 }
 
-/// The newest file whose name ends with `suffix` below the first of `dirs` that holds one.
-fn find_record(dirs: &[PathBuf], suffix: &str, run_started: SystemTime) -> Option<Record> {
-    let path = dirs.iter().find_map(|dir| {
-        let (mut budget, mut newest) = (MAX_ENTRIES_PER_LOOK, None);
-        walk(dir, suffix, MAX_SEARCH_DEPTH, &mut budget, &mut newest);
-        newest.map(|(_, path)| path)
-    })?;
+/// The newest file whose name ends with `suffix` below `dir`.
+fn find_record(dir: &Path, suffix: &str, run_started: SystemTime) -> Option<Record> {
+    let (mut budget, mut newest) = (MAX_ENTRIES_PER_LOOK, None);
+    walk(dir, suffix, MAX_SEARCH_DEPTH, &mut budget, &mut newest);
+    let (_, path) = newest?;
     let meta = std::fs::metadata(&path).ok()?;
     // A record made during the run is read from its start. On a file system that keeps whole
     // seconds a new record can look older than the run: then it is read from where it ends when
@@ -266,6 +276,7 @@ fn find_record(dirs: &[PathBuf], suffix: &str, run_started: SystemTime) -> Optio
         path,
         offset: if made_before_run { meta.len() } else { 0 },
         pending: Vec::new(),
+        skipping: false,
         picture: Picture::default(),
     })
 }
@@ -317,7 +328,7 @@ mod tests {
         let sessions = tmp.path().join("sessions");
         assert_eq!(env.resolve("$CODEX_HOME/sessions"), Some(sessions.clone()));
         let home_dir = tmp.path().join("home/.codex/sessions");
-        assert_eq!(env.resolve("~/.codex/sessions"), Some(home_dir.clone()));
+        assert_eq!(env.resolve("~/.codex/sessions"), Some(home_dir));
         assert_eq!(env.resolve("relative/sessions"), None);
 
         let record = sessions.join("2026/12/20/rollout-2026-12-20T09-00-00-thr_1.jsonl");
@@ -326,15 +337,14 @@ mod tests {
             std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
             std::fs::write(file, "an earlier run\n")?;
         }
-        let dirs = [home_dir, sessions];
         // Made before the run: what it holds is an earlier run's, so reading starts at its end.
-        let found = find_record(&dirs, "-thr_1.jsonl", SystemTime::now()).ok_or("not found")?;
+        let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::now()).ok_or("none")?;
         assert_eq!((found.path, found.offset), (record, 15));
         // Made during the run: all of it is this run's.
-        let found = find_record(&dirs, "-thr_1.jsonl", SystemTime::UNIX_EPOCH).ok_or("none")?;
+        let found = find_record(&sessions, "-thr_1.jsonl", SystemTime::UNIX_EPOCH).ok_or("-")?;
         assert_eq!(found.offset, 0);
-        assert!(find_record(&dirs, "-thr_2.jsonl", SystemTime::now()).is_none());
-        assert!(find_record(&dirs, "-thr_9.jsonl", SystemTime::now()).is_none());
+        assert!(find_record(&sessions, "-thr_2.jsonl", SystemTime::now()).is_none());
+        assert!(find_record(&sessions, "-thr_9.jsonl", SystemTime::now()).is_none());
         Ok(())
     }
 }

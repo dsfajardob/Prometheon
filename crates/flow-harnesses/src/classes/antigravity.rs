@@ -81,8 +81,9 @@ impl_cli_harness_backend! {
             parse_structured_or_text_line(line, source, parse_antigravity_json)
         }
 
-        /// `--output-format json` prints one object when the run ends, its usage already summed
-        /// over the run's responses (`num_turns` of them): nothing is known before it.
+        /// `--output-format json` prints one object when the run ends: nothing is known before it.
+        /// That its usage is summed over the run's responses (`num_turns` of them) is assumed, not
+        /// checked against the CLI.
         fn live_usage_reporting(&self) -> TelemetryReportingState {
             TelemetryReportingState::NotReportedUntilEnd
         }

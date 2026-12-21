@@ -276,7 +276,8 @@ async fn every_harness_cut_mid_run_keeps_the_tokens_it_reported() -> TestResult 
         assert_gone(pid).await;
 
         // One last note with the folded totals, only when the stream reported any. The resumed
-        // Codex record is read from where it ended: its earlier count never shows.
+        // Codex record is read from where it ended, so its earlier count does not show here; that
+        // holds only because this fake CLI never appends a count (a real one states the session's).
         let expected: Vec<_> = partial.into_iter().collect();
         let got: Vec<_> = seen.notes.iter().filter_map(|note| note.partial).collect();
         assert_eq!(got, expected, "{harness}");
@@ -291,7 +292,7 @@ async fn every_harness_cut_mid_run_keeps_the_tokens_it_reported() -> TestResult 
 }
 
 #[tokio::test]
-async fn a_dropped_run_still_hands_over_its_tokens() -> TestResult {
+async fn a_dropped_or_failed_run_still_hands_over_its_tokens() -> TestResult {
     let tmp = TempDir::new()?;
     let pid_file = tmp.path().join("cli.pid");
     let script = [
@@ -319,6 +320,18 @@ async fn a_dropped_run_still_hands_over_its_tokens() -> TestResult {
     assert_eq!(partials, vec![tokens(100, 10)]);
     assert!(seen.ends_with_note);
     assert_gone(pid).await;
+
+    // A run that exits by itself and then fails (here an output glob that does not parse).
+    let dir = tmp.path().join("fails");
+    let mut req = request(&dir, "ClaudeCode", &script[1..2], &[])?;
+    req.output_globs = vec!["out/[".to_owned()];
+    let (run, mut rx) = start(req, &CancellationToken::new());
+    assert!(tokio::time::timeout(DEADLINE, run).await??.is_err());
+    let mut seen = Seen::default();
+    seen.until(&mut rx, None).await?;
+    let partials: Vec<_> = seen.notes.iter().filter_map(|note| note.partial).collect();
+    assert_eq!(partials, vec![tokens(100, 10)]);
+    assert!(seen.ends_with_note);
     Ok(())
 }
 
@@ -337,6 +350,10 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
     };
     let first_note = |seen: &Seen| !seen.notes.is_empty();
 
+    // The fake CLI holds a count for two intervals after the test saw it, so a follower that sent
+    // an unchanged count again would add a note.
+    let hold = act(json!({ "sleep_ms": 1_100 }));
+
     // 1. The run ends by itself: the record's count shows while it runs, once (it does not
     //    change), and the stream's own count at the end replaces it rather than adding to it.
     let (new, go) = (record("thr_new"), tmp.path().join("go"));
@@ -346,6 +363,7 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
         act(json!({ "append_file": new, "line": token_count(500, 100, 50) })),
         act(json!({ "append_file": new, "line": prompt })),
         act(json!({ "wait_for_file": go, "timeout_ms": 15_000 })),
+        hold.clone(),
         r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Green."}}"#
             .to_owned(),
         r#"{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":50}}"#.to_owned(),
@@ -370,8 +388,8 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
     assert_eq!(seen.notes.first().and_then(|note| note.partial), None);
     assert!(!seen.system.contains("PRIVATE"), "a prompt left the record");
 
-    // 2. The run is cut: the follower reads the record once more, so its newest count is the
-    //    last one shown. The stream reported nothing, so no note carries a partial.
+    // 2. The run is cut after its second count was shown: the cut note carries the newest count
+    //    again, though it was already sent. The stream reported nothing, so no partial.
     let (cut, go_on, pid_file) = (
         record("thr_cut"),
         tmp.path().join("go-on"),
@@ -382,6 +400,7 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
         r#"{"type":"thread.started","thread_id":"thr_cut"}"#.to_owned(),
         act(json!({ "append_file": cut, "line": token_count(300, 0, 30) })),
         act(json!({ "wait_for_file": go_on, "timeout_ms": 15_000 })),
+        hold,
         act(json!({ "append_file": cut, "line": token_count(700, 0, 70) })),
         r#"{"type":"item.started","item":{"id":"c2","type":"command_execution","command":"cargo build"}}"#.to_owned(),
         act(json!({ "sleep_ms": 30_000 })),
@@ -399,11 +418,8 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
         Some(tokens(300, 30))
     );
     std::fs::write(&go_on, "")?;
-    seen.until(
-        &mut rx,
-        Some(&|seen: &Seen| seen.stdout.contains("cargo build")),
-    )
-    .await?;
+    let second_note = |seen: &Seen| seen.notes.len() > 1;
+    seen.until(&mut rx, Some(&second_note)).await?;
     cancel.cancel();
     let result = tokio::time::timeout(DEADLINE, run).await??;
     assert!(
@@ -412,10 +428,14 @@ async fn the_codex_record_is_followed_and_never_counted_twice() -> TestResult {
     );
     seen.until(&mut rx, None).await?;
     assert_gone(pid).await;
+    let counts: Vec<_> = seen.notes.iter().map(record_usage).collect();
+    let (newest, shown) = (Some(tokens(700, 70)), Some(tokens(300, 30)));
     assert_eq!(
-        seen.notes.last().and_then(record_usage),
-        Some(tokens(700, 70))
+        counts,
+        vec![shown, newest, newest],
+        "two while running, then the cut note"
     );
+    assert!(seen.ends_with_note);
     assert!(seen.notes.iter().all(|note| note.partial.is_none()));
     Ok(())
 }

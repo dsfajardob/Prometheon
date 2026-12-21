@@ -753,7 +753,8 @@ fn cut_note_line(events: Vec<HarnessStreamEvent>, partial: Option<TokenUsage>) -
 }
 
 /// Sends the last telemetry note of a run whose `execute` future is dropped before it has an
-/// outcome. It stops the readers first, so no line of theirs follows the note, and uses
+/// outcome. It asks the readers to stop first, but `abort` only asks: a reader in the middle of a
+/// poll on another worker can still fold and send one more read after the note. It uses
 /// `try_send`, which neither blocks nor panics. The `ProcessTreeGuard` kills the process group.
 struct CutNoteGuard {
     captures: [Arc<std::sync::Mutex<StreamCaptureState>>; 2],
@@ -1139,9 +1140,18 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
             finalize_capture_state(&stderr_capture, harness.as_deref(), LogStream::Stderr);
 
         let summary = StreamSummary::merge(stdout_acc, stderr_acc);
+        // An error after a normal exit cannot carry the folded tokens either: as on a cut run,
+        // they ride on a last note when at least one usage report was folded.
+        let last_note = cut_note_line(Vec::new(), summary.any_usage.then_some(summary.token_usage));
+        let write_last_note = async || {
+            if let Some(line) = &last_note {
+                write_system_line(&shared_log_file, &log_tx, &req.node_id, line).await;
+            }
+        };
         if let Some(reason) = summary.tool_server_failure {
             let line = format!("[harness] tool_server_unreachable: {reason}");
             write_system_line(&shared_log_file, &log_tx, &req.node_id, &line).await;
+            write_last_note().await;
             return Err(HarnessError::ToolServerUnreachable(reason).into());
         }
         if let Some(report) = summary.unknown_events_report() {
@@ -1168,9 +1178,17 @@ impl HarnessAdapter for HeadlessHarnessAdapter {
                 &format!("[harness] {err}"),
             )
             .await;
+            write_last_note().await;
             return Err(err.into());
         }
-        let captured_files = collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)?;
+        let captured_files = match collect_output_globs(&req.workdir, &req.output_globs, usize::MAX)
+        {
+            Ok(files) => files,
+            Err(err) => {
+                write_last_note().await;
+                return Err(err);
+            }
+        };
 
         // Some CLIs exit 0 after a failed answer: the error left on the stream decides.
         let (exit_code, stdout_json, stdout_text) = match summary.stream_error {
