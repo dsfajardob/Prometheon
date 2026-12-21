@@ -39,6 +39,10 @@ pub struct TrialRunSummary {
     /// The Prompt Lab cell this trial ran for; `None` for a trial the user started by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lab: Option<LabRunRef>,
+    /// The Prompt Lab review this trial ran for (FTR-COACH); `None` for every other trial.
+    /// Like `lab`, it marks a run the lab started: one that takes a pool permit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::lab_proposals::LabReviewId>,
 }
 
 /// `GET /api/trials/{run_id}`: the run with what makes it a trial.

@@ -14,6 +14,7 @@ pub mod export;
 pub mod flow_schema;
 pub mod harness;
 pub mod invocations;
+pub mod lab_proposals;
 pub mod library;
 pub mod overrides;
 pub mod plugins;
@@ -70,6 +71,7 @@ pub use harness::{
     RunHarnessCommandRequest, ScratchFile, StreamSource, UsageScope,
 };
 pub use invocations::*;
+pub use lab_proposals::*;
 pub use library::*;
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
