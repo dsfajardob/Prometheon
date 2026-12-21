@@ -24,8 +24,12 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - **EPC-007 is on `dev`** (a5c678f4, 2026-12-20): CHECKED, PLAN, OWNER, ESTIMATE, SIZE, TEAM (schema 31).
 - **EPC-008 Card completion is on `dev`** (`ff6bede5`, 2026-12-20; post-merge fixes through `ee115059`): BOARD, WORK, QA, DIFF, REVIEW, COMMENT, ADVICE, INTEGRATION — **H2 delivered**, schema 35. Line B completed B4 (`RESULTS`, `PREVIEW`) on `lane-b` (`19a61b69`).
 - **EPC-012 `EVENTS` + `INSPECT` are on `dev`** (`45c6b6da`, 2026-12-21; full `--rust` gate green, Vitest 1265/1265, Carbon gateway `SHIP`) — **H3 delivered to Line B**, **workspace schema 37** (36 = event scope/stream columns, 37 = per-iteration invocation snapshots & `>64 KB` CAS blob refs). Next on Line A: `EPC-012 LIVE` (`LIVE-01..05`).
-- **In flight since 2026-12-21:** `LIVE` (012), `CHAT` (011) and `COACH` (014) side by side, each on its
-  epic branch cut from `dev` (`d05b00bb`), and `ENVIRONMENT` (018; contract merged, 04 split into 04 and 04B).
+- **In flight since 2026-12-21:** `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `COACH` (014) and
+  `ENVIRONMENT` (018), each on its epic branch cut from `dev` (`d05b00bb`); contracts and pre-flight notes
+  running for `ATTENTION` (011), `INSIDE` (012), `KEYS` and `CUSTOM` (006).
+- **Restart 2026-12-21 17:22:** the session's sub-agents were cut off; committed work was re-gated, the two
+  half-done tasks (CHAT-05, QUESTIONS-02) were resumed from their worktrees. The agents' rulebooks
+  `_line-a-implementer.md` and `_line-a-contract-agent.md` were missing and are rewritten.
   Each feature's rulings are in `.worktrees/_orchestration/recheck/<FEATURE>.md` (not tracked by Git).
 - **Stack:** the driver's deepest call needs 1.44 of a 2 MiB stack in a debug build (a guard test trips at 1.5; then split `exec`'s arms).
 - Tasks in flight, gates and verdicts: `docs/plan/PROGRESS.md` §6.
@@ -84,6 +88,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-490 of 692 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+492 of 692 plan rows done (71%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
