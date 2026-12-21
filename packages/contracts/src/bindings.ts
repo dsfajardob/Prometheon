@@ -5643,6 +5643,12 @@ export type SessionCard = {
 	 *  for a follow-up, or the cards a regression covers). Kept in the workspace store.
 	 */
 	related_card_ids?: CardId[] | null,
+	/**
+	 *  This Backlog card was chosen by this round's selection gate and its work has not
+	 *  started yet (the run holds it until it starts or is returned). Never stored: filled
+	 *  when the session is read.
+	 */
+	chosen_for_round?: boolean | null,
 };
 
 /**

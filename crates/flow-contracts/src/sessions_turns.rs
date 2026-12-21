@@ -448,6 +448,11 @@ pub struct SessionCard {
     /// for a follow-up, or the cards a regression covers). Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related_card_ids: Option<Vec<CardId>>,
+    /// This Backlog card was chosen by this round's selection gate and its work has not
+    /// started yet (the run holds it until it starts or is returned). Never stored: filled
+    /// when the session is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_for_round: Option<bool>,
 }
 
 /// The commits of a card's work in one linked folder of its session
