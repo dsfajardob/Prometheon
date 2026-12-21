@@ -235,6 +235,8 @@ impl Drop for PluginOfferGuard {
 
 /// One row of the tool call log.
 struct ToolCallRow<'a> {
+    call_id: Option<&'a str>,
+    seq: Option<u32>,
     tool: &'a str,
     args_json: &'a str,
     result_text: &'a str,
@@ -284,6 +286,7 @@ pub fn tool_to_str(tool: AgentToolName) -> String {
 #[derive(Clone, Default)]
 pub struct AgentToolService {
     tickets: Arc<Mutex<HashMap<blake3::Hash, TicketEntry>>>,
+    call_seqs: Arc<Mutex<HashMap<String, u32>>>,
     /// Answers `ask_agent` for the invocations registered with it.
     pub consultations: ConsultationService,
     /// The host modules, and the module tools offered to each live node.
@@ -334,6 +337,10 @@ impl AgentToolService {
     /// it and returns the output it last handed in through an accepted `submit_output`.
     pub fn revoke(&self, ticket: &RunTicket) -> Option<SubmitOutputPayload> {
         let entry = self.lock().remove(&digest(ticket.expose()))?;
+        self.call_seqs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&entry.ctx.invocation_id);
         entry.cancel.cancel();
         entry.submitted
     }
@@ -358,8 +365,14 @@ impl AgentToolService {
         let mut tickets = self.lock();
         let entry = tickets.get(&key)?;
         if entry.expires_at <= Instant::now() {
+            let inv_id = entry.ctx.invocation_id.clone();
             entry.cancel.cancel();
             tickets.remove(&key);
+            drop(tickets);
+            self.call_seqs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&inv_id);
             return None;
         }
         let calls = Arc::clone(&entry.plugin_calls);
@@ -387,6 +400,7 @@ impl AgentToolService {
         let started_at = now_utc_ms();
         let clock = Instant::now();
         let args_json = log_text(&args, "text");
+        let meta = self.before_call(&store, &ctx, tool, &args_json).await;
         let reply = match tool {
             AgentToolName::SubmitOutput => self.submit_output(raw_ticket, &ctx, args),
             AgentToolName::SaveArtifact => save_artifact(&store, &ctx, args).await,
@@ -426,20 +440,24 @@ impl AgentToolService {
             serde_json::to_string(&reply.payload).unwrap_or_default()
         };
         let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let tool_name = tool_to_str(tool);
+        let row = ToolCallRow {
+            call_id: Some(meta.0.as_str()),
+            seq: Some(meta.1),
+            tool: &tool_name,
+            args_json: &args_json,
+            result_text: &result_text,
+            is_error: reply.is_error,
+            started_at_utc_ms: started_at,
+            duration_ms,
+        };
         store
             .db()
-            .insert_tool_call(
-                &store.paths().assets,
-                &ctx,
-                tool,
-                &args_json,
-                &result_text,
-                reply.is_error,
-                started_at,
-                duration_ms,
-            )
+            .insert_tool_call_row(&store.paths().assets, &ctx, row)
             .await
             .map_err(ToolCallError::Internal)?;
+        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
+            .await;
         Ok(reply)
     }
 
@@ -469,6 +487,9 @@ impl AgentToolService {
             workspace_root: Some(ctx.workspace_root.clone()),
         };
         let (started_at, clock, args_json) = (now_utc_ms(), Instant::now(), log_text(&args, ""));
+        let meta = self
+            .before_call(&store, &ctx, AgentToolName::HostModuleTool, &args_json)
+            .await;
         let reply = match self
             .still_allowed(app_data_dir, &ctx, &scope.plugin_id)
             .await
@@ -493,6 +514,8 @@ impl AgentToolService {
         let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
         let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
         let row = ToolCallRow {
+            call_id: Some(meta.0.as_str()),
+            seq: Some(meta.1),
             tool: &logged,
             args_json: &args_json,
             result_text: &result_text,
@@ -503,12 +526,12 @@ impl AgentToolService {
         let insert = store
             .db()
             .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        Some(
-            insert
-                .await
-                .map(|()| reply)
-                .map_err(ToolCallError::Internal),
-        )
+        let res = insert.await.map_err(ToolCallError::Internal);
+        if res.is_ok() {
+            meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
+                .await;
+        }
+        Some(res.map(|()| reply))
     }
 
     /// Runs one tool of a plugin effective for the ticket's node and invocation kind (the
@@ -528,6 +551,9 @@ impl AgentToolService {
             (workspaces.open(&ctx.workspace_root).await).map_err(ToolCallError::Internal)?;
         let (started_at, clock) = (now_utc_ms(), Instant::now());
         let args_json = log_text(&args, "");
+        let meta = self
+            .before_call(&store, &ctx, AgentToolName::PluginTool, &args_json)
+            .await;
         let call = parse::<PluginToolArgs>(args);
         let safe = call
             .as_ref()
@@ -553,6 +579,8 @@ impl AgentToolService {
         let result_text = serde_json::to_string(&reply.payload).unwrap_or_default();
         let duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
         let row = ToolCallRow {
+            call_id: Some(meta.0.as_str()),
+            seq: Some(meta.1),
             tool: &logged,
             args_json: &args_json,
             result_text: &result_text,
@@ -563,10 +591,46 @@ impl AgentToolService {
         let insert = store
             .db()
             .insert_tool_call_row(&store.paths().assets, &ctx, row);
-        insert
-            .await
-            .map(|()| reply)
-            .map_err(ToolCallError::Internal)
+        insert.await.map_err(ToolCallError::Internal)?;
+        meta.finish(&store, &ctx, (&result_text, reply.is_error, duration_ms))
+            .await;
+        Ok(reply)
+    }
+
+    async fn before_call(
+        &self,
+        s: &WorkspaceStore,
+        c: &ToolContext,
+        tool: AgentToolName,
+        a: &str,
+    ) -> CallSpan {
+        let db_max: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM tool_calls WHERE invocation_id = ?1",
+        )
+        .bind(&c.invocation_id)
+        .fetch_one(s.db().pool())
+        .await
+        .unwrap_or(0);
+        let db_max = u32::try_from(db_max).unwrap_or(0);
+        let seq = {
+            let mut m = self
+                .call_seqs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let e = m.entry(c.invocation_id.clone()).or_insert(db_max);
+            *e = (*e).max(db_max).saturating_add(1);
+            *e
+        };
+        let call_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
+        let ev = flow_contracts::SessionEvent::ToolCalled {
+            invocation_id: c.invocation_id.clone(),
+            call_id: call_id.clone(),
+            seq,
+            tool,
+            args_preview: crate::event_store::preview_240(a),
+        };
+        let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
+        CallSpan(call_id, seq, tool)
     }
 
     /// The plugin `id` offered to the ticket's node, held and checked again with
@@ -853,7 +917,7 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
             id: format!("art_{}", uuid::Uuid::new_v4().simple()),
             session_id: session_id.clone(),
             turn_id: turn_id.clone(),
-            card_id: None,
+            card_id: ctx.card_id.clone(),
             chat_id: None,
             invocation_id: Some(ctx.invocation_id.clone()),
             producer: ctx.node_id.as_str().to_owned(),
@@ -868,15 +932,41 @@ async fn save_artifact(store: &WorkspaceStore, ctx: &ToolContext, args: Value) -
             size_bytes: 0,
             created_at_utc_ms: now_utc_ms(),
         };
-        if let Err(err) = store
+        match store
             .db()
             .store_text_with_64k_offload(&store.paths().assets, record, &args.text)
             .await
         {
-            return refused(format!("The file was written but not recorded: {err}"));
+            Ok(s) => {
+                let ev = flow_contracts::SessionEvent::ArtifactCreated { artifact: s.record };
+                let _ = crate::event_store::append_ctx(store.db(), ctx, ev).await;
+            }
+            Err(err) => return refused(format!("The file was written but not recorded: {err}")),
         }
     }
     reply(&AgentToolResult::ArtifactSaved { hash }, false)
+}
+
+struct CallSpan(String, u32, AgentToolName);
+
+impl CallSpan {
+    async fn finish(
+        self,
+        s: &WorkspaceStore,
+        c: &ToolContext,
+        (res, is_error, duration_ms): (&str, bool, u64),
+    ) {
+        let ev = flow_contracts::SessionEvent::ToolReturned {
+            invocation_id: c.invocation_id.clone(),
+            call_id: self.0,
+            seq: self.1,
+            tool: self.2,
+            result_preview: crate::event_store::preview_240(res),
+            is_error,
+            duration_ms,
+        };
+        let _ = crate::event_store::append_ctx(s.db(), c, ev).await;
+    }
 }
 
 async fn get_artifact(ctx: &ToolContext, args: Value) -> ToolReply {
@@ -1002,6 +1092,8 @@ impl WorkspaceDb {
     ) -> Result<(), DaemonError> {
         let tool = tool_to_str(tool);
         let row = ToolCallRow {
+            call_id: None,
+            seq: None,
             tool: &tool,
             args_json,
             result_text,
@@ -1021,6 +1113,8 @@ impl WorkspaceDb {
         row: ToolCallRow<'_>,
     ) -> Result<(), DaemonError> {
         let ToolCallRow {
+            call_id,
+            seq,
             tool,
             args_json,
             result_text,
@@ -1043,14 +1137,22 @@ impl WorkspaceDb {
         } else {
             None
         };
+        let owned_id;
+        let id = match call_id {
+            Some(existing) => existing,
+            None => {
+                owned_id = format!("tc_{}", uuid::Uuid::new_v4().simple());
+                owned_id.as_str()
+            }
+        };
         sqlx::query(
             "INSERT INTO tool_calls (id, invocation_id, seq, tool, args_json, result_preview,
                 result_blob_hash, is_error, started_at_utc_ms, duration_ms)
              VALUES (?1, ?2,
-                (SELECT COALESCE(MAX(seq), 0) + 1 FROM tool_calls WHERE invocation_id = ?2),
+                COALESCE(?10, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tool_calls WHERE invocation_id = ?2)),
                 ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )
-        .bind(format!("tc_{}", uuid::Uuid::new_v4().simple()))
+        .bind(id)
         .bind(&ctx.invocation_id)
         .bind(tool)
         .bind(args_json)
@@ -1059,6 +1161,7 @@ impl WorkspaceDb {
         .bind(i64::from(is_error))
         .bind(started_at_utc_ms)
         .bind(i64::try_from(duration_ms).unwrap_or(i64::MAX))
+        .bind(seq.map(i64::from))
         .execute(self.pool())
         .await?;
         Ok(())

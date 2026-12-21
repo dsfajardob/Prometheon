@@ -504,6 +504,81 @@ impl WorkspaceEventStore {
     }
 }
 
+pub(crate) fn preview_240(s: &str) -> String {
+    s.trim().chars().take(240).collect()
+}
+
+pub(crate) async fn append_ctx(
+    db: &crate::WorkspaceDb,
+    c: &crate::ToolContext,
+    ev: SessionEvent,
+) -> ContractResult<()> {
+    let Some(sid) = &c.session_id else {
+        return Ok(());
+    };
+    let tool = matches!(
+        ev,
+        SessionEvent::ToolCalled { .. } | SessionEvent::ToolReturned { .. }
+    );
+    let sc = (Some(&c.run_id), c.turn_id.as_ref(), c.card_id.as_ref());
+    let mut n = scoped_ev(sid, sc, ev);
+    if tool {
+        n = n.with_node(c.node_id.clone());
+    }
+    db.event_store().append(n).await.map(drop)
+}
+
+pub(crate) fn scoped_ev(
+    sid: &SessionId,
+    (run, turn, card): (Option<&RunId>, Option<&TurnId>, Option<&CardId>),
+    ev: SessionEvent,
+) -> NewEvent {
+    let mut n = NewEvent::session(sid.clone(), run.cloned(), ev);
+    if let Some(t) = turn {
+        n = n.with_turn(t.clone());
+    }
+    if let Some(c) = card {
+        n = n.with_card(c.clone());
+    }
+    n
+}
+
+fn fill_stored_event_scope(s: &mut StoredEvent, val: &serde_json::Value) {
+    let Some(raw) = val.get("event") else { return };
+    let Some(ev) = raw
+        .get("type")
+        .map(|_| raw)
+        .or_else(|| raw.as_object()?.values().next())
+    else {
+        return;
+    };
+    let nul = &serde_json::Value::Null;
+    let all = &[
+        ev,
+        ev.get("artifact").unwrap_or(nul),
+        ev.get("asset").unwrap_or(nul),
+    ];
+    let pick = |objs: &[&serde_json::Value], keys: &str| {
+        objs.iter().find_map(|o| {
+            keys.split_whitespace().find_map(|k| {
+                o.get(k)?
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+    };
+    let p = |keys: &str| pick(all, keys);
+    s.session_id = s.session_id.take().or(p("session_id").map(SessionId::new));
+    s.run_id = s.run_id.take().or(pick(&[ev], "run_id").map(RunId::new));
+    s.turn_id = s.turn_id.take().or(p("turn_id").map(TurnId::new));
+    s.card_id = s.card_id.take().or(p("card_id").map(CardId::new));
+    let nk = "node_id loop_id from_node producer producer_node";
+    s.node_id = s.node_id.take().or(p(nk).map(NodeId::new));
+    let ik = "invocation_id from_invocation_id consult_invocation_id parent_invocation_id";
+    s.invocation_id = s.invocation_id.take().or(p(ik));
+}
+
 impl WorkspaceEventStore {
     /// Takes the writer lock. Whoever appends inside a transaction of their own holds it from
     /// before that transaction to after [`Self::announce`], so subscribers see `seq` in order.
@@ -530,13 +605,16 @@ impl WorkspaceEventStore {
             session_path: event.session_path().map(<[SessionId]>::to_vec),
             payload: event.into_payload(),
         };
+        let payload_val = serde_json::to_value(&stored.payload)
+            .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
+        fill_stored_event_scope(&mut stored, &payload_val);
         let path_json = stored
             .session_path
             .as_ref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| ContractError::Database(format!("serialize session_path: {e}")))?;
-        let payload_json = serde_json::to_string(&stored.payload)
+        let payload_json = serde_json::to_string(&payload_val)
             .map_err(|e| ContractError::Database(format!("serialize event payload: {e}")))?;
         let res = sqlx::query(
             "INSERT INTO events (ts_utc_ms, session_id, run_id, turn_id, card_id, node_id, \
