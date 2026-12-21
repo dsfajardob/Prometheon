@@ -55,3 +55,5 @@ export * from './labApiClient';
 export * from './storageApiClient';
 export * from './cardKinds';
 export * from './settingsApiClient';
+export * from './questionApiClient';
+export * from './questionStore';
