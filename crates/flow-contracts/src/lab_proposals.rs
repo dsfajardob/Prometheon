@@ -230,6 +230,11 @@ pub struct Proposal {
     pub undo_revision: Option<u32>,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+    /// When the acceptance was written; kept after an undo, so the record after it still has
+    /// its start. `None` until accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub accepted_at_utc_ms: Option<i64>,
     /// When the user last accepted, refused or undid it. `None` while pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
@@ -257,9 +262,10 @@ pub struct ImpactRecord {
 /// workspace's invocations (read-only) and never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct ProposalImpact {
-    /// Invocations that started before the proposal was accepted.
+    /// Invocations that started before `Proposal::accepted_at_utc_ms`.
     pub before: ImpactRecord,
-    /// Invocations that started after it was accepted and, once undone, before the undo.
+    /// Invocations that started after it and, once undone, before the undo
+    /// (`Proposal::settled_at_utc_ms`).
     pub after: ImpactRecord,
     /// With fewer runs than this on either side, a screen shows the counts and compares
     /// nothing (the same threshold as `AgentPerformanceRecord::min_runs_threshold`).
@@ -295,7 +301,8 @@ pub struct LabReview {
     pub run_id: Option<RunId>,
     /// How many proposals it stored. Zero when it found nothing to change or did not succeed.
     pub proposals: u32,
-    /// One sentence saying why it failed or was discarded.
+    /// One sentence saying why it failed or was discarded, or what of its reply was left out
+    /// (a proposal naming a target that does not exist, a value the secret scan flags).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     #[specta(type = specta_typescript::Number)]
@@ -429,6 +436,7 @@ mod tests {
         settled["applied"] = json!("xhigh");
         settled["produced_revision"] = json!(4);
         settled["undo_revision"] = json!(5);
+        settled["accepted_at_utc_ms"] = json!(8);
         settled["settled_at_utc_ms"] = json!(9);
         settled["evidence"] =
             json!({"kind": "session", "session_id": "ses_1", "run_ids": ["run_1", "run_2"]});
