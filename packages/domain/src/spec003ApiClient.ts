@@ -130,6 +130,7 @@ import type {
 } from '@prometheon/contracts';
 import { toWebSocketBaseUrl } from './builderApiClient';
 import { parseSessionEstimate } from './estimateApiClient';
+import { parseEnvAuditSummary } from './environmentApiClient';
 import { parseIdentityChanged, parseMissingGitIdentities } from './gitDeliveryApiClient';
 import type { BuilderWebSocketLike } from './builderApiClient';
 import { parseAgentOverride, parseGateKind, parseQuotaStatus, parseYoloConfig } from './apiClient';
@@ -2720,6 +2721,7 @@ export function parseInvocationDetailResponse(raw: unknown, field: string = 'Inv
     ...(r['output_text'] !== undefined ? { output_text: s('output_text') } : {}),
     ...(r['output_blob'] !== undefined ? { output_blob: parseBlobRef(r['output_blob'], `${field}.output_blob`) } : {}),
     ...(r['log_blob'] !== undefined ? { log_blob: parseBlobRef(r['log_blob'], `${field}.log_blob`) } : {}),
+    ...(r['env_audit'] != null ? { env_audit: parseEnvAuditSummary(r['env_audit'], `${field}.env_audit`) } : {}),
     ...(r['artifacts'] != null ? { artifacts: expectArray(r['artifacts'], `${field}.artifacts`).map((a, i) => parseArtifactRecord(a, `${field}.artifacts[${String(i)}]`)) } : {}),
   };
 }
