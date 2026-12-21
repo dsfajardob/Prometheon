@@ -1138,7 +1138,9 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
   });
 
   it("an agent file imported through the UI's own path reaches the daemon whole, and a key in a kept field is refused", async () => {
-    const imported = parseAndValidateAgentConfigJson(JSON.stringify(fullAgent), 1);
+    // `fullAgent` sets every key, so it is a custom program: one may carry the key, empty only.
+    const importable = { ...fullAgent, coordinator_commands: [] };
+    const imported = parseAndValidateAgentConfigJson(JSON.stringify(importable), 1);
     if (!imported.ok) throw new Error(imported.errors.join('; '));
     let posted: unknown = null;
     vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

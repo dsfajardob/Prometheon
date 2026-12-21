@@ -402,6 +402,10 @@ export function parseAndValidateAgentConfigJson(
   if (config.budgets.timeout_secs <= 0) {
     errors.push('Agent budgets.timeout_secs must be greater than 0.');
   }
+  // As the daemon refuses it: a custom program runs no CLI, so it cannot answer a session's chat.
+  if (config.runtime_kind === 'custom_program' && (config.coordinator_commands?.length ?? 0) > 0) {
+    errors.push('A custom program agent cannot declare coordinator_commands.');
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };
