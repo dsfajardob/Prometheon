@@ -397,18 +397,25 @@ impl WorkspaceEventStore {
                     .await?,
             );
         }
-        let f_txt = (!s.joined_text.is_empty()).then_some(s.joined_text.as_str());
-        let r_txt = (!s.joined_reasoning.is_empty()).then_some(s.joined_reasoning.as_str());
+        let f_txt =
+            (!s.joined_text.is_empty()).then(|| flow_engine::truncate_for_db_utf8(&s.joined_text));
+        let r_txt = (!s.joined_reasoning.is_empty())
+            .then(|| flow_engine::truncate_for_db_utf8(&s.joined_reasoning));
         let log_h = log_blob.as_ref().map(|h| h.hash.as_str());
+        let log_sz = log_blob
+            .as_ref()
+            .map(|h| i64::try_from(h.size_bytes).unwrap_or(i64::MAX));
         if f_txt.is_some() || r_txt.is_some() || log_h.is_some() {
             sqlx::query(
-                "UPDATE invocations SET final_text = COALESCE(?1, final_text), \
-                 reasoning_text = COALESCE(?2, reasoning_text), \
-                 log_blob_hash = COALESCE(?3, log_blob_hash) WHERE id = ?4",
+                "UPDATE invocations SET final_text = COALESCE(final_text, ?1), \
+                 reasoning_text = COALESCE(reasoning_text, ?2), \
+                 log_blob_hash = COALESCE(log_blob_hash, ?3), \
+                 log_size_bytes = COALESCE(log_size_bytes, ?4) WHERE id = ?5",
             )
             .bind(f_txt)
             .bind(r_txt)
             .bind(log_h)
+            .bind(log_sz)
             .bind(invocation_id)
             .execute(&self.pool)
             .await
