@@ -1,0 +1,277 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { EphemeralEvent, EphemeralPayload, SessionId, TurnId } from '@prometheon/contracts';
+import {
+  WS_CLOSE_CODE_LAGGED,
+  createEventStreamClient,
+  type DurableEventFrame,
+  type EventWebSocketLike,
+} from './eventStreamClient';
+import { useSessionStore } from './sessionStore';
+import { createSpec003ApiClient } from './spec003ApiClient';
+import { makeSession, makeTurn } from './testing';
+
+class FakeWebSocket implements EventWebSocketLike {
+  readonly url: string;
+  readyState = 0;
+  readonly sent: string[] = [];
+  readonly closeCalls: Array<{ readonly code: number | undefined; readonly reason: string | undefined }> = [];
+  private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3;
+    this.closeCalls.push({ code, reason });
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    const group = this.listeners.get(type) ?? new Set<(event: unknown) => void>();
+    group.add(listener);
+    this.listeners.set(type, group);
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.dispatch('open', {});
+  }
+
+  emitMessage(frame: unknown): void {
+    this.dispatch('message', { data: JSON.stringify(frame) });
+  }
+
+  emitClose(code?: number, reason?: string): void {
+    this.readyState = 3;
+    this.dispatch('close', { ...(code !== undefined ? { code } : {}), ...(reason !== undefined ? { reason } : {}) });
+  }
+
+  private dispatch(type: string, event: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+  }
+}
+
+function makeDurable(
+  seq: number,
+  sessionId: SessionId,
+  event: Readonly<Record<string, unknown>>,
+  turnId?: TurnId,
+): Record<string, unknown> {
+  return {
+    seq,
+    ts_utc_ms: 1_700_000_000_000 + seq,
+    session_id: sessionId,
+    ...(turnId !== undefined ? { turn_id: turnId } : {}),
+    payload: { stream: 'session', event },
+  };
+}
+
+function makeEphemeral(invocationId: string, payload: EphemeralPayload, sessionId?: SessionId): Record<string, unknown> {
+  return {
+    seq: 0,
+    ts_utc_ms: 1_700_000_000_500,
+    invocation_id: invocationId,
+    ...(sessionId !== undefined ? { session_id: sessionId } : {}),
+    payload,
+  };
+}
+
+function createHarness(): {
+  readonly sockets: FakeWebSocket[];
+  readonly client: ReturnType<typeof createEventStreamClient>;
+} {
+  const sockets: FakeWebSocket[] = [];
+  const client = createEventStreamClient({
+    baseUrl: 'http://127.0.0.1:4321',
+    reconnectBaseDelayMs: 50,
+    reconnectMaxDelayMs: 200,
+    laggedReconnectDelayMs: 10,
+    webSocketFactory: (url: string): EventWebSocketLike => {
+      const socket = new FakeWebSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  return { sockets, client };
+}
+
+afterEach(() => {
+  useSessionStore.getState().reset();
+  vi.useRealTimers();
+});
+
+describe('createEventStreamClient', () => {
+  it('shares one WebSocket per open session and closes it when the last subscriber leaves', () => {
+    const { sockets, client } = createHarness();
+    const seenA: number[] = [];
+    const seenB: number[] = [];
+    const handleA = client.openSessionStream('ses_shared', { onEvent: (f) => seenA.push(f.seq) });
+    const handleB = client.openSessionStream('ses_shared', { onEvent: (f) => seenB.push(f.seq) });
+
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_shared');
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitMessage(makeDurable(1, 'ses_shared', { type: 'round_started', round: 1 }));
+    expect(seenA).toEqual([1]);
+    expect(seenB).toEqual([1]);
+
+    handleA.close();
+    expect(sockets[0]?.closeCalls).toHaveLength(0);
+    handleB.close();
+    expect(sockets[0]?.closeCalls).toHaveLength(1);
+
+    const handleC = client.openSessionStream('ses_shared', {});
+    expect(sockets).toHaveLength(2);
+    handleC.close();
+  });
+
+  it('replays from ?since_seq=lastSeq on drop, drops duplicate seqs, and passes seq=0 ephemeral frames', () => {
+    vi.useFakeTimers();
+    const { sockets, client } = createHarness();
+    const durables: DurableEventFrame[] = [];
+    const ephemerals: EphemeralEvent[] = [];
+    const handle = client.openSessionStream('ses_replay', {
+      onEvent: (frame) => durables.push(frame),
+      onEphemeral: (event) => ephemerals.push(event),
+    });
+
+    const first = sockets[0];
+    expect(first?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_replay');
+    first?.emitOpen();
+    first?.emitMessage(makeDurable(1, 'ses_replay', { type: 'round_started', round: 1 }));
+    first?.emitMessage(makeEphemeral('inv_1', { type: 'text_delta', text: 'hel' }, 'ses_replay'));
+    first?.emitMessage(makeDurable(2, 'ses_replay', { type: 'turn_started', turn_id: 'trn_1', step_id: 's1', round: 1 }, 'trn_1'));
+    first?.emitMessage(makeEphemeral('inv_1', { type: 'reasoning_delta', text: 'think' }, 'ses_replay'));
+    first?.emitMessage(makeEphemeral('inv_1', { type: 'log', stream: 'Stderr', line: 'warn' }, 'ses_replay'));
+    first?.emitMessage(makeEphemeral('inv_1', { type: 'progress', last_action: 'edit', elapsed_ms: 400 }, 'ses_replay'));
+    first?.emitMessage(makeEphemeral('inv_1', { type: 'inside_changed', active_subagents: 2 }, 'ses_replay'));
+    first?.emitMessage(makeDurable(2, 'ses_replay', { type: 'turn_started', turn_id: 'trn_1', step_id: 's1', round: 1 }, 'trn_1'));
+    expect(handle.getLastSeq()).toBe(2);
+    expect(durables.map((d) => d.seq)).toEqual([1, 2]);
+    expect(ephemerals.map((e) => e.payload.type)).toEqual([
+      'text_delta', 'reasoning_delta', 'log', 'progress', 'inside_changed',
+    ]);
+
+    first?.emitClose(1006);
+    vi.advanceTimersByTime(50);
+    const second = sockets[1];
+    expect(second?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_replay?since_seq=2');
+    second?.emitOpen();
+    second?.emitMessage(makeDurable(1, 'ses_replay', { type: 'round_started', round: 1 }));
+    second?.emitMessage(makeDurable(2, 'ses_replay', { type: 'turn_started', turn_id: 'trn_1', step_id: 's1', round: 1 }, 'trn_1'));
+    second?.emitMessage(makeEphemeral('inv_1', { type: 'text_delta', text: 'lo' }, 'ses_replay'));
+    second?.emitMessage(makeDurable(3, 'ses_replay', { type: 'turn_finished', turn_id: 'trn_1', status: 'Done' }, 'trn_1'));
+
+    expect(durables.map((d) => d.seq)).toEqual([1, 2, 3]);
+    expect(ephemerals).toHaveLength(6);
+    expect(client.getSessionLastSeq('ses_replay')).toBe(3);
+    handle.close();
+  });
+
+  it('recovers from close code 1013 lag cutoff with ?since_seq=lastSeq and no duplicates', () => {
+    vi.useFakeTimers();
+    const { sockets, client } = createHarness();
+    const seqs: number[] = [];
+    const handle = client.openSessionStream('ses_lag', { onEvent: (f) => seqs.push(f.seq) });
+
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitMessage(makeDurable(4, 'ses_lag', { type: 'round_started', round: 1 }));
+    sockets[0]?.emitClose(WS_CLOSE_CODE_LAGGED, 'lagged');
+
+    vi.advanceTimersByTime(10);
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/sessions/ses_lag?since_seq=4');
+    sockets[1]?.emitOpen();
+    sockets[1]?.emitMessage(makeDurable(4, 'ses_lag', { type: 'round_started', round: 1 }));
+    sockets[1]?.emitMessage(makeDurable(5, 'ses_lag', { type: 'session_paused', reason: { reason: 'user' } }));
+    expect(seqs).toEqual([4, 5]);
+    handle.close();
+  });
+
+  it('frames follow/unfollow commands and re-sends active follows after reconnect', () => {
+    vi.useFakeTimers();
+    const { sockets, client } = createHarness();
+    useSessionStore.getState().setEventStreamClient(client);
+    const handle = client.openSessionStream('ses_follow', {});
+
+    handle.follow('inv_a');
+    expect(sockets[0]?.sent).toEqual([]);
+    sockets[0]?.emitOpen();
+    expect(sockets[0]?.sent).toEqual(['{"follow":"inv_a"}']);
+
+    client.follow('ses_follow', 'inv_b');
+    const stopStoreFollow = useSessionStore.getState().followInvocation('ses_follow', 'inv_c');
+    expect(sockets[0]?.sent).toEqual(['{"follow":"inv_a"}', '{"follow":"inv_b"}', '{"follow":"inv_c"}']);
+
+    handle.unfollow('inv_a');
+    expect(sockets[0]?.sent.at(-1)).toBe('{"unfollow":"inv_a"}');
+
+    sockets[0]?.emitClose(WS_CLOSE_CODE_LAGGED);
+    vi.advanceTimersByTime(10);
+    sockets[1]?.emitOpen();
+    expect(sockets[1]?.sent).toEqual(['{"follow":"inv_b"}', '{"follow":"inv_c"}']);
+
+    stopStoreFollow();
+    expect(sockets[1]?.sent.at(-1)).toBe('{"unfollow":"inv_c"}');
+    client.unfollow('ses_follow', 'inv_b');
+    expect(sockets[1]?.sent.at(-1)).toBe('{"unfollow":"inv_b"}');
+    handle.close();
+  });
+
+  it('updates useSessionStore from /ws/global and streams standalone /ws/invocations/{id}', async () => {
+    vi.useFakeTimers();
+    const { sockets, client } = createHarness();
+    const base = makeSession({
+      id: 'ses_global',
+      status: 'Running',
+      turns: [makeTurn({ id: 'trn_g1', session_id: 'ses_global', status: 'Pending' })],
+    });
+    const refreshed = makeSession({ ...base, status: 'Completed', turns: [makeTurn({ id: 'trn_g1', session_id: 'ses_global', status: 'Done' })] });
+    const listSessions = vi.fn(() => Promise.resolve([refreshed]));
+    useSessionStore.getState().setSessions([base]);
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listSessions });
+    useSessionStore.getState().setEventStreamClient(client);
+
+    const stopA = useSessionStore.getState().watchGlobalSessions();
+    const stopB = useSessionStore.getState().watchGlobalSessions();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toBe('ws://127.0.0.1:4321/ws/global');
+    sockets[0]?.emitOpen();
+
+    sockets[0]?.emitMessage(makeDurable(1, 'ses_global', { type: 'turn_started', turn_id: 'trn_g1', step_id: 's1', round: 1 }, 'trn_g1'));
+    expect(useSessionStore.getState().sessions[0]?.turns[0]?.status).toBe('Running');
+
+    sockets[0]?.emitMessage(makeDurable(2, 'ses_global', { type: 'turn_finished', turn_id: 'trn_g1', status: 'Done' }, 'trn_g1'));
+    expect(useSessionStore.getState().sessions[0]?.turns[0]?.status).toBe('Done');
+
+    sockets[0]?.emitMessage(makeDurable(3, 'ses_global', { type: 'session_finished', status: 'Completed' }));
+    expect(useSessionStore.getState().sessions[0]?.status).toBe('Completed');
+
+    vi.advanceTimersByTime(20);
+    await Promise.resolve();
+    expect(listSessions).toHaveBeenCalledTimes(1);
+
+    sockets[0]?.emitClose(1006);
+    vi.advanceTimersByTime(50);
+    expect(sockets[1]?.url).toBe('ws://127.0.0.1:4321/ws/global?since_seq=3');
+    stopA();
+    expect(sockets[1]?.closeCalls).toHaveLength(0);
+    stopB();
+    expect(sockets[1]?.closeCalls).toHaveLength(1);
+
+    const invEphemerals: EphemeralEvent[] = [];
+    const stopInv = client.subscribeInvocation('inv_trial_1', { onEphemeral: (e) => invEphemerals.push(e) });
+    const invSocket = sockets[2];
+    expect(invSocket?.url).toBe('ws://127.0.0.1:4321/ws/invocations/inv_trial_1');
+    invSocket?.emitOpen();
+    invSocket?.emitMessage(makeEphemeral('inv_trial_1', { type: 'text_delta', text: 'trial output' }));
+    expect(invEphemerals).toHaveLength(1);
+    invSocket?.emitClose(1000);
+    vi.advanceTimersByTime(500);
+    expect(sockets).toHaveLength(3);
+    stopInv();
+  });
+});

@@ -8,6 +8,7 @@ export * from './flowGraphStore';
 export * from './runTelemetryStore';
 export * from './flowWorkspacePrefs';
 export * from './apiClient';
+export * from './eventStreamClient';
 export * from './agentFormRules';
 export * from './spec002ApiClient';
 export * from './spec003ApiClient';
