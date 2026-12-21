@@ -90,6 +90,11 @@ pub(crate) fn appetite_attention_items(sessions: &[Session]) -> Vec<AttentionIte
             gate: None,
             trigger_id: None,
             breakpoint_id: None,
+            reason: None,
+            card_id: None,
+            agent_id: None,
+            harness_id: None,
+            flow_id: None,
         })
     };
     sessions.iter().filter_map(item).collect()

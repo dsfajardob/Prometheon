@@ -1213,6 +1213,11 @@ pub async fn blocked_trigger_items(state: &AppState) -> Vec<AttentionItem> {
                 gate: None,
                 trigger_id: Some(config.id.clone()),
                 breakpoint_id: None,
+                reason: None,
+                card_id: None,
+                agent_id: None,
+                harness_id: None,
+                flow_id: None,
             });
         }
     }

@@ -501,6 +501,11 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         gate: None,
                         trigger_id: None,
                         breakpoint_id: None,
+                        reason: None,
+                        card_id: None,
+                        agent_id: None,
+                        harness_id: None,
+                        flow_id: None,
                     });
                 }
                 TurnStatus::Failed => {
@@ -521,6 +526,11 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         gate: None,
                         trigger_id: None,
                         breakpoint_id: None,
+                        reason: None,
+                        card_id: None,
+                        agent_id: None,
+                        harness_id: None,
+                        flow_id: None,
                     });
                 }
                 TurnStatus::Pending
@@ -551,6 +561,11 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         gate: None,
                         trigger_id: None,
                         breakpoint_id: None,
+                        reason: None,
+                        card_id: None,
+                        agent_id: None,
+                        harness_id: None,
+                        flow_id: None,
                     });
                 }
                 BoardColumn::Blocked => {
@@ -569,6 +584,11 @@ pub fn derive_attention_items(sessions: &[Session]) -> Vec<AttentionItem> {
                         gate: None,
                         trigger_id: None,
                         breakpoint_id: None,
+                        reason: None,
+                        card_id: None,
+                        agent_id: None,
+                        harness_id: None,
+                        flow_id: None,
                     });
                 }
                 BoardColumn::Backlog
@@ -1960,6 +1980,11 @@ pub fn attach_open_gates(
                 gate: None,
                 trigger_id: None,
                 breakpoint_id: None,
+                reason: None,
+                card_id: None,
+                agent_id: None,
+                harness_id: None,
+                flow_id: None,
             });
         }
         let Some(item) = items.get_mut(at) else {

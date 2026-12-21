@@ -899,6 +899,11 @@ function parseAttentionKind(value: unknown, field: string): AttentionKind {
     case 'BreakpointReached':
     case 'BlockedTrigger':
     case 'AppetiteExceeded':
+    case 'SessionPaused':
+    case 'DeliveryWaiting':
+    case 'QuotaExhausted':
+    case 'UnreadProgram':
+    case 'UnreadCodeNode':
       return value;
     default:
       throw new Error(`Invalid AttentionKind for ${field}`);

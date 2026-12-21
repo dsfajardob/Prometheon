@@ -1716,6 +1716,11 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         case 'BreakpointReached':
         case 'BlockedTrigger':
         case 'AppetiteExceeded':
+        case 'SessionPaused':
+        case 'DeliveryWaiting':
+        case 'QuotaExhausted':
+        case 'UnreadProgram':
+        case 'UnreadCodeNode':
           return;
         default: {
           const unreachable: never = item.kind;

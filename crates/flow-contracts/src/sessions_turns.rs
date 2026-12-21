@@ -855,13 +855,23 @@ pub struct Session {
 
 // ─── 5. HOME "NEEDS YOU" ATTENTION & SESSION MUTATION REQUESTS ──────────────
 
+/// What an item of "Needs you" is about. One kind per record that says "this waits for the
+/// person"; a kind is added with the feature that builds its record, never before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum AttentionKind {
+    /// An open gate waits for a decision: cards to select, a card or an output to review,
+    /// a fix or a delivery to approve. Which one is `AttentionItem::gate`'s `kind`; a card
+    /// in Human review that no gate holds is of this kind too.
     HumanReviewGate,
+    /// A turn waits for the person and no gate, question or failed check says why.
     TurnWaitingForYou,
     BlockedCard,
+    /// A turn failed, or its check failed with no retry left.
     FailedTurn,
+    /// Agents asked the person: one item per card that waits for answers, and one per turn
+    /// for the questions that belong to no card, however many questions wait there.
     AgentQuestion,
+    /// A quota window kept on an agent is nearly used up. It informs and waits for nothing.
     QuotaWarning,
     /// An agent's model is no longer listed by its harness catalog (no session attached).
     ModelRemoved,
@@ -871,12 +881,30 @@ pub enum AttentionKind {
     BlockedTrigger,
     /// A session's active work went past its appetite. Work goes on; the user is told once.
     AppetiteExceeded,
+    /// A session is paused (by the person, a restart, a stop of everything, a limit or a
+    /// failure) and goes on only when the person resumes it.
+    SessionPaused,
+    /// The latest delivery of a session's work into a folder's target branch did not go
+    /// through (a conflict, or a refusal with its reason): the work waits on the session's
+    /// branch.
+    DeliveryWaiting,
+    /// A CLI is held in a project (out of quota, down or logged out): the work that needs
+    /// it waits until it answers again or the person gives that work another model.
+    QuotaExhausted,
+    /// A custom agent's program was never read and approved by the person, or changed since.
+    UnreadProgram,
+    /// A flow holds code nodes whose script the person has not read and approved.
+    UnreadCodeNode,
 }
 
+/// One row of "Needs you". Derived, never stored: it is there while its record waits and gone
+/// when that record is settled.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct AttentionItem {
+    /// Stable while the same thing waits, and unique across every workspace.
     pub id: String,
     pub kind: AttentionKind,
+    /// Empty when the item belongs to no session (a trigger, an agent, a flow, a held CLI).
     pub session_id: SessionId,
     pub session_title: String,
     pub project_id: Option<ProjectId>,
@@ -898,6 +926,22 @@ pub struct AttentionItem {
     /// inspector without reading the item's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint_id: Option<crate::session_runtime::BreakpointId>,
+    /// Why it waits, in words a person understands, when `sentence` does not say it: the
+    /// failure, the refusal, the first question, the check that held a trigger back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The card the item is about (`card_code` is what the person reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// The agent to open for `ModelRemoved`, `UnreadProgram` and `QuotaWarning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentId>,
+    /// The CLI of a `QuotaExhausted` or `ModelRemoved` item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<crate::HarnessId>,
+    /// The flow to open for `UnreadCodeNode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<FlowId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

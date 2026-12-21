@@ -12,6 +12,7 @@ pub mod agent_binding;
 pub mod agent_profile_rules;
 pub mod agent_score;
 pub mod artifact_rules;
+pub mod attention;
 pub mod backup_rules;
 pub mod branch_gate;
 pub mod builder_draft;
