@@ -16,12 +16,14 @@ use crate::catalog::EstimateRange;
 use crate::harness::AdapterErrorClass;
 use crate::projects_agents::LoopGuardConfig;
 use crate::{
-    AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AssetHandle, AttentionKind,
-    Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle, DocumentSyncDirection, FlowId,
-    FlowSettings, FlowValue, GitIdentitySource, HarnessId, InvocationBudgets, MergeOutcome, NodeId,
-    OutputContract, OutputKind, OutputValidationRecord, ProjectId, ProtectedDocumentSnapshot,
-    QuotaStatus, RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt,
-    StructuredCardDraft, TokenUsage, ToolGrantSet, TurnId, TurnStatus,
+    AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
+    AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle,
+    CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection, EffortId, FlowId,
+    FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
+    InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
+    OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
+    RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft,
+    TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -1488,6 +1490,156 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<AgentId>,
     },
+    TurnSkipped {
+        turn_id: TurnId,
+        step_id: StepId,
+        round: u32,
+        reason: String,
+    },
+    TurnProgress {
+        turn_id: TurnId,
+        done: u32,
+        total: u32,
+    },
+    CardUpdated {
+        card_id: CardId,
+        changed_fields: Vec<String>,
+    },
+    CardDeleted {
+        card_id: CardId,
+        code: String,
+    },
+    LoopIteration {
+        run_id: RunId,
+        loop_id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        iteration: u32,
+        max_iterations: u32,
+    },
+    InvocationStarted {
+        invocation_id: String,
+        kind: InvocationKind,
+        run_id: RunId,
+        node_id: NodeId,
+        agent_id: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        iteration: u32,
+        harness_id: HarnessId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_output: Option<OutputKind>,
+    },
+    InvocationFinished {
+        invocation_id: String,
+        run_id: RunId,
+        node_id: NodeId,
+        succeeded: bool,
+        #[specta(type = specta_typescript::Number)]
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_class: Option<AdapterErrorClass>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_summary: Option<String>,
+    },
+    ToolCalled {
+        invocation_id: String,
+        call_id: String,
+        seq: u32,
+        tool: AgentToolName,
+        args_preview: String,
+    },
+    ToolReturned {
+        invocation_id: String,
+        call_id: String,
+        seq: u32,
+        tool: AgentToolName,
+        result_preview: String,
+        is_error: bool,
+        #[specta(type = specta_typescript::Number)]
+        duration_ms: u64,
+    },
+    ConsultAsked {
+        conversation_id: String,
+        thread_id: String,
+        from_node: NodeId,
+        to_node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_invocation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consult_invocation_id: Option<String>,
+        preview: String,
+    },
+    ConsultAnswered {
+        conversation_id: String,
+        thread_id: String,
+        from_node: NodeId,
+        to_node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consult_invocation_id: Option<String>,
+        preview: String,
+    },
+    HandoffSent {
+        run_id: RunId,
+        from_node: NodeId,
+        to_node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        mode: HandoffMode,
+        preview: String,
+    },
+    IntegrationResult {
+        round: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        passed: bool,
+        fix_iterations_used: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    ArtifactCreated {
+        artifact: ArtifactRecord,
+    },
+    AssetSaved {
+        asset: AssetHandle,
+    },
+    LimitHit {
+        harness_id: HarnessId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        reset_at_utc_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    LimitCleared {
+        harness_id: HarnessId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    SubagentStarted {
+        parent_invocation_id: String,
+        subagent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    SubagentEnded {
+        parent_invocation_id: String,
+        subagent_id: String,
+        succeeded: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(type = Option<specta_typescript::Number>)]
+        duration_ms: Option<u64>,
+    },
+    ErrorOccurred {
+        scope: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<String>,
+    },
 }
 
 /// What the session engine wants done next. The engine only decides; the driver
@@ -1647,6 +1799,12 @@ pub enum EventPayload {
 pub struct NewEvent {
     session_id: Option<SessionId>,
     run_id: Option<RunId>,
+    turn_id: Option<TurnId>,
+    card_id: Option<CardId>,
+    node_id: Option<NodeId>,
+    invocation_id: Option<String>,
+    top_session_id: Option<SessionId>,
+    session_path: Option<Vec<SessionId>>,
     payload: EventPayload,
 }
 
@@ -1657,6 +1815,12 @@ impl NewEvent {
         Self {
             session_id: Some(session_id),
             run_id,
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            invocation_id: None,
+            top_session_id: None,
+            session_path: None,
             payload: EventPayload::Session(event),
         }
     }
@@ -1667,8 +1831,50 @@ impl NewEvent {
         Self {
             session_id,
             run_id: Some(run_id),
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            invocation_id: None,
+            top_session_id: None,
+            session_path: None,
             payload: EventPayload::Run(event),
         }
+    }
+
+    #[must_use]
+    pub fn with_turn(mut self, turn_id: TurnId) -> Self {
+        self.turn_id = Some(turn_id);
+        self
+    }
+
+    #[must_use]
+    pub fn with_card(mut self, card_id: CardId) -> Self {
+        self.card_id = Some(card_id);
+        self
+    }
+
+    #[must_use]
+    pub fn with_node(mut self, node_id: NodeId) -> Self {
+        self.node_id = Some(node_id);
+        self
+    }
+
+    #[must_use]
+    pub fn with_invocation(mut self, invocation_id: impl Into<String>) -> Self {
+        self.invocation_id = Some(invocation_id.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_top_session(mut self, top_session_id: SessionId) -> Self {
+        self.top_session_id = Some(top_session_id);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_path(mut self, session_path: Vec<SessionId>) -> Self {
+        self.session_path = Some(session_path);
+        self
     }
 
     #[must_use]
@@ -1679,6 +1885,36 @@ impl NewEvent {
     #[must_use]
     pub fn run_id(&self) -> Option<&RunId> {
         self.run_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn turn_id(&self) -> Option<&TurnId> {
+        self.turn_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn card_id(&self) -> Option<&CardId> {
+        self.card_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn node_id(&self) -> Option<&NodeId> {
+        self.node_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn invocation_id(&self) -> Option<&str> {
+        self.invocation_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn top_session_id(&self) -> Option<&SessionId> {
+        self.top_session_id.as_ref()
+    }
+
+    #[must_use]
+    pub fn session_path(&self) -> Option<&[SessionId]> {
+        self.session_path.as_deref()
     }
 
     #[must_use]
@@ -1706,7 +1942,102 @@ pub struct StoredEvent {
     pub session_id: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path: Option<Vec<SessionId>>,
     pub payload: EventPayload,
+}
+
+/// High-frequency live payloads sent over WebSocket without being written to SQLite.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EphemeralPayload {
+    TextDelta {
+        text: String,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    Log {
+        stream: LogStream,
+        line: String,
+    },
+    Progress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_action: Option<String>,
+        #[specta(type = specta_typescript::Number)]
+        elapsed_ms: u64,
+    },
+    InsideChanged {
+        active_subagents: u32,
+    },
+}
+
+/// An ephemeral streaming frame (`seq` is always `0` so clients tell it apart from durable
+/// [`StoredEvent`] frames). Never stored in SQLite and never replayed on reconnect.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct EphemeralEvent {
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub ts_utc_ms: i64,
+    pub invocation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path: Option<Vec<SessionId>>,
+    pub payload: EphemeralPayload,
+}
+
+impl EphemeralEvent {
+    /// Builds an ephemeral streaming frame with `seq` fixed at `0`.
+    #[must_use]
+    pub fn new(
+        ts_utc_ms: i64,
+        invocation_id: impl Into<String>,
+        payload: EphemeralPayload,
+    ) -> Self {
+        Self {
+            seq: 0,
+            ts_utc_ms,
+            invocation_id: invocation_id.into(),
+            session_id: None,
+            run_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            top_session_id: None,
+            session_path: None,
+            payload,
+        }
+    }
+}
+
+/// Control messages a WebSocket client sends to follow or unfollow an invocation's ephemeral stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum WsClientCommand {
+    Follow(String),
+    Unfollow(String),
 }
 
 /// Which events to replay. An empty filter means all of them.
@@ -1979,6 +2310,171 @@ pub struct AgentMessageRecord {
     pub invocation_id: Option<String>,
     #[specta(type = specta_typescript::Number)]
     pub created_at_utc_ms: i64,
+}
+
+/// Pointer to an oversized CAS-backed text or log blob served lazily by the inspector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InspectableBlobRef {
+    pub blake3_hash: Blake3Hash,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    pub mime: String,
+    pub truncated: bool,
+    pub download_url: String,
+}
+
+/// Logged tool call enriched with linked consultation invocation and oversized blob refs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InspectedToolCall {
+    pub id: String,
+    pub invocation_id: String,
+    pub seq: u32,
+    pub tool: AgentToolName,
+    pub args_json: String,
+    pub result_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob_hash: Option<Blake3Hash>,
+    pub is_error: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult_invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob: Option<InspectableBlobRef>,
+}
+
+impl From<ToolCallRecord> for InspectedToolCall {
+    fn from(record: ToolCallRecord) -> Self {
+        Self {
+            id: record.id,
+            invocation_id: record.invocation_id,
+            seq: record.seq,
+            tool: record.tool,
+            args_json: record.args_json,
+            result_preview: record.result_preview,
+            result_blob_hash: record.result_blob_hash,
+            is_error: record.is_error,
+            started_at_utc_ms: record.started_at_utc_ms,
+            duration_ms: record.duration_ms,
+            module_tool: record.module_tool,
+            plugin_tool: record.plugin_tool,
+            consult_invocation_id: None,
+            args_blob: None,
+            result_blob: None,
+        }
+    }
+}
+
+/// Immutable resolved agent definition snapshot captured at invocation start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentDefinitionSnapshot {
+    pub agent_id: AgentId,
+    pub name: String,
+    pub role: String,
+    pub harness_id: HarnessId,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    pub system_prompt: String,
+    pub main_prompt: String,
+    pub output_contract: OutputContract,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<AgentConfigFile>,
+}
+
+/// Full invocation inspection payload (`GET /api/invocations/{id}`). Wire-compatible superset
+/// of [`crate::InvocationRecord`] with additive inspector fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct InvocationDetailResponse {
+    pub id: String,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub agent_id: AgentId,
+    pub iteration: u32,
+    pub is_demo: bool,
+    pub succeeded: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cost_usd: Option<f64>,
+    pub incomplete_metrics: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_tool_calls: Vec<CustomAgentReportedToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_kpis: Vec<CustomAgentKpi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<ComposedPromptBundle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_validation: Vec<OutputValidationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<InvocationModelUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<AdapterErrorClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<StuckDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<InvocationMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<InvocationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_definition_snapshot: Option<AgentDefinitionSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_agent_names: BTreeMap<AgentId, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_parts: Vec<PromptPartRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<InspectedToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consultation_messages: Vec<AgentMessageRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactRecord>,
 }
 
 #[cfg(test)]
@@ -2427,6 +2923,302 @@ mod tests {
             assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
             assert_eq!(serde_json::to_string(&event)?, raw);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_session_events_round_trip_on_the_wire() -> Result<(), serde_json::Error> {
+        let cases = [
+            r#"{"type":"turn_skipped","turn_id":"trn_1","step_id":"spec","round":1,"reason":"input_is_spec"}"#,
+            r#"{"type":"turn_progress","turn_id":"trn_2","done":2,"total":5}"#,
+            r#"{"type":"card_updated","card_id":"crd_1","changed_fields":["title","brief"]}"#,
+            r#"{"type":"card_deleted","card_id":"crd_2","code":"C-2"}"#,
+            r#"{"type":"loop_iteration","run_id":"run_1","loop_id":"loop_1","card_id":"crd_1","iteration":2,"max_iterations":4}"#,
+            r#"{"type":"invocation_started","invocation_id":"inv_1","kind":"work","run_id":"run_1","node_id":"dev","agent_id":"coder","turn_id":"trn_2","card_id":"crd_1","iteration":1,"harness_id":"claude","model":"m1","expected_output":"Code"}"#,
+            r#"{"type":"invocation_finished","invocation_id":"inv_1","run_id":"run_1","node_id":"dev","succeeded":false,"duration_ms":4200,"error_class":"timeout","output_summary":"timed out"}"#,
+            r#"{"type":"tool_called","invocation_id":"inv_1","call_id":"call_1","seq":1,"tool":"ask_agent","args_preview":"q"}"#,
+            r#"{"type":"tool_returned","invocation_id":"inv_1","call_id":"call_1","seq":1,"tool":"ask_agent","result_preview":"a","is_error":false,"duration_ms":150}"#,
+            r#"{"type":"consult_asked","conversation_id":"talk_1","thread_id":"conv_1","from_node":"dev","to_node":"arch","from_invocation_id":"inv_1","consult_invocation_id":"inv_2","preview":"api?"}"#,
+            r#"{"type":"consult_answered","conversation_id":"talk_1","thread_id":"conv_1","from_node":"arch","to_node":"dev","consult_invocation_id":"inv_2","preview":"ok"}"#,
+            r#"{"type":"handoff_sent","run_id":"run_1","from_node":"dev","to_node":"qa","card_id":"crd_1","mode":"brief","preview":"ready"}"#,
+            r#"{"type":"integration_result","round":1,"card_id":"crd_int","passed":true,"fix_iterations_used":1,"summary":"green"}"#,
+            r#"{"type":"artifact_created","artifact":{"id":"art_1","session_id":"ses_1","turn_id":"trn_1","invocation_id":"inv_1","producer":"dev","iteration":1,"name":"spec.md","relative_path":"artifacts/spec.md","type":"document","mime":"text/markdown","blake3_hash":"abc","size_bytes":128,"created_at_utc_ms":10}}"#,
+            r#"{"type":"asset_saved","asset":{"hash":"def","kind":"Image","mime":"image/png","size_bytes":512,"filename":"out.png","producer_node":"art"}}"#,
+            r#"{"type":"limit_hit","harness_id":"claude","reset_at_utc_ms":9000,"detail":"rate limited"}"#,
+            r#"{"type":"limit_cleared","harness_id":"claude","detail":"resumed"}"#,
+            r#"{"type":"subagent_started","parent_invocation_id":"inv_1","subagent_id":"sub_1","label":"search"}"#,
+            r#"{"type":"subagent_ended","parent_invocation_id":"inv_1","subagent_id":"sub_1","succeeded":true,"duration_ms":320}"#,
+            r#"{"type":"error_occurred","scope":"runner","message":"boom","details":"stderr"}"#,
+        ];
+        for raw in cases {
+            let parsed: SessionEvent = serde_json::from_str(raw)?;
+            assert_eq!(serde_json::to_string(&parsed)?, raw);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stored_event_backward_compat_nested_scope_and_new_event_builders()
+    -> Result<(), serde_json::Error> {
+        let legacy = r#"{"seq":7,"ts_utc_ms":100,"session_id":"ses_1","payload":{"stream":"session","event":{"type":"round_started","round":1}}}"#;
+        let parsed: StoredEvent = serde_json::from_str(legacy)?;
+        assert_eq!(
+            (
+                &parsed.turn_id,
+                &parsed.card_id,
+                &parsed.node_id,
+                &parsed.invocation_id,
+                &parsed.top_session_id,
+                &parsed.session_path,
+            ),
+            (&None, &None, &None, &None, &None, &None)
+        );
+        assert_eq!(serde_json::to_string(&parsed)?, legacy);
+
+        let path = vec![SessionId::new("ses_root"), SessionId::new("ses_child")];
+        let scoped = StoredEvent {
+            seq: 8,
+            ts_utc_ms: 200,
+            session_id: Some(SessionId::new("ses_child")),
+            run_id: Some(RunId::new("run_1")),
+            turn_id: Some(TurnId::new("trn_1")),
+            card_id: Some(CardId::new("crd_1")),
+            node_id: Some(NodeId::new("dev")),
+            invocation_id: Some("inv_1".to_owned()),
+            top_session_id: Some(SessionId::new("ses_root")),
+            session_path: Some(path.clone()),
+            payload: EventPayload::Session(SessionEvent::RoundStarted { round: 2 }),
+        };
+        assert_eq!(
+            serde_json::from_str::<StoredEvent>(&serde_json::to_string(&scoped)?)?,
+            scoped
+        );
+
+        let built = NewEvent::session(
+            SessionId::new("ses_child"),
+            Some(RunId::new("run_1")),
+            SessionEvent::RoundStarted { round: 2 },
+        )
+        .with_turn(TurnId::new("trn_1"))
+        .with_card(CardId::new("crd_1"))
+        .with_node(NodeId::new("dev"))
+        .with_invocation("inv_1")
+        .with_top_session(SessionId::new("ses_root"))
+        .with_session_path(path.clone());
+        assert_eq!(built.turn_id(), Some(&TurnId::new("trn_1")));
+        assert_eq!(built.card_id(), Some(&CardId::new("crd_1")));
+        assert_eq!(built.node_id(), Some(&NodeId::new("dev")));
+        assert_eq!(built.invocation_id(), Some("inv_1"));
+        assert_eq!(built.top_session_id(), Some(&SessionId::new("ses_root")));
+        assert_eq!(built.session_path(), Some(path.as_slice()));
+        Ok(())
+    }
+
+    #[test]
+    fn ephemeral_events_and_ws_client_commands_round_trip() -> Result<(), serde_json::Error> {
+        let payloads = [
+            (
+                "text_delta",
+                EphemeralPayload::TextDelta {
+                    text: "hi".to_owned(),
+                },
+            ),
+            (
+                "reasoning_delta",
+                EphemeralPayload::ReasoningDelta {
+                    text: "hmm".to_owned(),
+                },
+            ),
+            (
+                "log",
+                EphemeralPayload::Log {
+                    stream: LogStream::Stderr,
+                    line: "warn".to_owned(),
+                },
+            ),
+            (
+                "progress",
+                EphemeralPayload::Progress {
+                    last_action: Some("reading".to_owned()),
+                    elapsed_ms: 900,
+                },
+            ),
+            (
+                "inside_changed",
+                EphemeralPayload::InsideChanged {
+                    active_subagents: 2,
+                },
+            ),
+        ];
+        for (expected_tag, payload) in payloads {
+            let mut frame = EphemeralEvent::new(1234, "inv_1", payload);
+            assert_eq!(frame.seq, 0);
+            let bare = serde_json::to_string(&frame)?;
+            for absent in ["top_session_id", "session_path", "turn_id", "card_id"] {
+                assert!(!bare.contains(absent), "{absent} in {bare}");
+            }
+            frame.top_session_id = Some(SessionId::new("ses_root"));
+            frame.session_path = Some(vec![SessionId::new("ses_root")]);
+            let value = serde_json::to_value(&frame)?;
+            assert_eq!(value["seq"], 0);
+            assert_eq!(value["payload"]["type"], expected_tag);
+            assert_eq!(serde_json::from_value::<EphemeralEvent>(value)?, frame);
+        }
+
+        for (raw, cmd) in [
+            (
+                r#"{"follow":"inv_1"}"#,
+                WsClientCommand::Follow("inv_1".to_owned()),
+            ),
+            (
+                r#"{"unfollow":"inv_1"}"#,
+                WsClientCommand::Unfollow("inv_1".to_owned()),
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&cmd)?, raw);
+            assert_eq!(serde_json::from_str::<WsClientCommand>(raw)?, cmd);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_detail_response_round_trips_and_decodes_as_invocation_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw_call: ToolCallRecord = serde_json::from_str(
+            r#"{"id":"tc_1","invocation_id":"inv_1","seq":1,"tool":"ask_agent",
+                "args_json":"{\"agent_id\":\"agt_arch\",\"question\":\"API?\"}",
+                "result_preview":"Use REST","result_blob_hash":"h_res","is_error":false,
+                "started_at_utc_ms":1700000000100,"duration_ms":420}"#,
+        )?;
+        let from_call = InspectedToolCall::from(raw_call.clone());
+        assert_eq!(
+            (
+                &from_call.id,
+                &from_call.consult_invocation_id,
+                &from_call.args_blob,
+                &from_call.result_blob
+            ),
+            (&raw_call.id, &None, &None, &None)
+        );
+        let from_call_json = serde_json::to_string(&from_call)?;
+        for absent in [
+            r#""consult_invocation_id":"#,
+            r#""args_blob":"#,
+            r#""result_blob":"#,
+        ] {
+            assert!(
+                !from_call_json.contains(absent),
+                "{absent} in {from_call_json}"
+            );
+        }
+
+        let shipped: AgentConfigFile = serde_json::from_str(include_str!(
+            "../../../definitions/agents/agt_cli_claude.json"
+        ))?;
+        let mut detail: InvocationDetailResponse = serde_json::from_str(
+            r#"{
+                "id":"inv_1","run_id":"run_1","node_id":"dev","agent_id":"agt_dev",
+                "iteration":2,"is_demo":false,"succeeded":true,"started_at_utc_ms":1700000000000,
+                "duration_ms":1250,"input_tokens":1200,"output_tokens":450,"cost_usd":0.024,
+                "incomplete_metrics":false,"reasoning_text":"Checked wire parity",
+                "reported_tool_calls":[{"name":"cargo_test","summary":"ok","duration_ms":300}],
+                "custom_kpis":[{"label":"coverage","value":98.5,"unit":"%"}],
+                "prompt":{"system_parts":[{"origin":"AgentSystem","source":"Coder","content":"Write clean Rust."}],"main_parts":[{"origin":"PeerQuestion","source":"Reviewer","content":"Backward compatible?"}]},
+                "output_validation":[{"expected_kind":"Code","delivered_kind":"Code","passed":true,"errors":[],"attempt":1}],
+                "usage":[{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"output_tokens":450},"cached_input_tokens":100,"cache_write_tokens":0,"reasoning_tokens":80,"cost_usd":0.024}],
+                "moved":{"meant_harness_id":"ClaudeCode","meant_model":"claude-opus-4-6","harness_id":"ClaudeCode","model":"claude-sonnet-4-6","reason":"rate_limit"},
+                "kind":"work","session_id":"ses_1","turn_id":"trn_1","card_id":"crd_1",
+                "card_short_id":"C-1","parent_invocation_id":"inv_parent","conversation_id":"talk_1",
+                "harness_id":"ClaudeCode","model":"claude-sonnet-4-6","effort":"high",
+                "agent_definition_snapshot":{"agent_id":"agt_dev","name":"Developer","role":"Implements","harness_id":"ClaudeCode","model":"claude-sonnet-4-6","effort":"high","system_prompt":"Clean Rust.","main_prompt":"Build","output_contract":{"kind":"code","check_command":null}},
+                "session_agent_names":{"agt_dev":"Developer"},
+                "prompt_parts":[{"section":"system","origin":"AgentSystem","source":"Coder","content":"Write clean Rust.","size_bytes":17},{"section":"main","origin":"PeerQuestion","source":"Reviewer","content":"Backward compatible?","truncated":true,"size_bytes":70000,"blob_hash":"h_pp"}],
+                "prompt_blob":{"blake3_hash":"h_prompt","size_bytes":90000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_prompt"},
+                "tool_calls":[{"id":"tc_1","invocation_id":"inv_1","seq":1,"tool":"ask_agent","args_json":"{}","result_preview":"Use REST","result_blob_hash":"h_res","is_error":false,"started_at_utc_ms":1700000000100,"duration_ms":420,"consult_invocation_id":"inv_consult_1","args_blob":{"blake3_hash":"h_args","size_bytes":70000,"mime":"application/json","truncated":true,"download_url":"/api/blobs/h_args"},"result_blob":{"blake3_hash":"h_res","size_bytes":80000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_res"}}],
+                "consultation_messages":[{"id":"msg_1","conversation_id":"talk_1","thread_id":"conv_1","sender":"dev","recipient":"arch","kind":"question","content":"API?","invocation_id":"inv_1","created_at_utc_ms":1700000000200}],
+                "reasoning_blob":{"blake3_hash":"h_reason","size_bytes":66000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_reason"},
+                "output_text":"Implemented",
+                "output_blob":{"blake3_hash":"h_out","size_bytes":72000,"mime":"text/markdown","truncated":true,"download_url":"/api/blobs/h_out"},
+                "log_blob":{"blake3_hash":"h_log","size_bytes":120000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_log"},
+                "artifacts":[{"id":"art_1","session_id":"ses_1","turn_id":"trn_1","card_id":"crd_1","invocation_id":"inv_1","producer":"dev","iteration":2,"name":"diff.patch","relative_path":"artifacts/diff.patch","type":"code_diff","mime":"text/x-diff","blake3_hash":"h_diff","size_bytes":512,"created_at_utc_ms":1700000001000}]
+            }"#,
+        )?;
+        if let Some(snapshot) = detail.agent_definition_snapshot.as_mut() {
+            snapshot.config = Some(shipped);
+        }
+
+        let encoded = serde_json::to_string(&detail)?;
+        let decoded: InvocationDetailResponse = serde_json::from_str(&encoded)?;
+        assert_eq!(decoded, detail);
+        assert_eq!(
+            decoded.tool_calls[0].consult_invocation_id.as_deref(),
+            Some("inv_consult_1")
+        );
+        assert_eq!(
+            decoded
+                .prompt_blob
+                .as_ref()
+                .map(|b| (b.truncated, b.size_bytes)),
+            Some((true, 90_000))
+        );
+
+        let base: crate::InvocationRecord = serde_json::from_str(&encoded)?;
+        assert_eq!(
+            (
+                &base.id,
+                &base.run_id,
+                &base.node_id,
+                &base.agent_id,
+                base.iteration
+            ),
+            (
+                &detail.id,
+                &detail.run_id,
+                &detail.node_id,
+                &detail.agent_id,
+                detail.iteration
+            )
+        );
+        assert_eq!(
+            (
+                &base.cost_usd,
+                &base.reasoning_text,
+                &base.prompt,
+                &base.output_validation,
+                &base.usage,
+                &base.moved
+            ),
+            (
+                &detail.cost_usd,
+                &detail.reasoning_text,
+                &detail.prompt,
+                &detail.output_validation,
+                &detail.usage,
+                &detail.moved
+            )
+        );
+
+        let minimal_json = serde_json::to_string(&base)?;
+        let from_minimal: InvocationDetailResponse = serde_json::from_str(&minimal_json)?;
+        assert_eq!(
+            (from_minimal.kind, from_minimal.agent_definition_snapshot),
+            (Some(InvocationKind::Work), None)
+        );
+        let mut bare_base = base.clone();
+        bare_base.kind = None;
+        let from_bare: InvocationDetailResponse =
+            serde_json::from_str(&serde_json::to_string(&bare_base)?)?;
+        assert_eq!(
+            (from_bare.kind, from_bare.agent_definition_snapshot),
+            (None, None)
+        );
+        assert!(
+            from_minimal.session_agent_names.is_empty()
+                && from_minimal.prompt_parts.is_empty()
+                && from_minimal.tool_calls.is_empty()
+                && from_minimal.consultation_messages.is_empty()
+                && from_minimal.artifacts.is_empty()
+        );
         Ok(())
     }
 }

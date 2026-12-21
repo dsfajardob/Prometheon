@@ -145,6 +145,20 @@ export type AgentConfigFileDocument = {
 	update_available_version?: number | null,
 };
 
+/**  Immutable resolved agent definition snapshot captured at invocation start. */
+export type AgentDefinitionSnapshot = {
+	agent_id: AgentId,
+	name: string,
+	role: string,
+	harness_id: HarnessId,
+	model: string,
+	effort?: EffortId | null,
+	system_prompt: string,
+	main_prompt: string,
+	output_contract: OutputContract,
+	config?: AgentConfigFile | null,
+};
+
 export type AgentId = string;
 
 /**
@@ -1951,6 +1965,27 @@ export type EnvChanges = {
 	remove?: string[],
 };
 
+/**
+ *  An ephemeral streaming frame (`seq` is always `0` so clients tell it apart from durable
+ *  [`StoredEvent`] frames). Never stored in SQLite and never replayed on reconnect.
+ */
+export type EphemeralEvent = {
+	seq: number,
+	ts_utc_ms: number,
+	invocation_id: string,
+	session_id?: SessionId | null,
+	run_id?: RunId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	node_id?: NodeId | null,
+	top_session_id?: SessionId | null,
+	session_path?: SessionId[] | null,
+	payload: EphemeralPayload,
+};
+
+/**  High-frequency live payloads sent over WebSocket without being written to SQLite. */
+export type EphemeralPayload = { type: "text_delta"; text: string } | { type: "reasoning_delta"; text: string } | { type: "log"; stream: LogStream; line: string } | { type: "progress"; last_action?: string | null; elapsed_ms: number } | { type: "inside_changed"; active_subagents: number };
+
 /**  Where the numbers of an estimate came from, shown with it as its label. */
 export type EstimateProvenance = 
 /**
@@ -3120,6 +3155,34 @@ export type ImportQuarantineReport = {
 	missing_env_names?: string[] | null,
 };
 
+/**  Pointer to an oversized CAS-backed text or log blob served lazily by the inspector. */
+export type InspectableBlobRef = {
+	blake3_hash: Blake3Hash,
+	size_bytes: number,
+	mime: string,
+	truncated: boolean,
+	download_url: string,
+};
+
+/**  Logged tool call enriched with linked consultation invocation and oversized blob refs. */
+export type InspectedToolCall = {
+	id: string,
+	invocation_id: string,
+	seq: number,
+	tool: AgentToolName,
+	args_json: string,
+	result_preview: string,
+	result_blob_hash?: Blake3Hash | null,
+	is_error: boolean,
+	started_at_utc_ms: number,
+	duration_ms: number,
+	module_tool?: string | null,
+	plugin_tool?: string | null,
+	consult_invocation_id?: string | null,
+	args_blob?: InspectableBlobRef | null,
+	result_blob?: InspectableBlobRef | null,
+};
+
 export type InstallLibrarySourceRequest = {
 	location: string,
 	pinned_commit?: string | null,
@@ -3174,6 +3237,57 @@ export type InvocationBudgets = {
 	timeout_secs: number,
 	max_turns?: number | null,
 	max_consults?: number | null,
+};
+
+/**
+ *  Full invocation inspection payload (`GET /api/invocations/{id}`). Wire-compatible superset
+ *  of [`crate::InvocationRecord`] with additive inspector fields.
+ */
+export type InvocationDetailResponse = {
+	id: string,
+	run_id: RunId,
+	node_id: NodeId,
+	agent_id: AgentId,
+	iteration: number,
+	is_demo: boolean,
+	succeeded: boolean,
+	started_at_utc_ms: number,
+	duration_ms: number,
+	input_tokens: number,
+	output_tokens: number,
+	cost_usd?: number | null,
+	incomplete_metrics: boolean,
+	reasoning_text?: string | null,
+	reported_tool_calls?: CustomAgentReportedToolCall[],
+	custom_kpis?: CustomAgentKpi[],
+	prompt?: ComposedPromptBundle | null,
+	output_validation?: OutputValidationRecord[],
+	usage?: InvocationModelUsage[],
+	error_class?: AdapterErrorClass | null,
+	error_message?: string | null,
+	stuck?: StuckDetails | null,
+	moved?: InvocationMove | null,
+	kind?: InvocationKind | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	card_short_id?: string | null,
+	parent_invocation_id?: string | null,
+	conversation_id?: string | null,
+	harness_id?: HarnessId | null,
+	model?: string | null,
+	effort?: EffortId | null,
+	agent_definition_snapshot?: AgentDefinitionSnapshot | null,
+	session_agent_names?: { [key in AgentId]: string },
+	prompt_parts?: PromptPartRecord[],
+	prompt_blob?: InspectableBlobRef | null,
+	tool_calls?: InspectedToolCall[],
+	consultation_messages?: AgentMessageRecord[],
+	reasoning_blob?: InspectableBlobRef | null,
+	output_text?: string | null,
+	output_blob?: InspectableBlobRef | null,
+	log_blob?: InspectableBlobRef | null,
+	artifacts?: ArtifactRecord[],
 };
 
 /**
@@ -3277,6 +3391,10 @@ export type InvocationRecord = {
 	stuck?: StuckDetails | null,
 	/**  Where a fallback moved it, when one did. */
 	moved?: InvocationMove | null,
+	kind?: InvocationKind | null,
+	session_id?: SessionId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -4918,7 +5036,21 @@ export type PromptPartOrigin = "AgentSystem" | "ProjectInstruction" | "ProjectFo
  *  Text a plugin's context provider returned for this invocation; its part's `source` is
  *  `<plugin>/<provider>`. Untrusted plugin output: only ever in the main prompt.
  */
-"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "RuntimeFooter";
+"PluginContext" | "MainTemplate" | "HandoffBrief" | "CardContext" | "PeerQuestion" | "RuntimeFooter";
+
+/**  One persisted, origin-labeled prompt part for invocation inspection. */
+export type PromptPartRecord = {
+	section: PromptSection,
+	origin: PromptPartOrigin,
+	source?: string | null,
+	content: string,
+	truncated?: boolean,
+	size_bytes?: number | null,
+	blob_hash?: Blake3Hash | null,
+};
+
+/**  Which prompt slot a [`PromptPartRecord`] belongs to. */
+export type PromptSection = "system" | "main";
 
 /**  The prompt an experiment varies. */
 export type PromptTarget = { kind: "agent_system_prompt"; agent_id: AgentId } | { kind: "agent_main_prompt"; agent_id: AgentId } | 
@@ -6015,7 +6147,7 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null };
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle } | { type: "limit_hit"; harness_id: HarnessId; reset_at_utc_ms?: number | null; detail?: string | null } | { type: "limit_cleared"; harness_id: HarnessId; detail?: string | null } | { type: "subagent_started"; parent_invocation_id: string; subagent_id: string; label?: string | null } | { type: "subagent_ended"; parent_invocation_id: string; subagent_id: string; succeeded: boolean; duration_ms?: number | null } | { type: "error_occurred"; scope: string; message: string; details?: string | null };
 
 /**
  *  One linked folder of a session and where its work goes: the session folder target, kept in
@@ -6555,6 +6687,12 @@ export type StoredEvent = {
 	ts_utc_ms: number,
 	session_id?: SessionId | null,
 	run_id?: RunId | null,
+	turn_id?: TurnId | null,
+	card_id?: CardId | null,
+	node_id?: NodeId | null,
+	invocation_id?: string | null,
+	top_session_id?: SessionId | null,
+	session_path?: SessionId[] | null,
 	payload: EventPayload,
 };
 
@@ -7338,6 +7476,9 @@ export type WorkspacePaths = {
 	/**  Specs and project instructions. */
 	documents: string,
 };
+
+/**  Control messages a WebSocket client sends to follow or unfollow an invocation's ephemeral stream. */
+export type WsClientCommand = ({ follow: string }) & { unfollow?: never } | ({ unfollow: string }) & { follow?: never };
 
 /**  What runs on its own while YOLO is on. Missing fields fall back to the flow's settings. */
 export type YoloConfig = {

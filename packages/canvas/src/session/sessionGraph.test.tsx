@@ -8,6 +8,8 @@ import type {
   AttemptEnd,
   CardMoveReason,
   FlowConfigFile,
+  InvocationDetailResponse,
+  InvocationRecord,
   Session,
   SessionStatus,
   TurnId,
@@ -20,7 +22,15 @@ import {
   useAgentRosterStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { SessionEventHandlers } from '@prometheon/domain';
+import type {
+  ConversationsApiClient,
+  ConversationsListing,
+  DurableEventFrame,
+  EventStreamClient,
+  EventStreamListener,
+  SessionEventHandlers,
+} from '@prometheon/domain';
+import { ConversationsClientContext } from './ConversationThreadsPanel';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { SessionWorkspace } from './SessionWorkspace';
 import { TurnView } from './TurnView';
@@ -1132,5 +1142,223 @@ describe('where each card is (WORK-04)', () => {
     cleanup();
     render(<SessionWorkspace session={session} activeTab="summary" agents={[]} flows={[]} onChangeTab={vi.fn()} onBackToHome={vi.fn()} />);
     expect(screen.getByTestId('session-needs-you').textContent).toBe(`Needs you: ${String(rows)}`);
+  });
+});
+
+describe('live consult animation, counters, and invocation drill-down (INSPECT-05)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useSessionStore.getState().reset();
+  });
+  const TOKEN_VIOLATION = /#[0-9a-f]{3,6}|-(zinc|slate|gray|neutral)-|-(black|white)\b|dark:|transition-all/;
+
+  function makeFakeEventStream(): {
+    readonly client: EventStreamClient;
+    readonly emit: (eventType: string, event: Readonly<Record<string, unknown>>, seq: number) => void;
+  } {
+    let activeListener: EventStreamListener | null = null;
+    const client: EventStreamClient = {
+      openSessionStream: (sessionId, listener) => {
+        activeListener = listener;
+        return { sessionId, follow: vi.fn(), unfollow: vi.fn(), getLastSeq: () => 0, close: () => { if (activeListener === listener) activeListener = null; } };
+      },
+      follow: vi.fn(), unfollow: vi.fn(), subscribeGlobal: () => () => {}, subscribeInvocation: () => () => {},
+      getSessionLastSeq: () => 0, getGlobalLastSeq: () => 0, closeAll: vi.fn(),
+    };
+    return {
+      client,
+      emit: (eventType, event, seq) => {
+        const frame: DurableEventFrame = {
+          seq, ts_utc_ms: 1_765_000_000_000 + seq, session_id: 'ses_01JCALC_ROUND3', run_id: 'run_calc_1',
+          turn_id: null, card_id: null, node_id: null, invocation_id: null, top_session_id: null, session_path: null,
+          stream: 'session', eventType, event,
+        };
+        act(() => { activeListener?.onEvent?.(frame); });
+      },
+    };
+  }
+
+  function makeInvocation(id: string, nodeId: string, agentId: string, iteration: number): InvocationRecord {
+    return {
+      id, run_id: 'run_calc_1', node_id: nodeId, agent_id: agentId, iteration, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1_765_000_000_000 + iteration * 1000, duration_ms: 4200, input_tokens: 1800, output_tokens: 600,
+      incomplete_metrics: false,
+    };
+  }
+
+  function makeDetail(id: string, agentId: string, agentName: string, consultInvId?: string, parentInvId?: string): InvocationDetailResponse {
+    return {
+      ...makeInvocation(id, agentId, agentId, 1),
+      kind: parentInvId !== undefined ? 'consult' : 'work',
+      harness_id: 'claude', model: 'claude-opus-4-6', effort: 'high',
+      ...(parentInvId !== undefined ? { parent_invocation_id: parentInvId } : {}),
+      agent_definition_snapshot: {
+        agent_id: agentId, name: agentName, role: 'Engineer', harness_id: 'claude', model: 'claude-opus-4-6',
+        system_prompt: 'System', main_prompt: 'Main', output_contract: { kind: 'text', expected_files: [] },
+      },
+      prompt_parts: [{ section: 'main', origin: 'MainTemplate', content: `Prompt for ${agentName}` }],
+      tool_calls: consultInvId !== undefined ? [{
+        id: 'tc_consult_1', invocation_id: id, seq: 1, tool: 'ask_agent', args_json: '{"to":"Backend Dev"}',
+        result_preview: 'Use v2 schema', is_error: false, started_at_utc_ms: 1_765_000_001_000, duration_ms: 900,
+        consult_invocation_id: consultInvId,
+      }] : [],
+      output_text: `Output from ${agentName}`,
+    };
+  }
+
+  it('animates the talk line on consult_asked, stops on consult_answered, and renders deduplicated tabular-nums counters', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const session = makeStarterCalcSession();
+    const activeTopology = buildSessionGraphTopology({
+      session, filterMode: 'ALL', selectedTurnId: 'trn_calc_2', heatMode: 'none', showTalkLines: true,
+      activeConsults: [{ key: 'conv_live_1', conversationId: 'talk_1', threadId: 'conv_live_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend' }],
+      onInspect: () => {}, onInspectAgent: () => {},
+    });
+    const activeEdge = activeTopology.edges.find((e) => e.id === 'talk-trn_calc_2-trn_calc_r1');
+    expect(activeEdge?.animated).toBe(true);
+    expect(activeEdge?.data).toEqual({ isTalkLine: true, consultActive: true });
+
+    const stream = makeFakeEventStream();
+    const convClient: ConversationsApiClient = {
+      listConversations: vi.fn(async (): Promise<ConversationsListing> => ({
+        conversations: [
+          { id: 'talk_1', run_id: 'run_calc_1', session_id: session.id, talk_line_id: 'tl_1', from_node: 'agt_starter_architect', to_node: 'agt_starter_backend', from_agent_id: 'agt_starter_architect', to_agent_id: 'agt_starter_backend', max_messages: 4, used: 2, created_at_utc_ms: 10 },
+          { id: 'talk_2', run_id: 'run_calc_1', session_id: session.id, talk_line_id: 'tl_2', from_node: 'agt_starter_architect', to_node: 'agt_starter_frontend', from_agent_id: 'agt_starter_architect', to_agent_id: 'agt_starter_frontend', max_messages: 4, used: 2, created_at_utc_ms: 20 },
+        ],
+        messages: [
+          { id: 'm1', conversation_id: 'talk_1', thread_id: 'conv_live_1', sender: 'agt_starter_architect', recipient: 'agt_starter_backend', kind: 'question', content: 'API shape?', invocation_id: 'inv_arch_1', created_at_utc_ms: 11 },
+          { id: 'm2', conversation_id: 'talk_2', thread_id: 'conv_hist_2', sender: 'agt_starter_architect', recipient: 'agt_starter_frontend', kind: 'question', content: 'Layout?', invocation_id: 'inv_arch_1', created_at_utc_ms: 21 },
+          { id: 'm3', conversation_id: 'talk_2', thread_id: 'conv_hist_2', sender: 'agt_starter_frontend', recipient: 'agt_starter_architect', kind: 'answer', content: 'Grid.', invocation_id: 'inv_fe_1', created_at_utc_ms: 22 },
+        ],
+      })),
+    };
+    const onInspectInvocation = vi.fn<(id: string) => void>();
+    const { container } = render(
+      <ConversationsClientContext value={convClient}>
+        <SessionGraphView
+          session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client}
+          onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
+        />
+      </ConversationsClientContext>,
+    );
+    await waitFor(() => { expect(screen.getByTestId('graph-agent-asked-count-trn_calc_2-agt_starter_architect').textContent).toBe('Asked 2'); });
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+
+    stream.emit('consult_asked', {
+      conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_architect', to_node: 'agt_starter_backend',
+      from_invocation_id: 'inv_arch_1', consult_invocation_id: 'inv_be_1', preview: 'API shape?',
+    }, 1);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('talk-trn_calc_2-trn_calc_r1');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBe('true');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
+    expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBe('true');
+
+    stream.emit('consult_answered', {
+      conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_backend', to_node: 'agt_starter_architect',
+      consult_invocation_id: 'inv_be_1', preview: 'Use v2.',
+    }, 2);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBeNull();
+    expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBeNull();
+
+    const archCounts = screen.getByTestId('graph-agent-consult-counts-trn_calc_2-agt_starter_architect');
+    expect(archCounts.className).toContain('tabular-nums');
+    expect(archCounts.textContent).toBe('Asked 2·Answered 0');
+    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_backend').textContent).toBe('Asked 0·Answered 1');
+    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_frontend').textContent).toBe('Asked 0·Answered 1');
+
+    fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect'));
+    expect(onInspectInvocation).toHaveBeenCalledWith('inv_arch_1');
+    expect(TOKEN_VIOLATION.test(container.innerHTML)).toBe(false);
+  });
+
+  it('opens lazy InvocationInspectorDrawer from SessionGraphView node link, jumps to consult, and opens directly from TurnView rows', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const base = makeStarterCalcSession();
+    const session: Session = { ...base, active_turn_id: 'trn_calc_2', linked_run_id: 'run_calc_1' };
+    const invocations = [
+      makeInvocation('inv_arch_1', 'agt_starter_architect', 'agt_starter_architect', 1),
+      makeInvocation('inv_be_1', 'agt_starter_backend', 'agt_starter_backend', 1),
+    ];
+    const details: Readonly<Record<string, InvocationDetailResponse>> = {
+      inv_arch_1: makeDetail('inv_arch_1', 'agt_starter_architect', 'Architect', 'inv_be_1'),
+      inv_be_1: makeDetail('inv_be_1', 'agt_starter_backend', 'Backend Dev', undefined, 'inv_arch_1'),
+    };
+    const getInvocationDetail = vi.fn(async (id: string): Promise<InvocationDetailResponse> => {
+      const found = details[id];
+      if (found === undefined) throw new Error(`Missing ${id}`);
+      return found;
+    });
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), getInvocationDetail };
+    const { rerender } = render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={invocations} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    const inspectBtn = await screen.findByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect');
+    fireEvent.click(inspectBtn);
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
+    expect(getInvocationDetail).toHaveBeenCalledWith('inv_arch_1');
+
+    fireEvent.click(screen.getByTestId('tool-call-consult-tc_consult_1'));
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Backend Dev'); });
+    expect(getInvocationDetail).toHaveBeenCalledWith('inv_be_1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
+
+    rerender(
+      <SessionWorkspace
+        session={session} activeTab="turn" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" invocations={invocations} onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    const row = await screen.findByTestId('turn-invocation-row-inv_arch_1');
+    expect(row.textContent).toContain('Architect');
+    expect(row.textContent).toContain('Iteration 1');
+    fireEvent.click(row);
+    await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
+    expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
+  });
+
+  it('loads session invocations when linked_run_id is null, omits intra-turn self-loop edges, and clears pulse on failed consult finish', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
+    const stream = makeFakeEventStream();
+    useSessionStore.getState().setEventStreamClient(stream.client);
+    const base = makeStarterCalcSession();
+    const session: Session = { ...base, active_turn_id: 'trn_calc_r1', linked_run_id: null };
+    const listSessionInvocations = vi.fn(async (): Promise<InvocationRecord[]> => [
+      { ...makeInvocation('inv_r1_be', 'agt_starter_backend', 'agt_starter_backend', 1), session_id: session.id, turn_id: 'trn_calc_r1' },
+    ]);
+    const spec003Client = { ...createSpec003ApiClient('http://127.0.0.1:4310'), listAttention: vi.fn(async () => []), listSessionInvocations };
+
+    render(
+      <SessionWorkspace
+        session={session} activeTab="graph" agents={[]} flows={[]} spec003Client={spec003Client}
+        apiBaseUrl="http://127.0.0.1:4310" onChangeTab={vi.fn()} onBackToHome={vi.fn()}
+      />,
+    );
+    await waitFor(() => { expect(listSessionInvocations).toHaveBeenCalledWith(session.id); });
+    await screen.findByTestId('graph-agent-inspect-trn_calc_r1-agt_starter_backend');
+
+    // Intra-turn consult inside trn_calc_r1 activates agent badges without adding a self-loop talk edge.
+    stream.emit('consult_asked', {
+      conversation_id: 'talk_intra', thread_id: 'conv_intra',
+      from_node: 'agt_starter_backend', to_node: 'agt_starter_frontend',
+      from_invocation_id: 'inv_r1_be', consult_invocation_id: 'inv_consult_fail', preview: 'Prop shape?',
+    }, 1);
+    expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
+
+    // Consult invocation finishes without consult_answered (timeout/cancel) -> active pulse clears.
+    stream.emit('invocation_finished', {
+      invocation_id: 'inv_consult_fail', run_id: 'run_1', node_id: 'agt_starter_frontend', succeeded: false, duration_ms: 300,
+    }, 2);
+    expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBeNull();
   });
 });

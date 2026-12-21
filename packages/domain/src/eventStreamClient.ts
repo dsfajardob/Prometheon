@@ -1,0 +1,412 @@
+import type {
+  CardId, EphemeralEvent, EphemeralPayload, LogStream, NodeId, RunId, SessionId, TurnId, WsClientCommand,
+} from '@prometheon/contracts';
+import { toWebSocketBaseUrl } from './builderApiClient';
+import type { WebSocketConnectionState } from './runTelemetryStore';
+import {
+  expectNullableString, expectNumber, expectRecord, expectString, expectStringArray, isRecord, normalizeBaseUrl,
+} from './wireHelpers';
+
+/** WebSocket close code sent by the daemon when a live subscriber lagged past the broadcast buffer. */
+export const WS_CLOSE_CODE_LAGGED: number = 1013;
+
+const WS_NORMAL_CLOSE = 1000;
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+
+export interface EventWebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+}
+
+export interface DurableEventFrame {
+  readonly seq: number;
+  readonly ts_utc_ms: number;
+  readonly session_id: SessionId | null;
+  readonly run_id: RunId | null;
+  readonly turn_id: TurnId | null;
+  readonly card_id: CardId | null;
+  readonly node_id: NodeId | null;
+  readonly invocation_id: string | null;
+  readonly top_session_id: SessionId | null;
+  readonly session_path: readonly SessionId[] | null;
+  readonly stream: 'run' | 'session';
+  readonly eventType: string;
+  readonly event: Readonly<Record<string, unknown>>;
+}
+
+export type ParsedEventStreamFrame =
+  | { readonly kind: 'durable'; readonly frame: DurableEventFrame }
+  | { readonly kind: 'ephemeral'; readonly event: EphemeralEvent };
+
+export interface EventStreamListener {
+  readonly onEvent?: ((frame: DurableEventFrame) => void) | undefined;
+  readonly onEphemeral?: ((event: EphemeralEvent) => void) | undefined;
+  readonly onLagged?: ((lastSeq: number) => void) | undefined;
+  readonly onStateChange?: ((state: WebSocketConnectionState) => void) | undefined;
+  readonly onError?: ((error: Error) => void) | undefined;
+}
+
+export interface SessionStreamHandle {
+  readonly sessionId: SessionId;
+  readonly follow: (invocationId: string) => void;
+  readonly unfollow: (invocationId: string) => void;
+  readonly getLastSeq: () => number;
+  readonly close: () => void;
+}
+
+export interface CreateEventStreamClientOptions {
+  readonly baseUrl: string;
+  readonly webSocketFactory?: ((url: string) => EventWebSocketLike) | undefined;
+  readonly reconnectBaseDelayMs?: number | undefined;
+  readonly reconnectMaxDelayMs?: number | undefined;
+  readonly laggedReconnectDelayMs?: number | undefined;
+  readonly maxReconnectAttempts?: number | undefined;
+}
+
+export interface EventStreamClient {
+  openSessionStream(sessionId: SessionId, listener: EventStreamListener): SessionStreamHandle;
+  follow(sessionId: SessionId, invocationId: string): void;
+  unfollow(sessionId: SessionId, invocationId: string): void;
+  subscribeGlobal(listener: EventStreamListener): () => void;
+  subscribeInvocation(invocationId: string, listener: EventStreamListener): () => void;
+  getSessionLastSeq(sessionId: SessionId): number;
+  getGlobalLastSeq(): number;
+  closeAll(): void;
+}
+
+const optStr = (r: Record<string, unknown>, k: string, f: string): string | null | undefined =>
+  r[k] !== undefined ? expectNullableString(r[k], `${f}.${k}`) : undefined;
+
+const parseLogStream = (value: unknown, field: string): LogStream => {
+  if (value === 'Stdout' || value === 'Stderr' || value === 'System') return value;
+  throw new Error(`Invalid LogStream for ${field}`);
+};
+
+export function serializeWsClientCommand(command: WsClientCommand): string {
+  return JSON.stringify(command);
+}
+
+export function parseEphemeralPayload(value: unknown, field: string = 'EphemeralPayload'): EphemeralPayload {
+  const rec = expectRecord(value, field);
+  const kind = expectString(rec['type'], `${field}.type`);
+  switch (kind) {
+    case 'text_delta': return { type: 'text_delta', text: expectString(rec['text'], `${field}.text`) };
+    case 'reasoning_delta': return { type: 'reasoning_delta', text: expectString(rec['text'], `${field}.text`) };
+    case 'log': return { type: 'log', stream: parseLogStream(rec['stream'], `${field}.stream`), line: expectString(rec['line'], `${field}.line`) };
+    case 'progress': {
+      const lastAction = optStr(rec, 'last_action', field);
+      return { type: 'progress', elapsed_ms: expectNumber(rec['elapsed_ms'], `${field}.elapsed_ms`), ...(lastAction !== undefined ? { last_action: lastAction } : {}) };
+    }
+    case 'inside_changed': return { type: 'inside_changed', active_subagents: expectNumber(rec['active_subagents'], `${field}.active_subagents`) };
+    default: throw new Error(`Invalid EphemeralPayload.type for ${field}: ${kind}`);
+  }
+}
+
+export function parseEphemeralEvent(value: unknown, field: string = 'EphemeralEvent'): EphemeralEvent {
+  const rec = expectRecord(value, field);
+  if (expectNumber(rec['seq'], `${field}.seq`) !== 0) throw new Error(`Expected seq === 0 for ${field}.seq`);
+  const rawPath = rec['session_path'];
+  const event: EphemeralEvent = {
+    seq: 0,
+    ts_utc_ms: expectNumber(rec['ts_utc_ms'], `${field}.ts_utc_ms`),
+    invocation_id: expectString(rec['invocation_id'], `${field}.invocation_id`),
+    payload: parseEphemeralPayload(rec['payload'], `${field}.payload`),
+  };
+  const sessionId = optStr(rec, 'session_id', field); if (sessionId !== undefined) event.session_id = sessionId;
+  const runId = optStr(rec, 'run_id', field); if (runId !== undefined) event.run_id = runId;
+  const turnId = optStr(rec, 'turn_id', field); if (turnId !== undefined) event.turn_id = turnId;
+  const cardId = optStr(rec, 'card_id', field); if (cardId !== undefined) event.card_id = cardId;
+  const nodeId = optStr(rec, 'node_id', field); if (nodeId !== undefined) event.node_id = nodeId;
+  const topId = optStr(rec, 'top_session_id', field); if (topId !== undefined) event.top_session_id = topId;
+  if (rawPath !== undefined) event.session_path = rawPath === null ? null : expectStringArray(rawPath, `${field}.session_path`);
+  return event;
+}
+
+export function parseDurableEventFrame(value: unknown, field: string = 'StoredEvent'): DurableEventFrame {
+  const rec = expectRecord(value, field);
+  const seq = expectNumber(rec['seq'], `${field}.seq`);
+  if (!Number.isInteger(seq) || seq < 1) throw new Error(`Expected positive integer for ${field}.seq`);
+  const payload = expectRecord(rec['payload'], `${field}.payload`);
+  const stream = expectString(payload['stream'], `${field}.payload.stream`);
+  if (stream !== 'run' && stream !== 'session') throw new Error(`Invalid ${field}.payload.stream: ${stream}`);
+  const event = expectRecord(payload['event'], `${field}.payload.event`);
+  const eventType = stream === 'session'
+    ? expectString(event['type'], `${field}.payload.event.type`)
+    : (typeof event['type'] === 'string' ? event['type'] : (Object.keys(event)[0] ?? 'run'));
+  const rawPath = rec['session_path'];
+  return {
+    seq, ts_utc_ms: expectNumber(rec['ts_utc_ms'], `${field}.ts_utc_ms`),
+    session_id: expectNullableString(rec['session_id'], `${field}.session_id`),
+    run_id: expectNullableString(rec['run_id'], `${field}.run_id`),
+    turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`),
+    card_id: expectNullableString(rec['card_id'], `${field}.card_id`),
+    node_id: expectNullableString(rec['node_id'], `${field}.node_id`),
+    invocation_id: expectNullableString(rec['invocation_id'], `${field}.invocation_id`),
+    top_session_id: expectNullableString(rec['top_session_id'], `${field}.top_session_id`),
+    session_path: rawPath === undefined || rawPath === null ? null : expectStringArray(rawPath, `${field}.session_path`),
+    stream, eventType, event,
+  };
+}
+
+export function parseEventStreamFrame(value: unknown): ParsedEventStreamFrame {
+  const rec = expectRecord(value, 'EventStreamFrame');
+  return expectNumber(rec['seq'], 'EventStreamFrame.seq') === 0
+    ? { kind: 'ephemeral', event: parseEphemeralEvent(rec) }
+    : { kind: 'durable', frame: parseDurableEventFrame(rec) };
+}
+
+interface SharedSocket {
+  readonly getLastSeq: () => number;
+  readonly listenerCount: () => number;
+  readonly addListener: (listener: EventStreamListener) => () => void;
+  readonly start: () => void;
+  readonly addFollow: (id: string) => void;
+  readonly removeFollow: (id: string) => void;
+  readonly dispose: () => void;
+}
+
+export function createEventStreamClient(options: CreateEventStreamClientOptions): EventStreamClient {
+  const wsBase = toWebSocketBaseUrl(normalizeBaseUrl(options.baseUrl));
+  const factory = options.webSocketFactory ?? ((url: string): EventWebSocketLike => new WebSocket(url));
+  const baseDelayMs = options.reconnectBaseDelayMs ?? 200;
+  const maxDelayMs = options.reconnectMaxDelayMs ?? 5_000;
+  const laggedDelayMs = options.laggedReconnectDelayMs ?? 100;
+  const maxAttempts = options.maxReconnectAttempts ?? 12;
+
+  const createSharedSocket = (
+    basePath: string,
+    stopOnNormalClose: boolean,
+    isGlobal: boolean,
+    onEmpty: () => void,
+  ): SharedSocket => {
+    const listeners = new Set<EventStreamListener>();
+    const follows = new Map<string, number>();
+    const lastSeqBySession = new Map<string, number>();
+    let socket: EventWebSocketLike | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let state: WebSocketConnectionState = 'connecting';
+    let lastSeq = 0, attempts = 0, started = false, disposed = false, tailNextOpen = false;
+
+    const reconnectCursor = (): number => {
+      if (!isGlobal || lastSeqBySession.size === 0) return lastSeq;
+      let minSeq = Infinity;
+      for (const seq of lastSeqBySession.values()) {
+        if (seq < minSeq) minSeq = seq;
+      }
+      return Number.isFinite(minSeq) ? minSeq : lastSeq;
+    };
+
+    const setState = (next: WebSocketConnectionState): void => {
+      state = next;
+      for (const l of [...listeners]) l.onStateChange?.(next);
+    };
+    const schedule = (delayMs: number): void => {
+      if (disposed || timer !== null) return;
+      timer = setTimeout((): void => { timer = null; open(); }, delayMs);
+    };
+    const open = (): void => {
+      if (disposed) return;
+      setState('connecting');
+      const since = reconnectCursor();
+      const query = tailNextOpen ? '?tail=true' : (since > 0 ? `?since_seq=${String(since)}` : '');
+      const current = factory(`${basePath}${query}`);
+      socket = current;
+      current.addEventListener('open', (): void => {
+        if (disposed || socket !== current) return;
+        attempts = 0;
+        tailNextOpen = false;
+        setState('connected');
+        for (const [id, count] of follows) {
+          if (count > 0 && current.readyState === WS_OPEN) current.send(serializeWsClientCommand({ follow: id } satisfies WsClientCommand));
+        }
+      });
+      current.addEventListener('message', (event: unknown): void => {
+        if (disposed || socket !== current || !isRecord(event) || typeof event['data'] !== 'string') return;
+        try {
+          const frame = parseEventStreamFrame(JSON.parse(event['data']));
+          if (frame.kind === 'ephemeral') { for (const l of [...listeners]) l.onEphemeral?.(frame.event); return; }
+          if (isGlobal) {
+            const scopeKey = frame.frame.session_id ?? '';
+            const prev = lastSeqBySession.get(scopeKey) ?? 0;
+            if (frame.frame.seq <= prev) return;
+            lastSeqBySession.set(scopeKey, frame.frame.seq);
+          } else if (frame.frame.seq <= lastSeq) {
+            return;
+          }
+          lastSeq = frame.frame.seq;
+          for (const l of [...listeners]) l.onEvent?.(frame.frame);
+        } catch (err: unknown) {
+          setState('error');
+          const error = err instanceof Error ? err : new Error('Failed to parse WebSocket frame');
+          for (const l of [...listeners]) l.onError?.(error);
+        }
+      });
+      current.addEventListener('error', (): void => {
+        if (disposed || socket !== current) return;
+        setState('error');
+        const error = new Error('WebSocket connection error');
+        for (const l of [...listeners]) l.onError?.(error);
+      });
+      current.addEventListener('close', (event: unknown): void => {
+        if (socket !== current) return;
+        socket = null;
+        if (disposed) { setState('disconnected'); return; }
+        const code = isRecord(event) && typeof event['code'] === 'number' && Number.isFinite(event['code']) ? event['code'] : null;
+        if (stopOnNormalClose && code === WS_NORMAL_CLOSE) { setState('disconnected'); return; }
+        if (code === WS_CLOSE_CODE_LAGGED) {
+          const laggedSeq = lastSeq;
+          attempts = 0;
+          lastSeq = 0;
+          lastSeqBySession.clear();
+          tailNextOpen = true;
+          setState('disconnected');
+          for (const l of [...listeners]) l.onLagged?.(laggedSeq);
+          schedule(laggedDelayMs);
+          return;
+        }
+        if (attempts >= maxAttempts) { setState('error'); return; }
+        const delay = Math.min(baseDelayMs * 2 ** attempts, maxDelayMs);
+        attempts += 1;
+        setState('disconnected');
+        schedule(delay);
+      });
+    };
+    const dispose = (): void => {
+      if (disposed) return;
+      disposed = true;
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      const active = socket;
+      socket = null;
+      if (active !== null && (active.readyState === WS_CONNECTING || active.readyState === WS_OPEN)) active.close(WS_NORMAL_CLOSE);
+      setState('disconnected');
+      follows.clear();
+      listeners.clear();
+      onEmpty();
+    };
+    return {
+      getLastSeq: (): number => lastSeq,
+      listenerCount: (): number => listeners.size,
+      addListener(listener: EventStreamListener): () => void {
+        const active = started;
+        listeners.add(listener);
+        if (active) listener.onStateChange?.(state);
+        let removed = false;
+        return (): void => {
+          if (removed) return;
+          removed = true;
+          listeners.delete(listener);
+          if (listeners.size === 0 && !disposed) dispose();
+        };
+      },
+      start(): void { if (!started && !disposed) { started = true; open(); } },
+      addFollow(id: string): void {
+        if (disposed) return;
+        const prev = follows.get(id) ?? 0;
+        follows.set(id, prev + 1);
+        if (prev === 0 && socket?.readyState === WS_OPEN) socket.send(serializeWsClientCommand({ follow: id } satisfies WsClientCommand));
+      },
+      removeFollow(id: string): void {
+        if (disposed) return;
+        const prev = follows.get(id);
+        if (prev === undefined) return;
+        if (prev <= 1) {
+          follows.delete(id);
+          if (socket?.readyState === WS_OPEN) socket.send(serializeWsClientCommand({ unfollow: id } satisfies WsClientCommand));
+        } else follows.set(id, prev - 1);
+      },
+      dispose,
+    };
+  };
+
+  const sessions = new Map<SessionId, { readonly socket: SharedSocket; readonly directFollows: Set<string> }>();
+  const pendingFollows = new Map<SessionId, Set<string>>();
+  const invocations = new Map<string, SharedSocket>();
+  let globalSocket: SharedSocket | null = null;
+
+  return {
+    openSessionStream(sessionId: SessionId, listener: EventStreamListener): SessionStreamHandle {
+      let entry = sessions.get(sessionId);
+      const isNew = entry === undefined;
+      if (entry === undefined) {
+        const directFollows = new Set<string>();
+        const socket = createSharedSocket(`${wsBase}/ws/sessions/${encodeURIComponent(sessionId)}`, false, false, (): void => { sessions.delete(sessionId); });
+        for (const id of pendingFollows.get(sessionId) ?? []) { directFollows.add(id); socket.addFollow(id); }
+        pendingFollows.delete(sessionId);
+        entry = { socket, directFollows };
+        sessions.set(sessionId, entry);
+      }
+      const active = entry;
+      const removeListener = active.socket.addListener(listener);
+      if (isNew) active.socket.start();
+      const localFollows = new Set<string>();
+      let closed = false;
+      return {
+        sessionId,
+        follow(id: string): void { if (!closed && !localFollows.has(id)) { localFollows.add(id); active.socket.addFollow(id); } },
+        unfollow(id: string): void { if (!closed && localFollows.delete(id)) active.socket.removeFollow(id); },
+        getLastSeq: (): number => active.socket.getLastSeq(),
+        close(): void {
+          if (closed) return;
+          closed = true;
+          if (active.socket.listenerCount() > 1) for (const id of localFollows) active.socket.removeFollow(id);
+          localFollows.clear();
+          removeListener();
+        },
+      };
+    },
+
+    follow(sessionId: SessionId, invocationId: string): void {
+      const entry = sessions.get(sessionId);
+      if (entry !== undefined) {
+        if (!entry.directFollows.has(invocationId)) { entry.directFollows.add(invocationId); entry.socket.addFollow(invocationId); }
+        return;
+      }
+      const pending = pendingFollows.get(sessionId) ?? new Set<string>();
+      pending.add(invocationId);
+      pendingFollows.set(sessionId, pending);
+    },
+
+    unfollow(sessionId: SessionId, invocationId: string): void {
+      const pending = pendingFollows.get(sessionId);
+      if (pending !== undefined) { pending.delete(invocationId); if (pending.size === 0) pendingFollows.delete(sessionId); }
+      const entry = sessions.get(sessionId);
+      if (entry !== undefined && entry.directFollows.delete(invocationId)) entry.socket.removeFollow(invocationId);
+    },
+
+    subscribeGlobal(listener: EventStreamListener): () => void {
+      const isNew = globalSocket === null;
+      globalSocket ??= createSharedSocket(`${wsBase}/ws/global`, false, true, (): void => { globalSocket = null; });
+      const remove = globalSocket.addListener(listener);
+      if (isNew) globalSocket.start();
+      return remove;
+    },
+
+    subscribeInvocation(invocationId: string, listener: EventStreamListener): () => void {
+      let socket = invocations.get(invocationId);
+      const isNew = socket === undefined;
+      if (socket === undefined) {
+        socket = createSharedSocket(`${wsBase}/ws/invocations/${encodeURIComponent(invocationId)}`, true, false, (): void => { invocations.delete(invocationId); });
+        invocations.set(invocationId, socket);
+      }
+      const remove = socket.addListener(listener);
+      if (isNew) socket.start();
+      return remove;
+    },
+
+    getSessionLastSeq: (sessionId: SessionId): number => sessions.get(sessionId)?.socket.getLastSeq() ?? 0,
+    getGlobalLastSeq: (): number => globalSocket?.getLastSeq() ?? 0,
+
+    closeAll(): void {
+      for (const entry of [...sessions.values()]) entry.socket.dispose();
+      sessions.clear();
+      pendingFollows.clear();
+      for (const socket of [...invocations.values()]) socket.dispose();
+      invocations.clear();
+      globalSocket?.dispose();
+      globalSocket = null;
+    },
+  };
+}

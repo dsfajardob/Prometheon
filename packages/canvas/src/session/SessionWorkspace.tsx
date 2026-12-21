@@ -1,5 +1,6 @@
 import {
   Suspense,
+  createContext,
   lazy,
   useCallback,
   useEffect,
@@ -8,6 +9,7 @@ import {
 } from 'react';
 import type {
   ComponentType,
+  Context,
   FormEvent,
   LazyExoticComponent,
   ReactElement,
@@ -17,13 +19,17 @@ import type {
   CommitAuthorMode,
   CreateSessionTurnInput,
   FlowGraph,
+  InspectableBlobRef,
+  InvocationRecord,
   LinkedFolder,
   PluginRegistry,
   PluginSurfaceScope,
   Project,
   ProjectId,
   ProjectSpecSummary,
+  RunId,
   Session,
+  SessionId,
   SessionStatus,
   SessionTurn,
   SessionViewContext,
@@ -35,9 +41,11 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { computeAttentionItems, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { computeAttentionItems, parseInvocationRecord, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
+import { resolveApiBaseUrl } from '../origin';
 import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
 import {
   AlertTriangle,
@@ -69,6 +77,56 @@ import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardReviewPanel } from './CardReviewPanel';
 
+export interface SessionInvocationContextValue { readonly onInspectInvocation: (invocationId: string) => void; readonly invocations: readonly InvocationRecord[]; }
+export const SessionInvocationContext: Context<SessionInvocationContextValue | null> = createContext<SessionInvocationContextValue | null>(null);
+const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
+const EMPTY_RUN_INVOCATIONS: readonly InvocationRecord[] = [];
+
+function parseInvocationList(raw: unknown): readonly InvocationRecord[] {
+  return Array.isArray(raw) ? raw.map((item, i) => parseInvocationRecord(item, `invocations[${String(i)}]`)) : [];
+}
+
+/** Loads historical invocations for a session (`GET /api/sessions/{id}/invocations`) or fallback run (`GET /api/runs/{id}/invocations`). */
+export function useRunInvocations(params: {
+  readonly sessionId?: SessionId | null | undefined;
+  readonly runId: RunId | null;
+  readonly propInvocations?: readonly InvocationRecord[] | undefined;
+  readonly loadSessionInvocations?: ((sessionId: SessionId) => Promise<readonly InvocationRecord[]>) | undefined;
+  readonly loadRunInvocations?: ((runId: RunId) => Promise<readonly InvocationRecord[]>) | undefined;
+  readonly apiBaseUrl: string;
+  readonly enabled: boolean;
+  readonly refreshKey?: number | undefined;
+}): readonly InvocationRecord[] {
+  const { sessionId = null, runId, propInvocations, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey } = params;
+  const scopeKey = `${sessionId ?? ''}\0${runId ?? ''}`;
+  const [loaded, setLoaded] = useState<{ readonly scopeKey: string; readonly refreshKey: number; readonly items: readonly InvocationRecord[] } | null>(null);
+  useEffect(() => {
+    if (propInvocations !== undefined || (sessionId === null && runId === null) || (!enabled && loadRunInvocations === undefined)) return undefined;
+    let live = true;
+    const base = apiBaseUrl.replace(/\/+$/, '');
+    const load = async (): Promise<readonly InvocationRecord[]> => {
+      if (runId !== null && loadRunInvocations !== undefined) return loadRunInvocations(runId);
+      if (sessionId !== null) {
+        const bySession = loadSessionInvocations !== undefined
+          ? await loadSessionInvocations(sessionId)
+          : await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}/invocations`, { method: 'GET' })
+              .then((res) => (res.ok ? res.json() : []))
+              .then(parseInvocationList);
+        if (bySession.length > 0 || runId === null) return bySession;
+      }
+      if (runId !== null) {
+        return fetch(`${base}/api/runs/${encodeURIComponent(runId)}/invocations`, { method: 'GET' })
+          .then((res) => (res.ok ? res.json() : []))
+          .then(parseInvocationList);
+      }
+      return EMPTY_RUN_INVOCATIONS;
+    };
+    load().then((items) => { if (live) setLoaded({ scopeKey, refreshKey: refreshKey ?? 0, items }); }, () => undefined);
+    return (): void => { live = false; };
+  }, [propInvocations, sessionId, runId, scopeKey, loadSessionInvocations, loadRunInvocations, apiBaseUrl, enabled, refreshKey]);
+  return propInvocations ?? (loaded?.scopeKey === scopeKey ? loaded.items : EMPTY_RUN_INVOCATIONS);
+}
+
 export interface SessionWorkspaceProps {
   readonly session: Session;
   readonly activeTab: SessionViewTab;
@@ -78,6 +136,9 @@ export interface SessionWorkspaceProps {
   readonly specs?: readonly ProjectSpecSummary[] | undefined;
   readonly spec002Client?: Spec002ApiClient | undefined;
   readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly apiBaseUrl?: string | undefined;
+  readonly invocations?: readonly InvocationRecord[] | undefined;
+  readonly loadRunInvocations?: ((runId: RunId) => Promise<readonly InvocationRecord[]>) | undefined;
   readonly registry?: PluginRegistry | undefined;
   readonly onChangeTab: (tab: SessionViewTab) => void;
   readonly onBackToHome: () => void;
@@ -192,6 +253,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     specs: propSpecs,
     spec002Client,
     spec003Client,
+    apiBaseUrl: apiBaseUrlProp,
+    invocations: invocationsProp,
+    loadRunInvocations,
     registry,
     onChangeTab,
     onBackToHome,
@@ -338,6 +402,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const [confirmControl, setConfirmControl] = useState<ConfirmedSessionControl | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
   const [sessionMenuOpen, setSessionMenuOpen] = useState<boolean>(false);
+  const resolvedApiBaseUrl = apiBaseUrlProp ?? resolveApiBaseUrl();
+  const [inspectedInvocation, setInspectedInvocation] = useState<{ readonly sessionId: SessionId; readonly invocationId: string } | null>(null);
+  const inspectedInvocationId = inspectedInvocation?.sessionId === session.id ? inspectedInvocation.invocationId : null;
+  const handleInspectInvocation = useCallback((id: string): void => { const trimmed = id.trim(); if (trimmed.length > 0) setInspectedInvocation({ sessionId: session.id, invocationId: trimmed }); }, [session.id]);
+  const resolvedInvocations = useRunInvocations({
+    sessionId: session.id,
+    runId: session.linked_run_id ?? null,
+    propInvocations: invocationsProp,
+    loadSessionInvocations: effectiveClient?.listSessionInvocations,
+    loadRunInvocations,
+    apiBaseUrl: resolvedApiBaseUrl,
+    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
+    refreshKey: session.updated_at_utc_ms,
+  });
+  const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
+  const fetchBlob = effectiveClient?.fetchBlobText;
+  const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
 
   const resolvedSelectedTurn = useMemo<SessionTurn | null>(() => {
     const matched = session.turns.find((t) => t.id === selectedTurnId);
@@ -878,7 +959,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {/* Active View Panel */}
       <main className={diffExpanded ? 'flex min-h-0 flex-1 flex-col' : 'flex-1'}>
         {activeView === undefined || diffExpanded ? null : (
-          <EstimateClientContext value={estimateClient ?? null}>
+          <SessionInvocationContext value={invocationContextValue}><EstimateClientContext value={estimateClient ?? null}>
             <Suspense fallback={<SessionViewFallback />}>
               <SessionViewSlot
                 key={activeView.id}
@@ -886,7 +967,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 viewProps={viewProps}
               />
             </Suspense>
-          </EstimateClientContext>
+          </EstimateClientContext></SessionInvocationContext>
         )}
         {diffCard === undefined ? null : (
           <CardReviewPanel key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
@@ -931,6 +1012,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
         onCreateTurn={handleCreateTurn}
       />
+
+      {inspectedInvocationId !== null ? (
+        <div className="fixed inset-y-0 right-0 z-40 flex">
+          <Suspense fallback={null}>
+            <LazyInvocationInspectorDrawer
+              key={inspectedInvocationId} invocationId={inspectedInvocationId}
+              loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+              apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation}
+              onClose={(): void => { setInspectedInvocation(null); }}
+            />
+          </Suspense>
+        </div>
+      ) : null}
     </div>
   );
 }

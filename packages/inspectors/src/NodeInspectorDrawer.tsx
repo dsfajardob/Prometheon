@@ -25,6 +25,7 @@ import type {
 import {
   AgentPerformanceCardPreview,
   Badge,
+  Button,
   DrawerShell,
   ErrorBanner,
   FIELD_CLASS,
@@ -59,6 +60,8 @@ export interface NodeInspectorDrawerProps extends InspectorPanelProps {
   readonly nodeSnapshot?: NodeExecutionSnapshot | null | undefined;
   /** Both prompts of the latest invocation; without it the run's composed system prompt is shown. */
   readonly promptBundle?: ComposedPromptBundle | null | undefined;
+  /** Opens the full InvocationInspectorDrawer for an invocation id when supplied by the host. */
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }
 
 type InspectorTab = 'logs' | 'assets' | 'details';
@@ -407,6 +410,7 @@ export function NodeInspectorDrawer(
     loadToolCalls,
     invocationId,
     loadInvocation,
+    onInspectInvocation,
   } = props;
   const loadedInvocation = useInvocationRecord(
     givenInvocation != null ? null : invocationId ?? runtime?.invocationId ?? null,
@@ -477,8 +481,14 @@ export function NodeInspectorDrawer(
   };
 
   const sameAgentTurnCount = countAgentTurnsInGraph(node, graph, rosterAgents);
+  const inspectableInvocationId = invocation?.id ?? invocationId ?? runtime?.invocationId ?? null;
   const headerActions: ReactElement = (
     <>
+      {onInspectInvocation !== undefined && inspectableInvocationId !== null ? (
+        <Button variant="secondary" size="xs" onClick={(): void => { onInspectInvocation(inspectableInvocationId); }} testId="node-inspector-open-invocation">
+          Inspect invocation
+        </Button>
+      ) : null}
       {sameAgentTurnCount >= 2 ? (
         <span
           data-testid="same-agent-multi-turn-badge"

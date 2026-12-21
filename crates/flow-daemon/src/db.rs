@@ -1,19 +1,22 @@
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
 use flow_contracts::{
-    AgentId, AssetHandle, AssetKind, AssetStore, BackupContentCounts, Blake3Hash, BreakReason,
-    CommitAuthorMode, ComposedSystemPrompt, ContractError, ContractResult, DeliveryPolicy,
-    EventStore, FlowGraph, FlowId, FlowSummary, FlowValue, LabRunRef, NewEvent,
-    NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult, PortId, ProjectId,
-    QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch, RunStatus, RunSummary,
-    Session, SessionId, TimelineSpanKind, TokenUsage, TrialRunSummary, TrialRunView,
-    generate_prefixed_ulid,
+    AgentId, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AssetStore, BackupContentCounts,
+    Blake3Hash, BreakReason, CardId, CommitAuthorMode, ComposedSystemPrompt, ContractError,
+    ContractResult, DeliveryPolicy, EventStore, FlowGraph, FlowId, FlowSummary, FlowValue,
+    LabRunRef, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus, OutputCheckResult,
+    PortId, ProjectId, QuotaStatus, RunDetailsResponse, RunEvent, RunId, RunResultBranch,
+    RunStatus, RunSummary, Session, SessionEvent, SessionId, TimelineSpanKind, TokenUsage,
+    TrialRunSummary, TrialRunView, TurnId, generate_prefixed_ulid, now_utc_ms,
 };
 use flow_git_cas::{FsAssetStore, init_worktree_leases_schema};
 use sqlx::{
@@ -83,10 +86,21 @@ const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
     include_str!("../migrations/epc008_card_file_views.sql");
 const MIGRATION_EPC008_REVIEW_COMMENTS: &str =
     include_str!("../migrations/epc008_review_comments.sql");
+const MIGRATION_EPC012_EVENT_SCOPE: &str = "\
+ALTER TABLE events ADD COLUMN turn_id TEXT; \
+ALTER TABLE events ADD COLUMN card_id TEXT; \
+ALTER TABLE events ADD COLUMN node_id TEXT; \
+ALTER TABLE events ADD COLUMN invocation_id TEXT; \
+ALTER TABLE events ADD COLUMN top_session_id TEXT; \
+ALTER TABLE events ADD COLUMN session_path_json TEXT; \
+CREATE INDEX IF NOT EXISTS idx_events_invocation_id ON events(invocation_id, seq); \
+ALTER TABLE invocations ADD COLUMN final_text TEXT; \
+ALTER TABLE invocations ADD COLUMN log_blob_hash TEXT";
+const MIGRATION_EPC012_INVOCATIONS: &str = include_str!("../migrations/epc012_invocations.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 35;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 37;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1286,6 +1300,10 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC008_CARD_FILE_VIEWS).await?;
     // Line-anchored inline diff review comments on a card (step 35).
     apply_additive_migration(pool, MIGRATION_EPC008_REVIEW_COMMENTS).await?;
+    // Durable event scope/nested-session columns and joined invocation stream columns (step 36).
+    apply_additive_migration(pool, MIGRATION_EPC012_EVENT_SCOPE).await?;
+    // Per-iteration invocation inspection snapshots, CAS blob refs, and compat views (step 37).
+    apply_additive_migration(pool, MIGRATION_EPC012_INVOCATIONS).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -1528,26 +1546,134 @@ fn row_to_asset_handle(row: &SqliteRow) -> Result<AssetHandle, DaemonError> {
     })
 }
 
-/// Thin [`AssetStore`] wrapper around [`FsAssetStore`] that persists sealed asset metadata rows
-/// into the workspace SQLite `assets` table whenever `put_file` or `put_bytes` stores a blob.
+pub type AssetSavedFuture = Pin<Box<dyn Future<Output = ContractResult<()>> + Send>>;
+pub type AssetSavedCallback = Arc<dyn Fn(AssetHandle) -> AssetSavedFuture + Send + Sync>;
+
+/// Session scope attached to [`SessionEvent::ArtifactCreated`] events from [`PersistingAssetStore`].
 #[derive(Clone, Debug)]
+pub struct ArtifactEventScope {
+    pub session_id: SessionId,
+    pub run_id: Option<RunId>,
+    pub turn_id: TurnId,
+    pub card_id: Option<CardId>,
+    pub invocation_id: Option<String>,
+    pub iteration: u32,
+}
+
+const fn artifact_type_for_asset_kind(kind: AssetKind) -> ArtifactType {
+    match kind {
+        AssetKind::Image => ArtifactType::Image,
+        AssetKind::Log => ArtifactType::LogBundle,
+        AssetKind::Code => ArtifactType::CodeDiff,
+        AssetKind::Text => ArtifactType::Document,
+        AssetKind::Video | AssetKind::Model3d | AssetKind::Binary => ArtifactType::Attachment,
+    }
+}
+
+/// [`AssetStore`] wrapper around [`FsAssetStore`] persisting `assets` rows and running `on_saved`.
+#[derive(Clone)]
 pub struct PersistingAssetStore {
     inner: FsAssetStore,
     db: WorkspaceDb,
+    on_saved: Option<AssetSavedCallback>,
+}
+
+impl fmt::Debug for PersistingAssetStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistingAssetStore")
+            .field("inner", &self.inner)
+            .field("has_on_saved", &self.on_saved.is_some())
+            .finish()
+    }
 }
 
 impl PersistingAssetStore {
-    /// Creates a new [`PersistingAssetStore`] storing blobs under `assets_dir`
-    /// (`<workspace>/.prometheon/assets`) and recording metadata rows in the workspace `db`.
     #[must_use]
     pub fn new(assets_dir: impl AsRef<Path>, db: WorkspaceDb) -> Self {
         Self {
             inner: FsAssetStore::new(assets_dir),
             db,
+            on_saved: None,
         }
     }
 
-    /// Returns a reference to the underlying [`FsAssetStore`].
+    #[must_use]
+    pub fn without_on_saved(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            db: self.db.clone(),
+            on_saved: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_on_saved<F, Fut>(mut self, on_saved: F) -> Self
+    where
+        F: Fn(AssetHandle) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ContractResult<()>> + Send + 'static,
+    {
+        self.on_saved = Some(Arc::new(move |handle| Box::pin(on_saved(handle))));
+        self
+    }
+
+    /// Publishes [`SessionEvent::ArtifactCreated`] to [`WorkspaceEventStore`] whenever an asset saves.
+    /// Sealed raw log blobs ([`AssetKind::Log`]) are excluded so invocation log sealing never emits
+    /// spurious artifact events.
+    #[must_use]
+    pub fn with_artifact_events(self, scope: ArtifactEventScope) -> Self {
+        let events = Arc::clone(self.db.event_store());
+        self.with_on_saved(move |h| {
+            let (events, s) = (Arc::clone(&events), scope.clone());
+            async move {
+                if h.kind == flow_contracts::AssetKind::Log {
+                    return Ok(());
+                }
+                let artifact = ArtifactRecord {
+                    id: generate_prefixed_ulid("art"),
+                    session_id: s.session_id.clone(),
+                    turn_id: s.turn_id.clone(),
+                    card_id: s.card_id.clone(),
+                    chat_id: None,
+                    invocation_id: s.invocation_id.clone(),
+                    producer: h.producer_node.as_str().to_owned(),
+                    iteration: s.iteration,
+                    name: h.filename.clone(),
+                    relative_path: format!("assets/{}", h.filename),
+                    artifact_type: artifact_type_for_asset_kind(h.kind),
+                    mime: h.mime,
+                    blake3_hash: h.hash,
+                    size_bytes: h.size_bytes,
+                    created_at_utc_ms: now_utc_ms(),
+                };
+                let mut ev = NewEvent::session(
+                    s.session_id,
+                    s.run_id,
+                    SessionEvent::ArtifactCreated { artifact },
+                )
+                .with_turn(s.turn_id)
+                .with_node(h.producer_node);
+                if let Some(c) = s.card_id {
+                    ev = ev.with_card(c);
+                }
+                if let Some(inv) = s.invocation_id {
+                    ev = ev.with_invocation(inv);
+                }
+                events.append(ev).await.map(|_| ())
+            }
+        })
+    }
+
+    async fn persist_saved(&self, handle: AssetHandle) -> ContractResult<AssetHandle> {
+        self.db
+            .insert_asset(&handle)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+        if let Some(on_saved) = &self.on_saved {
+            on_saved(handle.clone()).await?;
+        }
+        Ok(handle)
+    }
+
     #[must_use]
     pub fn inner(&self) -> &FsAssetStore {
         &self.inner
@@ -1563,12 +1689,8 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let handle = self.inner.put_file(path, kind, mime, producer).await?;
-        self.db
-            .insert_asset(&handle)
+        self.persist_saved(self.inner.put_file(path, kind, mime, producer).await?)
             .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-        Ok(handle)
     }
 
     async fn put_bytes(
@@ -1579,15 +1701,12 @@ impl AssetStore for PersistingAssetStore {
         mime: &str,
         producer: &NodeId,
     ) -> ContractResult<AssetHandle> {
-        let handle = self
-            .inner
-            .put_bytes(bytes, filename, kind, mime, producer)
-            .await?;
-        self.db
-            .insert_asset(&handle)
-            .await
-            .map_err(|err| ContractError::Database(err.to_string()))?;
-        Ok(handle)
+        self.persist_saved(
+            self.inner
+                .put_bytes(bytes, filename, kind, mime, producer)
+                .await?,
+        )
+        .await
     }
 
     async fn open_read(&self, hash: &Blake3Hash) -> ContractResult<tokio::fs::File> {
@@ -2468,6 +2587,10 @@ mod tests {
                 "is_error",
                 "started_at_utc_ms",
                 "duration_ms",
+                "args_blob_hash",
+                "args_size_bytes",
+                "result_size_bytes",
+                "consult_invocation_id",
             ]
         );
         Ok(())
@@ -2606,7 +2729,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (35, 35));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2695,6 +2818,15 @@ mod tests {
                     "start_ref",
                     "output_validation_json",
                     "error_class",
+                    "agent_definition_snapshot_json",
+                    "prompt_records_json",
+                    "prompt_blob_hash",
+                    "prompt_size_bytes",
+                    "reasoning_blob_hash",
+                    "reasoning_size_bytes",
+                    "output_blob_hash",
+                    "output_size_bytes",
+                    "log_size_bytes",
                 ][..],
             ),
             (

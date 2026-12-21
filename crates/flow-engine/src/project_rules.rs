@@ -6,18 +6,23 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentNotRunnableReason, AgentOverride, AgentProfile, AgentRuntimeConfig,
-    AvailableRoutesResponse, ComposedPromptPart, ComposedSystemPrompt, EdgeInteraction, EdgeKind,
-    EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef, FlowConfigFile,
-    FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge, FlowSlotLoopBack,
-    FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
+    AvailableRoutesResponse, ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt,
+    EdgeInteraction, EdgeKind, EffortId, FallbackList, FieldValidationError, FlowAgentBindingDef,
+    FlowConfigFile, FlowEngineBackend, FlowGraph, FlowNode, FlowRoleSlot, FlowSlotEdge,
+    FlowSlotLoopBack, FlowTemplate, FlowTemplateId, FlowValue, FolderAccessMode, HarnessDetection,
+    HarnessId, HarnessModelDef, HarnessOverview, HarnessRegistry, NodeId, NodeKind, OutputContract,
     OutputKind, OverrideLayer, Project, ProjectFlowBinding, ProjectSettings, PromptPartOrigin,
-    RagStrategyInfo, SlotReadiness, StepId, ValidationError, documents_of_record_paths, ports,
+    PromptPartRecord, RagStrategyInfo, SlotReadiness, StepId, ValidationError,
+    documents_of_record_paths, ports,
 };
 
 use crate::{
-    TurnRoundFlowEngine, agent_binding::bind_agent_nodes, custom_program::is_valid_env_var_name,
-    flow_portability::collect_secret_pattern_hits, session_engine::routing::describe_routes,
+    TurnRoundFlowEngine,
+    agent_binding::bind_agent_nodes,
+    custom_program::is_valid_env_var_name,
+    flow_portability::collect_secret_pattern_hits,
+    prompt_composer::{InvocationPromptInput, compose_invocation_prompt},
+    session_engine::routing::describe_routes,
 };
 
 /// Character count threshold above which the Project Core System Instruction
@@ -221,6 +226,105 @@ pub fn owner_routes_part(
 #[must_use]
 pub fn compose_system_prompt(agent_system_prompt: &str, project: &Project) -> ComposedSystemPrompt {
     compose_system_prompt_with_skills(agent_system_prompt, None, project, &[])
+}
+
+/// Rendered system and main prompt strings paired with their ordered,
+/// origin-labeled [`ComposedPromptBundle`] and [`PromptPartRecord`] segments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposedInvocationPrompts {
+    pub system_prompt: String,
+    pub main_prompt: String,
+    pub bundle: ComposedPromptBundle,
+    pub parts: Vec<PromptPartRecord>,
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn join_prompt_parts(parts: &[ComposedPromptPart]) -> String {
+    parts
+        .iter()
+        .map(|part| part.content.trim())
+        .filter(|content| !content.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Composes rendered `system_prompt` and `main_prompt` strings together with ordered,
+/// origin-labeled [`PromptPartRecord`] segments for invocation persistence and inspection.
+///
+/// Reuses [`compose_invocation_prompt`] for template, card, plugin, and footer composition,
+/// stamps source attribution onto `AgentSystem`, `ProjectInstruction`, `MainTemplate`, and
+/// `HandoffBrief`, and inserts an optional `PeerQuestion` main-prompt segment ahead of the
+/// runtime footer for `ask_agent` consultations.
+#[must_use]
+pub fn compose_origin_labeled_prompts(
+    input: &InvocationPromptInput<'_>,
+    brief_source_agent: Option<&str>,
+    peer_question: Option<(&str, &str)>,
+) -> ComposedInvocationPrompts {
+    let mut bundle = compose_invocation_prompt(input);
+    let agent_source = non_empty_trimmed(input.agent_name);
+    let project_source = non_empty_trimmed(Some(input.project.name.as_str()));
+    let brief_source = non_empty_trimmed(brief_source_agent);
+
+    for part in bundle
+        .system_parts
+        .iter_mut()
+        .chain(bundle.main_parts.iter_mut())
+    {
+        match part.origin {
+            PromptPartOrigin::AgentSystem | PromptPartOrigin::MainTemplate => {
+                part.source.clone_from(&agent_source);
+            }
+            PromptPartOrigin::ProjectInstruction => {
+                part.source.clone_from(&project_source);
+            }
+            PromptPartOrigin::HandoffBrief => {
+                part.source.clone_from(&brief_source);
+            }
+            PromptPartOrigin::ProjectFolders
+            | PromptPartOrigin::SkillsAndRules
+            | PromptPartOrigin::LibrarySkills
+            | PromptPartOrigin::PinnedContext
+            | PromptPartOrigin::PluginContext
+            | PromptPartOrigin::CardContext
+            | PromptPartOrigin::PeerQuestion
+            | PromptPartOrigin::RuntimeFooter => {}
+        }
+    }
+
+    if let Some((asking_agent_name, question_text)) = peer_question {
+        let trimmed_question = question_text.trim();
+        if !trimmed_question.is_empty() {
+            let peer_part = ComposedPromptPart {
+                origin: PromptPartOrigin::PeerQuestion,
+                source: non_empty_trimmed(Some(asking_agent_name)),
+                content: trimmed_question.to_owned(),
+            };
+            let insert_at = bundle
+                .main_parts
+                .iter()
+                .position(|part| part.origin == PromptPartOrigin::RuntimeFooter)
+                .unwrap_or(bundle.main_parts.len());
+            bundle.main_parts.insert(insert_at, peer_part);
+        }
+    }
+
+    let system_prompt = join_prompt_parts(&bundle.system_parts);
+    let main_prompt = join_prompt_parts(&bundle.main_parts);
+    let parts = bundle.to_prompt_part_records();
+
+    ComposedInvocationPrompts {
+        system_prompt,
+        main_prompt,
+        bundle,
+        parts,
+    }
 }
 
 fn render_project_folders_summary(project: &Project) -> String {
@@ -3270,5 +3374,116 @@ mod tests {
             let got = got.map(|b| b.flow_template_id.as_str());
             assert_eq!((got, agents_of(&g)), (applied, want), "{bindings:?}");
         }
+    }
+
+    #[test]
+    fn compose_origin_labeled_prompts_emits_rendered_text_and_all_origin_records()
+    -> Result<(), serde_json::Error> {
+        use flow_contracts::{PromptPartOrigin as O, PromptSection as S, SessionCard};
+
+        use crate::{CardHolder, ConsultablePeer};
+
+        let project = sample_project("## Global rules\n- Keep pure logic in flow-engine.\n");
+        let card: SessionCard = serde_json::from_value(serde_json::json!({
+            "id": "crd_C1", "session_id": "ses_01TEST", "code": "C-1",
+            "title": "Build inspector", "brief": "Render origin chips.",
+            "acceptance_criteria": "All origins visible.", "column": "InProgress",
+            "group_name": null, "tags": [], "depends_on_codes": [],
+            "assigned_agent_name": null, "author_name": "Planner",
+            "round": 1, "iteration": 1, "max_iterations": 3, "size": "S",
+            "branch_name": null, "commits_count": 0, "passed_qa_first_try": false,
+            "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 0
+        }))?;
+        let vars = HashMap::from([("project.name", project.name.clone())]);
+        let contract = OutputContract::Text {
+            expected_files: vec!["docs/report.md".to_owned()],
+        };
+        let peers = [ConsultablePeer {
+            name: "Architect",
+            purpose: Some("API shape"),
+            remaining_messages: 2,
+        }];
+        let input = InvocationPromptInput {
+            agent_system_prompt: "  Write clear technical specs.  ",
+            agent_name: Some("  Frontend Dev "),
+            project: &project,
+            attached_rules: &[("design-rules", "Follow OKLCH tokens.")],
+            library_skills: &[("tdd", "Add focused unit tests.")],
+            plugin_context: &[("docs/index", "Schema v2 is active.")],
+            is_trial_run: false,
+            main_prompt: "Complete the task for {{project.name}}.",
+            vars: &vars,
+            effective_brief: Some("Handoff notes from architecture review."),
+            card: Some(CardHolder {
+                card: &card,
+                first_holder: false,
+            }),
+            consultable_peers: &peers,
+            output_contract: &contract,
+            owner_routes: &[],
+        };
+
+        let composed = compose_origin_labeled_prompts(
+            &input,
+            Some("  Architect "),
+            Some(("  Backend Dev ", "  Which field name should we emit?  ")),
+        );
+
+        let got: Vec<_> = composed
+            .parts
+            .iter()
+            .map(|p| (p.section, p.origin, p.source.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (S::System, O::AgentSystem, Some("Frontend Dev")),
+                (S::System, O::ProjectInstruction, Some("Prometheon")),
+                (S::System, O::ProjectFolders, Some("2 linked folders")),
+                (S::System, O::SkillsAndRules, Some("design-rules")),
+                (S::System, O::LibrarySkills, Some("tdd")),
+                (S::Main, O::PluginContext, Some("docs/index")),
+                (S::Main, O::MainTemplate, Some("Frontend Dev")),
+                (S::Main, O::HandoffBrief, Some("Architect")),
+                (S::Main, O::CardContext, Some("C-1")),
+                (S::Main, O::PeerQuestion, Some("Backend Dev")),
+                (S::Main, O::RuntimeFooter, None),
+            ]
+        );
+        assert_eq!(composed.parts, composed.bundle.to_prompt_part_records());
+        let join = |sec| {
+            composed
+                .parts
+                .iter()
+                .filter(|p| p.section == sec)
+                .map(|p| p.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        assert_eq!(composed.system_prompt, join(S::System));
+        assert_eq!(composed.main_prompt, join(S::Main));
+        assert!(composed.parts.iter().all(|p| !p.truncated
+            && p.blob_hash.is_none()
+            && p.size_bytes == u64::try_from(p.content.len()).ok()));
+
+        // Blank peer question is omitted, blank brief source clears source, trial omits library skills.
+        let trial_input = InvocationPromptInput {
+            is_trial_run: true,
+            ..input
+        };
+        let trial = compose_origin_labeled_prompts(&trial_input, Some("   "), Some(("Peer", "  ")));
+        assert!(
+            !trial
+                .parts
+                .iter()
+                .any(|p| matches!(p.origin, O::LibrarySkills | O::PeerQuestion))
+        );
+        let brief_src = trial
+            .parts
+            .iter()
+            .find(|p| p.origin == O::HandoffBrief)
+            .and_then(|p| p.source.as_deref());
+        assert_eq!(brief_src, None);
+        Ok(())
     }
 }

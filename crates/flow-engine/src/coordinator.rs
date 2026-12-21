@@ -211,6 +211,13 @@ fn finished_snapshot(snap: &NodeExecutionSnapshot) -> bool {
     }
 }
 
+/// Pure map from each `LoopController` node ID in `graph` to the set of member node IDs inside
+/// that loop's body.
+#[must_use]
+pub fn loop_body_nodes_map(graph: &FlowGraph) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    GraphTopology::from_graph(graph).loop_body_nodes
+}
+
 /// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
 /// from round 1, so the caller can say so where the person reads it.
 pub fn continuations_restarting_with_loop(

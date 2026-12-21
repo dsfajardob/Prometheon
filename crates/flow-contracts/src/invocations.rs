@@ -128,6 +128,14 @@ pub struct InvocationRecord {
     /// Where a fallback moved it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<InvocationMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::session_runtime::InvocationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<crate::TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<crate::CardId>,
 }
 
 /// A fallback move of one invocation: what it was meant to run on and what it ran on.
@@ -200,6 +208,10 @@ mod tests {
             error_message: None,
             stuck: None,
             moved: None,
+            kind: None,
+            session_id: None,
+            turn_id: None,
+            card_id: None,
         };
         let encoded = serde_json::to_string(&full)?;
         let decoded: InvocationRecord = serde_json::from_str(&encoded)?;

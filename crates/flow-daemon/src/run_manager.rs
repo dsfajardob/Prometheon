@@ -12,16 +12,16 @@ use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentInvocation, AgentOverride, AgentProfile, AgentRuntimeConfig, AssetStore,
     AttemptEnd, CancelRunResponse, ComposedPromptPart, ComposedSystemPrompt, ContractError,
-    ContractResult, ConversationMode, EventPayload, EventStore, FieldValidationError,
-    FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue, HarnessAdapter,
-    HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef, LibraryItemKind,
-    LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile, LocalServerProbe, LogStream,
-    McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind, NodeRunStatus,
-    OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState, Project,
-    ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus, RunDetailsResponse,
-    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StoredEvent, TokenUsage,
-    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, ValidationDiagnostic, ValidationError,
-    WorkspacePaths, WorktreeDriver, is_safe_relative_path,
+    ContractResult, ConversationMode, EphemeralEvent, EventPayload, EventStore,
+    FieldValidationError, FlowConfigFile, FlowGraph, FlowId, FlowTemplateId, FlowValue,
+    HarnessAdapter, HarnessCommandLine, HarnessDescriptor, HarnessId, HarnessRegistry, LabRunRef,
+    LibraryItemKind, LibrarySourceKind, LibrarySourceRecord, LibrarySourcesConfigFile,
+    LocalServerProbe, LogStream, McpServerSpec, NewEvent, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodeRunStatus, OutputContract, OutputKind, OverrideLayer, PluginId, PluginRunKind, PluginState,
+    Project, ProjectFlowBinding, ProjectSettingsFile, PromptPartOrigin, QuotaStatus,
+    RunDetailsResponse, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
+    StoredEvent, TokenUsage, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId,
+    ValidationDiagnostic, ValidationError, WorkspacePaths, WorktreeDriver, is_safe_relative_path,
     session_runtime::{
         CutRunReason, ExecutionLane, InvocationKind, PermitBypassReason, SessionGuardLimits,
     },
@@ -68,7 +68,7 @@ use crate::{
     concurrency_pool::GlobalConcurrencyPool,
     db::{DaemonDb, WorkspaceDb, now_unix_ms},
     error::{DaemonError, Spec002ApiError},
-    event_store::WorkspaceEventStore,
+    event_store::{CompletedInvocationStream, WorkspaceEventStore},
     flow_configs::read_disabled_nodes_for_flow,
     folder_probe::{inspect_workspace_folder, probe_existing_workspace_folder},
     library_db::{InstalledPluginExclusions, LibraryConfigStore},
@@ -420,6 +420,13 @@ impl RunProjection {
     }
 }
 
+type SessionUnitScope = (
+    TurnId,
+    Option<flow_contracts::CardId>,
+    FlowGraph,
+    BTreeMap<NodeId, std::collections::BTreeSet<NodeId>>,
+);
+
 /// [`RunEventSink`] implementation combining 30 Hz log coalescing, SQLite projection updates,
 /// and commit-before-broadcast durable event publishing via [`WorkspaceEventStore`].
 pub struct DaemonEventSink {
@@ -427,6 +434,8 @@ pub struct DaemonEventSink {
     projection: Mutex<RunProjection>,
     publisher: Arc<EventPublisher>,
     deferred_succeeded: AtomicBool,
+    session_unit: Option<SessionUnitScope>,
+    loop_seen: Mutex<BTreeMap<NodeId, u32>>,
 }
 
 impl DaemonEventSink {
@@ -444,6 +453,8 @@ impl DaemonEventSink {
             projection: Mutex::new(RunProjection::from_flow(flow)),
             publisher: Arc::new(EventPublisher::new(run_id, session_id, event_store, cancel)),
             deferred_succeeded: AtomicBool::new(false),
+            session_unit: None,
+            loop_seen: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -693,7 +704,120 @@ impl RunEventSink for DaemonEventSink {
         }
 
         self.persist_event(&event).await;
-        self.publisher.flush_and_publish(event).await;
+        self.publisher.flush_and_publish(event.clone()).await;
+        emit_derived_session(&self.publisher, &self.session_unit, &self.loop_seen, &event).await;
+    }
+}
+
+async fn emit_derived_session(
+    p: &EventPublisher,
+    unit: &Option<SessionUnitScope>,
+    loop_seen: &Mutex<BTreeMap<NodeId, u32>>,
+    event: &RunEvent,
+) {
+    let (Some(sid), Some((turn_id, card_id, flow, loop_bodies))) = (&p.session_id, unit) else {
+        return;
+    };
+    let kind_of = |id: &NodeId| flow.nodes.iter().find(|n| &n.id == id).map(|n| &n.kind);
+    let is_loop = |id: &NodeId| matches!(kind_of(id), Some(NodeKind::LoopController { .. }));
+    let work = |id: &NodeId| {
+        kind_of(id).is_some_and(|k| {
+            !is_visual_only_kind(k)
+                && !matches!(k, NodeKind::Input { .. } | NodeKind::LoopController { .. })
+        })
+    };
+    let mut out = Vec::new();
+    if let RunEvent::NodeStateChanged {
+        run_id,
+        node_id,
+        status: NodeRunStatus::Running,
+        iteration,
+        ..
+    } = event
+        && *iteration >= 1
+        && work(node_id)
+    {
+        let mut seen = loop_seen.lock().await;
+        for l in &flow.nodes {
+            if let NodeKind::LoopController { policy } = &l.kind
+                && loop_bodies
+                    .get(&l.id)
+                    .is_some_and(|body| body.contains(node_id))
+            {
+                let cur = seen.entry(l.id.clone()).or_insert(0);
+                if *iteration > *cur {
+                    *cur = *iteration;
+                    out.push(flow_contracts::SessionEvent::LoopIteration {
+                        run_id: run_id.clone(),
+                        loop_id: l.id.clone(),
+                        card_id: card_id.clone(),
+                        iteration: *iteration,
+                        max_iterations: policy.max_iterations.get(),
+                    });
+                }
+            }
+        }
+    } else if let RunEvent::NodeOutputProduced {
+        run_id,
+        node_id,
+        port_id,
+        value,
+    } = event
+        && !matches!(value, FlowValue::Skip)
+    {
+        let up = node_id
+            .as_str()
+            .strip_prefix("entry__")
+            .and_then(|r| r.split_once("__"));
+        let Some(from_node) = work(node_id)
+            .then(|| node_id.clone())
+            .or_else(|| Some(NodeId::new(up?.0)))
+        else {
+            return;
+        };
+        let raw = serde_json::to_string(value).unwrap_or_default();
+        let preview = crate::event_store::preview_240(raw.trim_matches('"'));
+        let cont = flow_contracts::ports::LOOP_CONTINUE;
+        for e in &flow.edges {
+            let fwd = e.kind == flow_contracts::EdgeKind::Forward
+                && e.interaction != Some(flow_contracts::EdgeInteraction::Conversation);
+            if &e.source_node != node_id || &e.source_port != port_id || !fwd {
+                continue;
+            }
+            let targets: Vec<_> = if is_loop(&e.target_node) {
+                flow.edges
+                    .iter()
+                    .filter(|c| {
+                        c.source_node == e.target_node
+                            && c.source_port.as_str() == cont
+                            && work(&c.target_node)
+                    })
+                    .map(|c| c.target_node.clone())
+                    .collect()
+            } else {
+                work(&e.target_node)
+                    .then(|| e.target_node.clone())
+                    .into_iter()
+                    .collect()
+            };
+            for to_node in targets {
+                out.push(flow_contracts::SessionEvent::HandoffSent {
+                    run_id: run_id.clone(),
+                    from_node: from_node.clone(),
+                    to_node,
+                    card_id: card_id.clone(),
+                    mode: e.handoff_mode.unwrap_or_default(),
+                    preview: preview.clone(),
+                });
+            }
+        }
+    }
+    let sc = (Some(&p.run_id), Some(turn_id), card_id.as_ref());
+    for se in out {
+        let _ = p
+            .event_store
+            .append(crate::event_store::scoped_ev(sid, sc, se))
+            .await;
     }
 }
 
@@ -1741,7 +1865,22 @@ impl RunManager {
             .await
             .map_err(|err| StartRunError::WorkspaceOpen(workspace.workspace_root.clone(), err))?;
         let db = store.db().clone();
-        let asset_store = Arc::clone(store.asset_store());
+        let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
+        let asset_store: Arc<crate::db::PersistingAssetStore> = match (&session_id, &session) {
+            (Some(sid), Some(c)) => {
+                Arc::new(store.asset_store().without_on_saved().with_artifact_events(
+                    crate::db::ArtifactEventScope {
+                        session_id: sid.clone(),
+                        run_id: Some(run_id.clone()),
+                        turn_id: c.turn_id.clone(),
+                        card_id: c.card.as_ref().map(|k| k.id.clone()),
+                        invocation_id: None,
+                        iteration: 1,
+                    },
+                ))
+            }
+            _ => Arc::clone(store.asset_store()),
+        };
         let check_assets: Arc<dyn AssetStore> = Arc::clone(&asset_store) as Arc<dyn AssetStore>;
         let worktree_driver = Arc::clone(store.worktree_driver());
 
@@ -1751,19 +1890,24 @@ impl RunManager {
         let (done_tx, done_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
 
-        let session_id = session.as_ref().map(|ctx| ctx.session_id.clone());
         let queue_watch = session_id.clone().map(|sid| {
             let events = Arc::clone(db.event_store()) as Arc<dyn EventStore>;
             self.permits.watch_run(run_id.clone(), sid, events)
         });
         let permit_facts = node_permit_facts(&planned);
-        let sink = Arc::new(DaemonEventSink::new(
+        let mut sink_val = DaemonEventSink::new(
             run_id.clone(),
             session_id.clone(),
             &flow,
             db.clone(),
             cancel.clone(),
-        ));
+        );
+        if let Some(c) = &session {
+            let cid = c.card.as_ref().map(|k| k.id.clone());
+            let bodies = flow_engine::loop_body_nodes_map(&flow);
+            sink_val.session_unit = Some((c.turn_id.clone(), cid, flow.clone(), bodies));
+        }
+        let sink = Arc::new(sink_val);
         sink.set_composed_prompts(composed_prompts.clone()).await;
         for (node_id, text) in plugin_notes {
             let event = RunEvent::NodeLogChunk {
@@ -2429,6 +2573,60 @@ impl RunManager {
             broadcast_rx,
             done_rx: None,
         }))
+    }
+
+    /// Resolves the [`WorkspaceEventStore`] for an active or persisted run.
+    pub async fn event_store_for_run(
+        &self,
+        run_id: &RunId,
+    ) -> Result<Option<Arc<WorkspaceEventStore>>, DaemonError> {
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            return Ok(Some(Arc::clone(h.workspace_db.event_store())));
+        }
+        Ok(self
+            .find_store_with_run(run_id)
+            .await?
+            .map(|s| Arc::clone(s.db().event_store())))
+    }
+
+    /// Buffers an ephemeral invocation delta/log (`seq = 0`) in memory without writing DB `events`.
+    pub async fn publish_invocation_ephemeral(
+        &self,
+        run_id: &RunId,
+        mut event: EphemeralEvent,
+    ) -> Result<bool, DaemonError> {
+        event.run_id.get_or_insert_with(|| run_id.clone());
+        if let Some(h) = self.registry.read().await.handles.get(run_id) {
+            if event.session_id.is_none() {
+                event.session_id.clone_from(&h.session_id);
+            }
+            h.workspace_db.event_store().publish_ephemeral(event);
+            return Ok(true);
+        }
+        let Some(store) = self.find_store_with_run(run_id).await? else {
+            return Ok(false);
+        };
+        store.db().event_store().publish_ephemeral(event);
+        Ok(true)
+    }
+
+    /// Seals an active invocation stream, writing raw logs only to CAS `log_blob`.
+    pub async fn finish_invocation_stream(
+        &self,
+        run_id: &RunId,
+        invocation_id: &str,
+        node_id: &NodeId,
+    ) -> Result<Option<CompletedInvocationStream>, DaemonError> {
+        let Some(store) = self.find_store_with_run(run_id).await? else {
+            return Ok(None);
+        };
+        let raw_assets = store.asset_store().without_on_saved();
+        store
+            .db()
+            .event_store()
+            .finish_invocation_stream(invocation_id, Some((&raw_assets, node_id)))
+            .await
+            .map_err(DaemonError::Contract)
     }
 
     /// Evicts completed in-memory run handles belonging to `raw_root` so a removed workspace

@@ -49,6 +49,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentToolService, HarnessDetectionCache, ToolContext, WorkspaceStore,
+    event_store::WorkspaceEventStore,
     limit_holds::{LimitHoldScheduler, Resume},
     output_probe::{OutputProbeAdapter, OutputProbeRequest},
     settings::settings_file_path,
@@ -164,8 +165,9 @@ fn guard_signal(event: &HarnessStreamEvent) -> GuardSignal<'_> {
 /// The live loop and stall guard of one attempt, and where its warnings go.
 struct Watch {
     tracker: LoopGuardTracker,
-    events: Arc<dyn EventStore>,
+    events: Arc<WorkspaceEventStore>,
     plan: (RunId, NodeId, String, Option<SessionId>),
+    scope: (Option<TurnId>, Option<CardId>),
     started: Instant,
     last: Option<(StuckReason, u32, NonZeroU32, Option<String>)>,
 }
@@ -229,6 +231,28 @@ impl Watch {
             tracing::warn!(error = %err, "guard warning not stored");
         }
     }
+
+    fn publish_ephemeral(&self, payload: EphemeralPayload) {
+        let (run_id, node_id, inv_id, sid) = &self.plan;
+        let mut f = EphemeralEvent::new(now_utc_ms(), inv_id.as_str(), payload);
+        (f.session_id, f.run_id, f.node_id) =
+            (sid.clone(), Some(run_id.clone()), Some(node_id.clone()));
+        (f.turn_id, f.card_id) = self.scope.clone();
+        self.events.publish_ephemeral(f);
+    }
+
+    fn publish_stream(&self, event: &HarnessStreamEvent) {
+        use HarnessStreamEvent as E;
+        if let E::Text { text } | E::TextDelta { text } = event
+            && !text.is_empty()
+        {
+            self.publish_ephemeral(EphemeralPayload::TextDelta { text: text.clone() });
+        } else if let E::Reasoning { text } | E::ReasoningDelta { text } = event
+            && !text.is_empty()
+        {
+            self.publish_ephemeral(EphemeralPayload::ReasoningDelta { text: text.clone() });
+        }
+    }
 }
 
 impl Trace {
@@ -253,10 +277,20 @@ impl Trace {
         watch: &mut Watch,
     ) {
         use HarnessStreamEvent as E;
+        let log_s = if src == StreamSource::Stdout {
+            LogStream::Stdout
+        } else {
+            LogStream::Stderr
+        };
+        watch.publish_ephemeral(EphemeralPayload::Log {
+            stream: log_s,
+            line: line.to_owned(),
+        });
         let events = b.parse_stream_line(line.trim_end(), src);
         let now = watch.now();
         for event in &events {
             watch.tracker.observe(guard_signal(event), now);
+            watch.publish_stream(event);
             if let E::Usage {
                 usage,
                 scope,
@@ -413,6 +447,32 @@ impl InvocationRunner {
         let contract = output_contract(&req.plan);
         let (mut trace, mut output) = (Trace::default(), None);
         let mut execution = started.map_err(|msg| (Class::InternalError, msg));
+        if execution.is_ok()
+            && let Some(sid) = &req.plan.session_id
+        {
+            let p = &req.plan;
+            let m = p
+                .invocation
+                .model
+                .as_deref()
+                .unwrap_or(&p.agent_snapshot.model);
+            let ev = SessionEvent::InvocationStarted {
+                invocation_id: p.invocation_id.clone(),
+                kind: p.kind,
+                run_id: p.run_id.clone(),
+                node_id: p.node_id.clone(),
+                agent_id: p.agent_id.clone(),
+                turn_id: p.turn_id.clone(),
+                card_id: p.card_id.clone(),
+                iteration: p.iteration,
+                harness_id: p.agent_snapshot.provider.clone(),
+                model: (!m.is_empty()).then(|| m.to_owned()),
+                expected_output: contract.as_ref().map(OutputContract::kind),
+            };
+            execution = emit(events, NewEvent::session(sid.clone(), None, ev))
+                .await
+                .map_err(|msg| (Class::InternalError, msg));
+        }
         let mut moves = Moves::new(store, &req.plan).await;
         if execution.is_ok() {
             execution = moves.held_at_start(&req.plan);
@@ -442,6 +502,14 @@ impl InvocationRunner {
                     holds
                         .record_hit(store, agent, &cut_on, why, tried_at, reset)
                         .await;
+                    if let Some(sid) = &req.plan.session_id {
+                        let ev = SessionEvent::LimitHit {
+                            harness_id: cut_on.clone(),
+                            reset_at_utc_ms: reset,
+                            detail: Some(format!("{why:?}").to_lowercase()),
+                        };
+                        let _ = emit(events, scoped_inv_ev(sid, &req.plan, ev)).await;
+                    }
                 }
                 if let (None, Some(cache)) = (&moves.detected, &self.detection) {
                     moves.detected = Some(cache.get().await);
@@ -920,13 +988,14 @@ impl InvocationRunner {
         let settings = LoopGuardSettings::new(&config, &app, polling, &caps);
         Watch {
             tracker: LoopGuardTracker::new(settings, 0),
-            events: store.db().event_store().clone(),
+            events: Arc::clone(store.db().event_store()),
             plan: (
                 plan.run_id.clone(),
                 plan.node_id.clone(),
                 plan.invocation_id.clone(),
                 plan.session_id.clone(),
             ),
+            scope: (plan.turn_id.clone(), plan.card_id.clone()),
             started: Instant::now(),
             last: None,
         }
@@ -1172,12 +1241,14 @@ async fn persist(
     let plan = &req.plan;
     let (run_id, node_id, session) = (&plan.run_id, &plan.node_id, &plan.session_id);
     let work = plan.kind == InvocationKind::Work;
+    let mut sealed_log = None;
     if req.publish_node_events && work && !raw_log.is_empty() {
         let name = format!("{}.log", plan.invocation_id);
         let assets = store.asset_store();
         let put = assets.put_bytes(raw_log, &name, AssetKind::Log, "text/plain", node_id);
         match put.await {
             Ok(log_asset) => {
+                sealed_log = Some(log_asset.clone());
                 let event = RunEvent::NodeLogSealed {
                     run_id: run_id.clone(),
                     node_id: node_id.clone(),
@@ -1189,9 +1260,25 @@ async fn persist(
             Err(err) => tracing::warn!(error = %err, "invocation log not stored"),
         }
     }
-    if let Err(err) = store.db().record_invocation(plan, result).await {
+    if let Err(err) = store
+        .db()
+        .record_invocation_with_assets(
+            Some(&store.paths().assets),
+            sealed_log.as_ref(),
+            plan,
+            result,
+        )
+        .await
+    {
         tracing::warn!(invocation_id = %plan.invocation_id, error = %err, "invocation not recorded");
     }
+    let a_store = (sealed_log.is_none() && (session.is_some() || req.publish_node_events))
+        .then(|| (store.asset_store().as_ref() as &dyn AssetStore, node_id));
+    let _ = store
+        .db()
+        .event_store()
+        .finish_invocation_stream(&plan.invocation_id, a_store)
+        .await;
     let Some(session_id) = session else {
         return Ok(());
     };
@@ -1241,8 +1328,19 @@ async fn persist(
                 created_at_utc_ms: now_utc_ms(),
             };
             let (db, assets) = (store.db(), &store.paths().assets);
-            if let Err(err) = db.store_text_with_64k_offload(assets, record, &text).await {
-                tracing::warn!(error = %err, "text output artifact not stored");
+            match db.store_text_with_64k_offload(assets, record, &text).await {
+                Ok(s) => {
+                    emit(
+                        events,
+                        scoped_inv_ev(
+                            session_id,
+                            plan,
+                            SessionEvent::ArtifactCreated { artifact: s.record },
+                        ),
+                    )
+                    .await?
+                }
+                Err(err) => tracing::warn!(error = %err, "text output artifact not stored"),
             }
         }
     }
@@ -1258,10 +1356,33 @@ async fn persist(
             reasoning_tokens: Some(u.reasoning_tokens),
             cost_usd: u.cost_usd,
         };
-        let new = NewEvent::session(session_id.clone(), Some(run_id.clone()), event);
+        let new = scoped_inv_ev(session_id, plan, event);
         emit(events, new).await?;
     }
-    Ok(())
+    let raw_out = result
+        .final_text
+        .as_deref()
+        .or(result.error_message.as_deref());
+    let summary = raw_out
+        .map(crate::event_store::preview_240)
+        .filter(|s| !s.is_empty());
+    let finished = SessionEvent::InvocationFinished {
+        invocation_id: plan.invocation_id.clone(),
+        run_id: run_id.clone(),
+        node_id: node_id.clone(),
+        succeeded: result.error_class.is_none(),
+        duration_ms: result.duration_ms,
+        error_class: result.error_class,
+        output_summary: summary,
+    };
+    emit(events, scoped_inv_ev(session_id, plan, finished)).await
+}
+
+fn scoped_inv_ev(sid: &SessionId, p: &InvocationPlan, ev: SessionEvent) -> NewEvent {
+    let sc = (Some(&p.run_id), p.turn_id.as_ref(), p.card_id.as_ref());
+    crate::event_store::scoped_ev(sid, sc, ev)
+        .with_node(p.node_id.clone())
+        .with_invocation(&p.invocation_id)
 }
 
 #[cfg(test)]

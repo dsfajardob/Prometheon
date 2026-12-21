@@ -651,7 +651,8 @@ pub fn build_router(
 
     let mut router = Router::new()
         .nest("/api", api_router)
-        .merge(crate::mcp_routes::mcp_router().with_state(state));
+        .merge(crate::mcp_routes::mcp_router().with_state(state.clone()))
+        .merge(crate::ws_routes::ws_router().with_state(state));
 
     if let Some(dir) = static_dir
         && dir.exists()

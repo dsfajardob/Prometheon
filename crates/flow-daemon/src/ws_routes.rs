@@ -1,0 +1,1241 @@
+#![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::wildcard_enum_match_arm
+)]
+
+//! `GET /ws/sessions/{id}`, `GET /ws/global`, and `GET /ws/invocations/{id}`: read-only
+//! WebSocket replay and live event streams with `1013` lag cutoff and invocation follow filtering.
+
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
+use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
+use axum::{Router, response::Response, routing::get};
+use flow_contracts::{
+    EphemeralEvent, EventFilter, EventPayload, EventStore, SessionEvent, SessionId, StoredEvent,
+    WsClientCommand, now_utc_ms,
+};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+use tokio::sync::{
+    broadcast::{self, error::TryRecvError},
+    mpsc,
+};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::Spec002ApiError;
+use crate::event_store::{
+    EventRecvOutcome, InvocationDeltaSnapshot, LagAwareReceiver, MAX_SUBSCRIBER_LAG_EVENTS,
+    WS_CLOSE_CODE_LAGGED, WorkspaceEventStore, event_kind_label,
+};
+use crate::routes::AppState;
+use crate::workspace_stores::{WorkspaceLookup, WorkspaceStore};
+
+const REPLAY_PAGE_LIMIT: u32 = 512;
+const STORE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const GLOBAL_DISCOVERY_INTERVAL: Duration = Duration::from_millis(200);
+const LAGGED_REASON: &str = "subscriber lagged beyond 10000 events";
+const GLOBAL_SESSION_KINDS: &str = "session_started,settings_changed,session_pausing,\
+session_paused,session_resumed,session_finished,session_reopened,round_started,turn_started,\
+turn_finished,turn_held,turn_skipped,turn_progress,gate_opened,gate_resolved,limit_reached,\
+limit_hit,limit_cleared";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct WsCursorQuery {
+    #[serde(default, alias = "after_seq")]
+    pub since_seq: u64,
+    #[serde(default)]
+    pub tail: bool,
+}
+
+pub fn ws_router() -> Router<AppState> {
+    Router::new()
+        .route("/ws/sessions/{id}", get(ws_session_events))
+        .route("/ws/global", get(ws_global_events))
+        .route("/ws/invocations/{id}", get(ws_invocation_events))
+}
+
+const fn exceeds_cutoff(watermark: u64, since_seq: u64) -> bool {
+    watermark.saturating_sub(since_seq) > MAX_SUBSCRIBER_LAG_EVENTS
+}
+
+/// Pure predicate selecting session-level status, turn, gate, and limit events for `/ws/global`.
+#[must_use]
+pub fn is_global_stream_event(stored: &StoredEvent) -> bool {
+    event_kind_label(&stored.payload)
+        .strip_prefix("session.")
+        .is_some_and(|k| GLOBAL_SESSION_KINDS.split(',').any(|allowed| allowed == k))
+}
+
+fn is_inv_finished(stored: &StoredEvent, target: &str) -> bool {
+    matches!(
+        &stored.payload,
+        EventPayload::Session(SessionEvent::InvocationFinished { invocation_id, .. }) if invocation_id == target
+    )
+}
+
+async fn send_json(ws_tx: &mut (impl Sink<Message> + Unpin), val: &impl Serialize) -> bool {
+    let Ok(json) = serde_json::to_string(val) else {
+        return false;
+    };
+    ws_tx.send(Message::Text(json.into())).await.is_ok()
+}
+
+async fn send_close(ws_tx: &mut (impl Sink<Message> + Unpin), code: u16, reason: &'static str) {
+    let frame = CloseFrame {
+        code,
+        reason: Utf8Bytes::from_static(reason),
+    };
+    let _ = ws_tx.send(Message::Close(Some(frame))).await;
+}
+
+async fn drain_ephemeral(
+    ws_tx: &mut (impl Sink<Message> + Unpin),
+    rx: &mut broadcast::Receiver<EphemeralEvent>,
+    accept: impl Fn(&EphemeralEvent) -> bool,
+) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(ev) if accept(&ev) && !send_json(ws_tx, &ev).await => return false,
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return true,
+        }
+    }
+}
+
+enum ReplayScope<'a> {
+    Filtered(&'a EventFilter, fn(&StoredEvent) -> bool),
+    Invocation(&'a str),
+}
+
+async fn replay_pages(
+    ws_tx: &mut (impl Sink<Message> + Unpin),
+    store: &WorkspaceEventStore,
+    scope: ReplayScope<'_>,
+    cursor: &mut u64,
+    max_seq: Option<u64>,
+) -> Option<(bool, bool)> {
+    let (mut saw_any, mut saw_fin) = (false, false);
+    while max_seq.is_none_or(|cap| *cursor < cap) {
+        let batch = match scope {
+            ReplayScope::Filtered(f, _) => {
+                store.replay(f, *cursor, REPLAY_PAGE_LIMIT).await.ok()?
+            }
+            ReplayScope::Invocation(id) => store
+                .replay_for_invocation(id, *cursor, REPLAY_PAGE_LIMIT)
+                .await
+                .ok()?,
+        };
+        let batch_len = batch.len();
+        if batch_len == 0 {
+            break;
+        }
+        for stored in batch {
+            if max_seq.is_some_and(|cap| stored.seq > cap) {
+                break;
+            }
+            (saw_any, *cursor) = (true, stored.seq);
+            let send = match scope {
+                ReplayScope::Filtered(_, accept) => accept(&stored),
+                ReplayScope::Invocation(_) => true,
+            };
+            if send && !send_json(ws_tx, &stored).await {
+                return None;
+            }
+            if matches!(scope, ReplayScope::Invocation(id) if is_inv_finished(&stored, id)) {
+                saw_fin = true;
+                break;
+            }
+        }
+        if saw_fin || u32::try_from(batch_len).unwrap_or(u32::MAX) < REPLAY_PAGE_LIMIT {
+            break;
+        }
+    }
+    Some((saw_any, saw_fin))
+}
+
+async fn collect_open_stores(
+    db: &crate::db::DaemonDb,
+    workspaces: &crate::workspace_stores::WorkspaceStores,
+    include_registered_on_disk: bool,
+) -> Vec<Arc<WorkspaceStore>> {
+    let mut by_root = HashMap::<PathBuf, Arc<WorkspaceStore>>::new();
+    for store in workspaces.open_stores_snapshot().await {
+        by_root.insert(store.paths().workspace_root.clone(), store);
+    }
+    if include_registered_on_disk && let Ok(entries) = db.list_workspaces().await {
+        for e in entries {
+            if !by_root.contains_key(&e.root_path)
+                && let Ok(WorkspaceLookup::Open(s)) = workspaces.lookup(&e.root_path).await
+            {
+                by_root.entry(s.paths().workspace_root.clone()).or_insert(s);
+            }
+        }
+    }
+    by_root.into_values().collect()
+}
+
+async fn find_in_workspaces<T, F, Fut>(
+    state: &AppState,
+    not_found_msg: String,
+    mut probe: F,
+) -> Result<T, Spec002ApiError>
+where
+    F: FnMut(Arc<WorkspaceStore>) -> Fut,
+    Fut: Future<Output = Result<Option<T>, Spec002ApiError>>,
+{
+    for store in state.workspaces.open_stores_snapshot().await {
+        if let Some(found) = probe(store).await? {
+            return Ok(found);
+        }
+    }
+    state
+        .workspaces
+        .search(&state.db, false, |_, store| probe(store))
+        .await?
+        .into_write_result(not_found_msg)
+}
+
+enum SingleStoreMode {
+    Session(SessionId),
+    Invocation { id: String, has_inv_row: bool },
+}
+
+impl SingleStoreMode {
+    fn matches_ephemeral(&self, ev: &EphemeralEvent, followed: &HashSet<String>) -> bool {
+        match self {
+            Self::Session(sid) => {
+                (ev.session_id.as_ref().is_none_or(|s| s == sid)
+                    || ev.top_session_id.as_ref() == Some(sid))
+                    && followed.contains(&ev.invocation_id)
+            }
+            Self::Invocation { id, .. } => ev.invocation_id == *id,
+        }
+    }
+
+    fn matches_durable(&self, ev: &StoredEvent) -> bool {
+        match self {
+            Self::Session(sid) => ev.session_id.as_ref() == Some(sid),
+            Self::Invocation { id, .. } => {
+                ev.invocation_id.as_deref() == Some(id.as_str()) || is_inv_finished(ev, id)
+            }
+        }
+    }
+
+    fn is_terminal(&self, ev: &StoredEvent) -> bool {
+        matches!(self, Self::Invocation { id, .. } if is_inv_finished(ev, id))
+    }
+}
+
+struct SingleStoreSub {
+    mode: SingleStoreMode,
+    since_seq: u64,
+    tail: bool,
+    snap: Option<Box<InvocationDeltaSnapshot>>,
+    event_store: Arc<WorkspaceEventStore>,
+    durable_rx: LagAwareReceiver,
+    ephemeral_rx: broadcast::Receiver<EphemeralEvent>,
+    pool: SqlitePool,
+    superseded: CancellationToken,
+}
+
+impl SingleStoreSub {
+    fn new(store: &WorkspaceStore, mode: SingleStoreMode, query: WsCursorQuery) -> Self {
+        let event_store = Arc::clone(store.db().event_store());
+        let durable_rx = event_store.subscribe_lag_aware();
+        let (snap, ephemeral_rx) = match &mode {
+            SingleStoreMode::Session(_) => (None, event_store.subscribe_ephemeral()),
+            SingleStoreMode::Invocation { id, .. } => {
+                let (s, rx) = event_store.follow_invocation(id);
+                (s.map(Box::new), rx)
+            }
+        };
+        Self {
+            mode,
+            since_seq: query.since_seq,
+            tail: query.tail,
+            snap,
+            durable_rx,
+            ephemeral_rx,
+            pool: store.db().pool().clone(),
+            superseded: store.superseded(),
+            event_store,
+        }
+    }
+}
+
+async fn apply_client_cmd(
+    ws_tx: &mut (impl Sink<Message> + Unpin),
+    sub: &mut SingleStoreSub,
+    followed: &mut HashSet<String>,
+    text: &str,
+) -> bool {
+    if !matches!(sub.mode, SingleStoreMode::Session(_)) {
+        return true;
+    }
+    let Ok(cmd) = serde_json::from_str::<WsClientCommand>(text) else {
+        return true;
+    };
+    match cmd {
+        WsClientCommand::Follow(inv_id) => {
+            let mode = &sub.mode;
+            if !drain_ephemeral(ws_tx, &mut sub.ephemeral_rx, |e| {
+                mode.matches_ephemeral(e, followed)
+            })
+            .await
+            {
+                return false;
+            }
+            let (snap, fresh_rx) = sub.event_store.follow_invocation(&inv_id);
+            sub.ephemeral_rx = fresh_rx;
+            followed.insert(inv_id);
+            for ev in snap
+                .into_iter()
+                .flat_map(|s| s.catchup_events(now_utc_ms()))
+            {
+                if sub.mode.matches_ephemeral(&ev, followed) && !send_json(ws_tx, &ev).await {
+                    return false;
+                }
+            }
+        }
+        WsClientCommand::Unfollow(inv_id) => {
+            followed.remove(&inv_id);
+        }
+    }
+    true
+}
+
+async fn drive_single_store_stream<Tx, Rx, E>(mut ws_tx: Tx, mut ws_rx: Rx, mut sub: SingleStoreSub)
+where
+    Tx: Sink<Message, Error = E> + Unpin,
+    Rx: Stream<Item = Result<Message, E>> + Unpin,
+{
+    let Ok(watermark) = sub.event_store.last_seq().await else {
+        return;
+    };
+    if !sub.tail && exceeds_cutoff(watermark, sub.since_seq) {
+        send_close(&mut ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
+        return;
+    }
+
+    let mut cursor = if sub.tail { watermark } else { sub.since_seq };
+    let mut followed = HashSet::<String>::new();
+    match &sub.mode {
+        SingleStoreMode::Session(sid) => {
+            if !sub.tail {
+                let f = EventFilter {
+                    session_id: Some(sid.clone()),
+                    run_id: None,
+                };
+                let scope = ReplayScope::Filtered(&f, |_| true);
+                if replay_pages(
+                    &mut ws_tx,
+                    &sub.event_store,
+                    scope,
+                    &mut cursor,
+                    Some(watermark),
+                )
+                .await
+                .is_none()
+                {
+                    return;
+                }
+            }
+            cursor = cursor.max(watermark);
+        }
+        SingleStoreMode::Invocation { id, has_inv_row } => {
+            let (saw_any, saw_fin) = if sub.tail {
+                let fin: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE invocation_id = ?1 \
+                     AND kind = 'session.invocation_finished' LIMIT 1)",
+                )
+                .bind(id)
+                .fetch_one(&sub.pool)
+                .await
+                .unwrap_or(0);
+                (false, fin != 0)
+            } else {
+                let scope = ReplayScope::Invocation(id);
+                let Some(pair) = replay_pages(
+                    &mut ws_tx,
+                    &sub.event_store,
+                    scope,
+                    &mut cursor,
+                    Some(watermark),
+                )
+                .await
+                else {
+                    return;
+                };
+                pair
+            };
+            cursor = cursor.max(watermark);
+            let snapshot = sub.snap.take();
+            if saw_fin || (snapshot.is_none() && !saw_any && *has_inv_row) {
+                send_close(&mut ws_tx, close_code::NORMAL, "").await;
+                return;
+            }
+            followed.insert(id.clone());
+            for ev in snapshot
+                .into_iter()
+                .flat_map(|s| s.catchup_events(now_utc_ms()))
+            {
+                if !send_json(&mut ws_tx, &ev).await {
+                    return;
+                }
+            }
+        }
+    }
+
+    let mut pool_tick = tokio::time::interval(STORE_CHECK_INTERVAL);
+    loop {
+        tokio::select! {
+            incoming = ws_rx.next() => match incoming {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(Message::Text(t))) if !apply_client_cmd(&mut ws_tx, &mut sub, &mut followed, t.as_str()).await => return,
+                Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
+            },
+            ephem = sub.ephemeral_rx.recv() => match ephem {
+                Ok(ev) if sub.mode.matches_ephemeral(&ev, &followed) && !send_json(&mut ws_tx, &ev).await => return,
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            durable = sub.durable_rx.recv() => match durable {
+                EventRecvOutcome::Event(stored) if stored.seq > cursor => {
+                    cursor = stored.seq;
+                    if sub.mode.matches_durable(&stored) {
+                        let mode = &sub.mode;
+                        if !drain_ephemeral(&mut ws_tx, &mut sub.ephemeral_rx, |e| mode.matches_ephemeral(e, &followed)).await
+                            || !send_json(&mut ws_tx, &*stored).await
+                        {
+                            return;
+                        }
+                        if sub.mode.is_terminal(&stored) {
+                            break;
+                        }
+                    }
+                }
+                EventRecvOutcome::Event(_) => {}
+                EventRecvOutcome::LaggedCutoff { close_code, .. } => {
+                    send_close(&mut ws_tx, close_code, LAGGED_REASON).await;
+                    return;
+                }
+                EventRecvOutcome::Closed => break,
+            },
+            () = sub.superseded.cancelled() => {
+                if let SingleStoreMode::Session(sid) = &sub.mode {
+                    let f = EventFilter { session_id: Some(sid.clone()), run_id: None };
+                    let _ = replay_pages(&mut ws_tx, &sub.event_store, ReplayScope::Filtered(&f, |_| true), &mut cursor, None).await;
+                }
+                break;
+            },
+            _ = pool_tick.tick() => if sub.pool.is_closed() {
+                break;
+            },
+        }
+    }
+    send_close(&mut ws_tx, close_code::NORMAL, "").await;
+}
+
+pub(crate) async fn ws_session_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WsCursorQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Spec002ApiError> {
+    let sid = SessionId::new(id);
+    let store = find_in_workspaces(&state, format!("Session '{sid}' not found"), |s| {
+        let sid = sid.clone();
+        async move { Ok(s.db().get_session(&sid, None).await?.map(|_| s)) }
+    })
+    .await?;
+    let sub = SingleStoreSub::new(&store, SingleStoreMode::Session(sid), query);
+    Ok(ws.on_upgrade(move |sock| {
+        let (tx, rx) = sock.split();
+        drive_single_store_stream(tx, rx, sub)
+    }))
+}
+
+async fn ws_invocation_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WsCursorQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Spec002ApiError> {
+    let (store, has_inv_row) =
+        find_in_workspaces(&state, format!("Invocation '{id}' not found"), |s| {
+            let id = id.clone();
+            async move {
+                let active = s.db().event_store().follow_invocation(&id).0.is_some();
+                let (row, ev): (i64, i64) = sqlx::query_as(
+                    "SELECT EXISTS(SELECT 1 FROM invocations WHERE id = ?1 LIMIT 1), \
+                            EXISTS(SELECT 1 FROM events WHERE invocation_id = ?1 LIMIT 1)",
+                )
+                .bind(&id)
+                .fetch_one(s.db().pool())
+                .await
+                .map_err(|err| Spec002ApiError::internal(err.to_string()))?;
+                Ok((active || row != 0 || ev != 0).then_some((s, row != 0)))
+            }
+        })
+        .await?;
+    let mode = SingleStoreMode::Invocation { id, has_inv_row };
+    let sub = SingleStoreSub::new(&store, mode, query);
+    Ok(ws.on_upgrade(move |sock| {
+        let (tx, rx) = sock.split();
+        drive_single_store_stream(tx, rx, sub)
+    }))
+}
+
+type GlobalBusItem = (PathBuf, Option<Result<Box<StoredEvent>, u16>>);
+
+struct GlobalAttachedStore {
+    weak: std::sync::Weak<WorkspaceStore>,
+    superseded: CancellationToken,
+    pool: SqlitePool,
+    cursor: u64,
+}
+
+struct GlobalHub {
+    db: crate::db::DaemonDb,
+    workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
+    since_seq: u64,
+    tail: bool,
+    attached: HashMap<PathBuf, GlobalAttachedStore>,
+    tx: mpsc::Sender<GlobalBusItem>,
+    tasks: JoinSet<()>,
+}
+
+impl GlobalHub {
+    async fn sync(&mut self, initial: bool, ws_tx: &mut (impl Sink<Message> + Unpin)) -> bool {
+        for store in collect_open_stores(&self.db, &self.workspaces, initial).await {
+            let root = store.paths().workspace_root.clone();
+            if let Some(cur) = self.attached.get(&root)
+                && cur
+                    .weak
+                    .upgrade()
+                    .is_some_and(|existing| Arc::ptr_eq(&existing, &store))
+                && !cur.superseded.is_cancelled()
+                && !cur.pool.is_closed()
+            {
+                continue;
+            }
+            let ev_store = store.db().event_store();
+            let mut rx = ev_store.subscribe_lag_aware();
+            let Ok(wm) = ev_store.last_seq().await else {
+                continue;
+            };
+            let start = self.attached.get(&root).map_or_else(
+                || {
+                    if self.tail {
+                        wm
+                    } else if initial {
+                        self.since_seq
+                    } else {
+                        0
+                    }
+                },
+                |s| s.cursor,
+            );
+            if !self.tail && exceeds_cutoff(wm, start) {
+                send_close(ws_tx, WS_CLOSE_CODE_LAGGED, LAGGED_REASON).await;
+                return false;
+            }
+            if !self.tail && wm > start {
+                let (mut cursor, f) = (start, EventFilter::default());
+                let scope = ReplayScope::Filtered(&f, is_global_stream_event);
+                if replay_pages(ws_tx, ev_store, scope, &mut cursor, Some(wm))
+                    .await
+                    .is_none()
+                {
+                    return false;
+                }
+            }
+            self.attached.insert(
+                root.clone(),
+                GlobalAttachedStore {
+                    weak: Arc::downgrade(&store),
+                    superseded: store.superseded(),
+                    pool: store.db().pool().clone(),
+                    cursor: wm,
+                },
+            );
+            let (tx, superseded) = (self.tx.clone(), store.superseded());
+            self.tasks.spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = superseded.cancelled() => {
+                            let _ = tx.send((root, None)).await;
+                            return;
+                        }
+                        out = rx.recv() => match out {
+                            EventRecvOutcome::Event(ev) => {
+                                if is_global_stream_event(&ev) && tx.send((root.clone(), Some(Ok(ev)))).await.is_err() {
+                                    return;
+                                }
+                            }
+                            EventRecvOutcome::LaggedCutoff { close_code, .. } => {
+                                let _ = tx.send((root, Some(Err(close_code)))).await;
+                                return;
+                            }
+                            EventRecvOutcome::Closed => return,
+                        }
+                    }
+                }
+            });
+        }
+        true
+    }
+}
+
+async fn ws_global_events(
+    State(state): State<AppState>,
+    Query(query): Query<WsCursorQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Spec002ApiError> {
+    let (db, workspaces) = (state.db.clone(), Arc::clone(&state.workspaces));
+    Ok(ws.on_upgrade(move |sock| {
+        let (tx, rx) = sock.split();
+        drive_global_stream(tx, rx, db, workspaces, query)
+    }))
+}
+
+async fn drive_global_stream<Tx, Rx, E>(
+    mut ws_tx: Tx,
+    mut ws_rx: Rx,
+    db: crate::db::DaemonDb,
+    workspaces: Arc<crate::workspace_stores::WorkspaceStores>,
+    query: WsCursorQuery,
+) where
+    Tx: Sink<Message, Error = E> + Unpin,
+    Rx: Stream<Item = Result<Message, E>> + Unpin,
+{
+    let (tx, mut mpsc_rx) = mpsc::channel::<GlobalBusItem>(512);
+    let mut hub = GlobalHub {
+        db,
+        workspaces,
+        since_seq: query.since_seq,
+        tail: query.tail,
+        attached: HashMap::new(),
+        tx,
+        tasks: JoinSet::new(),
+    };
+    if !hub.sync(true, &mut ws_tx).await {
+        return;
+    }
+    let mut tick = tokio::time::interval(GLOBAL_DISCOVERY_INTERVAL);
+    loop {
+        let mut resync = false;
+        tokio::select! {
+            incoming = ws_rx.next() => match incoming {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
+            },
+            item = mpsc_rx.recv() => match item {
+                Some((root, Some(Ok(stored)))) => {
+                    if let Some(attached) = hub.attached.get_mut(&root)
+                        && stored.seq > attached.cursor
+                    {
+                        attached.cursor = stored.seq;
+                        if !send_json(&mut ws_tx, &*stored).await {
+                            return;
+                        }
+                    }
+                }
+                Some((_, Some(Err(code)))) => {
+                    send_close(&mut ws_tx, code, LAGGED_REASON).await;
+                    return;
+                }
+                Some((_, None)) => resync = true,
+                None => {}
+            },
+            _ = tick.tick() => resync = true,
+        }
+        if resync && !hub.sync(false, &mut ws_tx).await {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    use flow_contracts::{
+        AgentId, AgentToolName, EphemeralPayload, HarnessId, NewEvent, NodeId, PauseReason, RunId,
+        StepId, TurnId, TurnStatus, WorkspacePaths, session_runtime::InvocationKind,
+    };
+    use serde_json::Value;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::db::WorkspaceDb;
+
+    struct ChannelSink(mpsc::UnboundedSender<Message>);
+
+    impl Sink<Message> for ChannelSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            self.0
+                .send(item)
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct ChannelStream(mpsc::UnboundedReceiver<Message>);
+
+    impl Stream for ChannelStream {
+        type Item = Result<Message, std::io::Error>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.0.poll_recv(cx).map(|opt| opt.map(Ok))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_stream_replays_follows_ephemeral_and_enforces_1013_cutoff()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = Arc::clone(ws_db.event_store());
+        let sid = SessionId::new("ses_u1");
+
+        let e1 = store
+            .append(NewEvent::session(
+                sid.clone(),
+                None,
+                SessionEvent::RoundStarted { round: 1 },
+            ))
+            .await?;
+        let e2 = store
+            .append(NewEvent::session(
+                sid.clone(),
+                None,
+                SessionEvent::TurnStarted {
+                    turn_id: TurnId::new("t1"),
+                    step_id: StepId::new("s1"),
+                    round: 1,
+                },
+            ))
+            .await?;
+        assert_eq!((e1.seq, e2.seq), (1, 2));
+
+        let mut pre = EphemeralEvent::new(
+            100,
+            "inv_1",
+            EphemeralPayload::TextDelta {
+                text: "buffered ".to_owned(),
+            },
+        );
+        pre.session_id = Some(sid.clone());
+        store.publish_ephemeral(pre);
+
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let sub = SingleStoreSub {
+            mode: SingleStoreMode::Session(sid.clone()),
+            since_seq: 1,
+            tail: false,
+            snap: None,
+            durable_rx: store.subscribe_lag_aware(),
+            ephemeral_rx: store.subscribe_ephemeral(),
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        let driver = tokio::spawn(drive_single_store_stream(
+            ChannelSink(out_tx),
+            ChannelStream(in_rx),
+            sub,
+        ));
+
+        let Some(Message::Text(first_txt)) = out_rx.recv().await else {
+            return Err("expected replayed text frame".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<StoredEvent>(first_txt.as_str())?.seq,
+            2
+        );
+
+        let mut hidden = EphemeralEvent::new(
+            101,
+            "inv_1",
+            EphemeralPayload::TextDelta {
+                text: "still_hidden ".to_owned(),
+            },
+        );
+        hidden.session_id = Some(sid.clone());
+        store.publish_ephemeral(hidden);
+        store
+            .append(NewEvent::session(
+                sid.clone(),
+                None,
+                SessionEvent::TurnProgress {
+                    turn_id: TurnId::new("t1"),
+                    done: 1,
+                    total: 2,
+                },
+            ))
+            .await?;
+        let Some(Message::Text(marker_txt)) = out_rx.recv().await else {
+            return Err("expected durable marker".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<StoredEvent>(marker_txt.as_str())?.seq,
+            3
+        );
+
+        in_tx.send(Message::Text(r#"{"follow":"inv_1"}"#.into()))?;
+        let Some(Message::Text(catchup_txt)) = out_rx.recv().await else {
+            return Err("expected catchup ephemeral frame".into());
+        };
+        let catchup: EphemeralEvent = serde_json::from_str(catchup_txt.as_str())?;
+        assert_eq!(catchup.seq, 0);
+        assert_eq!(
+            catchup.payload,
+            EphemeralPayload::TextDelta {
+                text: "buffered still_hidden ".to_owned()
+            }
+        );
+
+        let mut live = EphemeralEvent::new(
+            102,
+            "inv_1",
+            EphemeralPayload::TextDelta {
+                text: "live!".to_owned(),
+            },
+        );
+        live.session_id = Some(sid.clone());
+        store.publish_ephemeral(live);
+        let Some(Message::Text(live_txt)) = out_rx.recv().await else {
+            return Err("expected live ephemeral frame".into());
+        };
+        let live_ev: EphemeralEvent = serde_json::from_str(live_txt.as_str())?;
+        assert_eq!(
+            live_ev.payload,
+            EphemeralPayload::TextDelta {
+                text: "live!".to_owned()
+            }
+        );
+
+        in_tx.send(Message::Text(r#"{"unfollow":"inv_1"}"#.into()))?;
+        tokio::task::yield_now().await;
+        let mut after_unfollow = EphemeralEvent::new(
+            103,
+            "inv_1",
+            EphemeralPayload::TextDelta {
+                text: "dropped".to_owned(),
+            },
+        );
+        after_unfollow.session_id = Some(sid.clone());
+        store.publish_ephemeral(after_unfollow);
+        store
+            .append(NewEvent::session(
+                sid.clone(),
+                None,
+                SessionEvent::SessionPaused {
+                    reason: PauseReason::User,
+                },
+            ))
+            .await?;
+        let Some(Message::Text(paused_txt)) = out_rx.recv().await else {
+            return Err("expected durable paused event".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(paused_txt.as_str())?["seq"],
+            4
+        );
+
+        drop(in_tx);
+        driver.await?;
+
+        let mut tx = ws_db.pool().begin().await?;
+        for _ in 0..10_005 {
+            sqlx::query(
+                "INSERT INTO events (ts_utc_ms, session_id, kind, payload_json) \
+                 VALUES (1, 'ses_u1', 'session.round_started', \
+                 '{\"stream\":\"session\",\"event\":{\"type\":\"round_started\",\"round\":1}}')",
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+
+        let (lag_tx, mut lag_rx) = mpsc::unbounded_channel();
+        let (_lag_in_tx, lag_in_rx) = mpsc::unbounded_channel();
+        let lag_sub = SingleStoreSub {
+            mode: SingleStoreMode::Session(sid),
+            since_seq: 1,
+            tail: false,
+            snap: None,
+            durable_rx: store.subscribe_lag_aware(),
+            ephemeral_rx: store.subscribe_ephemeral(),
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        drive_single_store_stream(ChannelSink(lag_tx), ChannelStream(lag_in_rx), lag_sub).await;
+        let Some(Message::Close(Some(close_frame))) = lag_rx.recv().await else {
+            return Err("expected 1013 close frame".into());
+        };
+        assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_subscriber_lag_cutoff_closes_with_1013() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = Arc::clone(ws_db.event_store());
+        let sid = SessionId::new("ses_live_lag");
+
+        let durable_rx = store.subscribe_lag_aware();
+        let template = StoredEvent {
+            seq: 1,
+            ts_utc_ms: 1,
+            session_id: Some(sid.clone()),
+            run_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            invocation_id: None,
+            top_session_id: None,
+            session_path: None,
+            payload: EventPayload::Session(SessionEvent::RoundStarted { round: 1 }),
+        };
+        for seq in 1..=10_005_u64 {
+            store.announce(&StoredEvent {
+                seq,
+                ..template.clone()
+            });
+        }
+
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (_in_tx, in_rx) = mpsc::unbounded_channel();
+        let sub = SingleStoreSub {
+            mode: SingleStoreMode::Session(sid),
+            since_seq: 0,
+            tail: false,
+            snap: None,
+            durable_rx,
+            ephemeral_rx: store.subscribe_ephemeral(),
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        drive_single_store_stream(ChannelSink(out_tx), ChannelStream(in_rx), sub).await;
+        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+            return Err("expected live 1013 close frame".into());
+        };
+        assert_eq!(close_frame.code, WS_CLOSE_CODE_LAGGED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invocation_stream_delivers_catchup_live_and_closes_1000_on_finish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        let store = Arc::clone(ws_db.event_store());
+        let sid = SessionId::new("ses_inv");
+        let rid = RunId::new("run_inv");
+
+        store
+            .append(
+                NewEvent::session(
+                    sid.clone(),
+                    Some(rid.clone()),
+                    SessionEvent::InvocationStarted {
+                        invocation_id: "inv_solo".to_owned(),
+                        kind: InvocationKind::Work,
+                        run_id: rid.clone(),
+                        node_id: NodeId::new("dev"),
+                        agent_id: AgentId::new("agt_dev"),
+                        turn_id: None,
+                        card_id: None,
+                        iteration: 1,
+                        harness_id: HarnessId::new("Hermes"),
+                        model: None,
+                        expected_output: None,
+                    },
+                )
+                .with_invocation("inv_solo"),
+            )
+            .await?;
+        store.publish_ephemeral(EphemeralEvent::new(
+            200,
+            "inv_solo",
+            EphemeralPayload::ReasoningDelta {
+                text: "plan".to_owned(),
+            },
+        ));
+
+        let durable_rx = store.subscribe_lag_aware();
+        let (snap, ephemeral_rx) = store.follow_invocation("inv_solo");
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (_in_tx, in_rx) = mpsc::unbounded_channel();
+
+        let sub = SingleStoreSub {
+            mode: SingleStoreMode::Invocation {
+                id: "inv_solo".to_owned(),
+                has_inv_row: false,
+            },
+            since_seq: 0,
+            tail: false,
+            snap: snap.map(Box::new),
+            durable_rx,
+            ephemeral_rx,
+            pool: ws_db.pool().clone(),
+            superseded: CancellationToken::new(),
+            event_store: Arc::clone(&store),
+        };
+        let driver = tokio::spawn(drive_single_store_stream(
+            ChannelSink(out_tx),
+            ChannelStream(in_rx),
+            sub,
+        ));
+
+        let Some(Message::Text(f1)) = out_rx.recv().await else {
+            return Err("missing InvocationStarted".into());
+        };
+        assert_eq!(serde_json::from_str::<StoredEvent>(f1.as_str())?.seq, 1);
+
+        let Some(Message::Text(f2)) = out_rx.recv().await else {
+            return Err("missing catch-up delta".into());
+        };
+        assert_eq!(serde_json::from_str::<EphemeralEvent>(f2.as_str())?.seq, 0);
+
+        store.publish_ephemeral(EphemeralEvent::new(
+            201,
+            "inv_solo",
+            EphemeralPayload::TextDelta {
+                text: "output".to_owned(),
+            },
+        ));
+        store
+            .append(
+                NewEvent::session(
+                    sid.clone(),
+                    Some(rid.clone()),
+                    SessionEvent::ToolCalled {
+                        invocation_id: "inv_solo".to_owned(),
+                        call_id: "c1".to_owned(),
+                        seq: 1,
+                        tool: AgentToolName::AskAgent,
+                        args_preview: "q".to_owned(),
+                    },
+                )
+                .with_invocation("inv_solo"),
+            )
+            .await?;
+        store
+            .append(
+                NewEvent::session(
+                    sid,
+                    Some(rid.clone()),
+                    SessionEvent::InvocationFinished {
+                        invocation_id: "inv_solo".to_owned(),
+                        run_id: rid,
+                        node_id: NodeId::new("dev"),
+                        succeeded: true,
+                        duration_ms: 50,
+                        error_class: None,
+                        output_summary: Some("ok".to_owned()),
+                    },
+                )
+                .with_invocation("inv_solo"),
+            )
+            .await?;
+
+        let Some(Message::Text(f3)) = out_rx.recv().await else {
+            return Err("missing live delta".into());
+        };
+        assert_eq!(serde_json::from_str::<Value>(f3.as_str())?["seq"], 0);
+        let Some(Message::Text(f4)) = out_rx.recv().await else {
+            return Err("missing ToolCalled".into());
+        };
+        assert_eq!(serde_json::from_str::<Value>(f4.as_str())?["seq"], 2);
+        let Some(Message::Text(f5)) = out_rx.recv().await else {
+            return Err("missing InvocationFinished".into());
+        };
+        assert_eq!(serde_json::from_str::<Value>(f5.as_str())?["seq"], 3);
+        let Some(Message::Close(Some(close_frame))) = out_rx.recv().await else {
+            return Err("missing normal close frame".into());
+        };
+        assert_eq!(close_frame.code, close_code::NORMAL);
+        driver.await?;
+        Ok(())
+    }
+
+    #[test]
+    fn global_predicate_keeps_only_session_status_turn_gate_and_limit_events() {
+        let sid = SessionId::new("s");
+        let keep = StoredEvent {
+            seq: 1,
+            ts_utc_ms: 1,
+            session_id: Some(sid),
+            run_id: None,
+            turn_id: None,
+            card_id: None,
+            node_id: None,
+            invocation_id: None,
+            top_session_id: None,
+            session_path: None,
+            payload: EventPayload::Session(SessionEvent::TurnFinished {
+                turn_id: TurnId::new("t1"),
+                status: TurnStatus::Done,
+            }),
+        };
+        let skip = StoredEvent {
+            payload: EventPayload::Session(SessionEvent::CardDeleted {
+                card_id: flow_contracts::CardId::new("c1"),
+                code: "C-1".to_owned(),
+            }),
+            ..keep.clone()
+        };
+        assert!(is_global_stream_event(&keep));
+        assert!(!is_global_stream_event(&skip));
+    }
+
+    #[tokio::test]
+    async fn global_stream_replays_discovers_new_workspaces_and_upgrades_superseded_stores()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let data_dir = tmp.path().join("data");
+        let ws_a = tmp.path().join("ws_a");
+        let ws_b = tmp.path().join("ws_b");
+        std::fs::create_dir_all(&ws_a)?;
+        std::fs::create_dir_all(&ws_b)?;
+
+        let daemon_db = crate::db::DaemonDb::connect(&data_dir).await?;
+        let workspaces = Arc::new(crate::workspace_stores::WorkspaceStores::new());
+
+        let store_a = workspaces.open(&ws_a).await?;
+        let sid_a = SessionId::new("ses_a");
+        store_a
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                sid_a.clone(),
+                None,
+                SessionEvent::RoundStarted { round: 1 },
+            ))
+            .await?;
+        store_a
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                sid_a.clone(),
+                None,
+                SessionEvent::CardDeleted {
+                    card_id: flow_contracts::CardId::new("c1"),
+                    code: "C-1".to_owned(),
+                },
+            ))
+            .await?;
+        drop(store_a);
+        workspaces.evict(&ws_a).await;
+        daemon_db
+            .ensure_workspace_registered(&tokio::fs::canonicalize(&ws_a).await?)
+            .await?;
+
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let driver = tokio::spawn(drive_global_stream(
+            ChannelSink(out_tx),
+            ChannelStream(in_rx),
+            daemon_db.clone(),
+            Arc::clone(&workspaces),
+            WsCursorQuery {
+                since_seq: 50,
+                tail: false,
+            },
+        ));
+
+        // Even with since_seq=50 (> ws_a's watermark=2), ws_a is not poisoned to cursor=50:
+        // subsequent live events on ws_a (seq=3) and ws_b (seq=1) still stream cleanly, and
+        // GlobalHub holds only Weak<WorkspaceStore> so writable stores keep strong_count == 2
+        // (WorkspaceStores map + local handle).
+        let writable_a = workspaces.open(&ws_a).await?;
+        writable_a
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                sid_a.clone(),
+                None,
+                SessionEvent::SessionPaused {
+                    reason: PauseReason::User,
+                },
+            ))
+            .await?;
+        let Some(Message::Text(upgraded_txt)) = out_rx.recv().await else {
+            return Err("expected event after read-only -> writable store upgrade".into());
+        };
+        let upgraded_ev: StoredEvent = serde_json::from_str(upgraded_txt.as_str())?;
+        assert_eq!((upgraded_ev.seq, upgraded_ev.session_id), (3, Some(sid_a)));
+
+        let store_b = workspaces.open(&ws_b).await?;
+        let sid_b = SessionId::new("ses_b");
+        store_b
+            .db()
+            .event_store()
+            .append(NewEvent::session(
+                sid_b.clone(),
+                None,
+                SessionEvent::TurnStarted {
+                    turn_id: TurnId::new("tb"),
+                    step_id: StepId::new("sb"),
+                    round: 1,
+                },
+            ))
+            .await?;
+        let Some(Message::Text(b_txt)) =
+            tokio::time::timeout(Duration::from_millis(500), out_rx.recv()).await?
+        else {
+            return Err("expected global event from newly opened ws_b".into());
+        };
+        let b_ev: StoredEvent = serde_json::from_str(b_txt.as_str())?;
+        assert_eq!((b_ev.seq, b_ev.session_id), (1, Some(sid_b)));
+        assert_eq!(Arc::strong_count(&store_b), 2);
+
+        drop(in_tx);
+        driver.await?;
+        Ok(())
+    }
+}
