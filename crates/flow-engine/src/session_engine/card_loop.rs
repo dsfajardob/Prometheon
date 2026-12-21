@@ -52,6 +52,16 @@ fn in_step(node: &FlowNode, step_id: &StepId) -> bool {
     node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(step_id)
 }
 
+/// Whether a `LoopBack` edge's source port carries a check answer rather than a workspace or
+/// asset handoff.
+#[must_use]
+pub(crate) fn is_checker_loopback_port(port: &PortId) -> bool {
+    !matches!(
+        port.as_str(),
+        ports::HARNESS_OUT_WORKSPACE | ports::HARNESS_OUT_ASSET
+    )
+}
+
 /// The loop of `step_id` in `graph`; `None` when the step has no loop node. In a step with more
 /// than one loop the first loop node is read and the other loop's members count as writers.
 #[must_use]
@@ -66,7 +76,10 @@ pub fn card_loop(graph: &FlowGraph, step_id: &StepId) -> Option<CardLoop> {
     })?;
     let feeds_back = |id: &NodeId| {
         (graph.edges.iter()).any(|e| {
-            e.kind == EdgeKind::LoopBack && &e.source_node == id && &e.target_node == loop_node
+            e.kind == EdgeKind::LoopBack
+                && &e.source_node == id
+                && &e.target_node == loop_node
+                && is_checker_loopback_port(&e.source_port)
         })
     };
     let checkers: Vec<NodeId> = (members.iter())
@@ -148,13 +161,12 @@ pub const fn start_move(
 }
 
 /// How the loop ended in a run whose node snapshots are `nodes`, with the loop node's rounds.
-/// A loop that broke on its data condition (`DataConditionMet`) is approved, whatever its
-/// checker answered: the flow declared that condition as the loop's good end and the engine
-/// checked it. Any other break (round limit, time, tokens, quota, none recorded) is approved
-/// only when every checker's last answer approves ([`answer_approval`] of its text, else its
-/// result), else not passed with that break. A loop with no checker is `NoChecker`. It is
-/// called only for a run that succeeded; with no snapshot of the loop node it gives
-/// `NotPassed { rounds: 0, reason: None }`.
+/// A loop is approved when every checker's last answer approves ([`answer_approval`] of its text,
+/// else its result), or when it broke on its data condition (`DataConditionMet`) and no checker's
+/// last answer explicitly rejected. Any other break (round limit, time, tokens, quota, none
+/// recorded) without every checker approving is not passed with that break. A loop with no
+/// checker is `NoChecker`. It is called only for a run that succeeded; with no snapshot of the
+/// loop node it gives `NotPassed { rounds: 0, reason: None }`.
 #[must_use]
 pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> LoopOutcome {
     if card_loop.checkers.is_empty() {
@@ -167,13 +179,20 @@ pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> Lo
         PortId::from(ports::HARNESS_OUT_TEXT),
         PortId::from(ports::HARNESS_OUT_RESULT),
     );
-    let approves = |id: &NodeId| {
+    let verdict = |id: &NodeId| {
         snapshot(id).and_then(|n| answer_approval(n.outputs.get(&text), n.outputs.get(&result)))
-            == Some(true)
     };
     let reason = looped.and_then(|n| n.break_reason.clone());
     let met = matches!(reason, Some(BreakReason::DataConditionMet { .. }));
-    if met || card_loop.checkers.iter().all(approves) {
+    let any_rejected = card_loop
+        .checkers
+        .iter()
+        .any(|id| verdict(id) == Some(false));
+    let all_approved = card_loop
+        .checkers
+        .iter()
+        .all(|id| verdict(id) == Some(true));
+    if all_approved || (met && !any_rejected) {
         LoopOutcome::Approved { rounds }
     } else {
         LoopOutcome::NotPassed { rounds, reason }
@@ -548,5 +567,116 @@ mod tests {
         assert_eq!(limit(&unchecked), Some((0, 3)));
         assert_eq!(limit(&once_without_checker(unchecked, &step)), Some((0, 1)));
         Ok(())
+    }
+
+    #[test]
+    fn card_loop_excludes_workspace_and_asset_loopback_sources_from_checkers() -> Res<()> {
+        let mut graph = team()?;
+        graph.edges.push(flow_contracts::FlowEdge {
+            id: "edge-ws-back".to_owned(),
+            source_node: NodeId::from("agent-backend-dev"),
+            source_port: PortId::from(ports::HARNESS_OUT_WORKSPACE),
+            target_node: NodeId::from("dev-loop"),
+            target_port: PortId::from(ports::LOOP_FEEDBACK),
+            kind: EdgeKind::LoopBack,
+            interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        });
+        graph.edges.push(flow_contracts::FlowEdge {
+            id: "edge-asset-back".to_owned(),
+            source_node: NodeId::from("agent-frontend-dev"),
+            source_port: PortId::from(ports::HARNESS_OUT_ASSET),
+            target_node: NodeId::from("dev-loop"),
+            target_port: PortId::from(ports::LOOP_FEEDBACK),
+            kind: EdgeKind::LoopBack,
+            interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        });
+        let found = card_loop(&graph, &StepId::from(IMPL)).ok_or("no loop")?;
+        assert_eq!(found.checkers, ids(&["agent-qa"]));
+        assert_eq!(
+            found.writers,
+            ids(&["agent-backend-dev", "agent-frontend-dev"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn loop_outcome_with_two_checkers_requires_both_to_approve() {
+        let data = BreakReason::DataConditionMet { predicate_index: 0 };
+        let limit = BreakReason::MaxIterationsReached;
+        let not = |rounds, reason: &BreakReason| LoopOutcome::NotPassed {
+            rounds,
+            reason: Some(reason.clone()),
+        };
+        let l = CardLoop {
+            loop_node: NodeId::from("loop_ctrl"),
+            max_iterations: 3,
+            checkers: ids(&["check_a", "check_b"]),
+            writers: ids(&["dev"]),
+        };
+        let text_out = |s: &str| {
+            BTreeMap::from([(
+                PortId::from(ports::HARNESS_OUT_TEXT),
+                FlowValue::Text(s.to_owned()),
+            )])
+        };
+        for (a_text, b_text, rounds, reason, expected) in [
+            (
+                "rejected: missing tests",
+                "approved",
+                1,
+                &data,
+                not(1, &data),
+            ),
+            (
+                "approved",
+                "rejected: security issue",
+                1,
+                &data,
+                not(1, &data),
+            ),
+            (
+                "rejected: missing tests",
+                "approved",
+                3,
+                &limit,
+                not(3, &limit),
+            ),
+            ("approved", "Looks fine to me", 3, &limit, not(3, &limit)),
+            (
+                "approved",
+                "approved",
+                2,
+                &data,
+                LoopOutcome::Approved { rounds: 2 },
+            ),
+            (
+                "approved",
+                "approved",
+                3,
+                &limit,
+                LoopOutcome::Approved { rounds: 3 },
+            ),
+        ] {
+            let mut looped = snapshot("loop_ctrl", rounds, BTreeMap::new());
+            looped.break_reason = Some(reason.clone());
+            let nodes = [
+                looped,
+                snapshot("check_a", rounds, text_out(a_text)),
+                snapshot("check_b", rounds, text_out(b_text)),
+            ];
+            assert_eq!(
+                loop_outcome(&l, &nodes),
+                expected,
+                "a={a_text:?} b={b_text:?} reason={reason:?}"
+            );
+        }
     }
 }
