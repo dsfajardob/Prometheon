@@ -50,22 +50,23 @@ use crate::{
     NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
     OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
     PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
-    PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
-    ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot,
-    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
-    ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch,
-    ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest, ReviseSessionSpecResponse,
-    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionDashboardPin,
-    SessionDashboardResponse, SessionEvent, SessionFolderBinding, SessionId,
-    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    PredictDisabledEffectsRequest, PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus,
+    Project, ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot, QuestionId, QuestionTarget,
+    QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter,
+    ReportTone, ResolvedAgent, ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus,
+    ReviewCommentId, ReviewCommentPatch, ReviewCommentSide, ReviewCommentState,
+    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
+    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
+    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
+    SessionCard, SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
+    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartPreviewRequest,
     StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
     StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
     TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
@@ -475,6 +476,11 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<crate::session_runtime::ConversationsResponse>()
+        .register::<PreviewMode>()
+        .register::<PreviewStatus>()
+        .register::<PreviewInstance>()
+        .register::<StartPreviewRequest>()
+        .register::<PreviewLogResponse>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()
