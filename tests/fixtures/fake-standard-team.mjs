@@ -18,6 +18,20 @@
 //   the prose of the brief the PM was given (what it plans from).
 // - A developer writes one file named after its prompt and commits it in its working folder
 //   (placeholder identity, no global or system Git configuration); QA approves.
+// - QA sends back once a card whose acceptance criteria hold REJECT_ONCE: it rejects with
+//   QA_FINDING and leaves a marker in the run's folder, next to its checkout (never in the work);
+//   finding the marker on its next round, it approves. It rejects a card whose acceptance
+//   criteria hold REJECT_ALWAYS with QA_FINDING every round.
+// - A developer fails (exit code 1, CANNOT_BUILD on stderr) on a card whose acceptance criteria
+//   hold CANNOT_BUILD.
+// - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
+//   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
+//   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
+// - In `5 Integration`, the fixers leave the repository untouched unless QA reported
+//   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
+//   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
+//   rejects every round when it holds INTEGRATION_REJECT_ALWAYS, and emits a JSON verdict with
+//   `follow_ups` when the prompt holds `INTEGRATION_FOLLOW_UP: <title> | <brief>[ | <folder_id>]`.
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -28,6 +42,20 @@ const MARKER = 'When saving fails, the user sees why and can try again.';
 const QUESTION = 'Which screen shows the saved note first?';
 const ANSWER = 'The note list shows the saved note first.';
 const REFUSAL_KEY = 'too big for the appetite';
+const REJECT_ONCE = 'QA sends this card back once.';
+const REJECT_ALWAYS = 'QA rejects this card every round.';
+const QA_FINDING = 'The saved note is not shown after a reload.';
+const CANNOT_BUILD = 'The developer cannot build this card.';
+const KEEP_CONFLICT = 'Never resolve a merge conflict.';
+const ASK_ARCHITECT = 'Ask the architect before building.';
+const ADVISER_VERDICT = 'ADVISER_VERDICT:';
+const INTEGRATION_ASK_FIX = 'Integration QA asks for a fix once.';
+const INTEGRATION_REJECT_ALWAYS = 'Integration QA rejects every round.';
+const INTEGRATION_REJECT_ROUND_ONE = 'Integration QA rejects round 1.';
+const INTEGRATION_SECRET_FINDING = 'Integration QA leaks a secret finding.';
+const INTEGRATION_FINDING = 'The note list and the store disagree on the note id.';
+const INTEGRATION_FOLLOW_UP = 'INTEGRATION_FOLLOW_UP:';
+const INTEGRATION_TEXT_FOLLOW_UPS = 'Integration QA answers in text with follow-ups.';
 
 const card = (code, title, tag, size, depends, later, quote = '') => ({
   code,
@@ -108,20 +136,79 @@ function refusedCodes(prompt) {
 
 /** Writes one file named after the prompt and commits it, when the folder is a Git checkout. */
 function commitWork(prompt) {
-  const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
-  write(`work/${name}.md`, 'The card is implemented.\n');
   const git = (...args) =>
     execFileSync('git', ['-c', 'user.name=Fake', '-c', 'user.email=fake@x.invalid', ...args], {
       env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 30_000,
     });
+  const bring = prompt.match(/Bring (prometheon\/session-\S+) into your branch/);
+  if (bring && !prompt.includes(KEEP_CONFLICT)) {
+    try {
+      git('merge', '--no-commit', '--no-ff', bring[1]);
+    } catch {
+      // Expected when the session branch conflicts with this card; resolve below.
+    }
+    write('shared.txt', 'resolved\n');
+  } else {
+    const intShared =
+      prompt.includes('Integrate the approved cards of ') &&
+      prompt.match(/Integration writes shared\.txt with: ([^\n]+)/);
+    const shared = intShared || prompt.match(/Write shared\.txt with: ([^\n]+)/);
+    if (shared) {
+      write('shared.txt', `${shared[1].trim()}\n`);
+    }
+    const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
+    write(`work/${name}.md`, 'The card is implemented.\n');
+  }
   try {
     git('add', '-A');
     git('commit', '-q', '-m', 'Implement the card');
   } catch {
     // Not a Git checkout, or nothing to commit: the answer says what was done either way.
   }
+}
+
+/**
+ * Whether QA already sent back the card of this run: the marker is in the run's own folder
+ * (`.prometheon/worktrees/runs/<run>/`, the parent of every node checkout of the run, which a
+ * new round's checkout does not replace); it is left there when not. Outside a run's folder QA
+ * never sends back.
+ */
+function sentBackBefore() {
+  const runFolder = path.dirname(process.cwd());
+  if (path.basename(path.dirname(runFolder)) !== 'runs') return true;
+  const marker = path.join(runFolder, 'fake-qa-sent-back');
+  if (fs.existsSync(marker)) return true;
+  fs.writeFileSync(marker, QA_FINDING, 'utf8');
+  return false;
+}
+
+function isIntegrationCardPrompt(prompt) {
+  return (
+    prompt.includes('Verify and integrate the approved work of round ') &&
+    !prompt.includes('Integration did not pass.') &&
+    !prompt.includes('Integration ended without approval.')
+  );
+}
+
+function integrationFollowUps(prompt) {
+  return prompt
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith(INTEGRATION_FOLLOW_UP))
+    .map((l) => {
+      const [title = '', brief = '', folderId = ''] = l
+        .slice(INTEGRATION_FOLLOW_UP.length)
+        .split('|')
+        .map((p) => p.trim());
+      return {
+        title,
+        brief,
+        ...(folderId ? { folder_id: folderId } : {}),
+      };
+    })
+    .filter((item) => item.title.length > 0);
 }
 
 function specification(revised) {
@@ -148,6 +235,13 @@ async function play(prompt) {
   const revised = prompt.includes(FINDING);
   if (prompt.includes(QUESTION)) {
     return ANSWER;
+  }
+  const adviserAt = prompt.indexOf(ADVISER_VERDICT);
+  if (adviserAt >= 0) {
+    const line = prompt.slice(adviserAt + ADVISER_VERDICT.length).split('\n')[0].trim();
+    const [word, ...rest] = line.split('|');
+    const note = rest.join('|').trim();
+    return note ? `${word.trim()}\n${note}` : word.trim();
   }
   if (prompt.includes('Check the product specification (docs/product-spec.md)')) {
     const docs = [read('docs/product-spec.md'), read('docs/architecture.md')];
@@ -192,10 +286,70 @@ async function play(prompt) {
     return lines.join('\n');
   }
   if (prompt.includes('You are the QA reviewer')) {
+    if (prompt.includes('Present verified card diffs')) {
+      return 'approved\nReady for human review.';
+    }
+    if (isIntegrationCardPrompt(prompt)) {
+      const followUps = integrationFollowUps(prompt);
+      const rejectRoundOne =
+        prompt.includes(INTEGRATION_REJECT_ROUND_ONE) &&
+        prompt.includes('Verify and integrate the approved work of round 1.');
+      const reject =
+        prompt.includes(INTEGRATION_REJECT_ALWAYS) ||
+        rejectRoundOne ||
+        (prompt.includes(INTEGRATION_ASK_FIX) &&
+          !prompt.includes('## Feedback from the person') &&
+          !sentBackBefore());
+      const finding = prompt.includes(INTEGRATION_SECRET_FINDING)
+        ? `Leaked key ${['sk-', 'ant-api03-'].join('')}${'a1'.repeat(12)}`
+        : INTEGRATION_FINDING;
+      if (followUps.length > 0) {
+        if (prompt.includes(INTEGRATION_TEXT_FOLLOW_UPS)) {
+          const tail = JSON.stringify({ follow_ups: followUps });
+          return reject
+            ? `rejected\n${finding}\n\n${tail}`
+            : `approved\nEvery integrated check holds.\n\n${tail}`;
+        }
+        return JSON.stringify(
+          reject
+            ? { approved: false, finding, follow_ups: followUps }
+            : { approved: true, summary: 'Every integrated check holds.', follow_ups: followUps },
+        );
+      }
+      return reject
+        ? `rejected\n${finding}`
+        : 'approved\nEvery integrated check holds.\n\nFollow-ups\n- None.';
+    }
+    if (prompt.includes(REJECT_ALWAYS) || (prompt.includes(REJECT_ONCE) && !sentBackBefore())) {
+      return `rejected\n${QA_FINDING}`;
+    }
     return 'approved\nEvery acceptance criterion holds.\n\nFollow-ups\n- None.';
   }
+  if (prompt.includes(CANNOT_BUILD)) {
+    throw new Error(CANNOT_BUILD);
+  }
+  if (prompt.includes('Integrate the approved cards of ')) {
+    if (
+      prompt.includes(INTEGRATION_FINDING) ||
+      prompt.includes('## Feedback from the person') ||
+      prompt.includes('Bring prometheon/session-')
+    ) {
+      commitWork(prompt);
+      return 'Fixed what broke where the approved cards meet, and the project checks pass.';
+    }
+    return 'All integration checks pass; nothing needed fixing.';
+  }
   commitWork(prompt);
-  return 'Done: the card is implemented and the project checks pass.';
+  const reply = ['Done: the card is implemented and the project checks pass.'];
+  if (prompt.includes(ASK_ARCHITECT)) {
+    if (process.env.PROMETHEON_RUN_TICKET && process.env.PROMETHEON_TOOL_URL) {
+      const [answered, text] = await ask('agent-architect');
+      reply.push(`${answered ? 'Answered by' : 'Refused for'} agent-architect: ${text}`);
+    } else {
+      reply.push('No consult tool granted.');
+    }
+  }
+  return reply.join('\n');
 }
 
 function emitClaude(text) {

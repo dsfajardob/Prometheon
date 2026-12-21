@@ -703,6 +703,7 @@ mod tests {
                 parent_loop_id: None,
             }]),
             owned_paths: None,
+            stops_yolo: None,
         });
         config.code_nodes = Some(vec![FlowCodeBindingDef {
             node_id: NodeId::from("code-1"),
@@ -790,6 +791,7 @@ mod tests {
             enabled: None,
             turn_tasks: None,
             owned_paths: None,
+            stops_yolo: None,
         });
         config.code_nodes = Some(vec![FlowCodeBindingDef {
             node_id: NodeId::from("code-1"),

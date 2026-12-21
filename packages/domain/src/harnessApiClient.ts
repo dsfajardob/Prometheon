@@ -42,12 +42,14 @@ import type {
   ReportTone,
   RunHarnessCommandRequest,
 } from '@prometheon/contracts';
+import { parseContractInput, parseContractOutput } from './customAgentsClient';
 import { parseFlowAppetitePolicy } from './estimateApiClient';
 import { findSecretPatternMatches } from './secretScan';
 import {
   parseAgentOverride,
   parseEdgeInteraction,
   parseEdgeKind,
+  parseFallbackEntry,
   parseFlowDefaultPinDef,
   parseFlowGraph,
   parseFlowInputMediaKind,
@@ -60,6 +62,7 @@ import {
   parseLoopPolicy,
   parseNodePosition,
   parseNullableFlowGateRole,
+  parsePluginOverrides,
   parseRouterBranchRule,
   parseYoloConfig,
 } from './apiClient';
@@ -67,8 +70,10 @@ import {
   parseAgentBackingKind,
   parseAgentCategory,
   parseAgentProfile,
+  parseContextMode,
   parseHarnessId,
   parseInvocationBudgets,
+  parseLoopGuard,
   parseNullableAgentBackingKind,
   parseNullableEffortId,
   parseOutputContract,
@@ -496,10 +501,51 @@ export function parseAgentConfigFile(
           ),
         }
       : {}),
+    // Every other key of the file, so an agent imported through the UI keeps all its settings.
+    ...(rec['fallbacks'] !== undefined ? { fallbacks: orNull(rec['fallbacks'], `${field}.fallbacks`, listOf(parseFallbackEntry)) } : {}),
+    ...(rec['context_mode'] !== undefined ? { context_mode: parseContextMode(rec['context_mode'], `${field}.context_mode`) } : {}),
+    ...(rec['env_names'] !== undefined ? { env_names: orNull(rec['env_names'], `${field}.env_names`, expectStringArray) } : {}),
+    ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
+    ...(rec['brain_write'] !== undefined ? { brain_write: orNull(rec['brain_write'], `${field}.brain_write`, expectBoolean) } : {}),
+    ...(rec['runtime_kind'] !== undefined ? { runtime_kind: expectNullableString(rec['runtime_kind'], `${field}.runtime_kind`) } : {}),
+    ...(rec['source_path'] !== undefined ? { source_path: expectNullableString(rec['source_path'], `${field}.source_path`) } : {}),
+    ...(rec['approved_hash'] !== undefined ? { approved_hash: expectNullableString(rec['approved_hash'], `${field}.approved_hash`) } : {}),
+    ...(rec['recognized_framework'] !== undefined
+      ? { recognized_framework: expectNullableString(rec['recognized_framework'], `${field}.recognized_framework`) }
+      : {}),
+    ...(rec['custom_program_enabled'] !== undefined
+      ? { custom_program_enabled: orNull(rec['custom_program_enabled'], `${field}.custom_program_enabled`, expectBoolean) }
+      : {}),
+    ...(rec['library_item_id'] !== undefined ? { library_item_id: expectNullableString(rec['library_item_id'], `${field}.library_item_id`) } : {}),
+    ...(rec['entry_rel_path'] !== undefined ? { entry_rel_path: expectNullableString(rec['entry_rel_path'], `${field}.entry_rel_path`) } : {}),
+    ...(rec['declared_env_names'] !== undefined
+      ? { declared_env_names: orNull(rec['declared_env_names'], `${field}.declared_env_names`, expectStringArray) }
+      : {}),
+    ...(rec['declared_timeout_secs'] !== undefined
+      ? { declared_timeout_secs: expectNullableNumber(rec['declared_timeout_secs'], `${field}.declared_timeout_secs`) }
+      : {}),
+    ...(rec['model_hint'] !== undefined ? { model_hint: expectNullableString(rec['model_hint'], `${field}.model_hint`) } : {}),
+    ...(rec['declaration_hash'] !== undefined ? { declaration_hash: expectNullableString(rec['declaration_hash'], `${field}.declaration_hash`) } : {}),
+    ...(rec['declared_inputs'] !== undefined
+      ? { declared_inputs: orNull(rec['declared_inputs'], `${field}.declared_inputs`, listOf(parseContractInput)) }
+      : {}),
+    ...(rec['declared_outputs'] !== undefined
+      ? { declared_outputs: orNull(rec['declared_outputs'], `${field}.declared_outputs`, listOf(parseContractOutput)) }
+      : {}),
+    ...(rec['loop_guard'] !== undefined ? { loop_guard: orNull(rec['loop_guard'], `${field}.loop_guard`, parseLoopGuard) } : {}),
+    ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
   };
 }
 
-function parseAgentConfigFileDocument(
+function orNull<T>(raw: unknown, at: string, read: (value: unknown, field: string) => T): T | null {
+  return raw === null ? null : read(raw, at);
+}
+
+function listOf<T>(read: (value: unknown, field: string) => T): (value: unknown, field: string) => T[] {
+  return (value, field) => expectArray(value, field).map((item, idx) => read(item, `${field}[${String(idx)}]`));
+}
+
+export function parseAgentConfigFileDocument(
   value: unknown,
   field: string,
 ): AgentConfigFileDocument {
@@ -740,6 +786,9 @@ function parseFlowAgentBindingDef(
       : {}),
     ...(rec['owned_paths'] !== undefined
       ? { owned_paths: rec['owned_paths'] === null ? null : expectStringArray(rec['owned_paths'], `${field}.owned_paths`) }
+      : {}),
+    ...(rec['stops_yolo'] !== undefined
+      ? { stops_yolo: rec['stops_yolo'] === null ? null : expectBoolean(rec['stops_yolo'], `${field}.stops_yolo`) }
       : {}),
     position: parseNodePosition(rec['position'], `${field}.position`),
   };
@@ -1146,6 +1195,9 @@ export function parseFlowConfigFileDocument(
     raw_json: expectString(rec['raw_json'], `${field}.raw_json`),
     ...(rawWarnings !== undefined && rawWarnings !== null
       ? { secret_warnings: expectArray(rawWarnings, `${field}.secret_warnings`).map((item, idx) => parseExportSecretWarning(item, `${field}.secret_warnings[${String(idx)}]`)) }
+      : {}),
+    ...(rec['source_plugin_id'] !== undefined
+      ? { source_plugin_id: expectNullableString(rec['source_plugin_id'], `${field}.source_plugin_id`) }
       : {}),
     ...(rec['update_available_version'] !== undefined
       ? { update_available_version: expectNullableNumber(rec['update_available_version'], `${field}.update_available_version`) }

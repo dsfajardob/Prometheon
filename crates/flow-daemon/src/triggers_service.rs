@@ -5,7 +5,7 @@
 //! pure (`flow_engine::triggers`); triggers and their runs are workspace records.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use axum::Json;
 use flow_contracts::{
     AppSettings, AttentionItem, AttentionKind, ContractError, ContractResult, CreateSessionRequest,
-    EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, SessionId,
+    EmergencyStopCounts, FILE_WATCH_STABLE_SECONDS, KeepAwakeGuard, ProjectId, SessionId,
     SessionPreflightReport, SessionStatus, TriggerAttribution, TriggerConfig, TriggerId,
     TriggerKind, TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, now_utc_ms,
     session_runtime::PauseReason, traits::EmergencyStopHook,
@@ -54,6 +54,10 @@ const STABLE_MS: i64 = FILE_WATCH_STABLE_SECONDS as i64 * 1000;
 const HELD_RETRY_MS: i64 = 60_000;
 /// Ticks between two looks at whether the computer should be kept awake.
 const AWAKE_EVERY_TICKS: u32 = 15;
+/// A workspace whose read found no enabled trigger is not read again for this long. A trigger
+/// changed in this daemon clears the marks at once; one another instance writes is seen
+/// within this bound.
+const QUIET_MS: i64 = 60_000;
 
 /// Where the triggers read the time and the local offset from UTC: the computer's clock in the
 /// daemon, one a test sets in tests.
@@ -329,6 +333,11 @@ pub struct TriggerService {
     /// One firing at a time, so a check and its record cannot interleave with another's.
     firing: tokio::sync::Mutex<()>,
     awake: Mutex<Option<Box<dyn KeepAwakeGuard>>>,
+    /// The workspaces whose store a tick opened for writing and has not let go of yet.
+    opened: Mutex<HashSet<PathBuf>>,
+    /// Per project with no enabled trigger: until when the tick skips its read ([`QUIET_MS`]),
+    /// and how many times the marks were cleared (a read from before a clear marks nothing).
+    quiet: Mutex<(HashMap<ProjectId, i64>, u64)>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -345,6 +354,8 @@ impl TriggerService {
             preexisting_files: Mutex::default(),
             firing: tokio::sync::Mutex::default(),
             awake: Mutex::default(),
+            opened: Mutex::default(),
+            quiet: Mutex::default(),
         }
     }
 
@@ -362,6 +373,20 @@ impl TriggerService {
         locked(&self.last_tick).remove(id);
         locked(&self.files).retain(|(t, _), _| t != id);
         locked(&self.preexisting_files).retain(|(t, _), _| t != id);
+        self.wake();
+    }
+
+    /// Every workspace is read again at the next tick (a trigger or a firing changed).
+    pub(crate) fn wake(&self) {
+        let mut quiet = locked(&self.quiet);
+        quiet.0.clear();
+        quiet.1 = quiet.1.wrapping_add(1);
+    }
+
+    /// Until when the tick skips the read of `project`'s workspace, if it does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn quiet_until(&self, project: &ProjectId) -> Option<i64> {
+        locked(&self.quiet).0.get(project).copied()
     }
 }
 
@@ -592,7 +617,7 @@ async fn start(
         && state.emergency_stop.triggers_suspended()
     {
         let reason = PauseReason::EmergencyStop;
-        match stop_session_now_as(state, sid.clone(), reason.clone()).await {
+        match Box::pin(stop_session_now_as(state, sid.clone(), reason.clone())).await {
             Ok(_) => {
                 let now = state.triggers.now_utc_ms();
                 recovery::record_notice(store.db(), &sid, &reason, now).await?;
@@ -614,7 +639,15 @@ pub async fn fire(
     now: i64,
 ) -> Result<Option<TriggerRunRecord>, DaemonError> {
     let offset = utc_offset_minutes(state, now).await;
-    fire_as(state, store, config, (key, None), ctx, (now, offset)).await
+    Box::pin(fire_as(
+        state,
+        store,
+        config,
+        (key, None),
+        ctx,
+        (now, offset),
+    ))
+    .await
 }
 
 /// [`fire`], where a firing its daily ceiling or its launch checks hold back is recorded under
@@ -654,9 +687,12 @@ async fn fire_as(
     if !write_run(store.db(), &record, queued.then_some(&launch), false).await? {
         return Ok(None);
     }
+    if queued {
+        state.triggers.wake();
+    }
     if outcome == TriggerRunOutcome::Started {
         let started = start(state, store, config, record.idempotency_key, launch, now);
-        return started.await.map(Some);
+        return Box::pin(started).await.map(Some);
     }
     tracing::info!(trigger = %config.id, ?outcome, "trigger fired without starting a session");
     Ok(Some(record))
@@ -693,7 +729,7 @@ async fn drain_queue(
         TriggerFireDecision::Record {
             outcome: TriggerRunOutcome::Started,
             ..
-        } => start(state, store, config, key, launch, fired_at)
+        } => Box::pin(start(state, store, config, key, launch, fired_at))
             .await
             .map(|_| ()),
         TriggerFireDecision::Record { outcome, detail } => {
@@ -730,12 +766,12 @@ fn local_date(at: i64, utc_offset_minutes: i32) -> String {
 }
 
 async fn tick_schedule(
-    state: &AppState,
-    store: &WorkspaceStore,
+    ts: &mut TickStore<'_>,
     config: &TriggerConfig,
     schedule: &TriggerSchedule,
     (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
+    let state = ts.state;
     let seen = locked(&state.triggers.last_tick).get(&config.id).copied();
     let last = match seen {
         Some(last) => last,
@@ -743,7 +779,7 @@ async fn tick_schedule(
             "SELECT MAX(fired_at_utc_ms) FROM trigger_runs WHERE trigger_id = ?1",
         )
         .bind(config.id.as_str())
-        .fetch_one(store.db().pool())
+        .fetch_one(ts.read.db().pool())
         .await?
         .unwrap_or(0)
         .max(config.updated_at_utc_ms),
@@ -760,6 +796,25 @@ async fn tick_schedule(
         .map_err(bad)?;
     let due_from = last.max(now - MISSED_GRACE_MS);
     let due = (missed_slots(offsets, schedule, anchor, (due_from, now), 0).await).map_err(bad)?;
+    // Only a slot to record opens the store for writing; when it cannot open, the next tick
+    // looks at the same slots again.
+    if missed.is_empty() && due.is_empty() {
+        return Ok(());
+    }
+    let store = match ts.write().await {
+        Ok(store) => store,
+        Err(err) => {
+            let mut ticks = locked(&state.triggers.last_tick);
+            if ticks.get(&config.id) == Some(&now) {
+                match seen {
+                    Some(seen) => ticks.insert(config.id.clone(), seen),
+                    None => ticks.remove(&config.id),
+                };
+            }
+            return Err(err);
+        }
+    };
+    let store = &*store;
     if let (Some(&first), Some(&latest)) = (missed.first(), missed.last()) {
         let mut at = Vec::new();
         for t in [first, latest] {
@@ -790,7 +845,15 @@ async fn tick_schedule(
             ..TriggerRenderContext::default()
         };
         let key = slot_key(schedule, slot, offset);
-        fire_as(state, store, config, (key, None), &ctx, (now, offset_now)).await?;
+        Box::pin(fire_as(
+            state,
+            store,
+            config,
+            (key, None),
+            &ctx,
+            (now, offset_now),
+        ))
+        .await?;
     }
     Ok(())
 }
@@ -824,13 +887,13 @@ fn name_matches(pattern: &[char], name: &[char]) -> bool {
 }
 
 async fn tick_files(
-    state: &AppState,
-    store: &WorkspaceStore,
+    ts: &mut TickStore<'_>,
     config: &TriggerConfig,
     (folder, pattern, include_existing): (&str, Option<&str>, bool),
     (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
-    let Ok(mut entries) = tokio::fs::read_dir(store.paths().workspace_root.join(folder)).await
+    let state = ts.state;
+    let Ok(mut entries) = tokio::fs::read_dir(ts.read.paths().workspace_root.join(folder)).await
     else {
         return Ok(());
     };
@@ -907,28 +970,20 @@ async fn tick_files(
             file_text: text.as_deref(),
             call: None,
         };
-        fire_as(
-            state,
-            store,
-            config,
-            (key.clone(), Some(held_key)),
-            &ctx,
-            (now, offset),
-        )
-        .await?;
-        let fired: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND idempotency_key = ?2",
-        )
-        .bind(config.id.as_str())
-        .bind(&key)
-        .fetch_optional(store.db().pool())
-        .await?;
+        // A file whose content fired already opens nothing for writing.
+        let mut fired = has_fired(ts.read.db(), config, &key).await?;
+        if !fired {
+            let store = ts.write().await?;
+            let keys = (key.clone(), Some(held_key));
+            Box::pin(fire_as(state, &store, config, keys, &ctx, (now, offset))).await?;
+            fired = has_fired(store.db(), config, &key).await?;
+        }
         let mut files = locked(&state.triggers.files);
         if let Some(seen) = files.get_mut(&(config.id.clone(), path))
             && (seen.0, seen.1) == (size, modified)
         {
             // Done once fired; a held file is looked at again a while later.
-            seen.2 = if fired.is_some() {
+            seen.2 = if fired {
                 i64::MAX
             } else {
                 now.saturating_sub(STABLE_MS).saturating_add(HELD_RETRY_MS)
@@ -938,8 +993,42 @@ async fn tick_files(
     Ok(())
 }
 
+/// Whether this trigger already recorded a firing under `key`.
+async fn has_fired(db: &WorkspaceDb, c: &TriggerConfig, key: &str) -> Result<bool, DaemonError> {
+    let sql = "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND idempotency_key = ?2";
+    let fired: Option<i64> = sqlx::query_scalar(sql)
+        .bind(c.id.as_str())
+        .bind(key)
+        .fetch_optional(db.pool())
+        .await?;
+    Ok(fired.is_some())
+}
+
+/// One workspace in a tick: its store read outside the cache (no folder lock, nothing kept),
+/// and opened for writing only once a trigger has something to record.
+struct TickStore<'a> {
+    state: &'a AppState,
+    read: Arc<WorkspaceStore>,
+    written: Option<Arc<WorkspaceStore>>,
+}
+
+impl TickStore<'_> {
+    async fn write(&mut self) -> Result<Arc<WorkspaceStore>, DaemonError> {
+        if let Some(store) = &self.written {
+            return Ok(Arc::clone(store));
+        }
+        let root = self.read.paths().workspace_root.clone();
+        let store = self.state.workspaces.open(&root).await?;
+        locked(&self.state.triggers.opened).insert(root);
+        self.written = Some(Arc::clone(&store));
+        Ok(store)
+    }
+}
+
 /// One look at every enabled trigger of every known workspace at `now`. A held-back app (after
-/// an emergency stop) fires nothing.
+/// an emergency stop) fires nothing. A workspace is read; it is opened for writing only where
+/// a trigger has something to record, and let go of once nothing else holds it (a session it
+/// started holds it as long as it needs it).
 pub async fn tick(state: &AppState, now: i64) {
     if state.emergency_stop.triggers_suspended() {
         return;
@@ -949,43 +1038,68 @@ pub async fn tick(state: &AppState, now: i64) {
     };
     // One reading of the offsets for every trigger of this tick.
     let mut offsets = Offsets::new(state.triggers.clock());
-    for entry in entries {
-        let Ok(WorkspaceLookup::Open(read)) = state.workspaces.lookup(&entry.root_path).await
-        else {
+    let listed: HashSet<&ProjectId> = entries.iter().map(|e| &e.id).collect();
+    locked(&state.triggers.quiet)
+        .0
+        .retain(|id, _| listed.contains(id));
+    for entry in &entries {
+        let cleared = {
+            let quiet = locked(&state.triggers.quiet);
+            if quiet.0.get(&entry.id).is_some_and(|&until| now < until) {
+                continue;
+            }
+            quiet.1
+        };
+        let Some(read) = state.workspaces.read_uncached(&entry.root_path).await else {
             continue;
         };
         let configs = list_triggers(read.db()).await.unwrap_or_default();
-        let configs: Vec<_> = configs.into_iter().filter(|c| c.enabled).collect();
-        if configs.is_empty() {
-            continue;
-        }
-        drop(read);
-        let store = match state.workspaces.open(&entry.root_path).await {
-            Ok(store) => store,
-            Err(err) => {
-                tracing::warn!(workspace = %entry.root_path.display(), error = %err, "triggers not checked");
-                continue;
+        if !configs.iter().any(|c| c.enabled) {
+            let mut quiet = locked(&state.triggers.quiet);
+            if quiet.1 == cleared {
+                quiet.0.insert(entry.id.clone(), now + QUIET_MS);
             }
+        }
+        let mut ts = TickStore {
+            state,
+            read,
+            written: None,
         };
-        for config in &configs {
-            if let Err(err) = tick_one(state, &store, config, (now, &mut offsets)).await {
+        for config in configs.iter().filter(|c| c.enabled) {
+            if let Err(err) = Box::pin(tick_one(&mut ts, config, (now, &mut offsets))).await {
                 tracing::warn!(trigger = %config.id, error = %err, "trigger tick failed");
             }
+        }
+        ts.read.db().pool().close().await;
+    }
+    let opened: Vec<PathBuf> = locked(&state.triggers.opened).iter().cloned().collect();
+    for root in opened {
+        if state.workspaces.release_unused(&root).await {
+            locked(&state.triggers.opened).remove(&root);
         }
     }
 }
 
 async fn tick_one(
-    state: &AppState,
-    store: &WorkspaceStore,
+    ts: &mut TickStore<'_>,
     config: &TriggerConfig,
     (now, offsets): (i64, &mut Offsets),
 ) -> Result<(), DaemonError> {
     let offset = offsets.at(now).await;
-    drain_queue(state, store, config, (now, offset)).await?;
+    // A waiting firing opens the store for writing only once nothing holds it back.
+    let state = ts.state;
+    let queued = "SELECT 1 FROM trigger_runs WHERE trigger_id = ?1 AND outcome = 'queued' LIMIT 1";
+    let waiting: Option<i64> = sqlx::query_scalar(queued)
+        .bind(config.id.as_str())
+        .fetch_optional(ts.read.db().pool())
+        .await?;
+    if waiting.is_some() && active_sessions(&ts.read, &config.id).await? == 0 {
+        let store = ts.write().await?;
+        Box::pin(drain_queue(state, &store, config, (now, offset))).await?;
+    }
     match &config.kind {
         TriggerKind::Schedule { schedule } => {
-            tick_schedule(state, store, config, schedule, (now, offsets)).await
+            Box::pin(tick_schedule(ts, config, schedule, (now, offsets))).await
         }
         TriggerKind::FileWatch {
             folder,
@@ -997,7 +1111,7 @@ async fn tick_one(
                 pattern.as_deref(),
                 *include_existing == Some(true),
             );
-            tick_files(state, store, config, watch, (now, offsets)).await
+            Box::pin(tick_files(ts, config, watch, (now, offsets))).await
         }
         TriggerKind::LocalCall => Ok(()),
     }
@@ -1038,7 +1152,7 @@ pub fn spawn(state: AppState, stop: CancellationToken) -> tokio::task::JoinHandl
                 () = stop.cancelled() => break,
                 _ = every.tick() => {}
             }
-            tick(&state, state.triggers.now_utc_ms()).await;
+            Box::pin(tick(&state, state.triggers.now_utc_ms())).await;
             if n % AWAKE_EVERY_TICKS == 0 {
                 keep_awake(&state).await;
             }

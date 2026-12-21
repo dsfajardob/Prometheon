@@ -43,14 +43,15 @@ pub use catalog::{
     ModelPrice,
 };
 pub use delivery::{
-    APP_BRANCH_PREFIX, CardWorktree, CleanCodeCheck, CleanCodeViolation, DEFAULT_DOCUMENTS_PATH,
-    DeliverRequest, DeliverResponse, DeliveryRecord, DeliveryWaitInfo, DiffFileStat,
-    DiffFileStatus, DiffSummary, DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus,
-    FolderIdentity, GitIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
-    MergeCardRequest, MergeOutcome, MissingGitIdentity, ProjectDocumentsSettings,
-    RequeueTakenBackRequest, SessionBranch, SessionDocumentItem, SessionDocumentKind,
-    TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest, TakenBackMark,
-    card_branch_name, documents_of_record_paths, session_branch_name, session_short_hash,
+    APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
+    CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveryRecord,
+    DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse, DiffSummary,
+    DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity, GitIdentity,
+    GitIdentityReading, GitIdentitySource, IdentityOverview, MergeCardRequest, MergeOutcome,
+    MissingGitIdentity, ProjectDocumentsSettings, RequeueTakenBackRequest, SessionBranch,
+    SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
+    documents_of_record_paths, session_branch_name, session_short_hash,
 };
 pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,
@@ -125,30 +126,34 @@ pub use projects_agents::{
 };
 pub use prompt_lab::*;
 pub use session_runtime::{
-    Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord, AvailableRoutesResponse,
-    CardDependencyEdge, CheckCommandEvidence, ConversationRecord, ConversationsResponse,
-    CutRunReason, DeliveryId, DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport,
-    EventFilter, EventPayload, FindingSeverity, GateConflict, GateConflictReason, GateDecision,
-    GateDecisionRecord, GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent,
-    OpenGate, OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason,
-    PlanWave, QuestionId, QuestionTarget, RoundRosterNode, RoundTeamMember, RoundTeamRole,
+    ActiveNodeState, Actor, AddCardDependencyRequest, AgentMessageKind, AgentMessageRecord,
+    AvailableRoutesResponse, CardDependencyEdge, CardMoveReason, CardReviewEntry,
+    CheckCommandEvidence, ConversationRecord, ConversationsResponse, CutRunReason, DeliveryId,
+    DeliveryOutcome, EmergencyStopCounts, EmergencyStopReport, EventFilter, EventPayload,
+    FindingSeverity, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
+    GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
+    OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
+    QuestionId, QuestionTarget, ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole,
     RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent,
+    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
 };
 pub use sessions_turns::{
     AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,
-    CardExecutionState, CardId, CardSize, CardsBy, CheckDirectoryRequest, CheckDirectoryResponse,
-    CommitAuthorMode, CopySessionDocsRequest, CopySessionDocsResponse, CreateDirectoryRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, DashboardPointRecord,
-    DeliveryPolicy, FsDirectoryEntry, FsShortcut, PinDashboardMetricRequest,
-    ProtectedDocumentSnapshot, ReviseSessionSpecRequest, ReviseSessionSpecResponse, Session,
-    SessionAssetRecord, SessionAttachment, SessionCard, SessionCheckpoint, SessionDashboardPin,
-    SessionDashboardResponse, SessionFolderBinding, SessionId, SessionLaunchSnapshot,
-    SessionNodeOverride, SessionPreflightCheck, SessionPreflightReport, SessionPreflightResponse,
-    SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest,
-    TimelineSpanKind, TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId,
-    TurnOutputRecord, TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
+    CardExecutionState, CardFolderCommits, CardId, CardKind, CardSize, CardsBy,
+    CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CopySessionDocsRequest,
+    CopySessionDocsResponse, CreateDirectoryRequest, CreateSessionCardRequest,
+    CreateSessionRequest, CreateSessionTurnInput, DashboardPointRecord, DeliveryPolicy,
+    FsDirectoryEntry, FsShortcut, NewReviewComment, PinDashboardMetricRequest,
+    ProtectedDocumentSnapshot, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+    ReviewCommentPatch, ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, Session, SessionAssetRecord, SessionAttachment, SessionCard,
+    SessionCheckpoint, SessionDashboardPin, SessionDashboardResponse, SessionFolderBinding,
+    SessionId, SessionLaunchSnapshot, SessionNodeOverride, SessionPreflightCheck,
+    SessionPreflightReport, SessionPreflightResponse, SessionStatus, SessionTemplateConfigFile,
+    SessionTemplateDocument, SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn,
+    SpecCheckAttempt, StructuredCardDraft, SyncTurnCardsRequest, TimelineSpanKind,
+    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateSessionCardRequest,
     UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
 pub use settings::AppSettings;
@@ -647,6 +652,11 @@ pub struct FlowNodeUiMeta {
     /// it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// Whether a rejection from this adviser stops YOLO from approving the card.
+    /// Absent (`None`) means `true`. Valid only on an adviser (an enabled agent node with a
+    /// `Verdict` output inside a step that gates each card with `GateKind::ApproveCard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_yolo: Option<bool>,
 }
 
 fn deserialize_opt_step_id_list<'de, D>(deserializer: D) -> Result<Option<Vec<StepId>>, D::Error>
@@ -944,6 +954,9 @@ pub struct FlowAgentBindingDef {
     /// See `FlowNodeUiMeta::owned_paths`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_paths: Option<Vec<String>>,
+    /// See `FlowNodeUiMeta::stops_yolo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stops_yolo: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1463,6 +1476,9 @@ pub enum ValidationError {
     InvalidOutputGlob {
         node_id: NodeId,
         pattern: String,
+    },
+    InvalidStopsYolo {
+        node_id: NodeId,
     },
 }
 
@@ -2119,6 +2135,7 @@ mod tests {
                     },
                 ]),
                 owned_paths: None,
+                stops_yolo: None,
             }],
             loops: Vec::new(),
             routers: Some(vec![FlowRouterBindingDef {

@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,6 +10,11 @@ import {
   CommandInput,
   CommandItem,
   CommandList,
+  ActionMenu,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DropdownMenuItem,
   DrawerShell,
   ErrorBanner,
   NodeStatusBadge,
@@ -501,5 +508,64 @@ describe('@prometheon/ui primitives (1440x900 desktop baseline)', () => {
     const select = screen.getByRole('combobox', { name: 'Start page' });
     expect(select.hasAttribute('aria-describedby')).toBe(false);
     expect(screen.getByText('Start page').getAttribute('for')).toBe(select.id);
+  });
+
+  it('keeps the focus inside an open dialog and gives it back to its opener, with the keyboard only', () => {
+    function Opener(): ReactElement {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <Button testId="dialog-opener" onClick={(): void => { setOpen(true); }}>Rename</Button>
+          <Dialog open={open} onOpenChange={setOpen}>
+            <DialogContent testId="trap-dialog">
+              <DialogTitle>Rename</DialogTitle>
+              <input aria-label="Name" />
+              <Button testId="dialog-save">Save</Button>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+    render(<Opener />);
+    const opener = screen.getByTestId('dialog-opener');
+    opener.focus();
+    // Enter on a focused button is its click.
+    fireEvent.click(opener);
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    const close = screen.getByRole('button', { name: 'Close dialog' });
+    expect(document.activeElement).toBe(name);
+    fireEvent.keyDown(name, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: 'Tab' });
+    expect(document.activeElement).toBe(name);
+    fireEvent.keyDown(name, { key: 'Escape' });
+    expect(screen.queryByTestId('trap-dialog')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('gives the focus back to the menu trigger when a menu item opened the dialog', () => {
+    function FromMenu(): ReactElement {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <ActionMenu ariaLabel="More actions" testId="menu-trigger">
+            <DropdownMenuItem testId="menu-edit" onSelect={(): void => { setOpen(true); }}>Edit</DropdownMenuItem>
+          </ActionMenu>
+          <Dialog open={open} onOpenChange={setOpen}>
+            <DialogContent testId="menu-dialog"><DialogTitle>Edit</DialogTitle></DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+    render(<FromMenu />);
+    const trigger = screen.getByTestId('menu-trigger');
+    trigger.focus();
+    fireEvent.click(trigger);
+    screen.getByTestId('menu-edit').focus();
+    fireEvent.click(screen.getByTestId('menu-edit'));
+    expect(screen.getByTestId('menu-dialog')).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.queryByTestId('menu-dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

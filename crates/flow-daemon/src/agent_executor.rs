@@ -24,12 +24,15 @@ use flow_contracts::{
     *,
 };
 use flow_engine::{
-    CardHolder, InvocationPromptInput, compose_invocation_prompt,
+    CardHolder, InvocationPromptInput,
+    agent_binding::with_handed_text_slot,
+    compose_invocation_prompt,
     consultations::{ConsultablePeer, ResolvedTalkLine, format_talk_roster, resolve_talk_line},
     executors::{AgentExecutor as EngineAgentExecutor, LeaseTrackingWorktreeDriver},
     invocation_rules::may_consult,
     prompt_composer::node_output_contract,
     resolve_agent,
+    session_engine::slice_compiler::AnswerOnlyPeer,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -126,6 +129,43 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
         .collect()
 }
 
+fn plan_one_node(
+    agent_id: &AgentId,
+    prompt_template: &str,
+    node_override: Option<&AgentOverride>,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    registry: &dyn HarnessRegistry,
+) -> Option<PlannedNode> {
+    let profile = agents.get(agent_id)?;
+    let mut snapshot = export_agent_config_file(profile, registry)?;
+    let layers: Vec<_> = node_override
+        .map(|ov| (OverrideLayer::FlowNode, ov))
+        .into_iter()
+        .collect();
+    let resolved = resolve_agent(profile, &layers);
+    if let Some(backend) = registry.get(&resolved.harness_id) {
+        snapshot.harness_class = backend.class_name().to_owned();
+    }
+    let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
+    snapshot.provider = resolved.harness_id;
+    snapshot.model = resolved.model.unwrap_or_default();
+    snapshot.effort = resolved.effort;
+    snapshot.system_prompt = resolved.system_prompt;
+    snapshot.tools = resolved.tools;
+    snapshot.budgets = resolved.budgets;
+    let prompt = ComposedPromptBundle {
+        system_parts,
+        main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
+        warnings: Vec::new(),
+    };
+    Some(PlannedNode {
+        snapshot,
+        prompt,
+        consult_system_parts: None,
+        grants: ToolGrantSet::default(),
+    })
+}
+
 /// The planned agent of every bound agent node of `flow`, with its node overrides applied.
 /// Its system prompt parts are the agent's own until [`set_system_prompts`] puts in the ones
 /// composed for the run.
@@ -146,42 +186,35 @@ pub fn plan_nodes(
         else {
             continue;
         };
-        let Some(profile) = agents.get(agent_id) else {
-            continue;
-        };
-        let Some(mut snapshot) = export_agent_config_file(profile, registry) else {
-            continue;
-        };
-        let layers: Vec<_> = (overrides.get(&node.id))
-            .map(|ov| (OverrideLayer::FlowNode, ov))
-            .into_iter()
-            .collect();
-        let resolved = resolve_agent(profile, &layers);
-        if let Some(backend) = registry.get(&resolved.harness_id) {
-            snapshot.harness_class = backend.class_name().to_owned();
+        if let Some(plan) = plan_one_node(
+            agent_id,
+            prompt_template,
+            overrides.get(&node.id),
+            agents,
+            registry,
+        ) {
+            planned.insert(node.id.clone(), plan);
         }
-        let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
-        snapshot.provider = resolved.harness_id;
-        snapshot.model = resolved.model.unwrap_or_default();
-        snapshot.effort = resolved.effort;
-        snapshot.system_prompt = resolved.system_prompt;
-        snapshot.tools = resolved.tools;
-        snapshot.budgets = resolved.budgets;
-        let prompt = ComposedPromptBundle {
-            system_parts,
-            main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
-            warnings: Vec::new(),
+    }
+    planned
+}
+
+/// Plans the answer-only peers handed alongside a slice: never graph nodes, never scheduled,
+/// and given no work grants.
+#[must_use]
+pub fn plan_answer_only_peers(
+    peers: &[AnswerOnlyPeer],
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    registry: &dyn HarnessRegistry,
+) -> BTreeMap<NodeId, PlannedNode> {
+    let mut planned = BTreeMap::new();
+    for peer in peers {
+        let Some(agent_id) = peer.agent_id.as_ref() else {
+            continue;
         };
-        let grants = ToolGrantSet::default();
-        planned.insert(
-            node.id.clone(),
-            PlannedNode {
-                snapshot,
-                prompt,
-                consult_system_parts: None,
-                grants,
-            },
-        );
+        if let Some(plan) = plan_one_node(agent_id, "", peer.overrides.as_ref(), agents, registry) {
+            planned.insert(peer.node_id.clone(), plan);
+        }
     }
     planned
 }
@@ -214,11 +247,14 @@ pub fn refresh_main_parts(flow: &FlowGraph, planned: &mut BTreeMap<NodeId, Plann
     }
 }
 
-/// The talk lines each planned node of `flow` may use in its step, to planned peers only.
+/// The talk lines each planned node of `flow` may use in its step, to planned peers and to
+/// `answer_only_peers` reached along `extra_lines`.
 #[must_use]
 pub fn talk_lines(
     flow: &FlowGraph,
     planned: &BTreeMap<NodeId, PlannedNode>,
+    extra_lines: &[FlowTalkLineDef],
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
 ) -> BTreeMap<NodeId, Vec<ResolvedTalkLine>> {
     let ui = flow.ui_meta.as_ref();
     let (steps, lines) = ui.map_or((&[][..], &[][..]), |m| {
@@ -228,9 +264,9 @@ pub fn talk_lines(
     for node in flow.nodes.iter().filter(|n| planned.contains_key(&n.id)) {
         let step_id = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
         let step = step_id.and_then(|id| steps.iter().find(|s| &s.id == id));
-        let usable: Vec<_> = (lines.iter())
+        let usable: Vec<_> = (lines.iter().chain(extra_lines.iter()))
             .filter_map(|l| resolve_talk_line(l, step, &node.id))
-            .filter(|l| planned.contains_key(&l.peer))
+            .filter(|l| planned.contains_key(&l.peer) || answer_only_peers.contains_key(&l.peer))
             .collect();
         if !usable.is_empty() {
             talk.insert(node.id.clone(), usable);
@@ -246,11 +282,17 @@ pub fn talk_lines(
 /// are dropped, so its prompt names no peer it could not ask.
 pub fn grant_talk_lines(
     planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
     talk: &mut BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
 ) {
     talk.retain(|id, lines| {
         let mut ask_agents: Vec<AgentId> = (lines.iter())
-            .filter_map(|l| Some(planned.get(&l.peer)?.snapshot.agent_id.clone()))
+            .filter_map(|l| {
+                let peer = planned
+                    .get(&l.peer)
+                    .or_else(|| answer_only_peers.get(&l.peer))?;
+                Some(peer.snapshot.agent_id.clone())
+            })
             .collect();
         ask_agents.sort();
         ask_agents.dedup();
@@ -302,8 +344,13 @@ fn consultable_peers<'a>(
         .collect()
 }
 
-fn agent_names(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, String> {
-    (planned.iter())
+fn agent_names(
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+) -> BTreeMap<NodeId, String> {
+    planned
+        .iter()
+        .chain(answer_only_peers.iter())
         .map(|(id, p)| (id.clone(), p.snapshot.agent_id.to_string()))
         .collect()
 }
@@ -313,10 +360,11 @@ fn agent_names(planned: &BTreeMap<NodeId, PlannedNode>) -> BTreeMap<NodeId, Stri
 pub fn apply_talk_roster(
     flow: &mut FlowGraph,
     planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
 ) {
     let has_prompt_in = prompt_in_targets(flow);
-    let names = agent_names(planned);
+    let names = agent_names(planned, answer_only_peers);
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -419,8 +467,21 @@ pub fn apply_session_context(
     talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
     pinned: &BTreeMap<NodeId, PinnedContext>,
 ) -> BridgeSession {
+    apply_session_context_with_peers(flow, planned, &BTreeMap::new(), ctx, project, talk, pinned)
+}
+
+/// [`apply_session_context`] with answer-only peers included in each node's consultable roster.
+pub fn apply_session_context_with_peers(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    answer_only_peers: &BTreeMap<NodeId, PlannedNode>,
+    ctx: &SessionRunContext,
+    project: &Project,
+    talk: &BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    pinned: &BTreeMap<NodeId, PinnedContext>,
+) -> BridgeSession {
     let has_prompt_in = prompt_in_targets(flow);
-    let names = agent_names(planned);
+    let names = agent_names(planned, answer_only_peers);
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
         origin: PromptPartOrigin::RuntimeFooter,
         source: Some("repair".to_owned()),
@@ -433,6 +494,8 @@ pub fn apply_session_context(
             source: Some("feedback".to_owned()),
             content: format!("## Feedback from the person\n{}", note.trim()),
         });
+    // The graph as bound, for the binder's rule run again with the session's brief.
+    let bound = flow.clone();
     for node in &mut flow.nodes {
         let (
             NodeKind::Harness {
@@ -446,6 +509,13 @@ pub fn apply_session_context(
         else {
             continue;
         };
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        if !ctx.brief.trim().is_empty() {
+            vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
+        }
+        if let Some(n) = bound.nodes.iter().find(|n| n.id == node.id) {
+            *prompt_template = with_handed_text_slot(&bound, n, prompt_template, vars);
+        }
         let kind = ctx.node_kinds.get(&node.id).copied();
         let contract = node_output_contract(&plan.snapshot.output_contract, kind, output_globs);
         let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
@@ -485,9 +555,6 @@ pub fn apply_session_context(
         extra.extend(feedback.clone());
         extra.extend(repair.clone());
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
-        if !ctx.brief.trim().is_empty() {
-            vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
-        }
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
             vars.insert("card.code".to_owned(), card.code.clone());
@@ -531,6 +598,8 @@ pub struct InvocationBridge {
     session: Option<BridgeSession>,
     /// The talk lines of each granted node, with or without a session.
     talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>,
+    /// Answer-only peers outside the run's graph (another step, or another owner of the step).
+    answer_only_peers: BTreeMap<NodeId, PlannedNode>,
     /// The project's read-only folders, set on every invocation.
     read_only: Vec<PathBuf>,
     /// Whether a shell-less code agent's work is committed when it hands it in (the run's
@@ -553,6 +622,7 @@ impl InvocationBridge {
             nodes,
             session: None,
             talk: BTreeMap::new(),
+            answer_only_peers: BTreeMap::new(),
             read_only: Vec::new(),
             submit_commits: false,
             plugin_servers: BTreeMap::new(),
@@ -614,6 +684,13 @@ impl InvocationBridge {
     #[must_use]
     pub fn with_talk(mut self, talk: BTreeMap<NodeId, Vec<ResolvedTalkLine>>) -> Self {
         self.talk = talk;
+        self
+    }
+
+    /// Supplies answer-only peers outside the run's graph for `ask_agent` consultations.
+    #[must_use]
+    pub fn with_answer_only_peers(mut self, peers: BTreeMap<NodeId, PlannedNode>) -> Self {
+        self.answer_only_peers = peers;
         self
     }
 }
@@ -717,7 +794,13 @@ impl HarnessAdapter for InvocationBridge {
         let session = self.session.as_ref();
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
-            .filter_map(|l| Some((l.peer.clone(), self.nodes.get(&l.peer)?.clone())))
+            .filter_map(|l| {
+                let peer = self
+                    .nodes
+                    .get(&l.peer)
+                    .or_else(|| self.answer_only_peers.get(&l.peer))?;
+                Some((l.peer.clone(), peer.clone()))
+            })
             .collect();
         // The grant was made at run start (`ask_agent` along talk lines, see `grant_talk_lines`).
         let asks = node.grants.tools.contains(&AgentToolName::AskAgent);

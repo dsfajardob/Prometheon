@@ -531,6 +531,7 @@ mod tests {
                     enabled: None,
                     turn_tasks: None,
                     owned_paths: None,
+                    stops_yolo: None,
                 },
                 FlowAgentBindingDef {
                     node_id: NodeId::from("agent-b"),
@@ -549,6 +550,7 @@ mod tests {
                     enabled: None,
                     turn_tasks: None,
                     owned_paths: None,
+                    stops_yolo: None,
                 },
                 FlowAgentBindingDef {
                     node_id: NodeId::from("agent-b-2"),
@@ -567,6 +569,7 @@ mod tests {
                     enabled: None,
                     turn_tasks: None,
                     owned_paths: None,
+                    stops_yolo: None,
                 },
             ],
             loops: Vec::new(),

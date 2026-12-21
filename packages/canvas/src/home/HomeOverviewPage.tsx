@@ -175,7 +175,6 @@ function getAttentionDecision(
     case 'FailedTurn':
       return { decision: 'retry', label: 'Retry' };
     case 'BlockedCard':
-      return { decision: 'unblock', label: 'Unblock' };
     case 'QuotaWarning':
     case 'ModelRemoved':
     case 'BreakpointReached':
@@ -370,8 +369,8 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
   const daemonAttention = useSessionStore((state) => state.daemonAttention);
 
   const attentionItems = useMemo<readonly AttentionItem[]>(
-    () => [...computeAttentionItems(sessions, agents), ...daemonAttention],
-    [sessions, agents, daemonAttention],
+    () => [...computeAttentionItems(sessions, agents, gates ?? []), ...daemonAttention],
+    [sessions, agents, gates, daemonAttention],
   );
   // Sessions past their appetite are listed after what needs the user, as information: no action, not counted.
   const daemonNotices = useSessionStore((state) => state.daemonNotices);
@@ -940,9 +939,14 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
               {listedItems.map((item) => {
                 const notice = item.kind === 'AppetiteExceeded';
                 const gate = notice ? null : findGateForAttention(item, gates ?? [], sessions);
+                // A card is decided only at its open gate; without one its row only opens the board. So
+                // does the row of a turn that waits at a card's gate: the daemon refuses to go on with it.
+                const cardGateTurn = gate === null && (item.turn_id ?? null) !== null
+                  && (gates ?? []).some((g) => g.session_id === item.session_id && g.turn_id === item.turn_id && (g.card_id ?? null) !== null);
+                const boardOnly = (item.card_code ?? null) !== null || cardGateTurn;
                 const resolution =
                   gate === null
-                    ? getAttentionDecision(item.kind)
+                    ? boardOnly ? null : getAttentionDecision(item.kind)
                     : gate.kind === 'select_items'
                       ? null
                       : { decision: 'approve' as const, label: gateGoOnLabel(gate.kind) };
@@ -997,15 +1001,18 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
                           size="sm"
                           testId={`attention-open-session-${item.id}`}
                           onClick={(): void => {
+                            if (gate?.kind === 'approve_card' && gate.card_id != null) {
+                              useSessionStore.getState().openCardDiff(item.session_id, gate.card_id);
+                            }
                             onOpenSession(
                               item.session_id,
-                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items'
+                              item.turn_id !== null && item.turn_id !== undefined && gate?.kind !== 'select_items' && gate?.kind !== 'approve_card' && !cardGateTurn
                                 ? 'turn'
                                 : 'board',
                             );
                           }}
                         >
-                          Open session
+                          {boardOnly ? 'Open the board' : 'Open session'}
                         </Button>
                       ) : null}
 

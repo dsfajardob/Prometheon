@@ -73,7 +73,7 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import { ALL_DATA_FIELD_TYPES } from './agentFormRules';
-import { parseGateKind } from './apiClient';
+import { parseFallbackEntry, parseGateKind, parsePluginOverrides } from './apiClient';
 import {
   expectArray,
   expectBoolean,
@@ -536,8 +536,8 @@ function parseProjectSpecVersion(value: unknown, field: string): ProjectSpecVers
   };
 }
 
-const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
-const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
+export const parseDiffStatus = (v: unknown, f: string): DiffFileStatus => { if (v === 'added' || v === 'modified' || v === 'deleted' || v === 'renamed') return v; throw new Error(`Invalid DiffFileStatus for ${f}`); };
+export const parseDiffKind = (v: unknown, f: string): SpecDiffLineKind => { if (v === 'context' || v === 'added' || v === 'removed') return v; throw new Error(`Invalid SpecDiffLineKind for ${f}`); };
 const parseSessStatus = (v: unknown, f: string): SessionStatus => { if (v === 'Running' || v === 'NeedsYou' || v === 'BlockedNeedsYou' || v === 'Paused' || v === 'Completed' || v === 'Failed' || v === 'Stopped' || v === 'StoppedAtLimit' || v === 'Pausing' || v === 'Cancelled') return v; throw new Error(`Invalid SessionStatus for ${f}`); };
 const parseCardCounts = (v: unknown, f: string): SpecCardColumnCounts => {
   const r = expectRecord(v, f);
@@ -1002,11 +1002,13 @@ function parseAgentUiMetadata(
     ...(rec['context_mode'] !== undefined ? { context_mode: parseContextMode(rec['context_mode'], `${field}.context_mode`) } : {}),
     ...(rec['env_names'] !== undefined ? { env_names: rec['env_names'] === null ? null : expectStringArray(rec['env_names'], `${field}.env_names`) } : {}),
     ...(rec['sort_index'] !== undefined ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) } : {}),
+    ...(rec['fallbacks'] !== undefined ? { fallbacks: rec['fallbacks'] === null ? null : expectArray(rec['fallbacks'], `${field}.fallbacks`).map((item, idx) => parseFallbackEntry(item, `${field}.fallbacks[${String(idx)}]`)) } : {}),
+    ...(rec['plugins'] !== undefined ? { plugins: parsePluginOverrides(rec['plugins'], `${field}.plugins`) } : {}),
     ...(rec['avatar_file'] !== undefined ? { avatar_file: expectNullableString(rec['avatar_file'], `${field}.avatar_file`) } : {}),
   };
 }
 
-function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
+export function parseLoopGuard(value: unknown, field: string): LoopGuardConfig {
   const rec = expectRecord(value, field);
   return {
     ...(rec['enabled'] !== undefined ? { enabled: expectBoolean(rec['enabled'], `${field}.enabled`) } : {}),

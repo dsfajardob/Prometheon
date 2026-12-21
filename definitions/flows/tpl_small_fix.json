@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "definition_version": 2,
   "flow_id": "tpl_small_fix",
   "sort_index": 15,
   "name": "Small Fix",
@@ -140,7 +141,7 @@
       "agent_id": "agt_starter_reviewer",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Audit the proposed patch for correctness, regressions, and edge cases; emit JSON verdict with /approved."
+        "main_prompt": "Audit the proposed patch for correctness, regressions, and edge cases. Start with the bare word approved or rejected on its own line, then give your evidence."
       },
       "turn_id": "turn_2_implement",
       "round_id": null,
@@ -193,14 +194,8 @@
         "max_loop_tokens": 150000,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
-        "until_data": [
-          {
-            "JsonPointerTruthy": {
-              "port": "feedback",
-              "pointer": "/approved"
-            }
-          }
-        ]
+        "until_data": [],
+        "exit_when": "approved == true"
       },
       "position": {
         "x": 824,
@@ -284,7 +279,7 @@
     {
       "id": "edge-sf-fix-reviewer-loopback",
       "from_node": "agent-reviewer",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "fix-loop",
       "to_port": "feedback",
       "kind": "LoopBack",

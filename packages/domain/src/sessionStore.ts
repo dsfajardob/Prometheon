@@ -15,7 +15,9 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   MergeOutcome,
+  GateConflictReason,
   GateDecision,
+  GateDecisionRequest,
   HeldBreakpoint,
   OpenGate,
   ProjectId,
@@ -48,7 +50,7 @@ import {
 } from './sessionRules';
 import type { ArtifactsApiClient } from './artifactsApiClient';
 import { GateConflictError } from './spec003ApiClient';
-import type { SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
+import type { CardMove, SessionControlAction, SessionQueueChange, Spec003ApiClient, SpecCheckAnswer } from './spec003ApiClient';
 import { Spec002ApiError } from './spec002ApiClient';
 import { isYoloOn, sessionYoloSwitches, withYoloFlips } from './sessionYolo';
 import { isDisclaimerRequired, useDisclaimerStore } from './disclaimerApiClient';
@@ -78,6 +80,10 @@ interface SessionStoreData {
   readonly gatesReadFailed: boolean;
   /** One calm line about a gate whose decision was refused because the gate moved on. */
   readonly gateNotice: GateNotice | null;
+  /** The daemon's own sentence when the last gate decision was refused (including 409 conflicts). */
+  readonly lastGateError: string | null;
+  /** The conflict reason when the last gate decision answered 409; null otherwise. */
+  readonly lastGateConflictReason: GateConflictReason | null;
   /** The sessions a restart stopped and that still wait; null until read from the daemon. */
   readonly recoveryBanner: RecoveryBannerSummary | null;
   /** What the last emergency stop ended; null once nothing waits and triggers are on again. */
@@ -108,6 +114,35 @@ interface SessionStoreData {
   readonly ownersChecked: Readonly<Record<SessionId, boolean>>;
   /** The daemon's words when the last card add or edit had no owner route (422 no_owner_route). */
   readonly ownerRouteRefusal: string | null;
+  /** Per watched session, the last move of each card its event stream reported. */
+  readonly cardMoves: Readonly<Record<SessionId, Readonly<Record<CardId, CardMove>>>>;
+  /**
+   * The card whose diff is open, and whether as the full page. Kept here because the Board, which
+   * opens it, reaches the session's workspace only through the view props of the contracts.
+   */
+  readonly cardDiff: OpenCardDiff | null;
+}
+
+export interface OpenCardDiff {
+  readonly sessionId: SessionId;
+  readonly cardId: CardId;
+  readonly expanded: boolean;
+}
+
+/**
+ * Whether the daemon has a diff to show for the card: a merged diff was recorded, or (before
+ * Done, where a merged branch shows no change) it has a branch. A card that never started
+ * answers 404 (no branch) or 409 `no_session_branch`.
+ */
+export function cardHasDiff(card: SessionCard): boolean {
+  const merged = (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);
+  return merged || (card.column !== 'Done' && card.branch_name != null);
+}
+
+/** Runs `run` before the next paint, or soon where there is no paint (tests, a worker). */
+function nextFrame(run: () => void): void {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+  else setTimeout(run, 16);
 }
 
 /** The key of `ownerRoutes` for a card of the session in the folder (`null`: the daemon picks it). */
@@ -115,10 +150,16 @@ export function ownerRoutesKey(sessionId: SessionId, folderId: string | null): s
   return `${sessionId}/${folderId ?? ''}`;
 }
 
-/** A refused card add or edit: the no-owner-route message goes by the form, anything else to the banner. */
+/** A refused card add or edit: the no-owner-route message goes by the form, anything else is the daemon's sentence. */
 function cardRefusal(err: Spec002ApiError): Partial<SessionStoreData> {
   const refusal = err.fields.find((f) => f.code === 'no_owner_route')?.message;
-  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: err.detail };
+  return refusal !== undefined ? { ownerRouteRefusal: refusal } : { errorMessage: refusalSentence(err) };
+}
+
+/** The daemon's own sentence for a refusal: its first field's message says more than a generic detail. */
+function refusalSentence(err: unknown): string {
+  const first = err instanceof Spec002ApiError ? err.fields[0]?.message : undefined;
+  return first !== undefined && first.trim() !== '' ? first : extractErrorMessage(err);
 }
 
 /** The delivery status bar of one session: what the daemon reported, and how the last action went. */
@@ -279,8 +320,7 @@ export function specCheckWaits(turn: SessionTurn | undefined): boolean {
 export type AttentionResolutionDecision =
   | 'approve'
   | 'retry'
-  | 'continue'
-  | 'unblock';
+  | 'continue';
 
 export interface SessionStoreState extends SessionStoreData {
   readonly setClient: (client: Spec003ApiClient | null) => void;
@@ -356,6 +396,10 @@ export interface SessionStoreState extends SessionStoreData {
     cardId: CardId,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
+  /** Returns the card to the Backlog with the person's comment; answers the daemon's refusal in its own words, or null. */
+  readonly returnCard: (sessionId: SessionId, cardId: CardId, comment: string | null, client?: Spec003ApiClient) => Promise<string | null>;
+  /** Tries the merge of a card a failed merge left in Blocked again; answers the daemon's refusal, or null. */
+  readonly retryCardMerge: (sessionId: SessionId, cardId: CardId, client?: Spec003ApiClient) => Promise<string | null>;
   readonly syncTurnCards: (
     sessionId: SessionId,
     turnId: TurnId,
@@ -398,9 +442,19 @@ export interface SessionStoreState extends SessionStoreData {
    * Sends a decision (a selection goes to select-cards) against the gate's version. On a 409 the
    * gates are read again: a stale gate shows its newer version, a closed one leaves the view.
    */
-  readonly decideGate: (gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient) => Promise<boolean>;
+  readonly decideGate: (
+    gate: OpenGate,
+    decision: GateDecision,
+    client?: Spec003ApiClient,
+    options?: { readonly confirmOpenComments?: boolean | undefined },
+  ) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
+  /** Opens the card's diff in the drawer. */
+  readonly openCardDiff: (sessionId: SessionId, cardId: CardId) => void;
+  /** Shows the open diff as the full page (true) or in the drawer (false). */
+  readonly expandCardDiff: (expanded: boolean) => void;
+  readonly closeCardDiff: () => void;
   /**
    * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
    * turns triggers on again; or stops everything at once. Answers the daemon's refusal in its
@@ -519,6 +573,8 @@ function createInitialData(): SessionStoreData {
     daemonNotices: [],
     gatesReadFailed: false,
     gateNotice: null,
+    lastGateError: null,
+    lastGateConflictReason: null,
     recoveryBanner: null,
     emergencyStopReport: null,
     yoloFlips: {},
@@ -534,20 +590,50 @@ function createInitialData(): SessionStoreData {
     ownerRoutes: {},
     ownersChecked: {},
     ownerRouteRefusal: null,
+    cardMoves: {},
+    cardDiff: null,
   };
 }
 
+/**
+ * `answer` as the store keeps it. Only the session read (`GET /api/sessions/{id}`) fills the
+ * active nodes and a turn's card progress; every other answer (the list, create, a check
+ * answer, the breakpoint routes) carries the session without them, so the last read's values
+ * stay until the next read.
+ */
+function keepReadValues(previous: Session | undefined, answer: Session): Session {
+  if (previous === undefined) return answer;
+  const progress = new Map(previous.turns.flatMap((t) => (t.card_progress != null ? [[t.id, t.card_progress] as const] : [])));
+  return {
+    ...answer,
+    ...(answer.active_nodes == null && previous.active_nodes != null ? { active_nodes: previous.active_nodes } : {}),
+    turns: answer.turns.map((t) => {
+      const kept = t.card_progress == null ? progress.get(t.id) : undefined;
+      return kept === undefined ? t : { ...t, card_progress: kept };
+    }),
+  };
+}
+
+/** Puts an answer other than the session read into the list (see `keepReadValues`). */
 function upsertSessionInList(
   sessions: readonly Session[],
   updated: Session,
 ): readonly Session[] {
-  const exists = sessions.some((session) => session.id === updated.id);
-  if (!exists) {
+  const previous = sessions.find((session) => session.id === updated.id);
+  if (previous === undefined) {
     return [updated, ...sessions];
   }
-  return sessions.map((session) =>
-    session.id === updated.id ? updated : session,
-  );
+  const kept = keepReadValues(previous, updated);
+  return sessions.map((session) => (session.id === updated.id ? kept : session));
+}
+
+/**
+ * Puts a session read into the list as it is: the read is the one source of its derived values.
+ * The read leaves the active nodes out when no node works, so a read without them means none.
+ */
+function putSessionRead(sessions: readonly Session[], answer: Session): readonly Session[] {
+  const fresh: Session = { ...answer, active_nodes: answer.active_nodes ?? [] };
+  return sessions.some((s) => s.id === fresh.id) ? sessions.map((s) => (s.id === fresh.id ? fresh : s)) : [fresh, ...sessions];
 }
 
 function findNextActiveTurnId(turns: readonly SessionTurn[]): TurnId | null {
@@ -737,12 +823,12 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ loading: true, errorMessage: null });
       try {
         const fetched = await activeClient.listSessions(projectId);
-        set({
-          sessions: fetched,
+        set((state) => ({
+          sessions: fetched.map((s) => keepReadValues(state.sessions.find((p) => p.id === s.id), s)),
           loading: false,
           errorMessage: null,
-        });
-        return fetched;
+        }));
+        return get().sessions;
       } catch (err: unknown) {
         set({
           loading: false,
@@ -900,7 +986,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             }));
             if (busy && activeClient !== undefined) {
               const fresh = await activeClient.getSession(sessionId).catch(() => null);
-              if (fresh !== null) set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+              if (fresh !== null) set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
             }
             // The queue goes on: a switch clicked meanwhile is sent now, on top of the session
             // as it is.
@@ -1364,7 +1450,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           return updated;
         } catch (err: unknown) {
           if (err instanceof Spec002ApiError) {
-            set({ errorMessage: err.detail });
+            set({ errorMessage: refusalSentence(err) });
             return null;
           }
         }
@@ -1385,6 +1471,38 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: upsertSessionInList(state.sessions, updated),
       }));
       return updated;
+    },
+
+    async returnCard(sessionId: SessionId, cardId: CardId, comment: string | null, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active === null) {
+        // No daemon: only the board changes, as the daemon's rule for a session without a flow.
+        const target = get().sessions.find((s) => s.id === sessionId);
+        if (target === undefined) return null;
+        const cards = target.cards.map((c) => (c.id === cardId ? { ...c, column: 'Backlog' as const, column_entered_at_utc_ms: Date.now() } : c));
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, { ...target, cards }) }));
+        return null;
+      }
+      if (active.returnSessionCard === undefined) return 'Returning a card needs the Prometheon daemon.';
+      try {
+        const saved = await active.returnSessionCard(sessionId, cardId, comment);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalSentence(err);
+      }
+    },
+
+    async retryCardMerge(sessionId: SessionId, cardId: CardId, client?: Spec003ApiClient): Promise<string | null> {
+      const active = client ?? get().client;
+      if (active?.retryCardMerge === undefined) return 'Trying a merge again needs the Prometheon daemon.';
+      try {
+        const saved = await active.retryCardMerge(sessionId, cardId);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalSentence(err);
+      }
     },
 
     async syncTurnCards(
@@ -1493,60 +1611,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             }
             return;
           }
-          if (item.card_code !== null && item.card_code !== undefined) {
-            const card = session.cards.find(
-              (c) => c.code === item.card_code,
-            );
-            if (
-              card !== undefined &&
-              (decision === 'approve' || decision === 'continue')
-            ) {
-              const updatedSession = await get().updateCard(
-                session.id,
-                card.id,
-                { column: 'Done' },
-                client,
-              );
-              // If the session also has a WaitingForYou human-gate turn and no review/blocked cards remain, advance the gate turn.
-              if (updatedSession !== null) {
-                const hasMoreGateCards = updatedSession.cards.some(
-                  (c) => c.column === 'HumanReview' || c.column === 'Blocked',
-                );
-                const waitingGateTurn = updatedSession.turns.find(
-                  (t) => t.status === 'WaitingForYou' && t.human_gate,
-                );
-                if (!hasMoreGateCards && waitingGateTurn !== undefined) {
-                  await get().executeOrAdvanceTurn(
-                    updatedSession.id,
-                    waitingGateTurn.id,
-                    null,
-                    client,
-                  );
-                }
-              }
-            }
-          }
-          return;
-        }
-        case 'BlockedCard': {
-          if (item.card_code !== null && item.card_code !== undefined) {
-            const card = session.cards.find(
-              (c) => c.code === item.card_code,
-            );
-            if (
-              card !== undefined &&
-              (decision === 'unblock' ||
-                decision === 'retry' ||
-                decision === 'continue')
-            ) {
-              await get().updateCard(
-                session.id,
-                card.id,
-                { column: 'InProgress' },
-                client,
-              );
-            }
-          }
+          // A card is approved only at its gate, handled above; with none open nothing waits on it.
+          if (item.card_code !== null && item.card_code !== undefined) set({ errorMessage: `Nothing waits for your approval on ${item.card_code} now.` });
           return;
         }
         case 'FailedTurn': {
@@ -1580,6 +1646,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           }
           return;
         }
+        // A blocked card is answered on the Board, which knows why it is blocked.
+        case 'BlockedCard':
         case 'QuotaWarning':
         case 'ModelRemoved':
         case 'BreakpointReached':
@@ -1607,7 +1675,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       try {
         await activeClient.retrySessionTurn(sessionId, turnId);
         const fresh = await activeClient.getSession(sessionId);
-        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
         return true;
       } catch (err: unknown) {
         set({ errorMessage: extractErrorMessage(err) });
@@ -1690,6 +1758,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
       let refreshing = false;
       let again = false;
+      let refreshQueued = false;
       const refresh = async (): Promise<void> => {
         if (refreshing) {
           again = true;
@@ -1700,15 +1769,29 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
           do {
             again = false;
             const fresh = await client.getSession(sessionId);
-            set((state) => ({
-              sessions: state.sessions.map((s) => (s.id === fresh.id ? fresh : s)),
-            }));
+            set((state) => (state.sessions.some((s) => s.id === fresh.id) ? { sessions: putSessionRead(state.sessions, fresh) } : {}));
           } while (again);
         } catch (err: unknown) {
+          // The session stays as last read; the reason shows, as a lasting failure would otherwise go unseen.
           set({ errorMessage: extractErrorMessage(err) });
         } finally {
           refreshing = false;
         }
+      };
+      // Every event of one frame (a burst of card moves, a step's run starting) makes one read.
+      const queueRefresh = (): void => {
+        if (refreshQueued) return;
+        refreshQueued = true;
+        nextFrame(() => {
+          refreshQueued = false;
+          void refresh();
+        });
+      };
+      let pendingMoves: Readonly<Record<CardId, CardMove>> | null = null;
+      const flushMoves = (): void => {
+        const batch = pendingMoves;
+        pendingMoves = null;
+        if (batch !== null) set((state) => ({ cardMoves: { ...state.cardMoves, [sessionId]: { ...state.cardMoves[sessionId], ...batch } } }));
       };
       const stop = client.connectSessionEvents(sessionId, {
         onEvent: (frame) => {
@@ -1731,9 +1814,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
               },
             }));
           }
+          // The log read again on connect brings many moves: they reach the Board together, once a frame.
+          const moved = frame.cardMoved;
+          if (moved !== undefined) {
+            if (pendingMoves === null) nextFrame(flushMoves);
+            pendingMoves = { ...pendingMoves, [moved.cardId]: moved };
+          }
           // A move in line changes nothing else of the session; every other event may.
           if (frame.type === 'node_queue_updated') return;
-          void refresh();
+          queueRefresh();
           if (frame.type.startsWith('breakpoint_') || frame.type === 'session_finished') void get().loadHeldBreakpoints(sessionId, client);
           if (ATTENTION_EVENT_TYPES.has(frame.type)) void get().loadGates(client);
           if (DELIVERY_EVENT_TYPES.has(frame.type) && get().deliveries[sessionId] !== undefined) void get().loadDeliveryStatus(sessionId, client);
@@ -1767,36 +1856,55 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       }
     },
 
-    async decideGate(gate: OpenGate, decision: GateDecision, client?: Spec003ApiClient): Promise<boolean> {
+    async decideGate(
+      gate: OpenGate,
+      decision: GateDecision,
+      client?: Spec003ApiClient,
+      options?: { readonly confirmOpenComments?: boolean | undefined },
+    ): Promise<boolean> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient?.decideGate === undefined || activeClient.selectGateCards === undefined) {
-        set({ errorMessage: 'Deciding a gate needs the Prometheon daemon.' });
+        const msg = 'Deciding a gate needs the Prometheon daemon.';
+        set({ errorMessage: msg, lastGateError: msg, lastGateConflictReason: null });
         return false;
       }
-      set({ errorMessage: null, gateNotice: null });
+      set({ errorMessage: null, gateNotice: null, lastGateError: null, lastGateConflictReason: null });
       const expected_version = gate.version;
       let ok = true;
+      let keepOpen = false;
       try {
         if (decision.decision === 'select') {
           await activeClient.selectGateCards(gate.session_id, gate.gate_id, { expected_version, card_ids: decision.item_ids });
         } else {
-          await activeClient.decideGate(gate.session_id, gate.gate_id, { expected_version, decision });
+          const req: GateDecisionRequest = options?.confirmOpenComments === true
+            ? { expected_version, decision, confirm_open_comments: true }
+            : { expected_version, decision };
+          await activeClient.decideGate(gate.session_id, gate.gate_id, req);
         }
       } catch (err: unknown) {
         ok = false;
         if (!(err instanceof GateConflictError) || err.conflict.reason === 'wrong_kind') {
-          set({ errorMessage: extractErrorMessage(err) });
+          const msg = extractErrorMessage(err);
+          set({
+            errorMessage: msg,
+            lastGateError: msg,
+            lastGateConflictReason: err instanceof GateConflictError ? err.conflict.reason : null,
+          });
           return false;
         }
-        if (err.conflict.reason === 'stale') {
-          set({ gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } });
-        }
+        const stale = err.conflict.reason === 'stale';
+        keepOpen = stale || err.conflict.reason === 'open_comments';
+        set({
+          lastGateError: err.conflict.error,
+          lastGateConflictReason: err.conflict.reason,
+          ...(stale ? { gateNotice: { gateId: gate.gate_id, text: 'This decision changed while you were looking; here it is again.' } } : {}),
+        });
       }
-      set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
+      if (!keepOpen) set((state) => ({ gates: (state.gates ?? []).filter((g) => g.gate_id !== gate.gate_id) }));
       await get().loadGates(activeClient);
       try {
         const fresh = await activeClient.getSession(gate.session_id);
-        set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+        set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
       } catch (err: unknown) {
         set({ errorMessage: extractErrorMessage(err) });
       }
@@ -1805,6 +1913,18 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
 
     clearGateNotice(): void {
       set({ gateNotice: null });
+    },
+
+    openCardDiff(sessionId: SessionId, cardId: CardId): void {
+      set({ cardDiff: { sessionId, cardId, expanded: false } });
+    },
+
+    expandCardDiff(expanded: boolean): void {
+      set((state) => (state.cardDiff === null ? {} : { cardDiff: { ...state.cardDiff, expanded } }));
+    },
+
+    closeCardDiff(): void {
+      set({ cardDiff: null });
     },
 
     async recoveryAction(action: RecoveryAction, client?: RecoveryClient): Promise<string | null> {
@@ -1983,7 +2103,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       if (client !== null) {
         // The take-back happened: a failed read here only leaves the old board until the next event.
         await client.getSession(sessionId).then((fresh) => {
-          set((state) => ({ sessions: upsertSessionInList(state.sessions, fresh) }));
+          set((state) => ({ sessions: putSessionRead(state.sessions, fresh) }));
         }).catch(() => undefined);
         if (client.getDeliveryStatus !== undefined) await get().loadDeliveryStatus(sessionId, client);
       }

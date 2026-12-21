@@ -5,14 +5,14 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, ContextMode, ConversationMode, FlowGraph, FlowNode, HarnessDetection,
-    HarnessId, HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType,
-    PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError,
-    is_safe_relative_path,
+    AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FlowEdge, FlowGraph, FlowNode,
+    FlowValue, HarnessDetection, HarnessId, HarnessRegistry, NodeId, NodeKind, OutputKind,
+    OverrideLayer, PortDataType, PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions,
+    ValidationError, is_safe_relative_path, ports,
 };
 use serde::Deserialize;
 
-use crate::project_rules::render_template_with_lookup;
+use crate::project_rules::{HANDED_BACK_SLOT, render_template_with_lookup};
 
 /// The program a harness runs as: the absolute path detection found for it, and only when
 /// detection says it is installed. The one rule for every CLI the daemon starts (flow nodes,
@@ -199,6 +199,123 @@ pub fn ensure_prompt_input_placeholder(
     }
 }
 
+/// Appends after a blank line the placeholder of the text input port of `node` that another
+/// node hands text to when `template` does not name it: a connection the author drew always
+/// reaches the prompt, also when the prompt names `brief` or `requirement`. The text is never
+/// put in twice: the prompt port's text already fills a named `brief` or `requirement` that
+/// `vars`, the node's static variables, does not set
+/// ([`crate::project_rules::node_prompt_variables`]); and a connection from the Start node does
+/// not count, nor one from the flow's own text input while the prompt names a brief that is
+/// set: an Input the author placed (it carries its media kind, which an Input standing in for
+/// an earlier step's output does not), or one whose text is that brief. A port is judged by its
+/// last forward connection, whose value a run keeps. An empty template stays empty. The binder
+/// applies it, and a session again once its own brief is in `vars`. Not guarded: when the
+/// handing node is skipped at run time the port falls back to an earlier connection's value,
+/// which may be the brief again (a flow with conditional edges).
+#[must_use]
+pub fn with_handed_text_slot(
+    graph: &FlowGraph,
+    node: &FlowNode,
+    template: &str,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    let mut named: Vec<String> = Vec::new();
+    let _ = render_template_with_lookup(template, |key| {
+        named.push(key.to_owned());
+        None
+    });
+    let names = |key: &str| named.iter().any(|k| k == key);
+    let briefs: Vec<&str> = (["brief", "requirement"].iter())
+        .filter(|key| names(key))
+        .filter_map(|key| vars.get(*key).map(|v| v.trim()))
+        .filter(|v| !v.is_empty())
+        .collect();
+    let authored =
+        |src: &FlowNode| (src.ui_meta.as_ref()).is_some_and(|m| m.input_media_kind.is_some());
+    let already_shown = |src: &FlowNode| match &src.kind {
+        NodeKind::Start {} => true,
+        NodeKind::Input {
+            value: FlowValue::Text(text),
+        } => !briefs.is_empty() && (authored(src) || briefs.contains(&text.trim())),
+        NodeKind::Input { .. }
+        | NodeKind::Agent { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. }
+        | NodeKind::End {} => false,
+    };
+    // A run keeps the last value delivered on a port, by the order of the forward edges.
+    let handed = (node.inputs.iter())
+        .filter(|port| port.data_type == PortDataType::Text)
+        .find(|port| {
+            (graph.edges.iter())
+                .rfind(|e| {
+                    e.kind == EdgeKind::Forward
+                        && e.target_node == node.id
+                        && e.target_port == port.id
+                })
+                .is_some_and(|edge| {
+                    (graph.nodes.iter())
+                        .any(|src| src.id == edge.source_node && !already_shown(src))
+                })
+        });
+    let Some(port) = handed.map(|p| p.id.as_str()) else {
+        return template.to_owned();
+    };
+    let fills_named = port == ports::HARNESS_IN_PROMPT
+        && ["brief", "requirement"]
+            .iter()
+            .any(|key| names(key) && !vars.contains_key(*key));
+    if names(port) || fills_named || template.trim().is_empty() {
+        template.to_owned()
+    } else {
+        format!("{}\n\n{{{{{port}}}}}", template.trim_end())
+    }
+}
+
+/// Gives `template` a slot for each input port of `node`, other than a Text port (which
+/// [`with_handed_text_slot`] serves), that a loop's continue output feeds, when the template
+/// names no slot for that port; the slot follows the template as it is, with no blank line of
+/// its own (a `LoopBack` edge only ever reaches a loop controller, see the validator). Each slot's static variable is set empty in `vars`, so it shows nothing until a
+/// check's answer comes back: from round 2 the port's value follows under one heading
+/// ([`crate::project_rules::node_prompt_variables`], [`crate::project_rules::render_node_prompt`]).
+/// Applying it again adds nothing. An empty template stays empty.
+#[must_use]
+pub fn with_handed_back_slots(
+    graph: &FlowGraph,
+    node: &FlowNode,
+    template: &str,
+    vars: &mut BTreeMap<String, String>,
+) -> String {
+    let mut named: Vec<String> = Vec::new();
+    let _ = render_template_with_lookup(template, |key| {
+        named.push(key.to_owned());
+        None
+    });
+    let from_loop = |edge: &FlowEdge| {
+        edge.source_port.as_str() == ports::LOOP_CONTINUE
+            && (graph.nodes.iter()).any(|src| {
+                src.id == edge.source_node && matches!(src.kind, NodeKind::LoopController { .. })
+            })
+    };
+    let mut out = template.to_owned();
+    for port in node
+        .inputs
+        .iter()
+        .filter(|p| p.data_type != PortDataType::Text)
+    {
+        let (port, slot) = (port.id.as_str(), format!("{HANDED_BACK_SLOT}{}", port.id));
+        let fed = (graph.edges.iter())
+            .any(|e| e.target_node == node.id && e.target_port.as_str() == port && from_loop(e));
+        if fed && !template.trim().is_empty() && !named.iter().any(|k| k == port || *k == slot) {
+            out.push_str(&format!("{{{{{slot}}}}}"));
+            vars.insert(slot, String::new());
+        }
+    }
+    out
+}
+
 fn incoming_text_port<'a>(graph: &'a FlowGraph, node: &'a FlowNode) -> Option<&'a str> {
     node.inputs
         .iter()
@@ -356,13 +473,20 @@ pub fn bind_agent_nodes(
                 };
                 let cmd = harness.build_invocation(&invocation);
 
-                let prompt_template = ensure_prompt_input_placeholder(
-                    &resolved.main_prompt,
-                    &node.inputs,
-                    incoming_text_port(graph, node),
-                    has_brief,
+                let prompt_template = with_handed_text_slot(
+                    graph,
+                    node,
+                    &ensure_prompt_input_placeholder(
+                        &resolved.main_prompt,
+                        &node.inputs,
+                        incoming_text_port(graph, node),
+                        has_brief,
+                    ),
+                    static_vars,
                 );
                 let mut node_static_vars = static_vars.clone();
+                let prompt_template =
+                    with_handed_back_slots(graph, node, &prompt_template, &mut node_static_vars);
                 node_static_vars.insert("max_iterations".to_owned(), max_iterations_str);
 
                 let env =
@@ -846,6 +970,349 @@ mod tests {
         }
     }
 
+    /// Start, a text input ("Ship it") as a session's step stands in for an earlier output, an
+    /// architect, a checker whose prompt port the edges named by their source feed, and a text
+    /// input the author placed ("Launch value").
+    fn handoff_graph(sources: &[&str]) -> FlowGraph {
+        let mk = |id: &str, kind: NodeKind| {
+            let (inputs, outputs) = default_ports_for_kind(&kind);
+            let (id, label) = (NodeId::from(id), id.to_owned());
+            let position = NodePosition::default();
+            FlowNode {
+                id,
+                label,
+                position,
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }
+        };
+        let agent = || NodeKind::Agent {
+            agent_id: None,
+            overrides: None,
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        let text = FlowValue::Text("Ship it".to_owned());
+        let launch = FlowValue::Text("Launch value".to_owned());
+        let edges = (sources.iter())
+            .map(|src| FlowEdge {
+                id: format!("e_{src}"),
+                source_node: NodeId::from(*src),
+                source_port: PortId::from("out"),
+                target_node: NodeId::from("check"),
+                target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+                kind: EdgeKind::Forward,
+                interaction: None,
+                when: None,
+                is_default: None,
+                fan_out: None,
+                handoff_mode: None,
+            })
+            .collect();
+        FlowGraph {
+            id: FlowId::from("flw_handoff"),
+            name: "Handoff".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                mk("start", NodeKind::Start {}),
+                mk("input", NodeKind::Input { value: text }),
+                mk("arch", agent()),
+                mk("check", agent()),
+                FlowNode {
+                    ui_meta: Some(FlowNodeUiMeta {
+                        input_media_kind: Some(flow_contracts::FlowInputMediaKind::Text),
+                        ..FlowNodeUiMeta::default()
+                    }),
+                    ..mk("authored", NodeKind::Input { value: launch })
+                },
+            ],
+            edges,
+            ui_meta: None,
+        }
+    }
+
+    #[test]
+    fn a_text_handed_on_a_port_reaches_a_prompt_that_names_the_brief_and_never_twice() {
+        let slot = "Check it. {{brief}}\n\n{{prompt}}";
+        let cases: &[(&str, &[&str], Option<&str>, &str)] = &[
+            ("Check it. {{brief}}", &["arch"], Some("Ship it"), slot),
+            (
+                "Audit {{ requirement }}",
+                &["start", "arch"],
+                Some("Ship it"),
+                "Audit {{ requirement }}",
+            ),
+            (
+                "Check {{prompt}}, {{brief}}",
+                &["arch"],
+                Some("Ship it"),
+                "Check {{prompt}}, {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["arch"],
+                None,
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["input"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["start"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            ("Check it. {{brief}}", &["input"], Some("Other"), slot),
+            (
+                "Check it. {{brief}}",
+                &["arch", "input"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["input", "arch"],
+                Some("Ship it"),
+                slot,
+            ),
+            (
+                "Check it. {{brief}}",
+                &["arch", "start"],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+            (
+                "Check it. {{brief}}",
+                &["authored"],
+                Some("Other"),
+                "Check it. {{brief}}",
+            ),
+            ("", &["arch"], Some("Ship it"), ""),
+            (
+                "Check it. {{brief}}",
+                &[],
+                Some("Ship it"),
+                "Check it. {{brief}}",
+            ),
+        ];
+        for &(raw, sources, brief, expected) in cases {
+            let graph = handoff_graph(sources);
+            let statics = brief.map(|b| BTreeMap::from([("brief".to_owned(), b.to_owned())]));
+            let vars = statics.clone().unwrap_or_default();
+            let got = with_handed_text_slot(&graph, &graph.nodes[3], raw, &vars);
+            assert_eq!(
+                got, expected,
+                "case {raw:?} from {sources:?} brief={brief:?}"
+            );
+            // What the CLI is given holds the brief and the handed text at most once each.
+            let handed = (sources.last())
+                .map(|src| match *src {
+                    "arch" => "ARCH-1",
+                    "authored" => "Launch value",
+                    "start" => "start",
+                    _ => "Ship it",
+                })
+                .unwrap_or_default();
+            let inputs = (!sources.is_empty()).then(|| {
+                (
+                    PortId::from(ports::HARNESS_IN_PROMPT),
+                    FlowValue::Text(handed.into()),
+                )
+            });
+            let inputs: BTreeMap<_, _> = inputs.into_iter().collect();
+            let vars = crate::project_rules::node_prompt_variables(statics.as_ref(), &inputs);
+            let shown = crate::project_rules::render_node_prompt(&got, &vars);
+            for text in ["Ship it", "ARCH-1", "Other", "Launch value"] {
+                assert!(shown.matches(text).count() <= 1, "{text} twice: {shown:?}");
+            }
+            assert_eq!(
+                shown.contains("ARCH-1"),
+                sources.last() == Some(&"arch"),
+                "{shown:?}"
+            );
+            assert!(!shown.contains("start"), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_skip_on_the_handed_port_leaves_nothing_in_the_prompt() {
+        let statics = BTreeMap::from([("brief".to_owned(), "Ship it".to_owned())]);
+        let inputs = BTreeMap::from([(PortId::from(ports::HARNESS_IN_PROMPT), FlowValue::Skip)]);
+        let vars = crate::project_rules::node_prompt_variables(Some(&statics), &inputs);
+        for (template, expected) in [
+            ("Check it. {{brief}}\n\n{{prompt}}", "Check it. Ship it"),
+            (
+                "{{prompt}}\r\n\r\n  Check it. {{brief}}  ",
+                "  Check it. Ship it  ",
+            ),
+        ] {
+            let shown = crate::project_rules::render_node_prompt(template, &vars);
+            assert_eq!(shown, expected);
+        }
+    }
+
+    #[test]
+    fn a_value_a_loop_hands_back_gets_one_slot_shown_only_from_round_two() {
+        let slot = "Check it. {{brief}}{{handed_back.feedback}}";
+        let fwd = EdgeKind::Forward;
+        let (feedback, prompt) = (ports::HARNESS_IN_FEEDBACK, ports::HARNESS_IN_PROMPT);
+        let text_slot = "Check it. {{brief}}\n\n{{prompt}}";
+        type Edge<'a> = (&'a str, &'a str, &'a str, EdgeKind);
+        // Template, edges, whether the binder's pass knows the brief, prompt after both passes.
+        let cases: &[(&str, &[Edge], bool, &str)] = &[
+            // An Any port the loop's continue output feeds, also after a route into it.
+            (
+                "Check it. {{brief}}",
+                &[
+                    ("arch", "out", feedback, fwd),
+                    ("rounds", ports::LOOP_CONTINUE, feedback, fwd),
+                ],
+                true,
+                slot,
+            ),
+            // A Text port the loop feeds is as before: one slot from the text rule, also when
+            // only the session's pass knows the brief.
+            (
+                "Check it. {{brief}}",
+                &[("rounds", ports::LOOP_CONTINUE, prompt, fwd)],
+                true,
+                text_slot,
+            ),
+            (
+                "Check it. {{brief}}",
+                &[("rounds", ports::LOOP_CONTINUE, prompt, fwd)],
+                false,
+                text_slot,
+            ),
+            (
+                "Fix [{{ feedback }}]",
+                &[("rounds", ports::LOOP_CONTINUE, feedback, fwd)],
+                true,
+                "Fix [{{ feedback }}]",
+            ),
+            // No loop hands anything back on the port.
+            (
+                "Check it. {{brief}}",
+                &[
+                    ("arch", "out", feedback, fwd),
+                    ("rounds", ports::LOOP_EXIT, feedback, fwd),
+                ],
+                true,
+                "Check it. {{brief}}",
+            ),
+            (
+                "",
+                &[("rounds", ports::LOOP_CONTINUE, feedback, fwd)],
+                true,
+                "",
+            ),
+        ];
+        let mut graph = handoff_graph(&[]);
+        let policy = LoopPolicy {
+            max_iterations: nz(3),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+            exit_when: None,
+        };
+        let kind = NodeKind::LoopController { policy };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        graph.nodes.push(FlowNode {
+            id: NodeId::from("rounds"),
+            label: "rounds".to_owned(),
+            position: NodePosition::default(),
+            kind,
+            inputs,
+            outputs,
+            ui_meta: None,
+        });
+        for &(raw, edges, knows_brief, expected) in cases {
+            graph.edges = (edges.iter().enumerate())
+                .map(|(i, (src, src_port, port, kind))| FlowEdge {
+                    id: format!("e{i}"),
+                    source_node: NodeId::from(*src),
+                    source_port: PortId::from(*src_port),
+                    target_node: NodeId::from("check"),
+                    target_port: PortId::from(*port),
+                    kind: *kind,
+                    interaction: None,
+                    when: None,
+                    is_default: None,
+                    fan_out: None,
+                    handoff_mode: None,
+                })
+                .collect();
+            let check = &graph.nodes[3];
+            let mut vars = BTreeMap::new();
+            if knows_brief {
+                vars.insert("brief".to_owned(), "Ship it".to_owned());
+            }
+            let text = with_handed_text_slot(&graph, check, raw, &vars);
+            let bound = with_handed_back_slots(&graph, check, &text, &mut vars);
+            // The session's pass, with its brief, then once more: nothing more.
+            vars.insert("brief".to_owned(), "Ship it".to_owned());
+            let mut got = bound;
+            for _ in 0..2 {
+                let text = with_handed_text_slot(&graph, check, &got, &vars);
+                got = with_handed_back_slots(&graph, check, &text, &mut vars);
+                assert_eq!(got, expected, "case {raw:?} {edges:?} brief={knows_brief}");
+            }
+            assert_eq!(vars.contains_key("handed_back.feedback"), got == slot);
+            // Round 1 of a Text port shows the loop's start value, as before.
+            if got == text_slot {
+                let port = PortId::from(prompt);
+                let inputs = BTreeMap::from([(port, FlowValue::Text("Plan".into()))]);
+                let mut shown = crate::project_rules::node_prompt_variables(Some(&vars), &inputs);
+                shown.insert("iteration", "1".to_owned());
+                let shown = crate::project_rules::render_node_prompt(&got, &shown);
+                assert_eq!(shown, "Check it. Ship it\n\nPlan");
+            }
+        }
+
+        // Round 1 holds the loop's start value: no heading and no empty line. From round 2 the
+        // value follows under its heading, a text as it is and anything else as compact JSON.
+        let statics = BTreeMap::from([
+            ("brief".to_owned(), "Ship it".to_owned()),
+            ("handed_back.feedback".to_owned(), String::new()),
+        ]);
+        let heading = "Check it. Ship it\n\n## What the check of the last round found\n";
+        let json = serde_json::json!({"approved": false, "finding": "No test."});
+        for (round, value, expected) in [
+            (
+                "1",
+                Some(FlowValue::Text("Plan".into())),
+                "Check it. Ship it".to_owned(),
+            ),
+            ("2", None, "Check it. Ship it".to_owned()),
+            ("2", Some(FlowValue::Skip), "Check it. Ship it".to_owned()),
+            (
+                "2",
+                Some(FlowValue::Text(" rejected\nNo test.\n".into())),
+                format!("{heading}rejected\nNo test."),
+            ),
+            (
+                "3",
+                Some(FlowValue::Json(json)),
+                format!("{heading}{{\"approved\":false,\"finding\":\"No test.\"}}"),
+            ),
+        ] {
+            let port = PortId::from(ports::HARNESS_IN_FEEDBACK);
+            let inputs: BTreeMap<_, _> = value.clone().map(|v| (port, v)).into_iter().collect();
+            let mut vars = crate::project_rules::node_prompt_variables(Some(&statics), &inputs);
+            vars.insert("iteration", round.to_owned());
+            let shown = crate::project_rules::render_node_prompt(slot, &vars);
+            assert_eq!(shown, expected, "round {round} {value:?}");
+        }
+    }
+
     #[test]
     fn incoming_text_port_skips_start_edges_and_falls_back_to_brief_or_nothing() {
         let profile = base_profile("agt_pm", "FakeCli");
@@ -1276,8 +1743,11 @@ mod tests {
         else {
             panic!("expected successful bind");
         };
-        let expected = [(2, "2"), (3, "5"), (4, "")];
-        for (idx, want_max) in expected {
+        // The member the outer loop's continue output feeds gets the slot for what it hands back.
+        let audit = "Audit {{iteration}} of {{max_iterations}}: {{brief}}";
+        let handed = format!("{audit}{{{{handed_back.feedback}}}}");
+        let expected = [(2, "2", audit), (3, "5", handed.as_str()), (4, "", audit)];
+        for (idx, want_max, want_prompt) in expected {
             assert!(
                 matches!(
                     &bound.nodes[idx].kind,
@@ -1285,7 +1755,7 @@ mod tests {
                         prompt_template,
                         static_vars: Some(sv),
                         ..
-                    } if prompt_template == "Audit {{iteration}} of {{max_iterations}}: {{brief}}"
+                    } if prompt_template == want_prompt
                         && sv.get("max_iterations").map(String::as_str) == Some(want_max)
                         && sv.get("brief").map(String::as_str) == Some("Ship safely")
                 ),

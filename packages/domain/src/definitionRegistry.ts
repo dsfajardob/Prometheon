@@ -4,6 +4,7 @@ import type {
   AgentProfile,
   CommitAuthorMode,
   DeliveryPolicy,
+  FallbackEntry,
   FlowConfigFile,
   FlowGraph,
   HarnessCommandDef,
@@ -13,8 +14,10 @@ import type {
   HarnessId,
   HarnessModelDef,
   EstimateRange,
+  LoopGuardConfig,
   SizeEstimateDefault,
   OutputContract,
+  PluginOverride,
   SessionTemplateConfigFile,
   SessionTemplateDocument,
   SessionTemplateTurnDef,
@@ -208,6 +211,50 @@ function cloneOutputContract(contract: OutputContract): OutputContract {
   }
 }
 
+function cloneFallbackEntry(entry: FallbackEntry): FallbackEntry {
+  return {
+    harness_id: entry.harness_id,
+    model: entry.model,
+    ...(entry.effort != null ? { effort: entry.effort } : {}),
+  };
+}
+
+function clonePluginOverride(override: PluginOverride): PluginOverride {
+  let settings: Record<string, Value> | undefined;
+  if (override.settings != null) {
+    settings = {};
+    for (const [key, entry] of Object.entries(override.settings)) {
+      settings[key] = cloneJsonValue(entry);
+    }
+  }
+  return {
+    ...(override.enabled != null ? { enabled: override.enabled } : {}),
+    ...(settings !== undefined ? { settings } : {}),
+    ...(override.context_providers != null
+      ? { context_providers: [...override.context_providers] }
+      : {}),
+  };
+}
+
+function clonePluginOverrides(
+  plugins: Readonly<Record<string, PluginOverride>>,
+): Record<string, PluginOverride> {
+  const cloned: Record<string, PluginOverride> = {};
+  for (const [id, override] of Object.entries(plugins)) {
+    cloned[id] = clonePluginOverride(override);
+  }
+  return cloned;
+}
+
+function cloneLoopGuard(loopGuard: LoopGuardConfig): LoopGuardConfig {
+  return {
+    ...(loopGuard.enabled !== undefined ? { enabled: loopGuard.enabled } : {}),
+    ...(loopGuard.repeat_threshold !== undefined
+      ? { repeat_threshold: loopGuard.repeat_threshold }
+      : {}),
+  };
+}
+
 export function agentConfigFileToProfile(
   config: AgentConfigFile,
   tsMs: number = Date.now(),
@@ -247,16 +294,25 @@ export function agentConfigFileToProfile(
       archived: false,
       icon_glyph: config.icon_glyph ?? deriveIconGlyph(config.name),
       icon_color: config.icon_color ?? null,
+      // As the daemon reads a file (`agent_profile_from_config_file`): its own value, false when missing.
       brain_write: config.brain_write ?? false,
       stop_on_repeat: true,
       fallback_models: [...config.fallback_models],
       fallback_when_judging: config.fallback_when_judging,
+      ...(config.fallbacks != null
+        ? { fallbacks: config.fallbacks.map(cloneFallbackEntry) }
+        : {}),
       quota_windows: [],
       backing_kind: backingKind,
       harness_class: config.harness_class,
       config_file_path: isRawCli ? null : `agents/${config.agent_id}.json`,
       capabilities: [...config.capabilities],
+      ...(config.context_mode != null ? { context_mode: config.context_mode } : {}),
+      ...(config.env_names != null ? { env_names: [...config.env_names] } : {}),
+      ...(config.sort_index != null ? { sort_index: config.sort_index } : {}),
+      ...(config.plugins != null ? { plugins: clonePluginOverrides(config.plugins) } : {}),
     },
+    ...(config.loop_guard != null ? { loop_guard: cloneLoopGuard(config.loop_guard) } : {}),
     created_at_utc_ms: tsMs,
     updated_at_utc_ms: tsMs,
   };
@@ -997,6 +1053,9 @@ export function parseSessionTemplateConfigFile(
     turns: expectArray(rec['turns'], `${field}.turns`).map((item, idx) =>
       parseSessionTemplateTurnDef(item, `${field}.turns[${String(idx)}]`),
     ),
+    ...(rec['sort_index'] !== undefined
+      ? { sort_index: expectNullableNumber(rec['sort_index'], `${field}.sort_index`) }
+      : {}),
   };
 }
 
@@ -1438,6 +1497,9 @@ function buildExportableAgentConfigFile(
     },
     fallback_models: [...(agent.ui_meta?.fallback_models ?? [])],
     fallback_when_judging: agent.ui_meta?.fallback_when_judging ?? false,
+    ...(agent.ui_meta?.fallbacks != null
+      ? { fallbacks: agent.ui_meta.fallbacks.map(cloneFallbackEntry) }
+      : {}),
     capabilities,
     budgets: {
       timeout_secs: agent.budgets.timeout_secs,
@@ -1449,6 +1511,16 @@ function buildExportableAgentConfigFile(
       : {}),
     ...(agent.ui_meta?.icon_color !== undefined
       ? { icon_color: agent.ui_meta.icon_color }
+      : {}),
+    // As the daemon's export writes them: each only when set, `brain_write` only when true,
+    // `env_names` as variable names only.
+    ...(agent.ui_meta?.context_mode != null ? { context_mode: agent.ui_meta.context_mode } : {}),
+    ...(agent.ui_meta?.env_names != null ? { env_names: [...agent.ui_meta.env_names] } : {}),
+    ...(agent.ui_meta?.sort_index != null ? { sort_index: agent.ui_meta.sort_index } : {}),
+    ...(agent.ui_meta?.brain_write === true ? { brain_write: true } : {}),
+    ...(agent.loop_guard != null ? { loop_guard: cloneLoopGuard(agent.loop_guard) } : {}),
+    ...(agent.ui_meta?.plugins != null
+      ? { plugins: clonePluginOverrides(agent.ui_meta.plugins) }
       : {}),
   };
 }

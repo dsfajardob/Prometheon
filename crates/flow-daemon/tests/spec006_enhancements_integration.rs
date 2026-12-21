@@ -1250,141 +1250,61 @@ async fn test_3_session_templates_structured_card_sync_wave_deps_and_isolation()
         1
     );
 
-    // 6. Attempting to move C-2 to InProgress while C-1 is Backlog returns 409 Conflict naming C-1.
-    let (conflict_status, conflict_err): (_, ApiErrorEnvelope) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", session_a.id, c2_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::InProgress),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(conflict_status, StatusCode::CONFLICT);
-    assert!(conflict_err.detail.contains("C-1"));
-
-    // 7. Move C-1 -> HumanReview -> InProgress (increments sent_back_count == 1) -> Done,
-    // then C-2 -> InProgress succeeds with 200 OK.
-    let (review_status, _): (_, Session) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::HumanReview),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(review_status, StatusCode::OK);
-
-    let (send_back_status, session_after_send_back): (_, Session) = send_json(
+    // 6-7. The board moves no card: a column other than the card's answers 409 saying how a
+    // card moves (a send-back is the gate's decision, never a board move), and the column the
+    // card is in is accepted and changes nothing.
+    let patch = |column| UpdateSessionCardRequest {
+        keep_unfinished_branch: None,
+        later: None,
+        preselected: None,
+        title: None,
+        brief: None,
+        acceptance_criteria: None,
+        column: Some(column),
+        group_name: None,
+        folder_id: None,
+        group_id: None,
+        tags: None,
+        depends_on_codes: None,
+        assigned_agent_name: None,
+        size: None,
+    };
+    for (card_id, column) in [
+        (&c2_id, BoardColumn::InProgress),
+        (&c1_id, BoardColumn::HumanReview),
+        (&c1_id, BoardColumn::Done),
+    ] {
+        let (status, err): (_, ApiErrorEnvelope) = send_json(
+            &daemon,
+            Method::PATCH,
+            &format!("/api/sessions/{}/cards/{}", session_a.id, card_id),
+            Some(serde_json::to_value(patch(column))?),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{column:?}");
+        assert!(
+            err.detail.contains("return it to the Backlog"),
+            "{}",
+            err.detail
+        );
+    }
+    let (same_status, same): (_, Session) = send_json(
         &daemon,
         Method::PATCH,
         &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::InProgress),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
+        Some(serde_json::to_value(patch(BoardColumn::Backlog))?),
     )
     .await?;
-    assert_eq!(send_back_status, StatusCode::OK);
-    let c1_after_send_back = session_after_send_back
+    assert_eq!(same_status, StatusCode::OK);
+    let c1_same = same
         .cards
         .iter()
         .find(|c| c.id == c1_id)
-        .ok_or("missing C-1 after send-back")?;
-    assert_eq!(c1_after_send_back.sent_back_count, 1);
-
-    let (done_status, _): (_, Session) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", session_a.id, c1_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::Done),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(done_status, StatusCode::OK);
-
-    let (c2_start_status, session_after_c2): (_, Session) = send_json(
-        &daemon,
-        Method::PATCH,
-        &format!("/api/sessions/{}/cards/{}", session_a.id, c2_id),
-        Some(serde_json::to_value(UpdateSessionCardRequest {
-            keep_unfinished_branch: None,
-            later: None,
-            preselected: None,
-            title: None,
-            brief: None,
-            acceptance_criteria: None,
-            column: Some(BoardColumn::InProgress),
-            group_name: None,
-            folder_id: None,
-            group_id: None,
-            tags: None,
-            depends_on_codes: None,
-            assigned_agent_name: None,
-            size: None,
-        })?),
-    )
-    .await?;
-    assert_eq!(c2_start_status, StatusCode::OK);
-    let c2_started = session_after_c2
-        .cards
-        .iter()
-        .find(|c| c.id == c2_id)
-        .ok_or("missing started C-2")?;
-    assert_eq!(c2_started.column, BoardColumn::InProgress);
+        .ok_or("missing C-1")?;
+    assert_eq!(
+        (c1_same.column, c1_same.sent_back_count),
+        (BoardColumn::Backlog, 0)
+    );
 
     // 8. Strict session isolation & non-Cards turn rejection on Session B.
     let (get_b_status, fetched_b): (_, Session) = send_json(

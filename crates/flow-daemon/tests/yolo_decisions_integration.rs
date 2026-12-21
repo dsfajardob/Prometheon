@@ -29,7 +29,7 @@ use flow_contracts::{
     Session, SessionEvent, SessionStatus, TurnStatus,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceLookup,
+    DaemonConfig, DaemonError, RunningDaemon, WorkspaceDb, WorkspaceLookup,
     agent_configs::persist_global_agent_profile_file_first,
     gates_routes::{Taken, decide_in_store, decide_or_take_winner},
     start_daemon_with_detector,
@@ -80,6 +80,33 @@ async fn session(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
     Ok(serde_json::from_value(
         send(d, Method::GET, &uri, Value::Null).await?,
     )?)
+}
+
+/// Marks each card's QA result straight in the store, as the QA step would. The build step
+/// starts to wait when its first card gate opens, and the driver writes once more for every
+/// other card's gate: a write on a version that is gone is taken again on a fresh read. Any
+/// other error stops the test.
+async fn mark_qa(
+    d: &RunningDaemon,
+    db: &WorkspaceDb,
+    s: &Session,
+    passed: impl Fn(&str) -> bool,
+) -> TestResult {
+    for _ in 0..100 {
+        let mut qa = session(d, s).await?;
+        let read = qa.updated_at_utc_ms;
+        for card in &mut qa.cards {
+            card.qa_passed = Some(passed(&card.code));
+        }
+        match db.update_session(&qa, read).await {
+            Ok(_) => return Ok(()),
+            Err(DaemonError::Conflict { .. }) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+    Err("the session never settled for the QA marks".into())
 }
 
 async fn wait_for(
@@ -229,11 +256,7 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
             return Err("workspace not open".into());
         };
         let db = store.db();
-        let mut qa = s.clone();
-        for card in &mut qa.cards {
-            card.qa_passed = Some(card.code == "K-1" || k2_passed);
-        }
-        db.update_session(&qa, s.updated_at_utc_ms).await?;
+        mark_qa(&d, db, &s, |code| code == "K-1" || k2_passed).await?;
         let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
         assert!(
             send(
@@ -257,7 +280,8 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 .find(|c| c.code == code)
                 .map(|c| (c.auto_approved, c.qa_not_passed_flag))
         };
-        assert_eq!(flags("K-1"), Some((approved.then_some(true), None)));
+        // K-1 passed QA: its own gate is approved whatever K-2's QA said.
+        assert_eq!(flags("K-1"), Some((Some(true), None)));
         assert_eq!(
             flags("K-2"),
             Some((approved.then_some(true), (!approved).then_some(true)))
@@ -280,11 +304,16 @@ async fn live_yolo_approves_passed_cards_and_blocks_on_failed_qa_until_the_user_
                 ..
             })
         )));
+        // One gate per card: YOLO approved each card that passed QA, K-2's gate stays open
+        // when it did not.
         let decided = db.list_gate_decisions(&s.id).await?;
         assert_eq!(
             decided.iter().map(|r| r.by.clone()).collect::<Vec<_>>(),
-            [Actor::System][..usize::from(approved)]
+            vec![Actor::System; if approved { 2 } else { 1 }]
         );
+        let card_gates = db.list_gates(Some(&s.id)).await?;
+        assert!(card_gates.iter().all(|(g, _)| g.card_id.is_some()));
+        assert_eq!(card_gates.len(), 2);
         if !approved {
             // The sibling went on to Done while K-2 held the session.
             let column = |s: &Session, code: &str| {
@@ -463,11 +492,7 @@ async fn yolo_leaves_a_review_gate_open_while_the_session_is_paused_and_decides_
     };
     let db = store.db();
     // Every card passed QA: YOLO would approve each review at once.
-    let mut qa = s.clone();
-    for card in &mut qa.cards {
-        card.qa_passed = Some(true);
-    }
-    db.update_session(&qa, s.updated_at_utc_ms).await?;
+    mark_qa(&d, db, &s, |_| true).await?;
     send(
         &d,
         Method::POST,

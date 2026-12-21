@@ -24,13 +24,14 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CliProviderDetector,
-    CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind, EventFilter,
-    EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph, FlowId,
-    FlowNode, GitIdentityReading, GitIdentitySource, HarnessDetection, HarnessId, IdentityOverview,
-    InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition, OutputContract, PortId, Project,
-    RunDetailsResponse, RunStatus, Session, SessionCheckpoint, SessionEvent, SessionStatus,
-    ToolPermissions, card_branch_name, default_ports_for_kind, ports, session_branch_name,
+    Actor, AgentProfile, AgentRuntimeConfig, BoardColumn, CardExecutionState, CardMoveReason,
+    CliProviderDetector, CreateAgentProfileRequest, DeliveryOutcome, DeliveryRecord, EdgeKind,
+    EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
+    FlowId, FlowNode, FolderLinkStatus, GitIdentityReading, GitIdentitySource, HarnessDetection,
+    HarnessId, IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
+    OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCard,
+    SessionCheckpoint, SessionEvent, SessionStatus, ToolPermissions, TurnStatus, card_branch_name,
+    default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
@@ -1231,10 +1232,12 @@ async fn a_refused_card_merges_nowhere_and_is_not_done() -> TestResult {
     Ok(())
 }
 
-/// Both cards wait in Blocked for an identity; the user sets one and moves them back. Whichever
-/// merges first goes Done; the other now conflicts with it, which is its agent's to fix: it is
-/// sent back to work (its unit runs again, told why), never held in Blocked for good, and ends
-/// failed once its repair conflicts too, so the session waits on nothing. Which card wins is up
+/// Both cards wait in Blocked for an identity; the user sets one and lets the session go on
+/// (a pause and a resume wake its driver; no card is moved by hand): the merges are tried
+/// again. Whichever merges first goes Done; the other now conflicts with it, which is its
+/// agent's to fix: it is sent back to work (its unit runs again, told why), never held in
+/// Blocked for a merge, and ends failed (Blocked as failed) once its repair conflicts too, so
+/// the session waits on nothing. Which card wins is up
 /// to the scheduler, so the test names them only once one has failed.
 async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     d: &RunningDaemon,
@@ -1245,13 +1248,12 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     git(ws, &["config", "user.name", "T"])?;
     git(ws, &["config", "user.email", "t@example.invalid"])?;
     let uri = format!("/api/sessions/{}", s.id);
-    let (_, body) = send(d, Method::GET, &uri, None).await?;
-    let session: Session = serde_json::from_value(body)?;
-    for card in &session.cards {
-        let patch = json!({ "column": "InProgress" });
-        let card_uri = format!("{uri}/cards/{}", card.id);
-        let (status, body) = send(d, Method::PATCH, &card_uri, Some(patch)).await?;
-        assert_eq!(status, StatusCode::OK, "{body}");
+    for control in ["pause", "resume"] {
+        if control == "resume" {
+            status_is(d, s, SessionStatus::Paused).await?;
+        }
+        let (status, body) = send(d, Method::POST, &format!("{uri}/{control}"), None).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{control}: {body}");
     }
     let mut ended = None;
     for _ in 0..1200 {
@@ -1268,8 +1270,19 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     let ended = ended.ok_or("no card was sent back and failed")?;
     assert!(ended.run_id.is_some(), "{ended:?}");
     let loser_id = ended.card_id.clone().ok_or("no card id")?;
-    let (_, body) = send(d, Method::GET, &uri, None).await?;
-    let session: Session = serde_json::from_value(body)?;
+    // Its failed attempt is saved just before its card's move to Blocked: read until it is there.
+    let mut session = None;
+    for _ in 0..100 {
+        let (_, body) = send(d, Method::GET, &uri, None).await?;
+        let read: Session = serde_json::from_value(body)?;
+        let blocked = |c: &SessionCard| c.id == loser_id && c.column == BoardColumn::Blocked;
+        if read.cards.iter().any(blocked) {
+            session = Some(read);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = session.ok_or("the card that failed never reached Blocked")?;
     let loser = (session.cards.iter())
         .find(|c| c.id == loser_id)
         .ok_or("no losing card")?;
@@ -1278,7 +1291,6 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
         .ok_or("no winning card")?;
     assert_eq!(winner.column, BoardColumn::Done, "{}", winner.code);
     assert_ne!(loser.column, BoardColumn::Done, "{}", loser.code);
-    assert_ne!(loser.column, BoardColumn::Blocked, "{}", loser.code);
     let activity: Vec<&str> = (session.turns.iter())
         .flat_map(|t| t.activity.iter())
         .map(|a| a.text.as_str())
@@ -1286,12 +1298,191 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     let lead = format!("{} was not merged into ", loser.code);
     let sent = (activity.iter()).any(|a| a.starts_with(&lead) && a.contains("Its agent is asked"));
     assert!(sent, "{activity:?}");
+    // Out of Blocked by the run: the winner finished, the loser sent back to its agent.
+    let log = session_log(store, s).await?;
+    // Its repair conflicted too: its unit failed for good, so it is Blocked as failed (never
+    // as a merge only the user can unblock).
+    let last = log.iter().rev().find_map(|e| {
+        if let SessionEvent::CardMoved {
+            card_id,
+            to,
+            reason,
+            ..
+        } = e
+            && card_id == &loser.id
+        {
+            Some((*to, *reason))
+        } else {
+            None
+        }
+    });
+    let failed = (BoardColumn::Blocked, Some(CardMoveReason::Failed));
+    assert_eq!(
+        (loser.column, last),
+        (failed.0, Some(failed)),
+        "{}",
+        loser.code
+    );
+    let moved_out = |card: &SessionCard| -> Vec<_> {
+        let out = log.iter().filter_map(|e| {
+            if let SessionEvent::CardMoved {
+                card_id,
+                from: BoardColumn::Blocked,
+                to,
+                by,
+                reason,
+                ..
+            } = e
+                && card_id == &card.id
+            {
+                Some((*to, by.clone(), *reason))
+            } else {
+                None
+            }
+        });
+        out.collect()
+    };
+    let finished = (
+        BoardColumn::Done,
+        Actor::System,
+        Some(CardMoveReason::Finished),
+    );
+    let sent_back = (
+        BoardColumn::InProgress,
+        Actor::System,
+        Some(CardMoveReason::SentBackToFix),
+    );
+    assert_eq!(moved_out(winner), [finished]);
+    assert_eq!(moved_out(loser), [sent_back]);
     let session_branch = session_branch_name(&s.id);
     for (code, merged) in [(winner.code.as_str(), true), (loser.code.as_str(), false)] {
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
         let is = git(ws, &["merge-base", "--is-ancestor", &name, &session_branch]);
         assert_eq!(is.is_ok(), merged, "{code}");
     }
+    Ok(())
+}
+
+/// A person returns K-1 to the Backlog, with a comment, while its fake CLI works on it: the
+/// CLI's process is gone, the card is on the Backlog with the move logged as the person's
+/// return, its branch and worktree stay, and the round goes on without it: K-2 is merged and
+/// Done, the step completes and K-1 never runs again in it. A returned card is left for the
+/// next round (WORK-06), so with one round the session stops at its limit.
+#[tokio::test]
+async fn a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it() -> TestResult {
+    if !isolated_git("a_card_returned_while_it_runs_is_cut_and_the_round_goes_on_without_it")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (pid_file, go) = (root.join("k1.pid"), root.join("go"));
+    let arms = format!(
+        r#"*"Card K-1:"*) echo $$ > '{}'; echo one > one.txt; i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;; *"Card K-2:"*) echo two > two.txt ;;"#,
+        pid_file.display(),
+        go.display()
+    );
+    let one_round = json!({"max_rounds": 1});
+    let (d, s, _, store) = cards_session(&root, &ws, &arms, &["build"], one_round).await?;
+    let mut pid = String::new();
+    for _ in 0..300 {
+        pid = std::fs::read_to_string(&pid_file)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if !pid.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!pid.is_empty(), "K-1's CLI never started");
+    let uri = format!("/api/sessions/{}", s.id);
+    let session: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+    let k1 = (session.cards.iter())
+        .find(|c| c.code == "K-1")
+        .ok_or("no K-1")?;
+    let back = format!("{uri}/cards/{}/return", k1.id);
+    let (status, body) = send(&d, Method::POST, &back, Some(json!({"comment": "Not now"}))).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut gone = false;
+    for _ in 0..100 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if !alive.success() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "K-1's CLI {pid} outlived the return");
+    let done = ended(&d, &s, SessionStatus::StoppedAtLimit).await?;
+    let column = |code: &str| {
+        (done.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.column)
+    };
+    assert_eq!(
+        (column("K-1"), column("K-2")),
+        (Some(BoardColumn::Backlog), Some(BoardColumn::Done))
+    );
+    let moves: Vec<_> = (session_log(&store, &s).await?.into_iter())
+        .filter_map(|e| {
+            if let SessionEvent::CardMoved {
+                card_id,
+                from,
+                to,
+                by,
+                reason,
+                comment,
+                ..
+            } = e
+                && card_id == k1.id
+            {
+                Some((from, to, by, reason, comment))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Its unit's start moved it In progress; the person's return, back to the Backlog.
+    let (backlog, working) = (BoardColumn::Backlog, BoardColumn::InProgress);
+    let started = (
+        backlog,
+        working,
+        Actor::System,
+        Some(CardMoveReason::Started),
+        None,
+    );
+    let why = (Some(CardMoveReason::Returned), Some("Not now".to_owned()));
+    let returned = (working, backlog, Actor::User, why.0, why.1);
+    assert_eq!(moves, [started, returned]);
+    // Its one attempt in the round, ended by the return; the step completed without it.
+    let k1_attempts: Vec<_> = (store.db().list_checkpoints(&s.id).await?.into_iter())
+        .filter(|c| c.card_id.as_ref() == Some(&k1.id))
+        .map(|c| (c.attempt.get(), c.state))
+        .collect();
+    assert_eq!(k1_attempts, [(1, CardExecutionState::Failed)]);
+    assert!(
+        done.turns.iter().all(|t| t.status == TurnStatus::Done),
+        "{:?}",
+        done.turns
+    );
+    let branch = card_branch_name(&s.id, "K-1").ok_or("no name")?;
+    git(
+        &ws,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )?;
+    let worktrees = git(&ws, &["worktree", "list", "--porcelain"])?;
+    assert!(
+        worktrees.contains(&format!("branch refs/heads/{branch}")),
+        "{worktrees}"
+    );
+    let session_branch = session_branch_name(&s.id);
+    let k2 = card_branch_name(&s.id, "K-2").ok_or("no name")?;
+    git(&ws, &["merge-base", "--is-ancestor", &k2, &session_branch])?;
+    d.shutdown().await;
     Ok(())
 }
 
@@ -1350,15 +1541,20 @@ async fn deleting_the_session_removes_its_clean_card_worktrees(
 
 /// The session once its driver finished it (deliveries after a card's merge come before).
 async fn completed(d: &RunningDaemon, s: &Session) -> TestResult<Session> {
+    ended(d, s, SessionStatus::Completed).await
+}
+
+/// Polls the session until it has the `status` it ends with.
+async fn ended(d: &RunningDaemon, s: &Session, status: SessionStatus) -> TestResult<Session> {
     let uri = format!("/api/sessions/{}", s.id);
     for _ in 0..300 {
         let session: Session = serde_json::from_value(send(d, Method::GET, &uri, None).await?.1)?;
-        if session.status == SessionStatus::Completed {
+        if session.status == status {
             return Ok(session);
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err("the session did not complete".into())
+    Err(format!("the session did not end {status:?}").into())
 }
 
 /// The session's logged events.
@@ -2032,6 +2228,143 @@ async fn a_reopening_cut_short_still_opens_the_gate_after_a_finish_by_the_user()
             .any(|e| matches!(e, SessionEvent::RoundStarted { round: 2 })),
         "{log:?}"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Running a workspace's start probe 50 times in a row leaves `git status --porcelain -uall`
+/// and the user's checkout completely unchanged, never creating a probe file in the workspace root.
+#[tokio::test]
+async fn workspace_run_start_probe_keeps_git_status_clean() -> TestResult {
+    if !isolated_git("workspace_run_start_probe_keeps_git_status_clean")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let before_status = git(&ws, &["status", "--porcelain", "-uall"])?;
+    let before_checkout = checkout_state(&ws)?;
+
+    for _ in 0..50 {
+        let inspected = flow_daemon::folder_probe::inspect_workspace_folder(&ws)
+            .await
+            .map_err(|err| err.message)?;
+        assert!(inspected.is_writable_on_disk);
+        assert_eq!(inspected.git_branch.as_deref(), Some("main"));
+        let status = git(&ws, &["status", "--porcelain", "-uall"])?;
+        assert_eq!(status, before_status);
+        assert!(!status.contains(".prometheon_write_probe_"), "{status}");
+    }
+
+    assert_eq!(checkout_state(&ws)?, before_checkout);
+    Ok(())
+}
+
+/// A project with two extra ReadWrite linked folders (one Git, one non-Git): starting and
+/// finishing a run writes nothing into either non-root folder (no `.prometheon` entry, clean
+/// `git status --porcelain -uall`, and byte-identical `.git/info/exclude`), while their
+/// branch, Git, and link facts remain populated.
+#[tokio::test]
+async fn run_start_writes_nothing_into_non_root_linked_folders() -> TestResult {
+    if !isolated_git("run_start_writes_nothing_into_non_root_linked_folders")? {
+        return Ok(());
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, extra_git, extra_plain) = (
+        user_repo(&root, true)?,
+        root.join("extra_git"),
+        root.join("extra_plain"),
+    );
+    for dir in [&extra_git, &extra_plain] {
+        std::fs::create_dir_all(dir)?;
+    }
+    for args in [
+        &["init", "-q", "-b", "develop"][..],
+        &["config", "user.name", "T"],
+        &["config", "user.email", "t@example.invalid"],
+    ] {
+        git(&extra_git, args)?;
+    }
+    std::fs::write(extra_git.join("README.md"), "linked\n")?;
+    git(&extra_git, &["add", "README.md"])?;
+    git(&extra_git, &["commit", "-q", "-m", "init"])?;
+    let exclude = extra_git.join(".git/info/exclude");
+    let before_exclude = std::fs::read(&exclude)?;
+
+    let cli = root.join("hermes");
+    std::fs::write(&cli, "#!/bin/sh\necho done\n")?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d =
+        start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli))).await?;
+    let project: Project = serde_json::from_value(
+        send(
+            &d,
+            Method::POST,
+            "/api/projects",
+            Some(json!({ "name": "L", "description": "", "root_path": ws })),
+        )
+        .await?
+        .1,
+    )?;
+    let uri = format!("/api/projects/{}/folders", project.id);
+    for (label, path) in [("extra-git", &extra_git), ("extra-plain", &extra_plain)] {
+        let body = json!({ "path": path, "label": label, "is_primary_output": false, "access": "ReadWrite", "description": "" });
+        let (status, linked) = send(&d, Method::POST, &uri, Some(body)).await?;
+        assert_eq!(status, StatusCode::CREATED, "{linked}");
+    }
+
+    let worker = agent(&d, "Hermes", "hermes-default", "Worker").await?;
+    let details = run_to_end(&d, &ws, flow_of(&[worker])).await?;
+    assert_eq!(details.summary.status, RunStatus::Succeeded, "{details:?}");
+
+    assert!(ws.join(".prometheon").is_dir());
+    for dir in [&extra_git, &extra_plain] {
+        assert!(
+            std::fs::symlink_metadata(dir.join(".prometheon")).is_err(),
+            "{}",
+            dir.display()
+        );
+    }
+    assert_eq!(git(&extra_git, &["status", "--porcelain", "-uall"])?, "");
+    assert_eq!(std::fs::read(&exclude)?, before_exclude);
+
+    let (status, body) = send(
+        &d,
+        Method::GET,
+        &format!("/api/projects/{}", project.id),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refreshed: Project = serde_json::from_value(body)?;
+    for (path, is_git, branch, link_status) in [
+        (&ws, true, Some("main"), FolderLinkStatus::Ready),
+        (&extra_git, true, Some("develop"), FolderLinkStatus::Ready),
+        (&extra_plain, false, None, FolderLinkStatus::NonGit),
+    ] {
+        let f = refreshed
+            .linked_folders
+            .iter()
+            .find(|f| f.path == *path)
+            .ok_or("missing folder")?;
+        assert!(f.is_writable_on_disk, "{f:?}");
+        assert_eq!(f.is_git_repo, Some(is_git), "{f:?}");
+        assert_eq!(f.git_branch.as_deref(), branch, "{f:?}");
+        assert_eq!(f.link_status, Some(link_status), "{f:?}");
+    }
+    assert!(std::fs::symlink_metadata(extra_git.join(".prometheon")).is_err());
+    assert!(std::fs::symlink_metadata(extra_plain.join(".prometheon")).is_err());
+    assert_eq!(std::fs::read(&exclude)?, before_exclude);
+
     d.shutdown().await;
     Ok(())
 }
