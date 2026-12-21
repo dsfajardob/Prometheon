@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 692 | 493 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 242 | 142 | 59% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 693 | 493 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 243 | 142 | 58% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -44,7 +44,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 |---|---|---|---|---|
 | E00, 001, 002, 003, 004, 005, 007, 009, 023, 024 | 333 | 333 | 100% | on dev (007 since 2026-12-20, a5c678f4) |
 | 014 Prompt Lab | 17 | 13 | 76% | on dev except COACH (Line A, A7): contract merged, 02 and 03 split into 02, 02B, 03, 03B |
-| 018 Local trust | 30 | 21 | 70% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B implementing, then 06) |
+| 018 Local trust | 31 | 21 | 68% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 21 | 38% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
 | 011 Human coordination | 37 | 12 | 32% | CHAT: full gate green, feature review FIX (6 required), fix task CHAT-05 running; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
@@ -78,7 +78,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 3 | 23% | in progress (01, 06, 07B merged; 02 and 02B implementing; 08 after 02; daemon chain 03 → 04 → 04B → 05 after CHAT, ORCHESTRATOR-03 and LIVE are in the branch) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | contract and pre-flight (Fable) running; branch cut from the QUESTIONS feature | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | contract and pre-flight (Fable) running; branch cut from the LIVE feature | `feature/EPC-012-INSIDE` | 2026-12-21 |
-| A6 | 018 | ENVIRONMENT (01-06, 03B, 04B) | 8 | 6 | 75% | in progress (01, 02, 03, 03B, 04, 05 merged; 04B at its fast gate, then a review of the run path; 06 after it: a key that bills is held from the CLI that reads it) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
+| A6 | 018 | ENVIRONMENT (01-07, 03B, 04B) | 9 | 6 | 67% | in progress (01, 02, 03, 03B, 04, 05 merged; 04B: fast gate red (2 tests) and Fable review FIX (5 required), one fix round running; 07 added: commits that run hooks get the filtered environment; 06 after 04B: a key that bills is held from the CLI that reads it) | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | A7 | 014 | COACH (01-05, 02B, 03B) | 7 | 3 | 43% | in progress (01, 02, 02B merged; 03 at its fast gate, then a storage review; 05 implementing beside it; then 03B, 04) | `feature/EPC-014-COACH` | 2026-12-21 |
 | A8 | 006 | KEYS, CUSTOM, CONTEXT, CHANGES, MIXED, HANDOVER, NESTED, ROUND (H8), TREE | 40 | 0 | 0% | started 2026-12-21: epic branch cut from `dev`; KEYS-01 and CUSTOM-01 contract and pre-flight (Fable) running | `epic/EPC-006-custom-and-composite-work` | 2026-12-21 |
 | A9 | 015 | ASSET, ASSETPATH, ART, MEDIA, STUDIO | 25 | 0 | 0% | queued | — | |
@@ -156,9 +156,9 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ENVIRONMENT-05 | A | merged | PASS (fast) | feature review and visual check pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | COACH-02 | A | merged (`5328d2ad`) | PASS (fast) | feature review pending | `feature/EPC-014-COACH` | 2026-12-21 |
 | COACH-02B | A | merged (`850b5304`) | PASS (fast) | feature review pending; joined with 02 by the orchestrator | `feature/EPC-014-COACH` | 2026-12-21 |
-| COACH-03 | A | gate (committed `d78f5263`; fast gate running) | — | storage review after the gate | `task/COACH-03` | 2026-12-21 |
+| COACH-03 | A | fix (`c729438d`, by the orchestrator) at its fast gate | PASS (fast, before the fix) | FIX (Fable; 1 required, 6 polish): a live review could be marked as left by a stopped daemon and lose its result | `task/COACH-03` | 2026-12-21 |
 | ENVIRONMENT-04 | A | merged (`a32defdc`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
-| ENVIRONMENT-04B | A | gate (committed `dd8d04c9`; fast gate running) | — | review of the run path after the gate | `task/ENVIRONMENT-04B` | 2026-12-21 |
+| ENVIRONMENT-04B | A | fix round (Opus xhigh) | FAIL (fast: a stale Codex argument test; a broken settings file now refuses the run) | FIX (Fable; 5 required, 3 of them ruled by the orchestrator, 8 polish) | `task/ENVIRONMENT-04B` | 2026-12-21 |
 | ENVIRONMENT-03B | A | merged (`259f2763`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | QUESTIONS-02B | A | implementing (Opus xhigh) | — | — | `task/QUESTIONS-02B` | 2026-12-21 |
 | COACH-05 | A | implementing (Opus xhigh; against the contract with a fake client) | — | — | `task/COACH-05` | 2026-12-21 |

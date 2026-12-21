@@ -64,6 +64,8 @@ schema 37) are delivered: B4 is done on `lane-b`, B5 is unblocked. Next: H4 (011
   shared stream and the one `watchSession` opens through `connectSessionEvents`. Join them.
 - A run started from the flow workbench names no session, so its nodes cannot show live activity
   (the run start answer and `NodeStateChanged` carry only a run id).
+- ENVIRONMENT: the check-command filter is reached only from tests today (no production caller sets
+  `InvocationRequest.check_command`); the task that sends a folder's check command through the runner is covered.
 - LIVE: a custom program's run ticket and its `task_progress` helper; a hint on a failed run when a
   sign-in variable was held back (ENVIRONMENT); the Codex class still passes `-c` (marked
   deprecated in codex 0.179.0), re-read against that version's help.
