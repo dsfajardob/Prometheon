@@ -27,6 +27,8 @@ pub mod card_comments_routes;
 pub(crate) mod card_git;
 pub mod card_reviews_routes;
 pub mod catalog_routes;
+pub mod chat_db;
+pub mod chat_routes;
 pub mod code_executor;
 pub mod code_routes;
 pub mod concurrency_pool;
