@@ -3153,7 +3153,7 @@ Legend: `[ ]` not started · `[~]` in progress (branch exists) · `[r]` in revie
 - TEAM: [x]TEAM-01 [x]TEAM-02 [x]TEAM-02B [x]TEAM-03 [x]TEAM-04 [x]TEAM-05 [x]TEAM-06 [x]TEAM-07A [x]TEAM-07B [x]TEAM-07C [x]TEAM-07D [x]TEAM-07E [x]TEAM-07 [x]TEAM-08 [x]TEAM-09 [x]TEAM-10 [x]TEAM-11 [x]TEAM-12 [x]TEAM-12B [x]TEAM-12C [x]TEAM-12D
 
 **EPC-008**
-- BOARD: [x]BOARD-01 [x]BOARD-02 [x]BOARD-02B [x]BOARD-02C [x]BOARD-02D [x]BOARD-03 [x]BOARD-04 [x]BOARD-05 [ ]BOARD-06
+- BOARD: [x]BOARD-01 [x]BOARD-02 [x]BOARD-02B [x]BOARD-02C [x]BOARD-02D [x]BOARD-03 [x]BOARD-04 [x]BOARD-05 [x]BOARD-06
 - WORK: [x]WORK-01 [x]WORK-02 [x]WORK-03 [x]WORK-04 [x]WORK-05 [x]WORK-06 [x]WORK-07 [x]WORK-08 [x]WORK-09 [x]WORK-10 [ ]WORK-11 [x]WORK-12
 - QA: [x]QA-01 [x]QA-02 [x]QA-03 [x]QA-04 [x]QA-05 [x]QA-06 [x]QA-07 [x]QA-08 [x]QA-09 [x]QA-10 [x]QA-11
 - DIFF: [x]DIFF-01 [x]DIFF-02 [x]DIFF-03 [x]DIFF-04 [x]DIFF-05 [x]DIFF-05B [x]DIFF-06 [x]DIFF-07
