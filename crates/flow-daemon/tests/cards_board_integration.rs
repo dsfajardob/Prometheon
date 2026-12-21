@@ -929,6 +929,31 @@ async fn card_text_routes_refuse_secrets_control_chars_and_oversize_values() -> 
         "comment".into(),
         "forbidden_secret",
     ));
+    // Text the routes store beside those three fields: a group name and a tag.
+    let mut c_group = card_body("group_name", secret);
+    c_group.as_object_mut().map(|m| m.remove("code"));
+    let sync_group = json!({"author_name": "Planner", "cards": [card_body("group_name", secret)]});
+    cases.push((
+        Method::POST,
+        &create_u,
+        c_group,
+        "group_name".into(),
+        "forbidden_secret",
+    ));
+    cases.push((
+        Method::PATCH,
+        &update_u,
+        json!({"tags": [secret]}),
+        "tags[0]".into(),
+        "forbidden_secret",
+    ));
+    cases.push((
+        Method::POST,
+        &sync_u,
+        sync_group,
+        "cards.0.group_name".into(),
+        "forbidden_secret",
+    ));
     // Disallowed control chars and Unicode character caps across all four routes.
     let mut c_ctrl = card_body("title", "Bad\u{0007}title");
     c_ctrl.as_object_mut().map(|m| m.remove("code"));

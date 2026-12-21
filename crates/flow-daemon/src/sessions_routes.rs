@@ -3235,6 +3235,25 @@ fn check_card_fields(
     }
 }
 
+/// Refuses a secret in any other text of a card request (its group, tags, names and codes),
+/// which `check_card_fields` does not read one by one. Adds nothing when a field of the
+/// request was already refused as a secret.
+fn check_card_request<T: serde::Serialize>(
+    prefix: &str,
+    request: &T,
+    errors: &mut Vec<FieldValidationError>,
+) {
+    if errors.iter().any(|e| e.code == "forbidden_secret") {
+        return;
+    }
+    if let Err(mut err) = ensure_no_secret(request) {
+        if !prefix.is_empty() {
+            err.field = format!("{prefix}.{}", err.field);
+        }
+        errors.push(err);
+    }
+}
+
 fn validate_card_update_text(req: &UpdateSessionCardRequest) -> Result<(), Spec002ApiError> {
     let mut errors = Vec::new();
     if let Some(ref raw_title) = req.title
@@ -3253,6 +3272,7 @@ fn validate_card_update_text(req: &UpdateSessionCardRequest) -> Result<(), Spec0
         req.acceptance_criteria.as_deref(),
         &mut errors,
     );
+    check_card_request("", req, &mut errors);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -3285,6 +3305,7 @@ fn validate_card_drafts_text(
             draft.acceptance_criteria.as_deref(),
             &mut errors,
         );
+        check_card_request(&prefix, draft, &mut errors);
     }
     if errors.is_empty() {
         Ok(())
@@ -3341,6 +3362,7 @@ async fn create_session_card_once(
         req.acceptance_criteria.as_deref(),
         &mut errors,
     );
+    check_card_request("", &req, &mut errors);
     if !errors.is_empty() {
         let detail = errors.first().map_or_else(
             || "Card validation failed".to_owned(),
