@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 693 | 495 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 243 | 144 | 59% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 694 | 495 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 244 | 144 | 59% | `LIVE` (012), `CHAT`, `ORCHESTRATOR`, `QUESTIONS` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side; contracts for `ATTENTION`, `INSIDE`, `KEYS`, `CUSTOM` running | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 31 | 21 | 68% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04B in its fix round after gate and review; then 06 and the new 07) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 22 | 40% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 37 | 13 | 35% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
+| 011 Human coordination | 38 | 13 | 34% | CHAT: feature review FIX (6 required), fixes merged (CHAT-05), second full gate queued, fix review next; ORCHESTRATOR 01, 02, 05, 05B merged, 03 implementing; QUESTIONS 01, 06, 07B merged, 02 and 02B implementing; ATTENTION contract and pre-flight running |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 40 | 0 | 0% | — |
@@ -74,7 +74,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 8 | 100% | all eight tasks merged (07 at `aa72f7bf`); two Fable feature reviews running (daemon half, UI half); then the fixes, the full gate and the run against an isolated daemon | `feature/EPC-012-LIVE` | 2026-12-21 |
 | A4 | 011 | CHAT (01-05, 04B) | 6 | 5 | 83% | CHAT-05 merged (`f1e3168b`); its fix review found two new small defects, fixed by the orchestrator (`78d78850`); the second full gate failed on one card-review test that passed 3 of 3 runs alone (load); third full gate running; then the browser check | `feature/EPC-011-CHAT` | 2026-12-21 |
-| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 4 | 40% | in progress (01, 02, 05, 05B merged; 03 built, Fable review FIX (4 required), fix round running on a branch that now holds CHAT-05; then 04, 04B, 03B and a new small task for tool-call records; 07; 06 on fixtures) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
+| A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 03C, 04B, 05B) | 11 | 4 | 36% | in progress (01, 02, 05, 05B merged; 03 built, Fable review FIX (4 required), fix round running on a branch that now holds CHAT-05; then 04, 04B, 03B and a new small task for tool-call records; 07; 06 implementing on the reviewed chat drawer, the branch holds CHAT-05 since `357206c3`; 03C, new, records each coordinator command as a tool call) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS (01-08, 02B, 03B, 04B, 06B, 07B) | 13 | 4 | 31% | in progress (01, 02, 06, 07B merged; the branch holds CHAT-05 and ORCHESTRATOR-02 since `335c2a81`; 03 and 08 implementing; 02B at its gate; then 04 → 04B → 05 after ORCHESTRATOR-03 and LIVE are in the branch) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | contract and pre-flight (Fable) running; branch cut from the QUESTIONS feature | `feature/EPC-011-ATTENTION` | 2026-12-21 |
 | A5 | 012 | INSIDE (H6) | 8 | 0 | 0% | contract and pre-flight (Fable) running; branch cut from the LIVE feature | `feature/EPC-012-INSIDE` | 2026-12-21 |
@@ -143,6 +143,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | CHAT-05 | A | merged (`f1e3168b`) plus the fix of its fix review (`78d78850`, by the orchestrator) | PASS (fast, by the implementer); the feature's third full gate running | FIX on the fix review (Fable: all 6 applied; 2 new small defects), both fixed with tests | `feature/EPC-011-CHAT` | 2026-12-21 |
 | ORCHESTRATOR-02 | A | merged (`b1b5b53f`) | PASS (fast) | feature review pending | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | ORCHESTRATOR-03 | A | fix round (Opus xhigh) | PASS (fast, `8128cdd0`, +601 non-test) | FIX (Fable; 4 required, 8 polish): `resume_session` could lift a quota or limit pause and is no longer served | `task/ORCHESTRATOR-03` | 2026-12-21 |
+| ORCHESTRATOR-06 | A | implementing (Opus xhigh): who answers and who answered in the chat, the chat agent's usage row | — | — | `task/ORCHESTRATOR-06` | 2026-12-21 |
 | QUESTIONS-01 | A | merged (`9615a8e8`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | QUESTIONS-02 | A | merged (`a4a20de6`) | PASS (fast, +519 non-test) | SHIP (orchestrator read the rules and the quoting of answers); feature review pending | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
 | QUESTIONS-06 | A | merged (`779177e0`) | PASS (fast) | SHIP (orchestrator read the client and the store); feature review pending | `feature/EPC-011-QUESTIONS` | 2026-12-21 |
@@ -162,7 +163,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | ENVIRONMENT-03B | A | merged (`259f2763`) | PASS (fast) | feature review pending | `feature/EPC-018-ENVIRONMENT` | 2026-12-21 |
 | QUESTIONS-02B | A | implementing (Opus xhigh) | — | — | `task/QUESTIONS-02B` | 2026-12-21 |
 | QUESTIONS-03 | A | implementing (Opus xhigh): the store and the routes of questions | — | — | `task/QUESTIONS-03` | 2026-12-21 |
-| QUESTIONS-08 | A | implementing (Opus xhigh): the shipped templates say when agents may ask | — | — | `task/QUESTIONS-08` | 2026-12-21 |
+| QUESTIONS-08 | A | built (`95587cc4`; the templates' versions raised by the orchestrator, `5a7fc58f`) | fast gate queued | orchestrator read the diff | `task/QUESTIONS-08` | 2026-12-21 |
 | COACH-05 | A | implementing (Opus xhigh; against the contract with a fake client) | — | — | `task/COACH-05` | 2026-12-21 |
 | ATTENTION-01 | A | contract and pre-flight (Fable) | — | — | `task/ATTENTION-01` | 2026-12-21 |
 | INSIDE-01 | A | contract and pre-flight (Fable) | — | — | `task/INSIDE-01` | 2026-12-21 |
