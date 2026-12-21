@@ -468,13 +468,27 @@ function parseGitSnapshot(value: unknown, field: string): GitSnapshot {
   };
 }
 
+const PROMPT_PART_ORIGINS: Readonly<Record<PromptPartOrigin, true>> = {
+  AgentSystem: true,
+  ProjectInstruction: true,
+  ProjectFolders: true,
+  SkillsAndRules: true,
+  LibrarySkills: true,
+  PinnedContext: true,
+  PluginContext: true,
+  MainTemplate: true,
+  HandoffBrief: true,
+  CardContext: true,
+  PeerQuestion: true,
+  RuntimeFooter: true,
+};
+
+function isPromptPartOrigin(value: unknown): value is PromptPartOrigin {
+  return typeof value === 'string' && Object.hasOwn(PROMPT_PART_ORIGINS, value);
+}
+
 function parsePromptPartOrigin(value: unknown, field: string): PromptPartOrigin {
-  if (
-    value === 'AgentSystem' ||
-    value === 'ProjectInstruction' ||
-    value === 'ProjectFolders' ||
-    value === 'SkillsAndRules'
-  ) {
+  if (isPromptPartOrigin(value)) {
     return value;
   }
   throw new Error(`Invalid PromptPartOrigin for ${field}`);

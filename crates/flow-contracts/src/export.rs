@@ -6,18 +6,18 @@ use specta_util::Remapper;
 
 use crate::{
     Actor, AgentBackingKind, AgentCardMove, AgentCategory, AgentConfigFile,
-    AgentConfigFileDocument, AgentId, AgentInvocation, AgentLevelInfo, AgentLevelTier,
-    AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload, AgentPerformanceRecord,
-    AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName, AgentToolResult,
-    AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse, ArtifactFilter,
-    ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AttentionItem, AttentionKind, Blake3Hash,
-    BoardColumn, BreakReason, BrowseDirectoryResponse, BuilderChat, BuilderChatId,
-    BuilderConflictChoice, BuilderDraft, BuilderDraftAgent, BuilderDraftFlow, BuilderDraftId,
-    BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
-    BuilderMessageId, BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission,
-    BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse,
-    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile, CardDiffResponse,
-    CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
+    AgentConfigFileDocument, AgentDefinitionSnapshot, AgentId, AgentInvocation, AgentLevelInfo,
+    AgentLevelTier, AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload,
+    AgentPerformanceRecord, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
+    AgentToolResult, AgentUiMetadata, AgentUsageReference, ApiErrorEnvelope, ApiErrorResponse,
+    ArtifactFilter, ArtifactRecord, ArtifactType, AssetHandle, AssetKind, AttentionItem,
+    AttentionKind, Blake3Hash, BoardColumn, BreakReason, BrowseDirectoryResponse, BuilderChat,
+    BuilderChatId, BuilderConflictChoice, BuilderDraft, BuilderDraftAgent, BuilderDraftFlow,
+    BuilderDraftId, BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale,
+    BuilderMessage, BuilderMessageId, BuilderMessageRole, BuilderPermissionKind,
+    BuilderProposedPermission, BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest,
+    BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile,
+    CardDiffResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
     CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
     CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
     ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
@@ -44,31 +44,33 @@ use crate::{
     HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
     HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
     HarnessReportSection, HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest,
-    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
-    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
-    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
-    MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
-    PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
-    PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
-    ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
-    ProjectId, ProjectSettings, ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus,
-    ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot,
-    QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
-    ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch,
-    ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest, ReviseSessionSpecResponse,
-    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
-    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
-    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionDashboardPin,
-    SessionDashboardResponse, SessionEvent, SessionFolderBinding, SessionId,
-    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
-    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
-    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
-    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
-    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
-    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    ImportQuarantineReport, InspectableBlobRef, InspectedToolCall, InstantiateTemplateRequest,
+    InstantiateTemplateResponse, InvocationBudgets, InvocationDetailResponse, InvocationPreview,
+    InvocationPreviewRequest, LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState,
+    LoopPolicy, McpServerSpec, MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment,
+    NodeExecutionSnapshot, NodeId, NodeKind, NodePosition, NodeRunStatus, OpenGate,
+    OutputCheckContext, OutputCheckResult, OutputContract, OutputEvidence, OutputFinding,
+    OutputKind, OverrideLayer, PauseReason, PinDashboardMetricRequest, PlanQuotaWindow,
+    PortDataType, PortDirection, PortId, PortSpec, PredictDisabledEffectsRequest, Project,
+    ProjectAgentOverride, ProjectAgentOverrideRow, ProjectAgentOverrideUpdate,
+    ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView, ProjectId, ProjectSettings,
+    ProjectSettingsFile, ProjectSpecDetail, ProjectSpecStatus, ProjectSpecSummary,
+    ProjectSpecVersion, PromptPartOrigin, PromptPartRecord, PromptSection,
+    ProtectedDocumentSnapshot, QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo,
+    RecentlyDeletedItem, ReportFact, ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent,
+    ResolvedAgentSettings, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+    ReviewCommentPatch, ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest,
+    ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
+    RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
+    SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
+    SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
+    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
+    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
+    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
+    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
+    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
+    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
+    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
     TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
@@ -208,6 +210,8 @@ pub fn collect_types() -> Types {
         .register::<CreateAgentProfileRequest>()
         .register::<UpdateAgentProfileRequest>()
         .register::<PromptPartOrigin>()
+        .register::<PromptSection>()
+        .register::<PromptPartRecord>()
         .register::<ComposedPromptPart>()
         .register::<ComposedSystemPrompt>()
         .register::<ComposedPromptBundle>()
@@ -473,6 +477,10 @@ pub fn collect_types() -> Types {
         .register::<crate::session_runtime::ConversationRecord>()
         .register::<crate::session_runtime::AgentMessageRecord>()
         .register::<crate::session_runtime::ConversationsResponse>()
+        .register::<InspectableBlobRef>()
+        .register::<InspectedToolCall>()
+        .register::<AgentDefinitionSnapshot>()
+        .register::<InvocationDetailResponse>()
         .register::<InvocationPreviewRequest>()
         .register::<InvocationPreview>()
         .register::<RunHarnessCommandRequest>()

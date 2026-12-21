@@ -18,11 +18,12 @@ use crate::projects_agents::LoopGuardConfig;
 use crate::{
     AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, ArtifactRecord,
     AssetHandle, AttentionKind, Blake3Hash, BoardColumn, CardId, CardSize, ComposedPromptBundle,
-    DocumentSyncDirection, FlowId, FlowSettings, FlowValue, GitIdentitySource, HandoffMode,
-    HarnessId, InvocationBudgets, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
-    OutputValidationRecord, ProjectId, ProtectedDocumentSnapshot, QuotaStatus, RunEvent, RunId,
-    RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft, TokenUsage,
-    ToolGrantSet, TurnId, TurnStatus,
+    CustomAgentKpi, CustomAgentReportedToolCall, DocumentSyncDirection, EffortId, FlowId,
+    FlowSettings, FlowValue, GitIdentitySource, HandoffMode, HarnessId, InvocationBudgets,
+    InvocationMove, LogStream, MergeOutcome, NodeId, OutputContract, OutputKind,
+    OutputValidationRecord, ProjectId, PromptPartRecord, ProtectedDocumentSnapshot, QuotaStatus,
+    RunEvent, RunId, RunStatus, SessionId, SessionStatus, SpecCheckAttempt, StructuredCardDraft,
+    TokenUsage, ToolCallRecord, ToolGrantSet, TurnId, TurnStatus,
 };
 
 macro_rules! impl_runtime_id {
@@ -2311,6 +2312,171 @@ pub struct AgentMessageRecord {
     pub created_at_utc_ms: i64,
 }
 
+/// Pointer to an oversized CAS-backed text or log blob served lazily by the inspector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InspectableBlobRef {
+    pub blake3_hash: Blake3Hash,
+    #[specta(type = specta_typescript::Number)]
+    pub size_bytes: u64,
+    pub mime: String,
+    pub truncated: bool,
+    pub download_url: String,
+}
+
+/// Logged tool call enriched with linked consultation invocation and oversized blob refs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct InspectedToolCall {
+    pub id: String,
+    pub invocation_id: String,
+    pub seq: u32,
+    pub tool: AgentToolName,
+    pub args_json: String,
+    pub result_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob_hash: Option<Blake3Hash>,
+    pub is_error: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult_invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_blob: Option<InspectableBlobRef>,
+}
+
+impl From<ToolCallRecord> for InspectedToolCall {
+    fn from(record: ToolCallRecord) -> Self {
+        Self {
+            id: record.id,
+            invocation_id: record.invocation_id,
+            seq: record.seq,
+            tool: record.tool,
+            args_json: record.args_json,
+            result_preview: record.result_preview,
+            result_blob_hash: record.result_blob_hash,
+            is_error: record.is_error,
+            started_at_utc_ms: record.started_at_utc_ms,
+            duration_ms: record.duration_ms,
+            module_tool: record.module_tool,
+            plugin_tool: record.plugin_tool,
+            consult_invocation_id: None,
+            args_blob: None,
+            result_blob: None,
+        }
+    }
+}
+
+/// Immutable resolved agent definition snapshot captured at invocation start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentDefinitionSnapshot {
+    pub agent_id: AgentId,
+    pub name: String,
+    pub role: String,
+    pub harness_id: HarnessId,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    pub system_prompt: String,
+    pub main_prompt: String,
+    pub output_contract: OutputContract,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<AgentConfigFile>,
+}
+
+/// Full invocation inspection payload (`GET /api/invocations/{id}`). Wire-compatible superset
+/// of [`crate::InvocationRecord`] with additive inspector fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct InvocationDetailResponse {
+    pub id: String,
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub agent_id: AgentId,
+    pub iteration: u32,
+    pub is_demo: bool,
+    pub succeeded: bool,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub duration_ms: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub input_tokens: u64,
+    #[specta(type = specta_typescript::Number)]
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub cost_usd: Option<f64>,
+    pub incomplete_metrics: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported_tool_calls: Vec<CustomAgentReportedToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_kpis: Vec<CustomAgentKpi>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<ComposedPromptBundle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_validation: Vec<OutputValidationRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<InvocationModelUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<AdapterErrorClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<StuckDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<InvocationMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<InvocationKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_invocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<HarnessId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_definition_snapshot: Option<AgentDefinitionSnapshot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_agent_names: BTreeMap<AgentId, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_parts: Vec<PromptPartRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<InspectedToolCall>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consultation_messages: Vec<AgentMessageRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_blob: Option<InspectableBlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactRecord>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2912,6 +3078,139 @@ mod tests {
             assert_eq!(serde_json::to_string(&cmd)?, raw);
             assert_eq!(serde_json::from_str::<WsClientCommand>(raw)?, cmd);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_detail_response_round_trips_and_decodes_as_invocation_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw_call: ToolCallRecord = serde_json::from_str(
+            r#"{"id":"tc_1","invocation_id":"inv_1","seq":1,"tool":"ask_agent",
+                "args_json":"{\"agent_id\":\"agt_arch\",\"question\":\"API?\"}",
+                "result_preview":"Use REST","result_blob_hash":"h_res","is_error":false,
+                "started_at_utc_ms":1700000000100,"duration_ms":420}"#,
+        )?;
+        let from_call = InspectedToolCall::from(raw_call.clone());
+        assert_eq!(
+            (
+                &from_call.id,
+                &from_call.consult_invocation_id,
+                &from_call.args_blob,
+                &from_call.result_blob
+            ),
+            (&raw_call.id, &None, &None, &None)
+        );
+        let from_call_json = serde_json::to_string(&from_call)?;
+        for absent in [
+            r#""consult_invocation_id":"#,
+            r#""args_blob":"#,
+            r#""result_blob":"#,
+        ] {
+            assert!(
+                !from_call_json.contains(absent),
+                "{absent} in {from_call_json}"
+            );
+        }
+
+        let shipped: AgentConfigFile = serde_json::from_str(include_str!(
+            "../../../definitions/agents/agt_cli_claude.json"
+        ))?;
+        let mut detail: InvocationDetailResponse = serde_json::from_str(
+            r#"{
+                "id":"inv_1","run_id":"run_1","node_id":"dev","agent_id":"agt_dev",
+                "iteration":2,"is_demo":false,"succeeded":true,"started_at_utc_ms":1700000000000,
+                "duration_ms":1250,"input_tokens":1200,"output_tokens":450,"cost_usd":0.024,
+                "incomplete_metrics":false,"reasoning_text":"Checked wire parity",
+                "reported_tool_calls":[{"name":"cargo_test","summary":"ok","duration_ms":300}],
+                "custom_kpis":[{"label":"coverage","value":98.5,"unit":"%"}],
+                "prompt":{"system_parts":[{"origin":"AgentSystem","source":"Coder","content":"Write clean Rust."}],"main_parts":[{"origin":"PeerQuestion","source":"Reviewer","content":"Backward compatible?"}]},
+                "output_validation":[{"expected_kind":"Code","delivered_kind":"Code","passed":true,"errors":[],"attempt":1}],
+                "usage":[{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"output_tokens":450},"cached_input_tokens":100,"cache_write_tokens":0,"reasoning_tokens":80,"cost_usd":0.024}],
+                "moved":{"meant_harness_id":"ClaudeCode","meant_model":"claude-opus-4-6","harness_id":"ClaudeCode","model":"claude-sonnet-4-6","reason":"rate_limit"},
+                "kind":"work","session_id":"ses_1","turn_id":"trn_1","card_id":"crd_1",
+                "card_short_id":"C-1","parent_invocation_id":"inv_parent","conversation_id":"talk_1",
+                "harness_id":"ClaudeCode","model":"claude-sonnet-4-6","effort":"high",
+                "agent_definition_snapshot":{"agent_id":"agt_dev","name":"Developer","role":"Implements","harness_id":"ClaudeCode","model":"claude-sonnet-4-6","effort":"high","system_prompt":"Clean Rust.","main_prompt":"Build","output_contract":{"kind":"code","check_command":null}},
+                "session_agent_names":{"agt_dev":"Developer"},
+                "prompt_parts":[{"section":"system","origin":"AgentSystem","source":"Coder","content":"Write clean Rust.","size_bytes":17},{"section":"main","origin":"PeerQuestion","source":"Reviewer","content":"Backward compatible?","truncated":true,"size_bytes":70000,"blob_hash":"h_pp"}],
+                "prompt_blob":{"blake3_hash":"h_prompt","size_bytes":90000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_prompt"},
+                "tool_calls":[{"id":"tc_1","invocation_id":"inv_1","seq":1,"tool":"ask_agent","args_json":"{}","result_preview":"Use REST","result_blob_hash":"h_res","is_error":false,"started_at_utc_ms":1700000000100,"duration_ms":420,"consult_invocation_id":"inv_consult_1","args_blob":{"blake3_hash":"h_args","size_bytes":70000,"mime":"application/json","truncated":true,"download_url":"/api/blobs/h_args"},"result_blob":{"blake3_hash":"h_res","size_bytes":80000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_res"}}],
+                "consultation_messages":[{"id":"msg_1","conversation_id":"talk_1","thread_id":"conv_1","sender":"dev","recipient":"arch","kind":"question","content":"API?","invocation_id":"inv_1","created_at_utc_ms":1700000000200}],
+                "reasoning_blob":{"blake3_hash":"h_reason","size_bytes":66000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_reason"},
+                "output_text":"Implemented",
+                "output_blob":{"blake3_hash":"h_out","size_bytes":72000,"mime":"text/markdown","truncated":true,"download_url":"/api/blobs/h_out"},
+                "log_blob":{"blake3_hash":"h_log","size_bytes":120000,"mime":"text/plain","truncated":true,"download_url":"/api/blobs/h_log"},
+                "artifacts":[{"id":"art_1","session_id":"ses_1","turn_id":"trn_1","card_id":"crd_1","invocation_id":"inv_1","producer":"dev","iteration":2,"name":"diff.patch","relative_path":"artifacts/diff.patch","type":"code_diff","mime":"text/x-diff","blake3_hash":"h_diff","size_bytes":512,"created_at_utc_ms":1700000001000}]
+            }"#,
+        )?;
+        if let Some(snapshot) = detail.agent_definition_snapshot.as_mut() {
+            snapshot.config = Some(shipped);
+        }
+
+        let encoded = serde_json::to_string(&detail)?;
+        let decoded: InvocationDetailResponse = serde_json::from_str(&encoded)?;
+        assert_eq!(decoded, detail);
+        assert_eq!(
+            decoded.tool_calls[0].consult_invocation_id.as_deref(),
+            Some("inv_consult_1")
+        );
+        assert_eq!(
+            decoded
+                .prompt_blob
+                .as_ref()
+                .map(|b| (b.truncated, b.size_bytes)),
+            Some((true, 90_000))
+        );
+
+        let base: crate::InvocationRecord = serde_json::from_str(&encoded)?;
+        assert_eq!(
+            (
+                &base.id,
+                &base.run_id,
+                &base.node_id,
+                &base.agent_id,
+                base.iteration
+            ),
+            (
+                &detail.id,
+                &detail.run_id,
+                &detail.node_id,
+                &detail.agent_id,
+                detail.iteration
+            )
+        );
+        assert_eq!(
+            (
+                &base.cost_usd,
+                &base.reasoning_text,
+                &base.prompt,
+                &base.output_validation,
+                &base.usage,
+                &base.moved
+            ),
+            (
+                &detail.cost_usd,
+                &detail.reasoning_text,
+                &detail.prompt,
+                &detail.output_validation,
+                &detail.usage,
+                &detail.moved
+            )
+        );
+
+        let minimal_json = serde_json::to_string(&base)?;
+        let from_minimal: InvocationDetailResponse = serde_json::from_str(&minimal_json)?;
+        assert_eq!(
+            (from_minimal.kind, from_minimal.agent_definition_snapshot),
+            (None, None)
+        );
+        assert!(
+            from_minimal.session_agent_names.is_empty()
+                && from_minimal.prompt_parts.is_empty()
+                && from_minimal.tool_calls.is_empty()
+                && from_minimal.consultation_messages.is_empty()
+                && from_minimal.artifacts.is_empty()
+        );
         Ok(())
     }
 }
