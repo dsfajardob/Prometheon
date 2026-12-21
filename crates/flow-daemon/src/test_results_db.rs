@@ -89,10 +89,8 @@ fn truncate_utf8(s: &str, max: usize) -> &str {
 }
 
 async fn read_junit_xml(workdir: &Path, rel: &str) -> Option<String> {
-    let bad = rel
-        .split(['/', '\\'])
-        .any(|s| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon"));
-    if !is_safe_relative_path(rel) || bad {
+    let bad_seg = |s: &str| s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".prometheon");
+    if !is_safe_relative_path(rel) || rel.split(['/', '\\']).any(bad_seg) {
         return None;
     }
     let full = workdir.join(rel);
@@ -102,10 +100,21 @@ async fn read_junit_xml(workdir: &Path, rel: &str) -> Option<String> {
     }
     let root = tokio::fs::canonicalize(workdir).await.ok()?;
     let real = tokio::fs::canonicalize(&full).await.ok()?;
-    if !real.starts_with(&root) {
+    let inside = real.strip_prefix(&root).ok()?;
+    if inside
+        .components()
+        .any(|c| c.as_os_str().to_str().is_none_or(bad_seg))
+    {
         return None;
     }
-    let bytes = tokio::fs::read(&real).await.ok()?;
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(&real)
+        .await
+        .ok()?
+        .take(MAX_JUNIT_XML_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
     let max = usize::try_from(MAX_JUNIT_XML_BYTES).unwrap_or(usize::MAX);
     (bytes.len() <= max).then(|| String::from_utf8(bytes).ok())?
 }
@@ -197,13 +206,17 @@ pub(crate) async fn run_unit_folder_checks(
         turn_id,
         node_id,
     };
-    let single = runnable.len() == 1;
     let mut chosen: Option<CheckCommandEvidence> = None;
     for (folder, cmd) in &runnable {
-        let workdir = if single || branch_repo == Some(folder.path.as_path()) {
-            card_worktree.or(branch_repo).unwrap_or(&folder.path)
+        let folder_wt = card_id
+            .and_then(|cid| store.paths().card_worktree(session_id, &folder.id, cid))
+            .filter(|p| p.is_dir());
+        let workdir = if branch_repo.is_none_or(|r| r == folder.path.as_path()) {
+            card_worktree
+                .or(folder_wt.as_deref())
+                .unwrap_or(&folder.path)
         } else {
-            folder.path.as_path()
+            folder_wt.as_deref().unwrap_or(&folder.path)
         };
         let ev = execute_and_persist(&ctx, folder, workdir, cmd).await?;
         if chosen.is_none() || (check_failed(&ev) && !chosen.as_ref().is_some_and(check_failed)) {
@@ -615,6 +628,9 @@ mod tests {
             std::fs::remove_file(ws.join("reports/junit.xml"))?;
             std::os::unix::fs::symlink(&outside_xml, ws.join("reports/junit.xml"))?;
             assert_eq!(read_junit_xml(&ws, "reports/junit.xml").await, None);
+            std::fs::write(ws.join(".prometheon/leak.xml"), "<testsuite/>")?;
+            std::os::unix::fs::symlink(ws.join(".prometheon"), ws.join("reports_link"))?;
+            assert_eq!(read_junit_xml(&ws, "reports_link/leak.xml").await, None);
             Ok(())
         }
 

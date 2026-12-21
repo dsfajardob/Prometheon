@@ -420,9 +420,11 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
         assert_eq!(st2, StatusCode::OK, "{by_ses_card_val}");
         let by_ses_card: TestResultsResponse = serde_json::from_value(by_ses_card_val)?;
         assert_eq!(by_card, by_ses_card);
-        assert!(
-            !by_card.runs.is_empty(),
-            "expected card A check_command runs"
+        assert_eq!(
+            by_card.runs.len(),
+            1,
+            "expected exactly 1 card A check_command run before review approval: {:?}",
+            by_card.runs
         );
         assert_eq!(
             by_card.runs[0].runner_format,
@@ -444,7 +446,7 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
             })),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st, StatusCode::ACCEPTED);
 
         let int_card_id = loop {
             let (_, s_val) =

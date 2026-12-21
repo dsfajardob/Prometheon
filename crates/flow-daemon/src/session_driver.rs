@@ -4834,7 +4834,12 @@ impl Driver {
         } else {
             None
         };
+        let advisory_gate = self
+            .state
+            .turn(&key.turn_id)
+            .is_some_and(|t| t.gates_cards() && card_loop(&self.graph, &t.step.id).is_none());
         let check_cmd = if let Some(d) = ok
+            && !advisory_gate
             && (unit_card_id.is_some() || is_integration)
         {
             let repo = step_branch.as_ref().map(|(r, _, _)| r.as_path());
