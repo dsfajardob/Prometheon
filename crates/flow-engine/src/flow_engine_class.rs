@@ -350,6 +350,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
             default_pins: graph_ui.and_then(|meta| meta.default_pins.clone()),
             default_responder_agent_id: graph_ui
                 .and_then(|meta| meta.default_responder_agent_id.clone()),
+            question_policy: graph_ui.and_then(|meta| meta.question_policy),
+            max_questions_per_asking: graph_ui.and_then(|meta| meta.max_questions_per_asking),
             definition_version: None,
             extra: Default::default(),
             schema_version: flow_contracts::FLOW_FILE_SCHEMA_VERSION,
@@ -596,6 +598,8 @@ impl FlowEngineBackend for TurnRoundFlowEngine {
                 sort_index: config.sort_index,
                 default_pins: config.default_pins.clone(),
                 default_responder_agent_id: config.default_responder_agent_id.clone(),
+                question_policy: config.question_policy,
+                max_questions_per_asking: config.max_questions_per_asking,
             }),
         };
 
@@ -970,6 +974,7 @@ mod tests {
                 requested_brain_write_node_ids: None,
                 turns: vec![FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_1"),
                     order_index: 0,
                     title: "Turn 1".to_owned(),
@@ -1010,6 +1015,8 @@ mod tests {
                 sort_index: None,
                 default_pins: None,
                 default_responder_agent_id: None,
+                question_policy: None,
+                max_questions_per_asking: None,
             }),
         };
 
@@ -1107,6 +1114,8 @@ mod tests {
             appetite: None,
             default_pins: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1136,6 +1145,7 @@ mod tests {
             }],
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("turn_1"),
                 order_index: 0,
                 title: "Execute".to_owned(),
@@ -1377,8 +1387,11 @@ mod tests {
             "engine_class": "TurnRoundFlowEngine",
             "start_node": { "node_id": "node-start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
             "end_node": { "node_id": "node-end", "label": "End", "position": { "x": 500.0, "y": 0.0 } },
-            "turns": [], "inputs": [], "agents": [], "loops": [], "connections": [],
-            "default_responder_agent_id": "agt_lead"
+            "turns": [{ "id": "spec", "order_index": 0, "title": "Spec", "description": "",
+                "question_policy": "never" }],
+            "inputs": [], "agents": [], "loops": [], "connections": [],
+            "default_responder_agent_id": "agt_lead",
+            "question_policy": "when_unclear", "max_questions_per_asking": 3
         }))?;
         let lead = Some(flow_contracts::AgentId::from("agt_lead"));
         let graph = default_flow_engine().compile_config_to_graph(&config)?;
@@ -1389,6 +1402,25 @@ mod tests {
         assert_eq!(on_graph, lead);
         let file = default_flow_engine().extract_config_file(&graph, false)?;
         assert_eq!(file.default_responder_agent_id, lead);
+        // QUESTIONS-01: who may ask, and how much, survives both ways too (flow and step).
+        use flow_contracts::QuestionAskingPolicy::{Never, WhenUnclear};
+        let meta = graph.ui_meta.as_ref();
+        for (policy, cap, steps) in [
+            (
+                meta.and_then(|m| m.question_policy),
+                meta.and_then(|m| m.max_questions_per_asking),
+                meta.map(|m| &m.turns),
+            ),
+            (
+                file.question_policy,
+                file.max_questions_per_asking,
+                Some(&file.turns),
+            ),
+        ] {
+            assert_eq!((policy, cap), (Some(WhenUnclear), NonZeroU32::new(3)));
+            let step = steps.and_then(|turns| turns.first());
+            assert_eq!(step.and_then(|t| t.question_policy), Some(Never));
+        }
         Ok(())
     }
 
@@ -1405,6 +1437,8 @@ mod tests {
             appetite: None,
             default_pins: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -1428,6 +1462,7 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_1"),
                     order_index: 1,
                     title: "Draft".to_owned(),
@@ -1452,6 +1487,7 @@ mod tests {
                 },
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_2"),
                     order_index: 2,
                     title: "Review".to_owned(),

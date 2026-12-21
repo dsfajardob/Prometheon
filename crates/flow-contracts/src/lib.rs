@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod processes;
 pub mod projects_agents;
 pub mod prompt_lab;
+pub mod questions;
 pub mod session_runtime;
 pub mod sessions_turns;
 pub mod settings;
@@ -138,6 +139,13 @@ pub use projects_agents::{
     generate_linked_folder_id, generate_prefixed_ulid, generate_spec_version_id, now_utc_ms,
 };
 pub use prompt_lab::*;
+pub use questions::{
+    AgentDecisionRecord, AnswerQuestionsRequest, AnswerQuestionsResponse, AskUserQuestionInput,
+    AskUserToolInput, QUESTION_CHOICE_MAX_CHARS, QUESTION_CHOICES_MAX, QUESTION_CHOICES_MIN,
+    QUESTION_ID_PREFIX, QUESTION_ROUNDS_MAX, QUESTION_TEXT_MAX_CHARS, QUESTIONS_PER_ASKING_DEFAULT,
+    QUESTIONS_PER_ASKING_MAX, QuestionAnswerInput, QuestionAnswerMode, QuestionAnsweredBy,
+    QuestionAskingPolicy, SessionDecisionsResponse, SessionQuestionsResponse, UserQuestion,
+};
 pub use session_runtime::{
     ActiveNodeState, Actor, AddCardDependencyRequest, AgentDefinitionSnapshot, AgentMessageKind,
     AgentMessageRecord, AvailableRoutesResponse, CardDependencyEdge, CardMoveReason,
@@ -829,6 +837,10 @@ pub struct FlowTurnDef {
     /// (D-028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_off_round_consults: Option<bool>,
+    /// Whether this step's agents may ask the person. `None` means the flow's
+    /// `question_policy` ([`QuestionAskingPolicy`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
 }
 
 /// The most revisions a step check may ask for (`FlowTurnDef::max_check_retries`).
@@ -884,6 +896,13 @@ pub struct FlowGraphUiMeta {
     /// keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_responder_agent_id: Option<AgentId>,
+    /// `FlowConfigFile::question_policy`, carried on the graph so saving the graph keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// `FlowConfigFile::max_questions_per_asking`, carried on the graph so saving the graph
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
 }
 
 /// Where a declarative flow pin reads its value each round.
@@ -1135,6 +1154,16 @@ pub struct FlowConfigFile {
     /// launched, so a later edit does not change a running session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_responder_agent_id: Option<AgentId>,
+    /// Whether the flow's agents may ask the person; a step's own `question_policy` wins.
+    /// `None` means [`QuestionAskingPolicy::Never`]. A session reads it from the flow as
+    /// launched, so a later edit does not change a running session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_policy: Option<QuestionAskingPolicy>,
+    /// The most questions one `ask_user` call of this flow's agents may hold. `None` means
+    /// [`QUESTIONS_PER_ASKING_DEFAULT`]; a value above [`QUESTIONS_PER_ASKING_MAX`] is refused
+    /// when the flow is written. Read from the flow as launched, like `question_policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_questions_per_asking: Option<NonZeroU32>,
     /// The version of this definition, raised by whoever ships a new one; missing means 1.
     #[serde(
         default,
@@ -2036,6 +2065,8 @@ mod tests {
         let config = FlowConfigFile {
             appetite: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             default_pins: Some(vec![
                 FlowDefaultPinDef {
                     name: "pass_rate".to_owned(),
@@ -2081,6 +2112,7 @@ mod tests {
             turns: vec![
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_plan"),
                     order_index: 1,
                     title: "Plan".to_owned(),
@@ -2105,6 +2137,7 @@ mod tests {
                 },
                 FlowTurnDef {
                     allow_off_round_consults: None,
+                    question_policy: None,
                     id: StepId::from("turn_build"),
                     order_index: 2,
                     title: "Build".to_owned(),

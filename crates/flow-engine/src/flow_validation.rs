@@ -927,6 +927,7 @@ mod tests {
     ) -> FlowTurnDef {
         FlowTurnDef {
             allow_off_round_consults: None,
+            question_policy: None,
             id: StepId::from(id),
             order_index: order,
             title: id.to_owned(),

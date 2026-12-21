@@ -1246,6 +1246,11 @@ pub enum SessionEvent {
         card_id: CardId,
         outcome: MergeOutcome,
     },
+    /// A question was recorded (`question.asked` in the product's words). For an agent's
+    /// question to the person (FTR-QUESTIONS) one event per question of the asking, committed
+    /// in the transaction that stores the questions: `from` is the asking agent
+    /// ([`Actor::Agent`]), `to` is [`QuestionTarget::User`], and the event is scoped to the
+    /// turn, card, node and invocation that asked.
     QuestionAsked {
         question_id: QuestionId,
         from: Actor,
@@ -1255,6 +1260,10 @@ pub enum SessionEvent {
         choices: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<TurnId>,
+        /// The question as stored and as the API gives it, pending. `None` in events written
+        /// before FTR-QUESTIONS; always set since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<Box<crate::questions::UserQuestion>>,
     },
     /// The question was handed to someone other than whom it was asked of (the flow lets an
     /// agent answer for the user).
@@ -1262,10 +1271,19 @@ pub enum SessionEvent {
         question_id: QuestionId,
         to: QuestionTarget,
     },
+    /// A question got its answer (`question.answered`), committed in the transaction that
+    /// stores it. `by` is [`Actor::User`] for the person, the answering agent
+    /// ([`Actor::Agent`]) when it answered for the person, and [`Actor::System`] when the
+    /// default was taken because nobody could answer; `text` is the answer, empty when the
+    /// person left the decision to the agent.
     QuestionAnswered {
         question_id: QuestionId,
         by: Actor,
         text: String,
+        /// The question as stored after the answer: who answered, how and why. `None` in
+        /// events written before FTR-QUESTIONS; always set since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<Box<crate::questions::UserQuestion>>,
     },
     DeliveryStarted {
         delivery_id: DeliveryId,
@@ -1776,6 +1794,43 @@ pub enum SessionCommand {
     StopAll,
     FinishSession {
         status: SessionStatus,
+    },
+    /// The run of `node_id` for this turn (and card) ended after it asked `question_ids`: keep
+    /// what the unit did (its worktree, branch and checkpoints), free its place among the cards
+    /// run at once, and start nothing for it until [`Self::ResumeAfterQuestions`]. Nothing
+    /// times out. The session says that it waits only when nothing else of it can move.
+    HoldForQuestions {
+        turn_id: TurnId,
+        /// `None`: the run worked on the step as a whole ([`Self::OpenAnswerGate`] follows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        node_id: NodeId,
+        question_ids: Vec<QuestionId>,
+    },
+    /// The turn waits for the person's answers to `question_ids`, which belong to no card:
+    /// set it waiting for the person and say why. The answers are given on the turn; no
+    /// [`OpenGate`] is stored for it, the pending questions are the gate.
+    OpenAnswerGate {
+        turn_id: TurnId,
+        question_ids: Vec<QuestionId>,
+    },
+    /// Hand the pending questions of one asking to the agent that answers for the person: one
+    /// run for all of them. Decided only while the session's `auto_answer_questions` is on and
+    /// the session is neither paused nor ended; never decided twice for the same asking.
+    DispatchAutoAnswer {
+        /// The run that asked: its questions are the asking.
+        invocation_id: String,
+        question_ids: Vec<QuestionId>,
+    },
+    /// No question of the unit's asking is pending any more: run `node_id` again as the unit's
+    /// next attempt, told the questions and their answers. The answer route hands it to the
+    /// session's driver after it stored the answers; a driver that starts later finds the same
+    /// in the store. A paused or ended session starts nothing for it.
+    ResumeAfterQuestions {
+        turn_id: TurnId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_id: Option<CardId>,
+        node_id: NodeId,
     },
 }
 

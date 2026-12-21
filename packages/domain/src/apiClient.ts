@@ -66,6 +66,7 @@ import type {
   StartRunRequest,
   StartRunResponse,
   StepGateDef,
+  QuestionAskingPolicy,
   StepMode,
   StepSkipCondition,
   TalkDirection,
@@ -1206,7 +1207,15 @@ export function parseFlowTurnDef(value: unknown, field: string): FlowTurnDef {
     ...(rec.allow_off_round_consults !== undefined
       ? { allow_off_round_consults: expectNullableBoolean(rec.allow_off_round_consults, `${field}.allow_off_round_consults`) }
       : {}),
+    ...(rec.question_policy !== undefined ? { question_policy: parseQuestionAskingPolicy(rec.question_policy, `${field}.question_policy`) } : {}),
   };
+}
+
+/** Whether a flow's or a step's agents may ask the person (`question_policy`). */
+export function parseQuestionAskingPolicy(value: unknown, field: string): QuestionAskingPolicy | null {
+  const raw = expectNullableString(value, field);
+  if (raw === null || raw === 'never' || raw === 'when_unclear' || raw === 'always') return raw;
+  throw new Error(`Invalid ${field}: ${raw}`);
 }
 
 /** Every tool name, keyed so the compiler refuses this list when the union gains or loses one. */
@@ -1330,6 +1339,11 @@ function parseFlowGraphUiMeta(value: unknown, field: string): FlowGraphUiMeta {
     // Dropped here, saving a flow from the editor would remove the flow's chat default responder.
     ...(rec.default_responder_agent_id !== undefined
       ? { default_responder_agent_id: expectNullableString(rec.default_responder_agent_id, `${field}.default_responder_agent_id`) }
+      : {}),
+    // Dropped here, saving a flow from the editor would remove who may ask the person, and how much.
+    ...(rec.question_policy !== undefined ? { question_policy: parseQuestionAskingPolicy(rec.question_policy, `${field}.question_policy`) } : {}),
+    ...(rec.max_questions_per_asking !== undefined
+      ? { max_questions_per_asking: expectNullableNumber(rec.max_questions_per_asking, `${field}.max_questions_per_asking`) }
       : {}),
     ...(rec.default_pins !== undefined
       ? {

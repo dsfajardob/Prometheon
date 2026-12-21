@@ -627,6 +627,8 @@ mod tests {
             appetite: None,
             default_pins: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,

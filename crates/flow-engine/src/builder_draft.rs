@@ -903,6 +903,8 @@ mod tests {
             appetite: None,
             default_pins: None,
             default_responder_agent_id: None,
+            question_policy: None,
+            max_questions_per_asking: None,
             definition_version: None,
             extra: Default::default(),
             schema_version: 1,
@@ -925,6 +927,7 @@ mod tests {
             rounds: Vec::new(),
             turns: vec![FlowTurnDef {
                 allow_off_round_consults: None,
+                question_policy: None,
                 id: StepId::from("step-1"),
                 order_index: 0,
                 title: "Build".to_owned(),
