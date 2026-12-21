@@ -275,7 +275,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const canSend = chatId !== null && listing !== null && !sending && (content.length > 0 || files.length > 0);
   const send = async (): Promise<void> => {
     if (!canSend) return;
-    const problem = limitProblem(draft, files, listing.limits);
+    const problem = limitProblem(content, files, listing.limits);
     if (problem !== null) {
       setNotice(problem);
       return;
@@ -331,7 +331,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
     }
   };
 
-  const chars = charCount(draft);
+  // Counted as sent: the daemon receives the trimmed text.
+  const chars = charCount(content);
   const limits = listing?.limits ?? null;
   const showChars = limits !== null && nearLimit(chars, limits.max_chars);
   const showFiles = limits !== null && files.length > 0 && nearLimit(files.length, limits.max_attachments);
