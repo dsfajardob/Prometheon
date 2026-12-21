@@ -169,6 +169,18 @@ pub struct LinkedFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub junit_report_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_command_read_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_first_start_warned_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_submodule_commits: Option<bool>,
@@ -938,6 +950,18 @@ pub struct LinkedFolderInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub junit_report_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_preview_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_command_read_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub preview_first_start_warned_at_utc_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_submodule_commits: Option<bool>,
@@ -1536,12 +1560,35 @@ mod tests {
         )?;
         assert_eq!(legacy_folder.default_target_branch, None);
         assert_eq!(legacy_folder.junit_report_path, None);
+        assert_eq!(legacy_folder.preview_command, None);
+        assert_eq!(legacy_folder.preview_path, None);
+        assert_eq!(legacy_folder.proposed_preview_command, None);
+        assert_eq!(legacy_folder.preview_command_read_at_utc_ms, None);
+        assert_eq!(legacy_folder.preview_first_start_warned_at_utc_ms, None);
         assert_eq!(legacy_folder.link_status, None);
+        let legacy_folder_json = serde_json::to_string(&legacy_folder)?;
+        for key in [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ] {
+            assert!(
+                !legacy_folder_json.contains(key),
+                "unexpected {key} in {legacy_folder_json}"
+            );
+        }
 
         let full_folder = LinkedFolder {
             default_target_branch: Some("main".to_owned()),
             check_command: Some("cargo test".to_owned()),
             junit_report_path: Some("target/junit.xml".to_owned()),
+            preview_command: Some("npm run dev".to_owned()),
+            preview_path: Some("dist".to_owned()),
+            proposed_preview_command: Some("vite --port $PORT".to_owned()),
+            preview_command_read_at_utc_ms: Some(1_700_000_000_123),
+            preview_first_start_warned_at_utc_ms: Some(1_700_000_000_456),
             hooks_enabled: Some(true),
             allow_submodule_commits: Some(false),
             ignored_files_to_copy: Some(vec![".env.example".to_owned()]),
@@ -1563,12 +1610,35 @@ mod tests {
             }"#,
         )?;
         assert_eq!(legacy_input.junit_report_path, None);
+        assert_eq!(legacy_input.preview_command, None);
+        assert_eq!(legacy_input.preview_path, None);
+        assert_eq!(legacy_input.proposed_preview_command, None);
+        assert_eq!(legacy_input.preview_command_read_at_utc_ms, None);
+        assert_eq!(legacy_input.preview_first_start_warned_at_utc_ms, None);
         assert_eq!(legacy_input.confirm_git_init, None);
+        let legacy_input_json = serde_json::to_string(&legacy_input)?;
+        for key in [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ] {
+            assert!(
+                !legacy_input_json.contains(key),
+                "unexpected {key} in {legacy_input_json}"
+            );
+        }
 
         let full_input = LinkedFolderInput {
             default_target_branch: Some("develop".to_owned()),
             check_command: Some("npm test".to_owned()),
             junit_report_path: Some("reports/junit.xml".to_owned()),
+            preview_command: Some("pnpm dev".to_owned()),
+            preview_path: Some("public".to_owned()),
+            proposed_preview_command: Some("python3 -m http.server".to_owned()),
+            preview_command_read_at_utc_ms: Some(1_700_000_001_000),
+            preview_first_start_warned_at_utc_ms: Some(1_700_000_002_000),
             hooks_enabled: Some(false),
             allow_submodule_commits: Some(true),
             ignored_files_to_copy: Some(vec!["config.local.json".to_owned()]),

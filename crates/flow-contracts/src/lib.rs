@@ -133,9 +133,10 @@ pub use session_runtime::{
     FindingSeverity, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
     GateDecisionRequest, GateId, GateKind, GitEvidence, LimitKind, NewEvent, OpenGate,
     OutputCheckContext, OutputCheckResult, OutputEvidence, OutputFinding, PauseReason, PlanWave,
-    QuestionId, QuestionTarget, ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole,
-    RoundTeamSummary, RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent,
-    SessionPlanResponse, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
+    PreviewInstance, PreviewLogResponse, PreviewMode, PreviewStatus, QuestionId, QuestionTarget,
+    ReturnCardRequest, RoundRosterNode, RoundTeamMember, RoundTeamRole, RoundTeamSummary,
+    RouteTarget, SelectCardsRequest, SessionCommand, SessionEvent, SessionPlanResponse,
+    StartPreviewRequest, StepId, StepMode, StepSkipCondition, StoredEvent, TurnCardProgress,
 };
 pub use sessions_turns::{
     AppetiteChoice, AttemptEnd, AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse,

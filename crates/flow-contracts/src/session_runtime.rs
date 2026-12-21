@@ -1981,6 +1981,70 @@ pub struct AgentMessageRecord {
     pub created_at_utc_ms: i64,
 }
 
+/// How a linked folder's preview is served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewMode {
+    Command,
+    StaticFiles,
+}
+
+/// Lifecycle state of a running or recently ended preview instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewStatus {
+    Starting,
+    Running,
+    Stopped,
+    Failed,
+}
+
+/// A live or recently stopped preview instance for a linked folder worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PreviewInstance {
+    pub id: String,
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub worktree_key: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub mode: PreviewMode,
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub last_active_utc_ms: i64,
+    pub status: PreviewStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Request body to start a preview for a linked folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StartPreviewRequest {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledge_first_start_warning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_on_start: Option<bool>,
+}
+
+/// Preview instance metadata paired with its buffered stdout/stderr logs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PreviewLogResponse {
+    pub preview: PreviewInstance,
+    pub logs: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2427,6 +2491,138 @@ mod tests {
             assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
             assert_eq!(serde_json::to_string(&event)?, raw);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_dtos_round_trip_and_carry_zero_credential_fields() -> Result<(), serde_json::Error> {
+        for (raw, mode) in [
+            (r#""command""#, PreviewMode::Command),
+            (r#""static_files""#, PreviewMode::StaticFiles),
+        ] {
+            assert_eq!(serde_json::from_str::<PreviewMode>(raw)?, mode);
+            assert_eq!(serde_json::to_string(&mode)?, raw);
+        }
+
+        for (raw, status) in [
+            (r#""starting""#, PreviewStatus::Starting),
+            (r#""running""#, PreviewStatus::Running),
+            (r#""stopped""#, PreviewStatus::Stopped),
+            (r#""failed""#, PreviewStatus::Failed),
+        ] {
+            assert_eq!(serde_json::from_str::<PreviewStatus>(raw)?, status);
+            assert_eq!(serde_json::to_string(&status)?, raw);
+        }
+
+        let minimal_preview = PreviewInstance {
+            id: "prv_1".to_owned(),
+            folder_id: "fld_1".to_owned(),
+            session_id: None,
+            card_id: None,
+            worktree_key: "main".to_owned(),
+            url: "file:///tmp/site/index.html".to_owned(),
+            port: None,
+            mode: PreviewMode::StaticFiles,
+            started_at_utc_ms: 1_700_000_000_000,
+            last_active_utc_ms: 1_700_000_005_000,
+            status: PreviewStatus::Running,
+            exit_code: None,
+            error: None,
+        };
+        let minimal_json = serde_json::to_string(&minimal_preview)?;
+        for omitted in ["session_id", "card_id", "port", "exit_code", "error"] {
+            assert!(
+                !minimal_json.contains(omitted),
+                "unexpected {omitted} in {minimal_json}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<PreviewInstance>(&minimal_json)?,
+            minimal_preview
+        );
+
+        let full_preview = PreviewInstance {
+            id: "prv_2".to_owned(),
+            folder_id: "fld_2".to_owned(),
+            session_id: Some(SessionId::new("ses_1")),
+            card_id: Some(CardId::new("crd_1")),
+            worktree_key: "ses_1:crd_1:fld_2".to_owned(),
+            url: "http://127.0.0.1:4173".to_owned(),
+            port: Some(4173),
+            mode: PreviewMode::Command,
+            started_at_utc_ms: 1_700_000_010_000,
+            last_active_utc_ms: 1_700_000_020_000,
+            status: PreviewStatus::Failed,
+            exit_code: Some(1),
+            error: Some("port closed".to_owned()),
+        };
+        let full_json = serde_json::to_string(&full_preview)?;
+        assert_eq!(
+            serde_json::from_str::<PreviewInstance>(&full_json)?,
+            full_preview
+        );
+
+        let minimal_req: StartPreviewRequest = serde_json::from_str(r#"{"folder_id":"fld_1"}"#)?;
+        assert_eq!(
+            minimal_req,
+            StartPreviewRequest {
+                folder_id: "fld_1".to_owned(),
+                session_id: None,
+                card_id: None,
+                acknowledge_first_start_warning: None,
+                open_on_start: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&minimal_req)?,
+            r#"{"folder_id":"fld_1"}"#
+        );
+
+        let full_req = StartPreviewRequest {
+            folder_id: "fld_2".to_owned(),
+            session_id: Some(SessionId::new("ses_1")),
+            card_id: Some(CardId::new("crd_1")),
+            acknowledge_first_start_warning: Some(true),
+            open_on_start: Some(false),
+        };
+        assert_eq!(
+            serde_json::from_str::<StartPreviewRequest>(&serde_json::to_string(&full_req)?)?,
+            full_req
+        );
+
+        let log_resp = PreviewLogResponse {
+            preview: full_preview.clone(),
+            logs: "listening on http://127.0.0.1:4173\n".to_owned(),
+        };
+        assert_eq!(
+            serde_json::from_str::<PreviewLogResponse>(&serde_json::to_string(&log_resp)?)?,
+            log_resp
+        );
+
+        // HC2: preview wire DTOs carry zero credential fields.
+        for wire in [
+            serde_json::to_value(&full_preview)?,
+            serde_json::to_value(&full_req)?,
+            serde_json::to_value(&log_resp)?,
+        ] {
+            let keys: Vec<&str> = wire
+                .as_object()
+                .map(|fields| fields.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert!(keys.iter().all(|key| {
+                ![
+                    "token",
+                    "secret",
+                    "credential",
+                    "password",
+                    "auth",
+                    "bearer",
+                ]
+                .iter()
+                .any(|word| key.contains(word))
+            }));
+        }
+
         Ok(())
     }
 }
