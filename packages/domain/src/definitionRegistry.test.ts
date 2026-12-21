@@ -429,6 +429,19 @@ describe('definitionRegistry agent config import/export round-trip', () => {
     if (reimported.ok) expect(reimported.profile).toEqual(imported.profile);
   });
 
+  it('refuses coordinator_commands on a custom program agent and accepts repeats on a CLI agent', () => {
+    const custom = { ...fullCliAgent, runtime_kind: 'custom_program', source_path: 'agent.py' };
+    for (const [label, input, refused] of [
+      ['custom program with commands', custom, true],
+      ['custom program without commands', { ...custom, coordinator_commands: [] }, false],
+      ['repeated commands', { ...fullCliAgent, coordinator_commands: ['create_card', 'create_card'] }, false],
+    ] as const) {
+      const result = parseAndValidateAgentConfigJson(JSON.stringify(input), 1);
+      const errors = result.ok ? [] : result.errors;
+      expect(errors.some((e) => e.includes('coordinator_commands')), label).toBe(refused);
+    }
+  });
+
   it('omits optional agent fields on export when absent, null, or brain_write is false, matching the daemon', () => {
     const {
       fallbacks: _f, plugins: _p, loop_guard: _lg, context_mode: _cm,

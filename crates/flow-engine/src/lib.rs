@@ -238,3 +238,12 @@ pub use triggers::{
     render_trigger_launch, schedule_idempotency_key, validate_trigger_config,
 };
 pub use validator::{validate_authored_flow, validate_conditions, validate_flow};
+
+pub mod coordinator_rules;
+pub use coordinator_rules::{
+    COORDINATOR_QUOTE_MAX_CHARS, COORDINATOR_STATE_MAX_CHARS, CardsProducingStep,
+    ResolvedCoordinator, build_coordinator_prompt, check_coordinator_session_eligibility,
+    coordinator_attribution, coordinator_commands_in_order, find_cards_producing_step,
+    forbidden_action_direction, resolve_coordinator_profile, resolve_responder_profile,
+    validate_coordinator_commands,
+};
