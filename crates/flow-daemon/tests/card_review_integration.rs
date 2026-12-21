@@ -1187,3 +1187,460 @@ async fn a_send_back_at_a_review_node_moves_only_with_sent_back_never_failed() -
     b.d.shutdown().await;
     outcome
 }
+
+async fn forbid_work_files_and_add_card(b: &Bench) -> TestResult {
+    let s: Session = serde_json::from_value(
+        send(
+            &b.d,
+            Method::GET,
+            &format!("/api/sessions/{}", b.sid),
+            Value::Null,
+        )
+        .await?,
+    )?;
+    let pid = s.project_id.ok_or("no project id")?;
+    send(
+        &b.d,
+        Method::PATCH,
+        &format!("/api/projects/{pid}"),
+        json!({"settings": {"clean_code_patterns": ["work/*.md"]}}),
+    )
+    .await?;
+    let card = json!({"code": "A", "title": "Card A", "brief": "Written by the person.",
+        "acceptance_criteria": "It works.", "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
+    send(
+        &b.d,
+        Method::POST,
+        &format!("/api/sessions/{}/cards", b.sid),
+        card,
+    )
+    .await?;
+    Ok(())
+}
+
+/// With YOLO on, a card whose agent commits a forbidden file every time is sent back to fix
+/// once and moves to Blocked on the second refusal: its builder runs twice and no more.
+#[tokio::test]
+async fn forbidden_file_with_yolo_reworks_once_then_blocks_with_two_builder_runs() -> TestResult {
+    let b = bench_with(
+        no_review,
+        |req| {
+            req["yolo_enabled"] = json!(true);
+            req["yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+        },
+        &[],
+    )
+    .await?;
+    let outcome = async {
+        forbid_work_files_and_add_card(&b).await?;
+        let blocked = |s: &Session, _: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Blocked)
+        };
+        let (s, _) = b.wait(false, blocked).await?;
+        let start = Instant::now();
+        while b.d.state().session_drivers.driving(&s.id) {
+            assert!(start.elapsed() < WAIT, "driver never settled after Blocked");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let a = card(&s, "A")?;
+        assert_eq!(a.conflict_retry_used, Some(true));
+        let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("workspace store not open".into());
+        };
+        let cps = store.db().list_checkpoints(&s.id).await?;
+        let card_runs = cps
+            .iter()
+            .filter(|c| c.card_id.as_ref() == Some(&a.id))
+            .count();
+        assert_eq!(card_runs, 2, "{cps:?}");
+        let builder_prompts = std::fs::read_dir(b.root.join("prompts"))?
+            .filter_map(Result::ok)
+            .filter(|e| {
+                std::fs::read_to_string(e.path())
+                    .is_ok_and(|t| !t.contains("You are the QA reviewer") && t.contains("Card A"))
+            })
+            .count();
+        assert_eq!(builder_prompts, 2);
+        let a_moves = moves(&b.events().await?, a);
+        let fixes: Vec<_> = a_moves
+            .iter()
+            .filter(|m| m.2 == Some(CardMoveReason::SentBackToFix))
+            .collect();
+        assert_eq!(fixes.len(), 1, "{a_moves:?}");
+        assert!(
+            fixes[0].3.as_deref().is_some_and(|t| t.contains("work/")),
+            "{fixes:?}"
+        );
+        let last = a_moves.last().ok_or("no moves")?;
+        assert_eq!(
+            (last.0, last.1, last.2),
+            (
+                BoardColumn::HumanReview,
+                BoardColumn::Blocked,
+                Some(CardMoveReason::MergeBlocked)
+            )
+        );
+        assert!(
+            last.3.as_deref().is_some_and(|t| t.contains("work/")),
+            "{last:?}"
+        );
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// Without YOLO, a forbidden-file merge refusal sets `conflict_retry_used`, a person's send
+/// back clears it so the next approval gets one rework again, and the refusal after that blocks.
+#[tokio::test]
+async fn forbidden_file_without_yolo_reworks_once_and_person_send_back_clears_mark() -> TestResult {
+    let b = bench(no_review, &[]).await?;
+    let outcome = async {
+        forbid_work_files_and_add_card(&b).await?;
+        let after = |prev: Option<flow_contracts::GateId>| {
+            move |s: &Session, g: &[OpenGate]| {
+                card(s, "A").is_ok_and(|c| {
+                    gate_of(g, c).is_some_and(|open| Some(&open.gate_id) != prev.as_ref())
+                })
+            }
+        };
+        let (s, gates) = b.wait(false, after(None)).await?;
+        let a = card(&s, "A")?.clone();
+        assert_eq!(a.conflict_retry_used, None);
+        let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
+        b.decide(&g1, GateDecision::Approve).await?;
+        let (s, gates) = b.wait(false, after(Some(g1.gate_id))).await?;
+        assert_eq!(card(&s, "A")?.conflict_retry_used, Some(true));
+        let g2 = gate_of(&gates, &a).ok_or("no g2")?.clone();
+        b.decide(
+            &g2,
+            GateDecision::SendBack {
+                note: NOTE.to_owned(),
+            },
+        )
+        .await?;
+        let (s, gates) = b.wait(false, after(Some(g2.gate_id))).await?;
+        assert_eq!(card(&s, "A")?.conflict_retry_used, None);
+        let g3 = gate_of(&gates, &a).ok_or("no g3")?.clone();
+        b.decide(&g3, GateDecision::Approve).await?;
+        let (s, gates) = b.wait(false, after(Some(g3.gate_id))).await?;
+        assert_eq!(card(&s, "A")?.conflict_retry_used, Some(true));
+        let g4 = gate_of(&gates, &a).ok_or("no g4")?.clone();
+        b.decide(&g4, GateDecision::Approve).await?;
+        let blocked = |s: &Session, _: &[OpenGate]| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Blocked)
+        };
+        let (s, _) = b.wait(false, blocked).await?;
+        let last = moves(&b.events().await?, card(&s, "A")?)
+            .pop()
+            .ok_or("no moves")?;
+        assert_eq!(last.2, Some(CardMoveReason::MergeBlocked));
+        assert!(
+            last.3.as_deref().is_some_and(|t| t.contains("work/")),
+            "{last:?}"
+        );
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// Returning a waiting card to the Backlog closes its gate in the same write with a closing
+/// note, drops it from Needs you, refuses decisions on it with 409, and in the next round opens
+/// a single new gate whose approval merges the card.
+#[tokio::test]
+async fn returning_a_waiting_card_closes_its_gate_and_next_round_opens_one_gate_that_merges()
+-> TestResult {
+    let b = bench_with(
+        no_review,
+        |req| {
+            req["max_rounds"] = json!(2);
+        },
+        &[("A", "It works.")],
+    )
+    .await?;
+    let outcome = async {
+        let waits =
+            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, waits).await?;
+        let a = card(&s, "A")?.clone();
+        let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
+        let attn_before = send(&b.d, Method::GET, "/api/attention", Value::Null).await?;
+        assert!(
+            attn_before.as_array().is_some_and(|list| list
+                .iter()
+                .any(|i| i["gate"]["gate_id"] == g1.gate_id.as_str())),
+            "{attn_before}"
+        );
+        let returned: Session = serde_json::from_value(
+            send(
+                &b.d,
+                Method::POST,
+                &format!("/api/sessions/{}/cards/{}/return", b.sid, a.id),
+                json!({}),
+            )
+            .await?,
+        )?;
+        assert_eq!(card(&returned, "A")?.column, BoardColumn::Backlog);
+        assert_ne!(returned.status, SessionStatus::NeedsYou);
+        let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("workspace store not open".into());
+        };
+        let (stored_g1, is_open) = store
+            .db()
+            .list_gates(Some(&returned.id))
+            .await?
+            .into_iter()
+            .find(|(g, _)| g.gate_id == g1.gate_id)
+            .ok_or("missing g1 row")?;
+        assert!(!is_open);
+        assert_eq!(
+            stored_g1.closed_note.as_deref(),
+            Some("Closed: its card left Human Review")
+        );
+        let attn_after = send(&b.d, Method::GET, "/api/attention", Value::Null).await?;
+        assert!(
+            attn_after.as_array().is_some_and(|list| !list
+                .iter()
+                .any(|i| i["gate"]["gate_id"] == g1.gate_id.as_str())),
+            "{attn_after}"
+        );
+        let decide_uri = format!("/api/sessions/{}/gates/{}/decide", b.sid, g1.gate_id);
+        let (st, resp) = send_raw(
+            &b.d,
+            Method::POST,
+            &decide_uri,
+            json!({"expected_version": g1.version, "decision": GateDecision::Approve}),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::CONFLICT, "{resp}");
+        assert_eq!(resp["reason"], json!("closed"));
+
+        let next_round = |s: &Session, g: &[OpenGate]| {
+            s.current_round == 2 && card(s, "A").is_ok_and(|c| gate_of(g, c).is_some())
+        };
+        let (_, open2) = b.wait(false, next_round).await?;
+        assert_eq!(open2.len(), 1, "{open2:?}");
+        assert_ne!(open2[0].gate_id, g1.gate_id);
+        b.decide(&open2[0], GateDecision::Approve).await?;
+        let done =
+            |s: &Session, _: &[OpenGate]| card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done);
+        let (s_done, _) = b.wait(false, done).await?;
+        let commit = (b.events().await?.into_iter())
+            .find_map(|e| {
+                let SessionEvent::CardMerged {
+                    card_id,
+                    outcome: MergeOutcome::Merged { commit },
+                } = e
+                else {
+                    return None;
+                };
+                (card_id == a.id).then_some(commit)
+            })
+            .ok_or("no CardMerged")?;
+        git(
+            &b.ws,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &commit,
+                &session_branch_name(&s_done.id),
+            ],
+        )?;
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// After a non-conflict merge refusal sends the card back to fix, restarting the daemon gives
+/// the stored refusal reason to the rebuilt driver's rework prompt.
+#[tokio::test]
+async fn rework_reason_after_non_conflict_refusal_survives_a_restart() -> TestResult {
+    let b = bench(no_review, &[]).await?;
+    forbid_work_files_and_add_card(&b).await?;
+    let waits = |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+    let (s, gates) = b.wait(false, waits).await?;
+    let a = card(&s, "A")?.clone();
+    let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
+    let prompts = b.root.join("prompts");
+    for entry in std::fs::read_dir(&prompts)? {
+        std::fs::remove_file(entry?.path())?;
+    }
+    let hold = b.root.join("hold");
+    std::fs::write(&hold, "")?;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+    for binary in ["claude", "codex"] {
+        let script = format!(
+            "#!/bin/sh\nwhile [ -f '{}' ]; do sleep 0.02; done\n\
+             input=$(cat)\nf=$(mktemp '{}/p.XXXXXX')\nprintf '%s\\n%s' \"$*\" \"$input\" > \"$f\"\n\
+             printf '%s' \"$input\" | exec node '{}' \"$@\"\n",
+            hold.display(),
+            prompts.display(),
+            fake.display()
+        );
+        let target = b.root.join("bin").join(binary);
+        std::fs::write(&target, script)?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))?;
+    }
+    b.decide(&g1, GateDecision::Approve).await?;
+    b.wait(true, |s, _| {
+        card(s, "A").is_ok_and(|c| {
+            c.column == BoardColumn::InProgress && c.conflict_retry_used == Some(true)
+        })
+    })
+    .await?;
+    send(
+        &b.d,
+        Method::POST,
+        &format!("/api/sessions/{}/stop-now", b.sid),
+        json!({}),
+    )
+    .await?;
+    b.wait(true, |s, _| s.status == SessionStatus::Paused)
+        .await?;
+    let Bench {
+        _tmp,
+        root,
+        ws: _,
+        d,
+        sid,
+    } = b;
+    d.shutdown().await;
+    assert_eq!(std::fs::read_dir(&prompts)?.count(), 0);
+    std::fs::remove_file(&hold)?;
+
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d2 = flow_daemon::start_daemon_with_detector(
+        support::accepted(config),
+        Arc::new(FakeTeam(root.join("bin"))),
+    )
+    .await?;
+    let outcome = async {
+        send(
+            &d2,
+            Method::POST,
+            &format!("/api/sessions/{sid}/resume"),
+            json!({}),
+        )
+        .await?;
+        let start = Instant::now();
+        loop {
+            let s: Session = serde_json::from_value(
+                send(
+                    &d2,
+                    Method::GET,
+                    &format!("/api/sessions/{sid}"),
+                    Value::Null,
+                )
+                .await?,
+            )?;
+            if card(&s, "A").is_ok_and(|c| c.column == BoardColumn::HumanReview) {
+                break;
+            }
+            assert!(
+                start.elapsed() < WAIT,
+                "rework never finished: {:?}",
+                s.cards
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let carried = std::fs::read_dir(&prompts)?.any(|entry| {
+            entry.ok().is_some_and(|e| {
+                std::fs::read_to_string(e.path()).is_ok_and(|t| {
+                    !t.contains("You are the QA reviewer")
+                        && t.contains("A was not merged into")
+                        && t.contains("work/")
+                })
+            })
+        });
+        assert!(carried, "restarted rework prompt lacked refusal reason");
+        Ok(())
+    }
+    .await;
+    d2.shutdown().await;
+    drop(_tmp);
+    outcome
+}
+
+/// A card whose branch is already merged into the session branch (as after a stop between the
+/// merge and the move) goes Done on approval with no second merge commit.
+#[tokio::test]
+async fn approving_a_card_already_merged_into_session_branch_goes_done_without_second_commit()
+-> TestResult {
+    let b = bench(no_review, &[("A", "It works.")]).await?;
+    let outcome = async {
+        let waits =
+            |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, waits).await?;
+        let a = card(&s, "A")?.clone();
+        let g1 = gate_of(&gates, &a).ok_or("no g1")?.clone();
+        let session_branch = session_branch_name(&s.id);
+        let card_branch = card_branch_name(&s.id, "A").ok_or("no card branch")?;
+        let premerge = b.root.join("premerge");
+        let premerge_str = premerge.display().to_string();
+        git(
+            &b.ws,
+            &["worktree", "add", "-q", &premerge_str, &session_branch],
+        )?;
+        git(
+            &premerge,
+            &[
+                "merge",
+                "--no-ff",
+                "-q",
+                "-m",
+                "Merge A: Card A",
+                &card_branch,
+            ],
+        )?;
+        let pre_commit = git(&premerge, &["rev-parse", "HEAD"])?;
+        git(&b.ws, &["worktree", "remove", "--force", &premerge_str])?;
+        let count_before = git(
+            &b.ws,
+            &["rev-list", "--count", "--first-parent", &session_branch],
+        )?;
+
+        b.decide(&g1, GateDecision::Approve).await?;
+        let done =
+            |s: &Session, _: &[OpenGate]| card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done);
+        b.wait(false, done).await?;
+        assert_eq!(git(&b.ws, &["rev-parse", &session_branch])?, pre_commit);
+        assert_eq!(
+            git(
+                &b.ws,
+                &["rev-list", "--count", "--first-parent", &session_branch]
+            )?,
+            count_before
+        );
+        let merges: Vec<String> = b
+            .events()
+            .await?
+            .into_iter()
+            .filter_map(|e| {
+                let SessionEvent::CardMerged {
+                    card_id,
+                    outcome: MergeOutcome::Merged { commit },
+                } = e
+                else {
+                    return None;
+                };
+                (card_id == a.id).then_some(commit)
+            })
+            .collect();
+        assert_eq!(merges, [pre_commit]);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}

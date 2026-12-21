@@ -95,8 +95,9 @@ use crate::{
     session_estimates,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
-        apply_turn_status_transition, compute_session_status, finished_by_user, keeps_ended_status,
-        make_turn_activity_item, next_card_code,
+        apply_turn_status_transition, card_gate_closed_by, compute_session_status,
+        finished_by_user, gate_closed_by, keeps_ended_status, make_turn_activity_item,
+        next_card_code,
     },
     sessions_routes::{
         apply_card_drafts, card_refused, card_routing, load_probed_project_folders, locked_code,
@@ -1530,10 +1531,10 @@ impl Driver {
         control: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<Option<Self>, DaemonError> {
         let db = store.db();
-        let Some(session) = db.get_session(sid, None).await? else {
+        let Some(mut session) = db.get_session(sid, None).await? else {
             return Ok(None);
         };
-        let Some(snap) = session.launch_snapshot else {
+        let Some(snap) = session.launch_snapshot.take() else {
             return Ok(None);
         };
         // Nodes off for this session never run: their downstream is handed what they would
@@ -1622,10 +1623,12 @@ impl Driver {
         let mut opened_in = BTreeMap::new();
         let mut card_gates_seen: BTreeMap<(u32, CardId), Vec<GateId>> = BTreeMap::new();
         let mut spent_gates: BTreeMap<GateId, String> = BTreeMap::new();
+        let mut fix_notes: BTreeMap<CardId, String> = BTreeMap::new();
         let mut round = 0;
         for event in &log {
             if let SessionEvent::RoundStarted { round: r } = event {
                 round = *r;
+                fix_notes.clear();
             } else if let SessionEvent::GateOpened {
                 gate_id,
                 kind,
@@ -1655,12 +1658,19 @@ impl Driver {
                         spent_gates.insert(gate_id, note.clone());
                     }
                 }
+                if !note.is_empty() {
+                    fix_notes.insert(card_id.clone(), note);
+                }
+            } else if let SessionEvent::CardMoved { card_id, .. } = event {
+                fix_notes.remove(card_id);
             }
         }
         let decisions = db.list_gate_decisions(sid).await?;
-        // A gate closed because its turn or session went away is not one the engine waits on.
+        // A gate closed because its turn, card or session went away is not one the engine waits on.
         let gates = db.list_gates(Some(sid)).await?.into_iter();
-        for (mut gate, _) in gates.filter(|(g, _)| g.closed_note.is_none()) {
+        for (mut gate, _) in gates.filter(|(g, open)| {
+            g.closed_note.is_none() && (!*open || gate_closed_by(&session, g).is_none())
+        }) {
             state.round = opened_in
                 .get(&gate.gate_id)
                 .copied()
@@ -1681,12 +1691,15 @@ impl Driver {
             }
         }
         // An approval spent by a merge refusal (`SentBackToFix`) no longer approves the card
-        // and carries its conflict brief to the rework through `feedback`; the stored `Approve`
+        // and carries its rework reason to the rework through `feedback`; the stored `Approve`
         // row in `session_gate_decisions` stays untouched.
         for g in &mut state.gates {
             if g.decision == Some(GateDecision::Approve)
                 && let Some(note) = spent_gates.get(&g.gate.gate_id)
             {
+                if let Some(card_id) = &g.gate.card_id {
+                    fix_notes.remove(card_id);
+                }
                 g.decision = Some(GateDecision::SendBack { note: note.clone() });
             }
         }
@@ -1748,6 +1761,23 @@ impl Driver {
                 previous.insert(slot, before);
             }
         }
+        let mut merge_repairs = BTreeMap::new();
+        for (card_id, note) in fix_notes {
+            let first = state
+                .turns
+                .iter()
+                .filter(|t| t.per_card())
+                .filter_map(|t| {
+                    let slot = (t.turn_id.clone(), Some(card_id.clone()));
+                    let unit = state.units.get(&slot)?;
+                    (unit.round == state.round && unit.phase == UnitPhase::Retry)
+                        .then_some((t.step.order_index, slot))
+                })
+                .min_by_key(|(order, _)| *order);
+            if let Some((_, slot)) = first {
+                merge_repairs.insert(slot, note);
+            }
+        }
         let mut driver = Self {
             store: Arc::clone(store),
             runs: Arc::clone(runs),
@@ -1778,7 +1808,7 @@ impl Driver {
             branches: BTreeMap::new(),
             merge_held: false,
             replan: false,
-            merge_repairs: BTreeMap::new(),
+            merge_repairs,
             asks: Arc::clone(asks),
             reopened_at,
             phases: BTreeMap::new(),
@@ -2205,9 +2235,9 @@ impl Driver {
     /// the session branch: its `CardMerged` is committed with the move, then the AfterCard
     /// delivery runs. A merge only the user can unblock leaves it in Blocked ("Needs you"), not
     /// Done, not rejected and with no run started; the merge is tried again on the next pass.
-    /// One its agent must fix (a conflict once, or a forbidden file) sends the card back to
-    /// work; a second conflict moves it to Blocked without repeating Conflict events on later
-    /// passes.
+    /// One its agent can fix (a conflict, a forbidden file, a locked document) sends the card
+    /// back to work once; a second refusal moves it to Blocked without repeating Conflict events
+    /// on later passes.
     async fn finish_card(&mut self, card_id: &CardId) -> Result<bool, DaemonError> {
         let found = self.state.cards.iter().find(|c| &c.id == card_id);
         let Some(from) = found.map(|c| c.column) else {
@@ -2225,7 +2255,7 @@ impl Driver {
                 .and_then(|c| c.conflict_retry_used)
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
-            let may_retry = refusal.agents && (!is_conflict || !retry_used);
+            let may_retry = refusal.agents && !retry_used;
             if may_retry
                 && Box::pin(self.send_card_back(card_id, &refusal, &merges, &reviewed)).await?
             {
@@ -5085,11 +5115,12 @@ impl Driver {
     }
 
     /// Sends an approved card whose work its agent must fix back to work: in one store write
-    /// moves it to In progress (`sent_back_to_fix`), marks `conflict_retry_used` when it was a
-    /// conflict, reopens its per-card turns, and commits the merge events. Spends the round's
-    /// card-gate approval in engine state (so a new card gate opens once its steps pass again,
-    /// while the stored gate decision stays closed) and gives the conflict brief to its builder
-    /// through `feedback`. `false` when it has no per-card unit to rerun.
+    /// moves it to In progress (`sent_back_to_fix`) with the rework reason as its comment,
+    /// marks `conflict_retry_used`, reopens its per-card turns, and commits the merge events.
+    /// Spends the round's card-gate approval in engine state (so a new card gate opens once its
+    /// steps pass again, while the stored gate decision stays closed) and gives the rework
+    /// reason to its builder through `feedback` (or `merge_repairs` without a card gate).
+    /// `false` when it has no per-card unit to rerun.
     async fn send_card_back(
         &mut self,
         card_id: &CardId,
@@ -5111,12 +5142,15 @@ impl Driver {
         let Some((_, first)) = slots.first().cloned() else {
             return Ok(false);
         };
-        let is_conflict = !refusal.conflicts.is_empty();
-        let brief = is_conflict.then(|| conflict_brief(&refusal.conflicts));
         let text = format!(
             "{}. Its agent is asked to fix that: the card runs again",
             refusal.why
         );
+        let brief = if refusal.conflicts.is_empty() {
+            text.clone()
+        } else {
+            conflict_brief(&refusal.conflicts)
+        };
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
         let sid = &self.sid;
         let along = Along {
@@ -5128,9 +5162,7 @@ impl Driver {
         let update = |s: &mut Session| {
             let now = now_utc_ms();
             if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
-                if is_conflict {
-                    card.conflict_retry_used = Some(true);
-                }
+                card.conflict_retry_used = Some(true);
                 record_folder_commits(card, reviewed, &[]);
             }
             for turn_id in &reopened {
@@ -5146,7 +5178,14 @@ impl Driver {
         };
         let back = CardMoveReason::SentBackToFix;
         let moved = self
-            .move_card_with(card_id, back, Mover::Run, brief.clone(), update, along)
+            .move_card_with(
+                card_id,
+                back,
+                Mover::Run,
+                Some(brief.clone()),
+                update,
+                along,
+            )
             .await?;
         if moved.is_err() && merges.is_empty() {
             self.edit(update).await?;
@@ -5162,17 +5201,13 @@ impl Driver {
                 && g.decision == Some(GateDecision::Approve)
             {
                 g.decision = Some(GateDecision::SendBack {
-                    note: brief.clone().unwrap_or_default(),
+                    note: brief.clone(),
                 });
                 spent_gate = true;
             }
         }
-        if let Some(brief) = brief {
-            if !spent_gate {
-                self.merge_repairs.insert(first.clone(), brief);
-            }
-        } else {
-            self.merge_repairs.insert(first.clone(), text);
+        if !spent_gate {
+            self.merge_repairs.insert(first.clone(), brief);
         }
         for (_, slot) in slots {
             self.next_attempt(slot).await?;
@@ -5199,6 +5234,7 @@ impl Driver {
                  when the session goes on"
             ),
         };
+        let comment = Some(comment.unwrap_or(why));
         let sid = &self.sid;
         let along = Along {
             events: (events.into_iter())
@@ -5827,6 +5863,19 @@ impl Driver {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             return Ok(None);
         };
+        self.state
+            .gates
+            .retain(|g| g.decision.is_some() || card_gate_closed_by(&session, &g.gate).is_none());
+        if let Some(blocked) = &mut self.blocked {
+            blocked.retain(|id| {
+                session.cards.iter().any(|c| {
+                    &c.id == id && !matches!(c.column, BoardColumn::Backlog | BoardColumn::Done)
+                })
+            });
+            if blocked.is_empty() {
+                self.blocked = None;
+            }
+        }
         for card in &session.cards {
             let known = self.state.cards.iter_mut().find(|c| c.id == card.id);
             if let Some(known) = known {
