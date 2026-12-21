@@ -17,6 +17,9 @@
   "login_env_names": [
     "CLAUDE_CODE_OAUTH_TOKEN"
   ],
+  "billing_env_vars": [
+    { "name": "ANTHROPIC_API_KEY", "effect": "Claude Code then uses this Anthropic API key and bills that account per use instead of the plan you signed in with." }
+  ],
   "isolation_limits": [
     "Settings your organization manages for Claude Code still apply: a clean run turns off your user, project and local settings files, not those.",
     "Whether CLAUDE.md files in the working folder and the folders above it are read is not confirmed: Claude Code's help names only --bare and --safe-mode for that, and --bare does not use your plan sign-in.",
