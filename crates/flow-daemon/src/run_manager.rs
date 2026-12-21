@@ -1292,7 +1292,7 @@ impl RunManager {
         let mut project = build_project_from_parts(entry, record, store_opt.is_some());
         if probe_folders {
             for folder in &mut project.linked_folders {
-                probe_existing_workspace_folder(folder).await;
+                probe_existing_workspace_folder(folder, &project.root_path).await;
             }
         }
         Ok((agents, Some((project, bindings))))
