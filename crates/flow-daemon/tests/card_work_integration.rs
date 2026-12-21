@@ -31,9 +31,10 @@ use axum::{
 use flow_contracts::{
     BoardColumn, CardExecutionState, CardMoveReason, CliProviderDetector, EventFilter,
     EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _, HarnessDetection, HarnessId,
-    LoginState, Session, SessionCard, SessionEvent, card_branch_name, session_branch_name,
+    LoginState, Session, SessionCard, SessionEvent, SessionStatus, TurnStatus, WorkspacePaths,
+    card_branch_name, session_branch_name,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
+use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, db::WorkspaceDb};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -680,6 +681,277 @@ async fn on_the_shipped_team_a_card_qa_never_approves_is_never_merged_across_a_r
         Ok(())
     }
     .await;
+    d.shutdown().await;
+    outcome
+}
+
+fn install_holds(b: &Bench) -> TestResult<(PathBuf, PathBuf, PathBuf)> {
+    let (any, r2_dev, r2_qa) = (
+        b.root.join("hold_any"),
+        b.root.join("hold_r2_dev"),
+        b.root.join("hold_r2_qa"),
+    );
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+    let script = format!(
+        "#!/bin/sh\n\
+         while [ -f '{}' ]; do sleep 0.02; done\n\
+         if [ -f ../fake-qa-sent-back ]; then\n\
+           if [ ! -f ../r2-dev-entered ]; then\n\
+             : > ../r2-dev-entered\n\
+             while [ -f '{}' ]; do sleep 0.02; done\n\
+           else\n\
+             while [ -f '{}' ]; do sleep 0.02; done\n\
+           fi\n\
+         fi\n\
+         exec node '{}' \"$@\"\n",
+        any.display(),
+        r2_dev.display(),
+        r2_qa.display(),
+        fake.display(),
+    );
+    for binary in ["claude", "codex"] {
+        let path = b.root.join("bin").join(binary);
+        std::fs::write(&path, &script)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok((any, r2_dev, r2_qa))
+}
+
+/// A stop between a card unit's Failed checkpoint and its failed move leaves the card In
+/// progress: a restart makes that move once with its reason and does not hold the session on it,
+/// and a second restart adds nothing (WORK-11).
+#[tokio::test]
+async fn a_failed_checkpoint_whose_card_stayed_in_progress_moves_once_after_a_restart() -> TestResult
+{
+    let b = bench()?;
+    let (hold_any, _, _) = install_holds(&b)?;
+    let d = start(&b).await?;
+    let outcome = async {
+        let flow = gated_team(|_| {})?;
+        let (sid, _) = launch(&d, &b.ws, Some(flow), json!({}), &[("A", "It works.")]).await?;
+        wait_for(&d, &sid, |s| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::HumanReview)
+        })
+        .await?;
+        settled(&d, &b.ws, &sid).await?;
+        std::fs::write(&hold_any, "")?;
+        let added = json!({
+            "code": "C", "title": "Card C", "brief": "Written by the person.",
+            "acceptance_criteria": CANNOT_BUILD, "column": "Backlog",
+            "tags": ["backend"], "depends_on_codes": []
+        });
+        let (status, body) = send(
+            &d,
+            Method::POST,
+            &format!("/api/sessions/{sid}/cards"),
+            added,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let s = wait_for(&d, &sid, |s| {
+            card(s, "C").is_ok_and(|c| c.column == BoardColumn::InProgress)
+        })
+        .await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("the workspace's store is not open".into());
+        };
+        let c_id = card(&s, "C")?.id.clone();
+        let start = Instant::now();
+        while !(store.db().list_checkpoints(&s.id).await?)
+            .iter()
+            .any(|cp| cp.card_id.as_ref() == Some(&c_id))
+        {
+            assert!(start.elapsed() < WAIT, "no checkpoint for C");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, Box<dyn std::error::Error>>(s)
+    }
+    .await;
+    d.shutdown().await;
+    let _ = std::fs::remove_file(&hold_any);
+    let s = outcome?;
+
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(&b.ws).store_db).await?;
+    let c_id = card(&s, "C")?.id.clone();
+    sqlx::query(
+        "DELETE FROM session_checkpoints WHERE session_id = ?1 AND card_id = ?2 AND attempt > 1",
+    )
+    .bind(s.id.as_str())
+    .bind(c_id.as_str())
+    .execute(db.pool())
+    .await?;
+    let mut cp = (db.list_checkpoints(&s.id).await?.into_iter())
+        .find(|cp| cp.card_id.as_ref() == Some(&c_id))
+        .ok_or("no checkpoint for C")?;
+    (cp.state, cp.run_id, cp.ended_by) = (CardExecutionState::Failed, None, None);
+    cp.error = Some("agent-backend-dev exited with status 1".to_owned());
+    db.save_checkpoint(&cp).await?;
+    sqlx::query("DELETE FROM recovery_notices WHERE session_id = ?1")
+        .bind(s.id.as_str())
+        .execute(db.pool())
+        .await?;
+    let mut stored = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    let read = stored.updated_at_utc_ms;
+    (
+        stored.pause_reason,
+        stored.paused_at_utc_ms,
+        stored.finishing_runs_count,
+    ) = (None, None, None);
+    stored.status = SessionStatus::NeedsYou;
+    assert_eq!(card(&stored, "C")?.column, BoardColumn::InProgress);
+    db.update_session(&stored, read).await?;
+    db.pool().close().await;
+
+    let want_c = vec![
+        (
+            BoardColumn::Backlog,
+            BoardColumn::InProgress,
+            Some(CardMoveReason::Started),
+            None,
+        ),
+        (
+            BoardColumn::InProgress,
+            BoardColumn::Blocked,
+            Some(CardMoveReason::Failed),
+            Some("Its agent's run ended with an error.".to_owned()),
+        ),
+    ];
+    let d = start(&b).await?;
+    let outcome: TestResult = async {
+        let sid = s.id.as_str();
+        d.state().workspaces.open(&b.ws).await?;
+        let after = settled(&d, &b.ws, sid).await?;
+        assert_eq!(card(&after, "C")?.column, BoardColumn::Blocked);
+        let all = moves_of(&d, &b.ws, &after).await?;
+        let c_moves = all
+            .into_iter()
+            .find(|(k, _)| k == "C")
+            .map(|(_, m)| m)
+            .unwrap_or_default();
+        assert_eq!(c_moves, want_c);
+
+        let on = json!({"yolo": {"auto_resolve_gates": ["approve_card"]}});
+        let (status, body) =
+            send(&d, Method::PATCH, &format!("/api/sessions/{sid}/yolo"), on).await?;
+        assert!(status.is_success(), "{body}");
+        wait_for(&d, sid, |s| {
+            card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+        })
+        .await?;
+        let done = settled(&d, &b.ws, sid).await?;
+        assert!(merged(&b.ws, &done, "A")?);
+        assert!(
+            done.turns.iter().all(|t| t.status != TurnStatus::Failed),
+            "{:?}",
+            done.turns
+        );
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome?;
+
+    let d = start(&b).await?;
+    let outcome = async {
+        d.state().workspaces.open(&b.ws).await?;
+        let again = settled(&d, &b.ws, s.id.as_str()).await?;
+        let all = moves_of(&d, &b.ws, &again).await?;
+        let c_moves = all
+            .into_iter()
+            .find(|(k, _)| k == "C")
+            .map(|(_, m)| m)
+            .unwrap_or_default();
+        assert_eq!(c_moves, want_c);
+        Ok(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// Rebuilding the driver while a card's run is in its second loop round repeats no move the log
+/// already holds, and once the run ends each round's move appears once (WORK-11).
+#[tokio::test]
+async fn a_rebuild_during_a_cards_second_loop_round_repeats_no_move() -> TestResult {
+    let b = bench()?;
+    let (_, hold_r2_dev, hold_r2_qa) = install_holds(&b)?;
+    std::fs::write(&hold_r2_dev, "")?;
+    let d = start(&b).await?;
+    let outcome = async {
+        let flow = gated_team(|_| {})?;
+        let (sid, _) = launch(&d, &b.ws, Some(flow), json!({}), &[("B", REJECT_ONCE)]).await?;
+        let s = wait_for(&d, &sid, |s| {
+            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == BoardColumn::InProgress)
+        })
+        .await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("the workspace's store is not open".into());
+        };
+        let runs = Arc::clone(&d.state().run_manager);
+        d.state()
+            .session_drivers
+            .rebuild(Arc::clone(&store), Arc::clone(&runs), s.id.clone())
+            .await;
+
+        use BoardColumn::{Backlog, Blocked, InProgress, ToTest};
+        use CardMoveReason::{Checking, Failed, FindingsReturned, Started};
+        let chain_of = |all: Vec<(String, Vec<Move>)>| -> Vec<_> {
+            all.into_iter()
+                .find(|(k, _)| k == "B")
+                .map(|(_, m)| m.into_iter().map(|m| (m.0, m.1, m.2)).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            chain_of(moves_of(&d, &b.ws, &s).await?),
+            vec![
+                (Backlog, InProgress, Some(Started)),
+                (InProgress, ToTest, Some(Checking)),
+                (ToTest, InProgress, Some(FindingsReturned)),
+            ]
+        );
+
+        std::fs::write(&hold_r2_qa, "")?;
+        std::fs::remove_file(&hold_r2_dev)?;
+        wait_for(&d, &sid, |s| {
+            card(s, "B").is_ok_and(|c| c.iteration == 2 && c.column == BoardColumn::ToTest)
+        })
+        .await?;
+        d.state()
+            .session_drivers
+            .rebuild(store, runs, s.id.clone())
+            .await;
+        assert_eq!(
+            chain_of(moves_of(&d, &b.ws, &s).await?),
+            vec![
+                (Backlog, InProgress, Some(Started)),
+                (InProgress, ToTest, Some(Checking)),
+                (ToTest, InProgress, Some(FindingsReturned)),
+                (InProgress, ToTest, Some(Checking)),
+            ]
+        );
+
+        std::fs::remove_file(&hold_r2_qa)?;
+        wait_for(&d, &sid, |s| {
+            card(s, "B").is_ok_and(|c| !matches!(c.column, InProgress | ToTest))
+        })
+        .await?;
+        let end = settled(&d, &b.ws, &sid).await?;
+        assert_eq!(
+            chain_of(moves_of(&d, &b.ws, &end).await?),
+            vec![
+                (Backlog, InProgress, Some(Started)),
+                (InProgress, ToTest, Some(Checking)),
+                (ToTest, InProgress, Some(FindingsReturned)),
+                (InProgress, ToTest, Some(Checking)),
+                (ToTest, Blocked, Some(Failed)),
+            ]
+        );
+        Ok(())
+    }
+    .await;
+    let _ = std::fs::remove_file(&hold_r2_dev);
+    let _ = std::fs::remove_file(&hold_r2_qa);
     d.shutdown().await;
     outcome
 }
