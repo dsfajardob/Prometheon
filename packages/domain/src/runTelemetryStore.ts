@@ -4,6 +4,7 @@ import type {
   BreakReason,
   EphemeralEvent,
   LimitHoldSummary,
+  LiveRunningInvocation,
   LogLineEntry,
   NodeId,
   NodeRuntimeState,
@@ -16,7 +17,7 @@ import type {
 } from '@prometheon/contracts';
 import type { DurableEventFrame } from './eventStreamClient';
 import {
-  appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, dropEndedInvocations, endLiveInvocation,
+  appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, endLiveInvocation,
   readLiveInvocationEnd,
 } from './liveProgress';
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
@@ -79,9 +80,9 @@ export interface RunTelemetryStoreState {
   readonly liveTextByInvocationId: Readonly<Record<string, LiveText>>;
   /**
    * A screen wants to know which invocations of a session run now. The first watch of a session
-   * listens on its shared socket (`invocation_started` / `invocation_finished`) and reads the
-   * session's invocation list when the client has that route; a lag reads the list again. The
-   * result ends this watch; the last one closes the listener and forgets the session's list.
+   * asks the daemon which run now (when the client has that route) and listens on its shared
+   * socket (`invocation_started` / `invocation_finished`); a lag asks again. The result ends this
+   * watch; the last one closes the listener and forgets the session's list.
    */
   readonly watchLiveSession: (sessionId: SessionId) => () => void;
   /**
@@ -527,6 +528,8 @@ interface LiveSession {
   refs: number;
   lagged: boolean;
   close: () => void;
+  /** Starts and ends that came while the daemon was asked what runs now, in order; `null`: not asked. */
+  pending: DurableEventFrame[] | null;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
@@ -608,6 +611,7 @@ function receiveLiveEphemeral(event: EphemeralEvent): void {
 
 function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void {
   if (frame.stream !== 'session' || (frame.eventType !== 'invocation_started' && frame.eventType !== 'invocation_finished')) return;
+  liveSessions.get(sessionId)?.pending?.push(frame);
   setRunning(sessionId, (prev) => applyRunningInvocationEvent(prev, frame));
   if (frame.eventType !== 'invocation_finished') return;
   const named = frame.event['invocation_id'];
@@ -620,13 +624,26 @@ function receiveLiveEvent(sessionId: SessionId, frame: DurableEventFrame): void 
   rebalanceLiveFollows();
 }
 
-// The invocation list names what ended: those go from the running list. Without the route the events alone keep it.
+const runningFromRead = (r: LiveRunningInvocation): RunningInvocation =>
+  ({ invocationId: r.invocation_id, turnId: r.turn_id ?? null, cardId: r.card_id ?? null, agentId: r.agent_id, nodeId: r.node_id });
+
+// The daemon's answer becomes the running list, then the starts and ends that came while it was
+// asked go over it in order, so the answer neither loses nor undoes them; only the newest ask
+// counts. Without the route the events alone keep the list.
 function seedLiveRunning(sessionId: SessionId, entry: LiveSession): void {
   const client = useSessionStore.getState().client;
-  if (client?.listSessionInvocations === undefined) return;
-  client.listSessionInvocations(sessionId).then(
-    (records): void => { if (liveSessions.get(sessionId) === entry) setRunning(sessionId, (prev) => dropEndedInvocations(prev, records)); },
-    (): void => {},
+  if (client?.listRunningInvocations === undefined) return;
+  const pending: DurableEventFrame[] = [];
+  entry.pending = pending;
+  client.listRunningInvocations(sessionId).then(
+    (now): void => {
+      if (liveSessions.get(sessionId) !== entry || entry.pending !== pending) return;
+      entry.pending = null;
+      let running: readonly RunningInvocation[] = now.map(runningFromRead);
+      for (const frame of pending) running = applyRunningInvocationEvent(running, frame);
+      setRunning(sessionId, () => running);
+    },
+    (): void => { if (entry.pending === pending) entry.pending = null; },
   );
 }
 
@@ -635,12 +652,12 @@ function openLiveSession(sessionId: SessionId): boolean {
   if (open !== undefined) { open.refs += 1; return true; }
   const client = useSessionStore.getState().eventStreamClient;
   if (client === null) return false;
-  const entry: LiveSession = { refs: 1, lagged: false, close: noRelease };
+  const entry: LiveSession = { refs: 1, lagged: false, close: noRelease, pending: null };
   liveSessions.set(sessionId, entry);
   const handle = client.openSessionStream(sessionId, {
     onEphemeral: receiveLiveEphemeral,
     onEvent: (frame): void => { receiveLiveEvent(sessionId, frame); },
-    // Events were lost: once the socket is back, the list says which runs ended in the gap; the others stay.
+    // Events were lost: once the socket is back, the daemon says again what runs now.
     onLagged: (): void => { entry.lagged = true; },
     onStateChange: (state): void => { if (state === 'connected' && entry.lagged) { entry.lagged = false; seedLiveRunning(sessionId, entry); } },
   });

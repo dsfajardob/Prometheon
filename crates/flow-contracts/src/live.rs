@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::harness::HarnessStreamEvent;
-use crate::{CardId, QuotaStatus, TokenUsage};
+use crate::{AgentId, CardId, NodeId, QuotaStatus, TokenUsage, TurnId};
 
 /// The shortest time between two progress frames of one invocation, in milliseconds: at most
 /// two a second. The daemon sends the first frame at once, then holds every later change until
@@ -308,13 +308,34 @@ impl InvocationProgressEvent {
     }
 }
 
+/// An invocation of a session that runs now: one entry of
+/// `GET /api/sessions/{id}/invocations/running`, so a screen opened in the middle of a run knows
+/// at once what to follow. The daemon answers from what it holds in memory for the invocations
+/// it runs, from their stored `invocation_started` until their stream is closed. Nothing is
+/// stored for it, so after a restart the list is empty and never names a run that a stopped
+/// daemon left behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LiveRunningInvocation {
+    pub invocation_id: String,
+    pub node_id: NodeId,
+    pub agent_id: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    /// When its `invocation_started` was stored, in Unix milliseconds.
+    #[specta(type = specta_typescript::Number)]
+    pub started_at_utc_ms: i64,
+}
+
 /// Arguments of the progress tool ([`TASK_PROGRESS_TOOL_NAME`]): what a custom program, or any
 /// agent, says about its own run. Every field is optional and a missing field keeps what the
 /// daemon had. The daemon takes the call into the next progress frame of the caller's
 /// invocation, under the same rate limit, and stores nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TaskProgressToolArgs {
-    /// What the program is doing. [`LiveWorkerState::Stuck`] is not taken from a program.
+    /// What the program is doing. Only thinking, writing and a tool call are taken from a
+    /// program; every other state is the daemon's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<LiveWorkerState>,
     /// Its last action, in one line. The daemon shortens it with [`live_line`].

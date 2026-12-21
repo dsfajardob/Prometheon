@@ -21,7 +21,8 @@ use async_trait::async_trait;
 use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, CardId, ContractError, ContractResult, EphemeralEvent,
     EphemeralPayload, EventFilter, EventPayload, EventStore, FlowSettings, InvocationProgressEvent,
-    NewEvent, NodeId, RunEvent, RunId, SessionEvent, SessionId, StoredEvent, TurnId, now_utc_ms,
+    LiveRunningInvocation, NewEvent, NodeId, RunEvent, RunId, SessionEvent, SessionId, StoredEvent,
+    TurnId, now_utc_ms,
 };
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -251,6 +252,8 @@ pub struct WorkspaceEventStore {
     latest_seq: Arc<AtomicU64>,
     ephemeral_tx: broadcast::Sender<EphemeralEvent>,
     active_streams: std::sync::Mutex<HashMap<String, ActiveInvocationStream>>,
+    /// The invocations that run now, by id, with their session: memory only (FTR-LIVE).
+    running: std::sync::Mutex<HashMap<String, (SessionId, LiveRunningInvocation)>>,
 }
 
 impl WorkspaceEventStore {
@@ -265,6 +268,7 @@ impl WorkspaceEventStore {
             latest_seq: Arc::new(AtomicU64::new(0)),
             ephemeral_tx,
             active_streams: std::sync::Mutex::new(HashMap::new()),
+            running: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -402,6 +406,10 @@ impl WorkspaceEventStore {
         invocation_id: &str,
         assets: Option<(&dyn AssetStore, &NodeId)>,
     ) -> ContractResult<Option<CompletedInvocationStream>> {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(invocation_id);
         let Some(s) = self
             .active_streams
             .lock()
@@ -680,8 +688,57 @@ impl WorkspaceEventStore {
 
     /// Broadcasts an event once its transaction committed.
     pub(crate) fn announce(&self, stored: &StoredEvent) {
+        self.note_running(stored);
         self.latest_seq.store(stored.seq, Ordering::Release);
         let _ = self.broadcast_tx.send(stored.clone());
+    }
+
+    /// Keeps the running list in step with the log, before the event goes out: a stored
+    /// `invocation_started` adds the invocation, `invocation_finished` takes it away (as does
+    /// [`Self::finish_invocation_stream`], which comes first).
+    fn note_running(&self, stored: &StoredEvent) {
+        let (EventPayload::Session(event), Some(session)) = (&stored.payload, &stored.session_id)
+        else {
+            return;
+        };
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let SessionEvent::InvocationStarted {
+            invocation_id,
+            node_id,
+            agent_id,
+            turn_id,
+            card_id,
+            ..
+        } = event
+        {
+            let entry = LiveRunningInvocation {
+                invocation_id: invocation_id.clone(),
+                node_id: node_id.clone(),
+                agent_id: agent_id.clone(),
+                turn_id: turn_id.clone(),
+                card_id: card_id.clone(),
+                started_at_utc_ms: stored.ts_utc_ms,
+            };
+            running.insert(invocation_id.clone(), (session.clone(), entry));
+        } else if let SessionEvent::InvocationFinished { invocation_id, .. } = event {
+            running.remove(invocation_id);
+        }
+    }
+
+    /// The invocations of `session` that run now, the oldest first: started in this store and
+    /// not finished. Held in memory only, so a store opened after a restart names none.
+    #[must_use]
+    pub fn running_invocations(&self, session: &SessionId) -> Vec<LiveRunningInvocation> {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut out: Vec<LiveRunningInvocation> = (running.values())
+            .filter(|(sid, _)| sid == session)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        drop(running);
+        out.sort_by(|a, b| {
+            (a.started_at_utc_ms, &a.invocation_id).cmp(&(b.started_at_utc_ms, &b.invocation_id))
+        });
+        out
     }
 }
 
