@@ -11,9 +11,11 @@ import type {
   OpenGate,
   Session,
   SessionCard,
+  SessionId,
   SessionStatus,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
@@ -28,6 +30,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { CardMove, RefusalText } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, ArrowRight, Folder, Link2, Plus, RotateCcw, Search, Zap } from 'lucide-react';
 import {
   ActionMenu,
@@ -349,7 +352,30 @@ export function BoardView(props: SessionViewProps): ReactElement {
 
   const errorMessage = useSessionStore((state) => state.errorMessage);
   const ownerRouteRefusal = useSessionStore((state) => state.ownerRouteRefusal);
+  const client = useSessionStore((state) => state.client);
   const moves = useSessionStore((state) => state.cardMoves[session.id]);
+  const hasRunCards = session.cards.some((c) => c.column !== 'Backlog' || c.iteration > 0);
+  const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: SessionId; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (!hasRunCards || getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setTestRunsState({ sessionId: session.id, updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, hasRunCards, session.id, session.updated_at_utc_ms]);
+  const testRunsByCardId = useMemo(() => {
+    const map = new Map<CardId, TestRunReport[]>();
+    if (testRunsState.sessionId !== session.id) return map;
+    for (const run of testRunsState.runs) {
+      if (run.card_id == null) continue;
+      const list = map.get(run.card_id);
+      if (list !== undefined) list.push(run);
+      else map.set(run.card_id, [run]);
+    }
+    return map;
+  }, [testRunsState, session.id]);
   const projects = useProjectStore((state) => state.projects);
   const project = useMemo(() => projects.find((p) => p.id === session.project_id), [projects, session.project_id]);
   const folderLabelById = useMemo(() => new Map((project?.linked_folders ?? []).map((f) => [f.id, f.label])), [project]);
@@ -750,6 +776,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   const kindLabel = cardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
+                  const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
                   const showMenu = card.column === 'Backlog'
                     ? !isChosen
                     : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
@@ -878,6 +905,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                             {loop !== null && age !== null ? ' · ' : null}
                             {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
                           </span>
+                        </div>
+                      ) : null}
+
+                      {cardTestRuns.length > 0 ? (
+                        <div className="mt-2 border-t border-border pt-2">
+                          <TestResultsPanel runs={cardTestRuns} compact testIdPrefix={`board-card-tests-${card.code}`} />
                         </div>
                       ) : null}
 

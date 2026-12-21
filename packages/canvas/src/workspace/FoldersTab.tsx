@@ -56,13 +56,13 @@ export interface FoldersTabProps {
 interface FolderDraft {
   readonly editingId: string | null; readonly isPrimary: boolean; readonly path: string; readonly label: string;
   readonly access: FolderAccessMode; readonly description: string; readonly defaultTargetBranch: string;
-  readonly checkCommand: string; readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean;
+  readonly checkCommand: string; readonly junitReportPath: string; readonly hooksEnabled: boolean; readonly allowSubmoduleCommits: boolean;
   readonly ignoredFilesToCopy: readonly string[];
 }
 function makeEmptyDraft(f?: LinkedFolder): FolderDraft {
   return f === undefined
-    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
-    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
+    ? { editingId: null, isPrimary: false, path: '', label: '', access: 'ReadOnly', description: '', defaultTargetBranch: '', checkCommand: '', junitReportPath: '', hooksEnabled: false, allowSubmoduleCommits: false, ignoredFilesToCopy: [] }
+    : { editingId: f.id, isPrimary: f.is_primary_output, path: f.path, label: f.label, access: f.access, description: f.description, defaultTargetBranch: f.default_target_branch ?? '', checkCommand: f.check_command ?? '', junitReportPath: f.junit_report_path ?? '', hooksEnabled: f.hooks_enabled ?? false, allowSubmoduleCommits: f.allow_submodule_commits ?? false, ignoredFilesToCopy: f.ignored_files_to_copy ?? [] };
 }
 
 const FOLDER_ACCESS_OPTIONS: readonly NativeSelectOption[] = [
@@ -229,6 +229,10 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
   const linkDescriptionError = findLinkedFolderFieldError(
     mergedFieldErrors,
     'description',
+  );
+  const linkJunitPathError = findLinkedFolderFieldError(
+    mergedFieldErrors,
+    'junit_report_path',
   );
   const linkGeneralError = findLinkedFolderGeneralError(mergedFieldErrors);
 
@@ -460,7 +464,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
     const req: LinkedFolderInput = {
           id: dialogDraft.editingId, path: dialogDraft.path.trim(), label: dialogDraft.label.trim(), is_primary_output: dialogDraft.isPrimary,
           access: dialogDraft.access, description: dialogDraft.description.trim(), default_target_branch: dialogDraft.defaultTargetBranch.trim() || null,
-          check_command: dialogDraft.checkCommand.trim() || null, hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits,
+          check_command: dialogDraft.checkCommand.trim() || null, junit_report_path: dialogDraft.junitReportPath.trim() || null, hooks_enabled: dialogDraft.hooksEnabled, allow_submodule_commits: dialogDraft.allowSubmoduleCommits,
           ignored_files_to_copy: [...dialogDraft.ignoredFilesToCopy],
         };
     try {
@@ -822,6 +826,7 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                   folderGitBranch !== null && folderGitBranch.trim().length > 0;
                 const targetBranch = folder.default_target_branch ?? null;
                 const checkCmd = folder.check_command ?? null;
+                const junitPath = folder.junit_report_path ?? null;
                 const isRemoving = removingFolderId === folder.id;
 
                 return (
@@ -893,6 +898,12 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                       {checkCmd !== null && checkCmd.trim().length > 0 ? (
                         <p data-testid={`linked-folder-check-cmd-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
                           <Terminal className="h-3 w-3 shrink-0" aria-hidden="true" /><span>Check:</span><code className="font-mono text-foreground">{checkCmd}</code>
+                        </p>
+                      ) : null}
+
+                      {junitPath !== null && junitPath.trim().length > 0 ? (
+                        <p data-testid={`linked-folder-junit-path-${folder.id}`} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          <span>JUnit:</span><code className="font-mono text-foreground">{junitPath}</code>
                         </p>
                       ) : null}
 
@@ -1178,6 +1189,11 @@ export function FoldersTab(props: FoldersTabProps): ReactElement {
                 <div className="flex flex-col gap-1">
                   <label htmlFor="dialog-folder-check-command" className="text-xs font-medium text-foreground">Check command</label>
                   <input id="dialog-folder-check-command" data-testid="dialog-folder-check-command" type="text" value={dialogDraft.checkCommand} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, checkCommand: v })); }} placeholder="e.g., cargo test" className={buildInputClassName(false, 'font-mono text-xs')} />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="dialog-folder-junit-report-path" className="text-xs font-medium text-foreground">JUnit XML report path</label>
+                  <input id="dialog-folder-junit-report-path" data-testid="dialog-folder-junit-report-path" type="text" value={dialogDraft.junitReportPath} disabled={dialogSaving} onChange={(e: ChangeEvent<HTMLInputElement>): void => { const v = e.currentTarget.value; setDialogDraft((p) => ({ ...p, junitReportPath: v })); clearLocalFieldError('junit_report_path'); }} placeholder="e.g., target/junit.xml" className={buildInputClassName(linkJunitPathError !== undefined, 'font-mono text-xs')} />
+                  <FieldErrorText message={linkJunitPathError} testId="dialog-folder-junit-report-path-error" />
                 </div>
               </div>
               <div className="flex flex-col gap-1">
