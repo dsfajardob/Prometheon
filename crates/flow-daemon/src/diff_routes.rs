@@ -35,7 +35,7 @@ use flow_contracts::{
 };
 use flow_git_cas::{
     CardDiffFiles, DiffFrom, MAX_WINDOW_LINES, card_diff,
-    diff::{card_diff_of_file, one_file},
+    diff::{MISSING_AT_COMMIT_SUFFIX, card_diff_of_file, one_file},
     file_lines, file_raw,
 };
 use serde::Deserialize;
@@ -114,13 +114,28 @@ fn diff_changed() -> Spec002ApiError {
     refused("commit", "diff_changed", why.to_owned())
 }
 
-/// A diff Git refused to show (too large, no shared history, a file over its cap) is 409 with
-/// Git's sentence; anything else is the daemon's own error.
+/// A path missing at the asked commit is 404; any other refusal Git returned cleanly (no shared
+/// history, submodule, file over its cap) is 409 with that one sentence; unexpected Git failures
+/// are logged and answered with one plain sentence, never Git's stderr or an absolute path.
 fn git_err(err: ContractError) -> Spec002ApiError {
-    if let ContractError::InvalidInput(why) = &err {
-        return refused("diff", "diff_unavailable", why.clone());
+    match err {
+        ContractError::InvalidInput(why) if why.ends_with(MISSING_AT_COMMIT_SUFFIX) => {
+            Spec002ApiError::not_found(why)
+        }
+        ContractError::InvalidInput(why) => refused("diff", "diff_unavailable", why),
+        other @ (ContractError::Io(_)
+        | ContractError::Git(_)
+        | ContractError::GitHookRejected { .. }
+        | ContractError::GitSigningBlocked { .. }
+        | ContractError::Cas(_)
+        | ContractError::Harness(_)
+        | ContractError::Database(_)
+        | ContractError::Cancelled
+        | ContractError::Other(_)) => {
+            tracing::error!(error = %other, "card diff git operation failed");
+            Spec002ApiError::internal("Git could not read the card's diff.")
+        }
     }
-    DaemonError::Contract(err).into()
 }
 
 fn card_in_folder(

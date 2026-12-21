@@ -599,6 +599,256 @@ async fn one_large_or_generated_file_of_a_cards_diff_loads_by_path() -> TestResu
     Ok(())
 }
 
+#[tokio::test]
+async fn diff_line_budget_missing_paths_submodules_and_untested_errors_stay_clean() -> TestResult {
+    let (data, ws, plain) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let repo = ws.path();
+    git(repo, &["init", "-q", "-b", "main"])?;
+    std::fs::write(repo.join("deleted.txt"), "gone\n")?;
+    git(repo, &["add", "-A"])?;
+    git(repo, &["commit", "-q", "-m", "start"])?;
+    let main_head = git(repo, &["rev-parse", "HEAD"])?;
+
+    let config = DaemonConfig {
+        data_dir: data.path().join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let (_, proj) = call(
+        &d,
+        Method::POST,
+        "/api/projects",
+        json!({"name": "P", "description": "", "root_path": repo}),
+    )
+    .await?;
+    let pid = proj["id"].as_str().ok_or("no project")?;
+    let f1 = proj["linked_folders"][0]["id"]
+        .as_str()
+        .ok_or("no folder")?
+        .to_owned();
+    let (_, pf) = call(&d, Method::POST, &format!("/api/projects/{pid}/folders"), json!({"path": plain.path(), "label": "Plain", "is_primary_output": false, "access": "ReadWrite", "description": ""})).await?;
+    let plain_id = pf["id"].as_str().ok_or("no plain folder")?;
+    let (_, sess) = call(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        json!({"project_id": pid, "title": "S", "brief": "B", "yolo_enabled": false, "turns": []}),
+    )
+    .await?;
+    let sid = SessionId::new(sess["id"].as_str().ok_or("no session")?);
+    let (_, card) = call(&d, Method::POST, &format!("/api/sessions/{sid}/cards"), json!({"code": "K-1", "title": "K", "brief": "", "column": "Backlog", "tags": [], "depends_on_codes": [], "folder_id": f1})).await?;
+    let card_id = CardId::new(card["cards"][0]["id"].as_str().ok_or("no card")?);
+    let (session_branch, card_branch) = (
+        session_branch_name(&sid),
+        card_branch_name(&sid, "K-1").ok_or("no branch")?,
+    );
+
+    git(repo, &["branch", &session_branch])?;
+    git(repo, &["switch", "-q", "-c", &card_branch])?;
+    std::fs::remove_file(repo.join("deleted.txt"))?;
+    std::fs::write(repo.join("added.txt"), "new\n")?;
+    let chunk = "a\n".repeat(900);
+    for i in 1..=25 {
+        std::fs::write(repo.join(format!("f{i:02}.txt")), &chunk)?;
+    }
+    git(repo, &["add", "-A"])?;
+    let gitlink = format!("160000,{main_head},libs/sub");
+    git(repo, &["update-index", "--add", "--cacheinfo", &gitlink])?;
+    git(repo, &["commit", "-q", "-m", "work"])?;
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    git(repo, &["switch", "-q", "main"])?;
+
+    let base = format!("/api/sessions/{sid}/cards/{card_id}");
+    let watched = [repo.join(".git"), repo.join(".prometheon")];
+    let (repo_abs, plain_abs) = (
+        repo.display().to_string(),
+        plain.path().display().to_string(),
+    );
+    let assert_clean = |uri: &str, body: &Value| {
+        let text = body.to_string();
+        assert!(
+            !text.contains("fatal:") && !text.contains(&repo_abs) && !text.contains(&plain_abs),
+            "{uri}: {text}"
+        );
+    };
+    let find_file = |d: &Value, path: &str| -> Value {
+        d["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| f["path"] == json!(path))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    let before = snapshot(&watched)?;
+    let (st, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{diff}");
+    let files = diff["files"].as_array().ok_or("no files")?;
+    assert_eq!(files.len(), 28);
+    let total_lines: usize = files
+        .iter()
+        .flat_map(|f| f["hunks"].as_array().into_iter().flatten())
+        .map(|h| h["lines"].as_array().map_or(0, Vec::len))
+        .sum();
+    assert!(total_lines <= flow_git_cas::diff::MAX_DIFF_LINES);
+    let f25 = find_file(&diff, "f25.txt");
+    assert_eq!(
+        (f25["is_large_or_generated"].clone(), f25["hunks"].is_null()),
+        (json!(true), true)
+    );
+    let f25_hash = f25["patch_hash"].clone();
+
+    let (st, single) = call(
+        &d,
+        Method::GET,
+        &format!("{base}/diff?path=f25.txt&commit={head}"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        (st, single["files"][0]["hunks"].is_array()),
+        (StatusCode::OK, true)
+    );
+    assert_eq!(
+        call(
+            &d,
+            Method::GET,
+            &format!("{base}/diff/lines?path=f25.txt&commit={head}&start=1&count=2"),
+            Value::Null
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (st, _, raw) = send(
+        &d,
+        Method::GET,
+        &format!("{base}/diff/raw?path=f25.txt&commit={head}"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!((st, raw.len()), (StatusCode::OK, chunk.len()));
+
+    let errors = [
+        (
+            format!("{base}/diff/raw?path=added.txt&commit={main_head}"),
+            StatusCode::NOT_FOUND,
+            "does not exist at that commit.",
+        ),
+        (
+            format!("{base}/diff/lines?path=added.txt&commit={main_head}&start=1"),
+            StatusCode::NOT_FOUND,
+            "does not exist at that commit.",
+        ),
+        (
+            format!("{base}/diff/raw?path=deleted.txt&commit={head}"),
+            StatusCode::NOT_FOUND,
+            "does not exist at that commit.",
+        ),
+        (
+            format!("{base}/diff/lines?path=deleted.txt&commit={head}&start=1"),
+            StatusCode::NOT_FOUND,
+            "does not exist at that commit.",
+        ),
+        (
+            format!("{base}/diff/raw?path=libs/sub&commit={head}"),
+            StatusCode::CONFLICT,
+            "submodule",
+        ),
+        (
+            format!("{base}/diff/lines?path=libs/sub&commit={head}&start=1"),
+            StatusCode::CONFLICT,
+            "submodule",
+        ),
+        (
+            format!("{base}/diff?folder=fld_unknown"),
+            StatusCode::NOT_FOUND,
+            "not a folder of this session",
+        ),
+        (
+            format!("{base}/diff?folder={plain_id}"),
+            StatusCode::CONFLICT,
+            "not a Git repository",
+        ),
+    ];
+    for (uri, expected, needle) in errors {
+        let (st, body) = call(&d, Method::GET, &uri, Value::Null).await?;
+        assert_eq!(st, expected, "{uri}: {body}");
+        assert!(
+            body["detail"].as_str().is_some_and(|s| s.contains(needle)),
+            "{uri}: {body}"
+        );
+        assert_clean(&uri, &body);
+    }
+    assert_eq!(
+        snapshot(&watched)?,
+        before,
+        "a GET route mutated the repo or store"
+    );
+
+    // Viewed mark on an unfilled file persists and clears when that file changes.
+    let mark = json!({"files": [{"path": "f25.txt", "patch_hash": f25_hash, "viewed": true}]});
+    assert_eq!(
+        call(&d, Method::PUT, &format!("{base}/viewed-files"), mark)
+            .await?
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(find_file(&diff, "f25.txt")["viewed"], json!(true));
+    let head2 = commit_on(
+        repo,
+        &card_branch,
+        &[("f25.txt", format!("{chunk}more\n").as_bytes())],
+    )?;
+    let store = d.state().workspaces.open(repo).await?;
+    set_folder_commits(
+        &store,
+        &sid,
+        &card_id,
+        vec![CardFolderCommits {
+            folder_id: f1,
+            reviewed_sha: Some(head),
+            merged_base_sha: None,
+            merged_head_sha: None,
+        }],
+    )
+    .await?;
+    let before_since = snapshot(&watched)?;
+    let (_, diff) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    let f25_after = find_file(&diff, "f25.txt");
+    assert_eq!(
+        (f25_after["viewed"].clone(), f25_after["hunks"].is_null()),
+        (json!(false), true)
+    );
+    let (st, since) = call(
+        &d,
+        Method::GET,
+        &format!("{base}/diff?since=last_review"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(
+        (st, since["head_sha"].as_str()),
+        (StatusCode::OK, Some(head2.as_str()))
+    );
+    assert_eq!(
+        snapshot(&watched)?,
+        before_since,
+        "GET diff?since=last_review mutated repo or store"
+    );
+
+    // Branch gone with nothing merged recorded answers 404 cleanly.
+    git(repo, &["branch", "-q", "-D", &card_branch])?;
+    let (st, gone) = call(&d, Method::GET, &format!("{base}/diff"), Value::Null).await?;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{gone}");
+    assert_clean("gone branch", &gone);
+    Ok(())
+}
+
 #[cfg(unix)]
 mod driver_commits {
     use std::{

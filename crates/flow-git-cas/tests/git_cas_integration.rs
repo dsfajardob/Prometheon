@@ -2241,3 +2241,217 @@ async fn line_windows_and_raw_files_are_read_from_git_objects_under_caps() -> Te
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult {
+    use flow_git_cas::diff::{DiffLimits, card_diff_within, one_file};
+    let dir = TempDir::new()?;
+    let repo = dir.path();
+    run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
+    let base = commit_files(repo, &[("seed.txt", b"seed\n")], "base").await?;
+    let lines = |p: &str, n: usize| (1..=n).map(|i| format!("{p} {i}\n")).collect::<String>();
+
+    // One very large text file beside three small ones: lists 4, shows 3, and the large one loads.
+    let big = lines("big", 120);
+    let head = commit_files(
+        repo,
+        &[
+            ("a_big.txt", big.as_bytes()),
+            ("b.txt", b"b1\nb2\n"),
+            ("c.txt", b"c1\nc2\n"),
+            ("d.txt", b"d1\nd2\n"),
+        ],
+        "large and small",
+    )
+    .await?;
+    let limits = DiffLimits {
+        large_file_changed_lines: 40,
+        large_patch_bytes: 400,
+        max_diff_lines: 80,
+        max_diff_bytes: 100_000,
+        max_file_patch_bytes: 4_000,
+    };
+    let diff = card_diff_within(repo, DiffFrom::Commit(&base), &head, limits, None).await?;
+    let shown: Vec<_> = diff
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.is_large_or_generated, f.hunks.is_some()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            ("a_big.txt", true, false),
+            ("b.txt", false, true),
+            ("c.txt", false, true),
+            ("d.txt", false, true),
+        ]
+    );
+    let load_limits = DiffLimits {
+        max_diff_lines: 200,
+        ..limits
+    };
+    let single = card_diff_within(
+        repo,
+        DiffFrom::Commit(&base),
+        &head,
+        load_limits,
+        Some("a_big.txt"),
+    )
+    .await?;
+    let loaded = one_file(single.files, "a_big.txt")?.ok_or("missing a_big.txt")?;
+    assert_eq!(loaded.patch_hash, diff.files[0].patch_hash);
+    assert!(loaded.hunks.is_some());
+    let too_big = DiffLimits {
+        max_file_patch_bytes: 200,
+        ..load_limits
+    };
+    let single_refused = card_diff_within(
+        repo,
+        DiffFrom::Commit(&base),
+        &head,
+        too_big,
+        Some("a_big.txt"),
+    )
+    .await?;
+    assert!(matches!(
+        one_file(single_refused.files, "a_big.txt"),
+        Err(ContractError::InvalidInput(m)) if m.contains("too large")
+    ));
+
+    // Over the line budget: fills the first files in order and leaves the rest to load;
+    // changing an unfilled file still changes its patch_hash.
+    let base2 = head;
+    let ten = lines("row", 10);
+    let head2 = commit_files(
+        repo,
+        &[
+            ("f1.txt", ten.as_bytes()),
+            ("f2.txt", ten.as_bytes()),
+            ("f3.txt", ten.as_bytes()),
+            ("f4.txt", ten.as_bytes()),
+        ],
+        "four files",
+    )
+    .await?;
+    let budget = DiffLimits {
+        large_file_changed_lines: 50,
+        large_patch_bytes: 10_000,
+        max_diff_lines: 22,
+        max_diff_bytes: 100_000,
+        max_file_patch_bytes: 10_000,
+    };
+    let over = card_diff_within(repo, DiffFrom::Commit(&base2), &head2, budget, None).await?;
+    let states: Vec<_> = over
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.is_large_or_generated, f.hunks.is_some()))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            ("f1.txt", false, true),
+            ("f2.txt", false, true),
+            ("f3.txt", true, false),
+            ("f4.txt", true, false),
+        ]
+    );
+    // The byte budget of one answer works like the line budget: nothing fits in one byte, and a
+    // file left out for it still loads by itself.
+    let tight = DiffLimits {
+        max_diff_lines: 1_000,
+        max_diff_bytes: 1,
+        ..budget
+    };
+    let none = card_diff_within(repo, DiffFrom::Commit(&base2), &head2, tight, None).await?;
+    let left_out = |f: &flow_contracts::CardDiffFile| f.is_large_or_generated && f.hunks.is_none();
+    assert!(none.files.len() == 4 && none.files.iter().all(left_out));
+    let f1 = card_diff_within(
+        repo,
+        DiffFrom::Commit(&base2),
+        &head2,
+        tight,
+        Some("f1.txt"),
+    );
+    assert!(one_file(f1.await?.files, "f1.txt")?.is_some_and(|f| f.hunks.is_some()));
+    let f3_single = card_diff_within(
+        repo,
+        DiffFrom::Commit(&base2),
+        &head2,
+        budget,
+        Some("f3.txt"),
+    )
+    .await?;
+    let f3 = one_file(f3_single.files, "f3.txt")?.ok_or("missing f3.txt")?;
+    assert_eq!(f3.patch_hash, over.files[2].patch_hash);
+    assert!(f3.hunks.is_some());
+    let head3 = commit_files(
+        repo,
+        &[("f3.txt", format!("{ten}extra\n").as_bytes())],
+        "edit f3",
+    )
+    .await?;
+    let after = card_diff_within(repo, DiffFrom::Commit(&base2), &head3, budget, None).await?;
+    assert!(after.files[2].hunks.is_none() && after.files[2].is_large_or_generated);
+    assert_ne!(after.files[2].patch_hash, over.files[2].patch_hash);
+    assert_eq!(after.files[3].patch_hash, over.files[3].patch_hash);
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_raw_and_lines_refuse_missing_path_and_submodule_plainly() -> TestResult {
+    let dir = TempDir::new()?;
+    let repo = dir.path();
+    run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
+    let base = commit_files(repo, &[("deleted.txt", b"bye\n")], "base").await?;
+    tokio::fs::remove_file(repo.join("deleted.txt")).await?;
+    tokio::fs::create_dir_all(repo.join("dir")).await?;
+    tokio::fs::write(repo.join("dir/added.txt"), b"hi\n").await?;
+    run_git_test(repo, &["add", "-A"]).await?;
+    let sub_a = format!("160000,{base},libs/sub");
+    run_git_test(repo, &["update-index", "--add", "--cacheinfo", &sub_a]).await?;
+    let id = [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@local",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    run_git_test(repo, &[&id[..], &["commit", "-q", "-m", "head"]].concat()).await?;
+    let head = run_git_test(repo, &["rev-parse", "HEAD"]).await?;
+    assert_eq!(file_raw(repo, &head, "dir/added.txt").await?, b"hi\n");
+    let repo_str = repo.display().to_string();
+    let cases = [
+        (
+            base.as_str(),
+            "dir/added.txt",
+            "does not exist at that commit.",
+        ),
+        (
+            head.as_str(),
+            "deleted.txt",
+            "does not exist at that commit.",
+        ),
+        (head.as_str(), "libs/sub", "submodule"),
+        (head.as_str(), "dir", "folder"),
+    ];
+    for (commit, path, needle) in cases {
+        for err in [
+            file_raw(repo, commit, path).await.err().ok_or(path)?,
+            file_lines(repo, commit, path, 1, 5)
+                .await
+                .err()
+                .ok_or(path)?,
+        ] {
+            let ContractError::InvalidInput(msg) = err else {
+                return Err(format!("expected InvalidInput for {path}, got {err:?}").into());
+            };
+            assert!(msg.contains(needle), "{path}: {msg}");
+            assert!(
+                !msg.contains("fatal:") && !msg.contains(&repo_str),
+                "leaked git stderr or path: {msg}"
+            );
+        }
+    }
+    Ok(())
+}
