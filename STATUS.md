@@ -42,12 +42,24 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
    stop takes hold escape it).
 4. The word for a session's size: "Appetite" (kept) or "Size".
 5. Estimates from history: cards "on the same model" as a preference (kept) or as a rule.
+6. One short real run of `claude` and of `codex` (a first run and a resumed one), started by hand
+   by the user or with the user's leave, to record each CLI's stream once. The LIVE-02 review
+   (2026-12-21) believes two token counts are too high on `dev` today and nobody can prove it
+   without a real stream: Claude repeats a message's usage on each content-block line (input side
+   about 2 to 3 times too high on a run that is cut), and a resumed Codex session states the whole
+   session's total again. Tests never call a real CLI, so this is the user's call.
 
 ## Line A backlog (small, not in the plan rows)
 - `projects_routes` evict() on workspace removal or relocation can close a pool a request holds.
 - Resolve a conflict fix card's owner before `bring_target_in`; a routing test through
   `compile_turn_slice`; PlanView `ownerLabel` step titles in `describe_routes`.
 - A route listing a workspace's past invocations (lab recorded-run picker).
+- Token counts, after the recordings of "Waiting on the user" 6: a per-message key on
+  `CliHarnessBackend` (default method) so a fold keeps the latest usage per message instead of
+  adding repeats (Claude), and a baseline for a resumed Codex session. About 40 lines each.
+- LIVE: a custom program's run ticket and its `task_progress` helper; a hint on a failed run when a
+  sign-in variable was held back (ENVIRONMENT); the Codex class still passes `-c` (marked
+  deprecated in codex 0.179.0), re-read against that version's help.
 - FTR-RECOVERY: CLI conversation resume is never planned; TURN later items; QUEUE QueueWait gap
   (see the archive for details).
 
@@ -64,6 +76,6 @@ lines: `docs/plan/PROGRESS.md`** (kept by the orchestrators at every dispatch, g
 - Tests start daemons that detect only fakes (PROBE-01); never a real CLI.
 
 ## Tracker
-478 of 683 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
+479 of 683 plan rows done (70%); per epic and feature in `docs/plan/PROGRESS.md`. Done epics: E00, 001, 002, 003, 004, 005, 007, 009, 023, 024.
 In progress: 008 (Line A done on `dev` ff6bede5; B4 PREVIEW/RESULTS on `lane-b` 19a61b69), 010, 012 (`EVENTS`, `INSPECT`, `PINS` on `dev` 45c6b6da; `LIVE` + B5 next), 018 (B: M1 on dev), 014 (COACH later).
 Split of the rest: `docs/plan/PARALLEL-PLAN.md` §3.
