@@ -2895,11 +2895,6 @@ pub(crate) async fn pause_session_as_coordinator(state: &AppState, sid: SessionI
     control_session(state, sid, SessionControl::Pause).await
 }
 
-/// The Resume asked for in the session's chat: the user's own Resume.
-pub(crate) async fn resume_session_as_coordinator(state: &AppState, sid: SessionId) -> Controlled {
-    control_session(state, sid, SessionControl::Resume).await
-}
-
 /// The person's stop now, paused with `reason` (the emergency stop's own). A pause already
 /// under way keeps its own reason, read under the lock.
 pub(crate) async fn stop_session_now_as(

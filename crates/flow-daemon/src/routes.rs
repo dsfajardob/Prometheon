@@ -1345,6 +1345,7 @@ mod tests {
 
         const ASSET_PATH: &str =
             "/api/assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        use crate::coordinator_tools::COORDINATOR_MCP_PATH;
 
         let cases = [
             (
@@ -1544,6 +1545,36 @@ mod tests {
                 Some("127.0.0.1:8421"),
                 None,
                 Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "CLI bridge POST to the chat's tool server without Origin",
+                Method::POST,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                None,
+                false,
+                true,
+            ),
+            (
+                "cross-site POST to the chat's tool server without Origin",
+                Method::POST,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                Some("cross-site"),
+                false,
+                false,
+            ),
+            (
+                "PUT to the chat's tool server without Origin",
+                Method::PUT,
+                COORDINATOR_MCP_PATH,
+                Some("127.0.0.1:8421"),
+                None,
+                None,
                 false,
                 false,
             ),

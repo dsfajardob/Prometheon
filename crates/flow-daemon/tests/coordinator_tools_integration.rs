@@ -7,27 +7,27 @@
 
 //! The chat's tool server over a daemon with no CLI, tickets issued directly: a worker's ticket
 //! and a coordinator's are each refused on the other's endpoint, only declared commands are
-//! offered, the six commands act as the user (a card is the user's), every change leaves one
-//! `System` note in reply to the message answered, and forbidden or undeclared commands are
-//! refused with where the user does them.
+//! offered, the commands act as the user (a card is the user's), every change leaves one
+//! `System` note in reply to the message answered, and forbidden, undeclared or unserved
+//! commands are refused with where the user does them.
 
 mod support;
 
-use std::time::Duration;
+use std::{sync::atomic::AtomicU32, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    ArtifactRecord, ArtifactType, Blake3Hash, BoardColumn, COORDINATOR_NODE_ID, CardId,
+    ArtifactRecord, ArtifactType, Blake3Hash, BoardColumn, COORDINATOR_NODE_ID, CardId, ChatId,
     ChatMessageId, CoordinatorCommandKind as Kind, CoordinatorForbiddenAction, NodeId,
     OutputContract, RunId, RunTicket, SessionId, ToolGrantSet, TurnId,
     session_runtime::InvocationKind,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, ToolContext,
-    coordinator_tools::{COORDINATOR_MCP_PATH, CoordinatorScope},
+    coordinator_tools::{CHANGES_MAX, COORDINATOR_MCP_PATH, CoordinatorScope},
 };
 use flow_engine::{coordinator_rules::forbidden_action_direction, default_chat_id};
 use serde_json::{Value, json};
@@ -188,19 +188,53 @@ fn context(f: &Fixture) -> ToolContext {
     }
 }
 
-fn coordinator(f: &Fixture, commands: &[Kind]) -> RunTicket {
-    let scope = CoordinatorScope {
+fn scope(f: &Fixture, commands: &[Kind]) -> CoordinatorScope {
+    CoordinatorScope {
         session_id: f.sid.clone(),
         chat_id: default_chat_id(&f.sid),
         in_reply_to: f.asked.clone(),
         commands: commands.to_vec(),
-    };
-    f.d.state()
-        .tool_service
-        .issue_coordinator(context(f), scope, Duration::from_secs(60))
+        changes_made: AtomicU32::new(0),
+    }
 }
 
-/// The `System` messages of the session's chat, each checked to answer the user's message.
+fn issue(f: &Fixture, scope: CoordinatorScope) -> TestResult<RunTicket> {
+    let service = &f.d.state().tool_service;
+    let issued = service.issue_coordinator(context(f), scope, Duration::from_secs(60));
+    Ok(issued.ok_or("no ticket issued")?)
+}
+
+fn coordinator(f: &Fixture, commands: &[Kind]) -> TestResult<RunTicket> {
+    issue(f, scope(f, commands))
+}
+
+/// A refusal's words.
+fn reason(answer: &Value) -> &str {
+    answer["reason"].as_str().unwrap_or_default()
+}
+
+fn artifact(id: &str, session: &str, name: &str) -> ArtifactRecord {
+    ArtifactRecord {
+        id: id.to_owned(),
+        session_id: SessionId::new(session),
+        turn_id: TurnId::new("trn_1"),
+        card_id: None,
+        chat_id: None,
+        invocation_id: None,
+        producer: "n".to_owned(),
+        iteration: 1,
+        name: name.to_owned(),
+        relative_path: name.to_owned(),
+        artifact_type: ArtifactType::Plan,
+        mime: "text/markdown".to_owned(),
+        blake3_hash: Blake3Hash::new(""),
+        size_bytes: 0,
+        created_at_utc_ms: 1,
+    }
+}
+
+/// The `System` messages of the session's chat, each checked to answer the user's message and
+/// to name the run whose command wrote it.
 async fn notes(f: &Fixture) -> TestResult<Vec<String>> {
     let listed = api(
         f,
@@ -216,6 +250,7 @@ async fn notes(f: &Fixture) -> TestResult<Vec<String>> {
     system
         .map(|m| {
             assert_eq!(m["in_reply_to"], json!(f.asked.as_str()));
+            assert_eq!(m["invocation_id"], json!("inv_c"));
             Ok(m["content"].as_str().unwrap_or_default().to_owned())
         })
         .collect()
@@ -230,7 +265,7 @@ async fn tickets_are_refused_on_each_others_endpoint_and_only_declared_commands_
         f.d.state()
             .tool_service
             .issue(context(&f), Duration::from_secs(60));
-    let chat = coordinator(&f, &Kind::ALL);
+    let chat = coordinator(&f, &Kind::ALL)?;
     for (path, ticket, status) in [
         (COORDINATOR_MCP_PATH, &worker, StatusCode::UNAUTHORIZED),
         ("/mcp", &chat, StatusCode::UNAUTHORIZED),
@@ -243,11 +278,11 @@ async fn tickets_are_refused_on_each_others_endpoint_and_only_declared_commands_
             "{path}"
         );
     }
+    // `resume_session` and `request_cards_step` are not served, even when declared.
     let every = [
         "session_state",
         "read_artifact",
         "pause_session",
-        "resume_session",
         "create_card",
         "return_card_to_backlog",
     ];
@@ -261,7 +296,7 @@ async fn tickets_are_refused_on_each_others_endpoint_and_only_declared_commands_
         let (_, body) = rpc(
             &f,
             COORDINATOR_MCP_PATH,
-            &coordinator(&f, declared),
+            &coordinator(&f, declared)?,
             "tools/list",
             json!({}),
         )
@@ -284,47 +319,41 @@ async fn tickets_are_refused_on_each_others_endpoint_and_only_declared_commands_
     Ok(())
 }
 
-/// Acceptance 3: the six commands through the session and card handlers, the card in Backlog by
-/// the user, reads limited to the session, one `System` note per change.
+/// Acceptance 3: the commands through the session and card handlers, the card in Backlog by the
+/// user, reads limited to the session (never a credentials file, a file over 1 MiB or bytes that
+/// are not text), one `System` note per change and none for a pause that changed nothing, a
+/// refused Resume or a refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_six_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestResult {
+async fn the_commands_act_as_the_user_and_each_change_leaves_one_note() -> TestResult {
     let f = fixture().await?;
     let store = f.d.state().workspaces.open(f.ws.path()).await?;
+    let assets = store.paths().assets.clone();
     for (id, session) in [("art_mine", f.sid.as_str()), ("art_other", "ses_other")] {
-        let record = ArtifactRecord {
-            id: id.to_owned(),
-            session_id: SessionId::new(session),
-            turn_id: TurnId::new("trn_1"),
-            card_id: None,
-            chat_id: None,
-            invocation_id: None,
-            producer: "n".to_owned(),
-            iteration: 1,
-            name: format!("{id}.md"),
-            relative_path: format!("{id}.md"),
-            artifact_type: ArtifactType::Plan,
-            mime: "text/markdown".to_owned(),
-            blake3_hash: Blake3Hash::new(""),
-            size_bytes: 0,
-            created_at_utc_ms: 1,
-        };
-        store
-            .db()
-            .store_text_with_64k_offload(&store.paths().assets, record, "# Plan")
+        let record = artifact(id, session, &format!("{id}.md"));
+        (store.db())
+            .store_text_with_64k_offload(&assets, record, "# Plan")
             .await?;
     }
-    let t = coordinator(&f, &Kind::ALL);
+    let t = coordinator(&f, &Kind::ALL)?;
 
-    let args = json!({ "title": "Write the docs", "acceptance_criteria": ["Has a README", " "] });
+    // The card keeps its title as written; its note holds the title on one line.
+    let title = "Write\n\nthe docs";
+    let args = json!({ "title": title, "acceptance_criteria": ["Has a README", " "] });
     assert!(!tool(&f, &t, "create_card", args).await?.1);
     let card = session(&f).await?["cards"][0].clone();
     assert_eq!(
         (
             &card["author_name"],
             &card["column"],
-            &card["acceptance_criteria"]
+            &card["acceptance_criteria"],
+            &card["title"]
         ),
-        (&json!("Ada"), &json!("Backlog"), &json!("Has a README"))
+        (
+            &json!("Ada"),
+            &json!("Backlog"),
+            &json!("Has a README"),
+            &json!(title)
+        )
     );
     let code = card["code"].as_str().ok_or("no code")?.to_owned();
 
@@ -337,82 +366,121 @@ async fn the_six_commands_act_as_the_user_and_each_change_leaves_one_note() -> T
             &json!([{ "id": "art_mine", "name": "art_mine.md", "type": "plan" }])
         )
     );
+    let read = |id: &str| json!({ "artifact_id": id });
     assert_eq!(
-        tool(
-            &f,
-            &t,
-            "read_artifact",
-            json!({ "artifact_id": "art_mine" })
-        )
-        .await?
-        .0["text"],
+        tool(&f, &t, "read_artifact", read("art_mine")).await?.0["text"],
         "# Plan"
     );
-    assert!(
-        tool(
-            &f,
-            &t,
-            "read_artifact",
-            json!({ "artifact_id": "art_other" })
-        )
-        .await?
-        .1
-    );
+    assert!(tool(&f, &t, "read_artifact", read("art_other")).await?.1);
 
+    let big = "a".repeat(1024 * 1024 + 1);
+    for (id, name, text) in [
+        ("art_env", ".env.local", "A=1"),
+        ("art_big", "big.md", big.as_str()),
+    ] {
+        let record = artifact(id, f.sid.as_str(), name);
+        (store.db())
+            .store_text_with_64k_offload(&assets, record, text)
+            .await?;
+    }
+    let png = json!({ "name": "logo.png", "path": "data:image/png;base64,iVBORw0KGgo=",
+        "kind": "Image" });
+    let posted = api(
+        &f,
+        &format!("/api/chats/{}/messages", default_chat_id(&f.sid)),
+        json!({ "content": "the logo", "attachments": [png] }),
+    )
+    .await?;
+    let png = posted["message"]["attachment_ids"][0]
+        .as_str()
+        .ok_or("no attachment")?;
+    for (id, words) in [
+        ("art_env", "is never read"),
+        ("art_big", "is 1048577 bytes"),
+        (png, "is not text"),
+    ] {
+        let (answer, error) = tool(&f, &t, "read_artifact", read(id)).await?;
+        assert!(error && reason(&answer).contains(words), "{id}: {answer}");
+    }
+
+    // Paused once; asked again, it is a read that changes nothing.
     assert!(!tool(&f, &t, "pause_session", json!({})).await?.1);
     assert_eq!(session(&f).await?["pause_reason"]["reason"], json!("user"));
-    assert!(!tool(&f, &t, "resume_session", json!({})).await?.1);
-    assert_eq!(session(&f).await?["status"], json!("Running"));
+    let (again, error) = tool(&f, &t, "pause_session", json!({})).await?;
+    let already = "The session is already paused; nothing was changed.";
+    assert_eq!((again["text"].as_str(), error), (Some(already), false));
+    // Only the person resumes: refused although declared, and the session stays paused.
+    let (answer, error) = tool(&f, &t, "resume_session", json!({})).await?;
+    let place = "Resume, in the session's controls";
+    assert!(error && reason(&answer).contains(place), "{answer}");
+    assert_eq!(session(&f).await?["status"], json!("Paused"));
 
     let card_id = CardId::new(card["id"].as_str().ok_or("no card id")?);
     support::set_card_column(&store, &f.sid, &card_id, BoardColumn::InProgress).await?;
+    let back = |code: &str| json!({ "card_code": code });
+    let lower = code.to_lowercase();
     assert!(
-        !tool(
-            &f,
-            &t,
-            "return_card_to_backlog",
-            json!({ "card_code": code.to_lowercase() })
-        )
-        .await?
-        .1
+        !tool(&f, &t, "return_card_to_backlog", back(&lower))
+            .await?
+            .1
     );
     assert_eq!(session(&f).await?["cards"][0]["column"], json!("Backlog"));
+    assert!(
+        tool(&f, &t, "return_card_to_backlog", back("C-99"))
+            .await?
+            .1
+    );
 
     let added = format!("Added card {code} to the Backlog from the chat: Write the docs");
     let returned = format!("Returned card {code} to the Backlog from the chat.");
     let paused = "Paused the session from the chat. Work already started finishes first.";
     assert_eq!(
         notes(&f).await?,
-        [
-            added.as_str(),
-            paused,
-            "Resumed the session from the chat.",
-            returned.as_str()
-        ]
+        [added.as_str(), paused, returned.as_str()]
     );
     Ok(())
 }
 
-/// Acceptance 2: what stays the user's own action, an undeclared command and an unknown tool.
+/// Acceptance 2: what stays the user's own action, an undeclared command, a command this server
+/// does not run (declared or not), a request without a ticket and an unknown tool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forbidden_and_undeclared_commands_are_refused_with_where_the_user_does_them() -> TestResult
 {
     let f = fixture().await?;
-    let t = coordinator(&f, &[Kind::SessionState]);
+    let t = coordinator(&f, &[Kind::SessionState])?;
     for action in CoordinatorForbiddenAction::ALL {
         let (answer, error) = tool(&f, &t, action.wire_name(), json!({})).await?;
         assert!(error, "{action:?}");
         assert_eq!(answer["reason"], forbidden_action_direction(action));
     }
-    let (answer, error) = tool(&f, &t, "pause_session", json!({})).await?;
-    assert!(error);
-    assert!(
-        answer["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Pause, in the session's controls"),
-        "{answer}"
-    );
+    let cards = coordinator(&f, &[Kind::RequestCardsStep])?;
+    for (ticket, name, args, words) in [
+        (
+            &t,
+            "pause_session",
+            json!({}),
+            "Pause, in the session's controls",
+        ),
+        (
+            &t,
+            "resume_session",
+            json!({}),
+            "Resume, in the session's controls",
+        ),
+        (
+            &cards,
+            "request_cards_step",
+            json!({ "request": "more" }),
+            "is not available yet",
+        ),
+    ] {
+        let (answer, error) = tool(&f, ticket, name, args).await?;
+        assert!(error && reason(&answer).contains(words), "{name}: {answer}");
+    }
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "pause_session" } });
+    let (status, _) = send(&f, COORDINATOR_MCP_PATH, None, call).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_, body) = rpc(
         &f,
         COORDINATOR_MCP_PATH,
@@ -424,5 +492,50 @@ async fn forbidden_and_undeclared_commands_are_refused_with_where_the_user_does_
     assert_eq!(body["error"]["code"], json!(-32601));
     assert!(notes(&f).await?.is_empty());
     assert_eq!(session(&f).await?["pause_reason"], Value::Null);
+    Ok(())
+}
+
+/// A ticket makes at most [`CHANGES_MAX`] changes: a refused change gives its change back, a
+/// read takes none, the one past the limit changes nothing. A change whose note cannot be stored
+/// says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ticket_makes_at_most_its_changes_and_says_when_a_note_was_not_stored() -> TestResult {
+    let f = fixture().await?;
+    let commands = [
+        Kind::SessionState,
+        Kind::CreateCard,
+        Kind::ReturnCardToBacklog,
+    ];
+    let last = CoordinatorScope {
+        changes_made: AtomicU32::new(CHANGES_MAX - 1),
+        ..scope(&f, &commands)
+    };
+    let t = issue(&f, last)?;
+    let card = |title: &str| json!({ "title": title });
+    let unknown = json!({ "card_code": "C-99" });
+    assert!(tool(&f, &t, "return_card_to_backlog", unknown).await?.1);
+    assert!(!tool(&f, &t, "create_card", card("A")).await?.1);
+    let (answer, error) = tool(&f, &t, "create_card", card("B")).await?;
+    let limit = format!("already made {CHANGES_MAX} changes");
+    assert!(error && reason(&answer).contains(&limit), "{answer}");
+    assert!(!tool(&f, &t, "session_state", json!({})).await?.1);
+    assert_eq!(
+        session(&f).await?["cards"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(notes(&f).await?.len(), 1);
+
+    let lost = CoordinatorScope {
+        chat_id: ChatId::from("cht_none"),
+        ..scope(&f, &commands)
+    };
+    let (answer, error) = tool(&f, &issue(&f, lost)?, "create_card", card("C")).await?;
+    let text = answer["text"].as_str().unwrap_or_default();
+    assert!(!error && text.ends_with("could not be stored."), "{answer}");
+    assert_eq!(
+        session(&f).await?["cards"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(notes(&f).await?.len(), 1);
     Ok(())
 }

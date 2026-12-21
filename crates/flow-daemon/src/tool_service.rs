@@ -334,14 +334,16 @@ impl AgentToolService {
 
     /// Issues a ticket for a run that answers a session's chat, valid for `ttl`: it is accepted
     /// only by [`crate::coordinator_tools::COORDINATOR_MCP_PATH`], for `scope` alone, and `/mcp`
-    /// refuses it. Kept in memory only, like every ticket.
+    /// refuses it. Kept in memory only, like every ticket. `None`, and no ticket, when `ctx`
+    /// names another session than `scope` (or none).
     pub fn issue_coordinator(
         &self,
         ctx: ToolContext,
         scope: CoordinatorScope,
         ttl: Duration,
-    ) -> RunTicket {
-        self.issue_entry(ctx, Some(Arc::new(scope)), ttl)
+    ) -> Option<RunTicket> {
+        let same = ctx.session_id.as_ref() == Some(&scope.session_id);
+        same.then(|| self.issue_entry(ctx, Some(Arc::new(scope)), ttl))
     }
 
     fn issue_entry(
@@ -1416,5 +1418,38 @@ mod tests {
         }
         let off = [NodeId::from("docs"), NodeId::from("web_2")];
         assert!(off_round_refusal(Some(false), &agents, &off, "writer").is_some());
+    }
+
+    #[test]
+    fn a_coordinator_ticket_is_issued_only_when_its_context_names_the_scopes_session() {
+        let ctx = |session: Option<&str>| ToolContext {
+            invocation_id: "inv".to_owned(),
+            run_id: RunId::new("run"),
+            node_id: NodeId::from("n"),
+            kind: InvocationKind::Consult,
+            session_id: session.map(SessionId::new),
+            turn_id: None,
+            card_id: None,
+            workspace_root: PathBuf::from("/w"),
+            grants: ToolGrantSet::default(),
+            output_contract: OutputContract::Any,
+        };
+        let scope = || CoordinatorScope {
+            session_id: SessionId::new("ses_a"),
+            chat_id: flow_contracts::ChatId::from("cht_a"),
+            in_reply_to: flow_contracts::ChatMessageId::from("msg_a"),
+            commands: Vec::new(),
+            changes_made: std::sync::atomic::AtomicU32::new(0),
+        };
+        let (service, ttl) = (AgentToolService::default(), Duration::from_secs(60));
+        for other in [Some("ses_b"), None] {
+            assert!(
+                service
+                    .issue_coordinator(ctx(other), scope(), ttl)
+                    .is_none()
+            );
+        }
+        let ticket = service.issue_coordinator(ctx(Some("ses_a")), scope(), ttl);
+        assert!(ticket.is_some_and(|t| service.coordinator_context(t.expose()).is_some()));
     }
 }

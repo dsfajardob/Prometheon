@@ -12,7 +12,13 @@
 //! ticket's session through the handlers the user's own buttons call, and refuses the user's
 //! own actions with where they are done. A change leaves one `System` note in the chat.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use axum::{
     Router,
@@ -25,7 +31,8 @@ use axum::{
 use flow_contracts::{
     AgentToolResult, ArtifactFilter, ArtifactRecord, AssetStore, BoardColumn, ChatId,
     ChatMessageId, ChatRole, CoordinatorCommand, CoordinatorCommandKind as Kind,
-    CoordinatorForbiddenAction, CreateSessionCardRequest, Session, SessionId, TurnStatus,
+    CoordinatorForbiddenAction, CreateSessionCardRequest, Session, SessionId, SessionStatus,
+    TurnStatus,
 };
 use flow_engine::coordinator_rules::forbidden_action_direction;
 use serde_json::{Value, json};
@@ -37,10 +44,10 @@ use crate::{
     routes::AppState,
     sessions_routes::{
         add_session_card, find_session_store_for_write, pause_session_as_coordinator,
-        resume_session_as_coordinator, return_card_to_backlog,
+        return_card_to_backlog,
     },
     settings::read_user_settings,
-    tool_service::{GET_ARTIFACT_MAX_BYTES, ToolReply, is_env_file, refused, reply},
+    tool_service::{GET_ARTIFACT_MAX_BYTES, ToolContext, ToolReply, is_env_file, refused, reply},
     workspace_stores::WorkspaceStore,
 };
 
@@ -50,9 +57,15 @@ use crate::{
 /// The author of a card made from the chat when the user has no display name (as the UI).
 const USER_FALLBACK_NAME: &str = "You";
 const NOTE_PAUSED: &str = "Paused the session from the chat. Work already started finishes first.";
-const NOTE_RESUMED: &str = "Resumed the session from the chat.";
+const ALREADY_PAUSED: &str = "The session is already paused; nothing was changed.";
+const RESUME_REFUSED: &str =
+    "Only the person resumes a session, so nothing was done: Resume, in the session's controls.";
+const CARDS_STEP_NOT_YET: &str =
+    "Asking the cards step for more cards is not available yet, so nothing was done.";
 
+/// The note keeps the agent's title on one line: no paragraph of its own in the app's voice.
 fn note_card_added(code: &str, title: &str) -> String {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("Added card {code} to the Backlog from the chat: {title}")
 }
 
@@ -85,30 +98,44 @@ fn not_given(kind: Kind) -> String {
 /// The path of the coordinator's tool endpoint (`/orchestrator/mcp` of the API router).
 pub const COORDINATOR_MCP_PATH: &str = "/api/orchestrator/mcp";
 
-/// Whether this server runs the command: all but `request_cards_step`. A declared command it
-/// does not run is neither offered nor run.
-fn served(kind: Kind) -> bool {
-    kind != Kind::RequestCardsStep
+/// Whether this server runs the command: all but `resume_session` (only the person resumes)
+/// and `request_cards_step` (not built yet), which are refused, declared or not. The prompt
+/// and the Settings list name only the commands served.
+pub(crate) fn served(kind: Kind) -> bool {
+    kind != Kind::RequestCardsStep && kind != Kind::ResumeSession
 }
 
 /// The most artifacts `session_state` lists: the newest ones.
 const STATE_ARTIFACTS_MAX: usize = 100;
 
+/// The most changes one ticket's commands make; a read counts none.
+pub const CHANGES_MAX: u32 = 20;
+
 /// What a coordinator ticket may act on: one session, the chat thread and message being
 /// answered, and the commands its agent declares. Daemon-internal, never on the wire.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CoordinatorScope {
     pub session_id: SessionId,
     pub chat_id: ChatId,
     /// The user's message the run answers: every note of a command replies to it.
     pub in_reply_to: ChatMessageId,
     pub commands: Vec<Kind>,
+    /// The changes made with the ticket so far (0 at issue), at most [`CHANGES_MAX`].
+    pub changes_made: AtomicU32,
 }
 
 impl CoordinatorScope {
     /// The commands offered: served and declared, in [`Kind::ALL`] order.
     fn offered(&self) -> impl Iterator<Item = Kind> + '_ {
         (Kind::ALL.into_iter()).filter(|kind| served(*kind) && self.commands.contains(kind))
+    }
+
+    /// Takes one of the ticket's [`CHANGES_MAX`] changes; `false` when none is left.
+    fn take_change(&self) -> bool {
+        let next = |made: u32| (made < CHANGES_MAX).then_some(made + 1);
+        (self.changes_made)
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, next)
+            .is_ok()
     }
 }
 
@@ -162,7 +189,7 @@ async fn coordinator_mcp_post(
     body: Bytes,
 ) -> Response {
     let ticket = bearer(&headers);
-    let Some((_, scope)) = ticket.and_then(|t| state.tool_service.coordinator_context(t)) else {
+    let Some((ctx, scope)) = ticket.and_then(|t| state.tool_service.coordinator_context(t)) else {
         let why = "Missing, unknown or expired run ticket";
         return status_error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", why);
     };
@@ -196,8 +223,11 @@ async fn coordinator_mcp_post(
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_err(id, -32602, "Invalid params");
             };
-            let args = params.get("arguments").cloned();
-            match call(&state, &scope, name, args.unwrap_or_else(|| json!({}))).await {
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match call(&state, &ctx, &scope, name, args).await {
                 Some(answer) => rpc_ok(id, tool_result(answer)),
                 None => rpc_err(id, -32601, format!("Unknown tool '{name}'")),
             }
@@ -212,9 +242,19 @@ enum Done {
     Changed(String),
 }
 
+/// A command's answer in words.
+fn answer(text: String) -> ToolReply {
+    let text = AgentToolResult::Answer {
+        text,
+        conversation_id: None,
+    };
+    reply(&text, false)
+}
+
 /// One `tools/call`. `None` for a name that is neither a command nor a forbidden action.
 async fn call(
     state: &AppState,
+    ctx: &ToolContext,
     scope: &CoordinatorScope,
     name: &str,
     args: Value,
@@ -224,7 +264,7 @@ async fn call(
         return Some(refused(forbidden_action_direction(action)));
     }
     let kind = (Kind::ALL.into_iter()).find(|kind| kind.wire_name() == name)?;
-    if !scope.offered().any(|offered| offered == kind) {
+    if served(kind) && !scope.commands.contains(&kind) {
         return Some(refused(not_given(kind)));
     }
     let Value::Object(mut args) = args else {
@@ -235,33 +275,45 @@ async fn call(
         Ok(command) => command,
         Err(err) => return Some(refused(format!("Invalid arguments: {err}"))),
     };
-    Some(match run(state, &scope.session_id, command).await {
-        Ok(Done::Read(answer)) => answer,
-        Ok(Done::Changed(note)) => {
-            if let Err(err) = post_note(state, scope, note.clone()).await {
+    // A command that may change the session takes one change first; it is given back when the
+    // command changed nothing.
+    let counted = served(kind) && !matches!(kind, Kind::SessionState | Kind::ReadArtifact);
+    if counted && !scope.take_change() {
+        let max = CHANGES_MAX;
+        return Some(refused(format!(
+            "This reply already made {max} changes, the most one reply makes, so nothing was done."
+        )));
+    }
+    let done = run(state, &scope.session_id, command).await;
+    if counted && !matches!(done, Ok(Done::Changed(_))) {
+        scope.changes_made.fetch_sub(1, Ordering::SeqCst);
+    }
+    Some(match done {
+        Ok(Done::Read(read)) => read,
+        Ok(Done::Changed(note)) => match post_note(state, ctx, scope, note.clone()).await {
+            Ok(()) => answer(note),
+            Err(err) => {
                 let (session_id, detail) = (&scope.session_id, err.0.detail);
                 tracing::warn!(%session_id, %detail, "the chat note of a command was not stored");
+                answer(format!("{note} The chat's note of it could not be stored."))
             }
-            let text = AgentToolResult::Answer {
-                text: note,
-                conversation_id: None,
-            };
-            reply(&text, false)
-        }
+        },
         Err(why) => refused(why),
     })
 }
 
 /// The one place this module stores a chat message: a `System` note in the scope's thread, in
-/// reply to the message being answered.
+/// reply to the message being answered and linked to the run whose command made it.
 async fn post_note(
     state: &AppState,
+    ctx: &ToolContext,
     scope: &CoordinatorScope,
     text: String,
 ) -> Result<(), Spec002ApiError> {
     let (store, session) = find_session_store_for_write(state, &scope.session_id).await?;
     let new = NewChatMessage {
         in_reply_to: Some(scope.in_reply_to.clone()),
+        invocation_id: Some(ctx.invocation_id.clone()),
         ..NewChatMessage::new(ChatRole::System, text)
     };
     post_chat_message(&store, &session, &scope.chat_id, new).await?;
@@ -297,17 +349,20 @@ async fn run(
             .await
             .map(Done::Read),
         CoordinatorCommand::PauseSession => {
+            // A pause under way, or one that holds (a reason is set), is not asked for again.
+            let (_, session) = read_session(state, sid).await?;
+            let status = session.status;
+            if status == SessionStatus::Pausing
+                || (status == SessionStatus::Paused && session.pause_reason.is_some())
+            {
+                return Ok(Done::Read(answer(ALREADY_PAUSED.to_owned())));
+            }
             let _ = Box::pin(pause_session_as_coordinator(state, sid.clone()))
                 .await
                 .map_err(said)?;
             Ok(Done::Changed(NOTE_PAUSED.to_owned()))
         }
-        CoordinatorCommand::ResumeSession => {
-            let _ = Box::pin(resume_session_as_coordinator(state, sid.clone()))
-                .await
-                .map_err(said)?;
-            Ok(Done::Changed(NOTE_RESUMED.to_owned()))
-        }
+        CoordinatorCommand::ResumeSession => Err(RESUME_REFUSED.to_owned()),
         CoordinatorCommand::CreateCard {
             title,
             brief,
@@ -363,7 +418,7 @@ async fn run(
             returned.map_err(said)?;
             Ok(Done::Changed(note_card_returned(&code)))
         }
-        CoordinatorCommand::RequestCardsStep { .. } => Err(not_given(Kind::RequestCardsStep)),
+        CoordinatorCommand::RequestCardsStep { .. } => Err(CARDS_STEP_NOT_YET.to_owned()),
     }
 }
 
@@ -453,9 +508,7 @@ async fn read_artifact(state: &AppState, sid: &SessionId, id: &str) -> Result<To
             .asset_store()
             .blob_path(&record.blake3_hash)
             .map_err(in_words)?;
-        let size = tokio::fs::metadata(&path)
-            .await
-            .map_or(0, |meta| meta.len());
+        let size = tokio::fs::metadata(&path).await.map_err(in_words)?.len();
         if size > GET_ARTIFACT_MAX_BYTES {
             let max = GET_ARTIFACT_MAX_BYTES;
             return Err(format!(
