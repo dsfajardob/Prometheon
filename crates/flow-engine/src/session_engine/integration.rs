@@ -193,9 +193,8 @@ pub fn follow_ups(verdict: &FlowValue) -> Vec<FollowUp> {
             .and_then(Value::as_array)
             .map(|entries| parse_follow_up_entries(entries))
             .unwrap_or_default(),
-        FlowValue::Text(text) => text_follow_up_entries(text)
-            .as_deref()
-            .map(parse_follow_up_entries)
+        FlowValue::Text(text) => text_follow_up_object(text)
+            .map(|(_, entries)| parse_follow_up_entries(&entries))
             .unwrap_or_default(),
         FlowValue::Json(
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_),
@@ -255,8 +254,10 @@ fn is_json_object_start(slice: &str) -> bool {
     matches!(rest, Some(s) if s.starts_with('"'))
 }
 
-fn text_follow_up_entries(text: &str) -> Option<Vec<Value>> {
+/// A text verdict's follow-ups object: the byte where it starts in `text`, and its entries.
+fn text_follow_up_object(text: &str) -> Option<(usize, Vec<Value>)> {
     let tail = tail_within(text, MAX_FOLLOW_UP_SCAN_BYTES);
+    let offset = text.len() - tail.len();
     let last_key = tail.rfind("\"follow_ups\"")?;
     let mut tried = 0usize;
     for (pos, _) in tail.get(..last_key)?.rmatch_indices('{') {
@@ -272,7 +273,7 @@ fn text_follow_up_entries(text: &str) -> Option<Vec<Value>> {
         if let Some(Ok(Value::Object(mut map))) = stream.next()
             && let Some(Value::Array(entries)) = map.remove("follow_ups")
         {
-            return Some(entries);
+            return Some((offset + pos, entries));
         }
     }
     None
@@ -419,9 +420,24 @@ pub fn follow_up_card(
     card
 }
 
+/// A text verdict without its follow-ups object and the code fence that opens it: the finding
+/// handed to the developers is the checker's prose, never the list of later work.
+fn prose_before_follow_ups(text: &str) -> &str {
+    let prose = match text_follow_up_object(text) {
+        Some((start, _)) => text.get(..start).unwrap_or(text),
+        None => text,
+    }
+    .trim();
+    prose
+        .strip_suffix("```json")
+        .or_else(|| prose.strip_suffix("```"))
+        .unwrap_or(prose)
+        .trim()
+}
+
 fn verdict_finding(value: &FlowValue) -> Option<String> {
     let raw = match value {
-        FlowValue::Text(text) => text.trim(),
+        FlowValue::Text(text) => prose_before_follow_ups(text),
         FlowValue::Json(Value::Object(map)) => {
             ["summary", "reason", "finding"].into_iter().find_map(|k| {
                 let text = map.get(k).and_then(Value::as_str).map(str::trim);
@@ -882,6 +898,31 @@ mod tests {
         assert_eq!(
             verdict_finding(&verdict).as_deref(),
             Some("the build fails")
+        );
+    }
+
+    #[test]
+    fn a_text_finding_leaves_out_the_follow_ups_object() {
+        let plain = FlowValue::Text(
+            "rejected\nThe login check fails.\n\n{\"follow_ups\": [{\"title\": \"Tidy\", \"brief\": \"Later.\"}]}"
+                .into(),
+        );
+        assert_eq!(
+            verdict_finding(&plain).as_deref(),
+            Some("The login check fails.")
+        );
+        assert_eq!(follow_ups(&plain).len(), 1);
+        let fenced = FlowValue::Text(
+            "rejected: The login check fails.\n```json\n{\"follow_ups\": []}\n```".into(),
+        );
+        assert_eq!(
+            verdict_finding(&fenced).as_deref(),
+            Some("The login check fails.")
+        );
+        let none = FlowValue::Text("rejected\nThe login check fails.".into());
+        assert_eq!(
+            verdict_finding(&none).as_deref(),
+            Some("The login check fails.")
         );
     }
 
