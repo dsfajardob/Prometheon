@@ -16,6 +16,8 @@ use super::{
 
 /// Maximum number of follow-up cards kept from a single integration verdict.
 pub const MAX_FOLLOW_UPS: usize = 10;
+/// Maximum Unicode characters kept for a follow-up card's `folder_id`.
+pub const MAX_FOLDER_ID_CHARS: usize = 160;
 /// Maximum Unicode characters kept for a follow-up card title.
 pub const MAX_TITLE_CHARS: usize = 160;
 /// Maximum Unicode characters kept for the verifier's last finding.
@@ -97,8 +99,8 @@ pub fn integration_step(graph: &FlowGraph, steps: &[FlowTurnDef]) -> Option<Inte
 
 const fn counts_for_integration(kind: CardKind) -> bool {
     match kind {
-        CardKind::Work | CardKind::Regression | CardKind::ConflictFix => true,
-        CardKind::Integration | CardKind::FollowUp => false,
+        CardKind::Work | CardKind::Regression | CardKind::ConflictFix | CardKind::FollowUp => true,
+        CardKind::Integration => false,
     }
 }
 
@@ -123,8 +125,8 @@ fn done_in_round(state: &SessionState, card_id: &CardId) -> bool {
     })
 }
 
-/// Whether every selected work, regression or conflict-fix card of the current round is
-/// settled (`Done`, `Blocked` with no pending retry, or back in the `Backlog` because it was
+/// Whether every selected work, regression, conflict-fix or follow-up card of the current round
+/// is settled (`Done`, `Blocked` with no pending retry, or back in the `Backlog` because it was
 /// returned, sent back or deferred).
 #[must_use]
 pub fn all_settled(state: &SessionState) -> bool {
@@ -139,7 +141,8 @@ pub fn all_settled(state: &SessionState) -> bool {
 /// `Some(related)` once every card selected for the current round is settled (`Done`, `Blocked`
 /// with no pending retry, or back in the `Backlog` because it was returned, sent back or
 /// deferred) and at least one went `Done` in this round; `related` are the ids of those `Done`
-/// cards, in board order. A card of kind `Integration` or `FollowUp` is never counted.
+/// cards, in board order. A card of kind `Integration` is never counted; a `FollowUp` card is
+/// counted only once the user selects it.
 #[must_use]
 pub fn integration_due(state: &SessionState) -> Option<Vec<CardId>> {
     if state.round == 0 {
@@ -224,7 +227,7 @@ fn parse_follow_up_entries(entries: &[Value]) -> Vec<FollowUp> {
                 .get("folder_id")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && s.chars().count() <= MAX_FOLDER_ID_CHARS)
                 .map(str::to_owned);
             Some(FollowUp {
                 title: clip_chars(title, MAX_TITLE_CHARS),
@@ -429,11 +432,12 @@ fn prose_before_follow_ups(text: &str) -> &str {
         None => text,
     }
     .trim();
-    prose
-        .strip_suffix("```json")
-        .or_else(|| prose.strip_suffix("```"))
-        .unwrap_or(prose)
-        .trim()
+    match prose.rsplit_once('\n') {
+        Some((before, last)) if last.trim_start().starts_with("```") => before.trim(),
+        Some(_) => prose,
+        None if prose.starts_with("```") => "",
+        None => prose,
+    }
 }
 
 fn verdict_finding(value: &FlowValue) -> Option<String> {
@@ -610,7 +614,16 @@ mod tests {
             card("E", &["D"]),
             card_kind("R", CardKind::Regression),
             card_kind("I", CardKind::Integration),
-            card_kind("F", CardKind::FollowUp),
+            EngineEvent::CardAdded {
+                card: EngineCard {
+                    id: CardId::new("crd_F"),
+                    code: "F".to_owned(),
+                    depends_on_codes: Vec::new(),
+                    column: BoardColumn::Backlog,
+                    selected: false,
+                    kind: CardKind::FollowUp,
+                },
+            },
         ];
         let mut s = sess(vec![impl_turn], &cards)?;
         for c in ["A", "R", "D"] {
@@ -632,6 +645,13 @@ mod tests {
         )?;
         let expected = Some(vec![CardId::new("crd_A"), CardId::new("crd_R")]);
         assert_eq!(integration_due(&s), expected);
+
+        // A FollowUp card explicitly selected by the user IS counted and holds integration until Done.
+        let mut with_fu = sess(vec![impl_turn], &[card_kind("F", CardKind::FollowUp)])?;
+        assert_eq!(integration_due(&with_fu), None);
+        with_fu = pass(with_fu, &key("impl", Some("F"), 1)?)?;
+        with_fu = run(with_fu, &[mv("F", BoardColumn::Done)])?;
+        assert_eq!(integration_due(&with_fu), Some(vec![CardId::new("crd_F")]));
 
         // Unselected active card does not block; retrying Blocked card & wave-2 card DO block.
         let mut with_unselected = s.clone();
@@ -920,6 +940,13 @@ mod tests {
             verdict_finding(&fenced).as_deref(),
             Some("The login check fails.")
         );
+        let upper_fenced = FlowValue::Text(
+            "rejected\nThe login check fails.\n```JSON\n{\"follow_ups\": []}\n```".into(),
+        );
+        assert_eq!(
+            verdict_finding(&upper_fenced).as_deref(),
+            Some("The login check fails.")
+        );
         let none = FlowValue::Text("rejected\nThe login check fails.".into());
         assert_eq!(
             verdict_finding(&none).as_deref(),
@@ -956,6 +983,14 @@ mod tests {
                 "rejected\nCheckout returns 500.\n\n```json\n{\n  \"approved\": true,\n  \"follow_ups\": [\n    {\"title\": \"Audit logs\", \"brief\": \"Record edits.\"}\n  ]\n}\n```".to_owned(),
                 Some(false),
                 vec![fu("Audit logs", "Record edits.", None)],
+            ),
+            (
+                format!(
+                    "rejected\nBad fence.\n\n```JSON\n{{\"follow_ups\": [{{\"title\": \"Oversize folder\", \"brief\": \"b\", \"folder_id\": \"{}\"}}]}}\n```",
+                    "f".repeat(MAX_FOLDER_ID_CHARS + 1)
+                ),
+                Some(false),
+                vec![fu("Oversize folder", "b", None)],
             ),
             (
                 "approved\nExample: {\"follow_ups\": [{\"title\": \"Old\"}]}\nFinal: {\"follow_ups\": [{\"title\": \"Last wins\", \"brief\": \"B\"}]}\nStatus: {\"ok\": true}".to_owned(),

@@ -749,13 +749,17 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
                   const lineTitle = [ageSentence, tokens].filter((part) => part !== null).join(' · ');
                   const kindLabel = cardKindLabel(card.kind);
+                  const isIntegration = card.kind === 'integration';
+                  const showMenu = card.column === 'Backlog'
+                    ? !isChosen
+                    : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
                   return (
                     <div
                       key={card.id}
                       ref={(el) => { slideIn(el, move, card.column); }}
                       data-testid={`board-card-${card.code}`}
                       data-hover={hoverOf(card.code)}
-                      draggable={card.column !== 'Backlog'}
+                      draggable={card.column !== 'Backlog' && !isIntegration}
                       onDragStart={(e) => { startDrag(e, card); }}
                       onDragEnd={() => { setDragging(null); }}
                       onMouseEnter={() => { setHovered(card.code); }}
@@ -947,7 +951,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           <span />
                         )}
 
-                        {(card.column === 'Backlog' ? !isChosen : card.column !== 'Done' || cardHasDiff(card)) ? (
+                        {showMenu ? (
                           <ActionMenu ariaLabel={`More actions for ${card.code}`} testId={`board-card-menu-${card.code}`}>
                             {heldForRound ? (
                               <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Take out of this round</DropdownMenuItem>
@@ -956,7 +960,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                                 {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>View changes</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>Edit</DropdownMenuItem> : null}
                                 {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>Delete</DropdownMenuItem> : null}
-                                {card.column !== 'Backlog' && card.column !== 'Done' ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
+                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning(card); }}>Return to the Backlog</DropdownMenuItem> : null}
                               </>
                             )}
                           </ActionMenu>
