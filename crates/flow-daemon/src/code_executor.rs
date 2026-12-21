@@ -169,9 +169,13 @@ impl CodeExecutor {
             grants: ToolGrantSet::default(),
             output_contract: OutputContract::Any,
         };
+        // In front of the `PATH` the filter passed, if it passed one: never the daemon's again.
         let dirs = tools.helper.parent().map(Path::to_path_buf).into_iter();
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(dirs.chain(std::env::split_paths(&path))).ok()?;
+        let passed = (cmd.as_std().get_envs())
+            .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+            .and_then(|(_, value)| value.map(OsStr::to_os_string));
+        let rest = passed.iter().flat_map(std::env::split_paths);
+        let path = std::env::join_paths(dirs.chain(rest)).ok()?;
         let ticket = tools.service.issue(ctx, timeout + Duration::from_secs(60));
         cmd.env("PATH", path)
             .env(TICKET_VAR, ticket.expose())

@@ -900,11 +900,21 @@ impl InvocationRunner {
         };
         run.command_line.program = program.to_string_lossy().into_owned();
         // Only the names the run environment filter passes reach the CLI; the run's own
-        // variables (ids, scratch folder, tool server and ticket) are set after them.
+        // variables (ids, scratch folder, tool server and ticket) are set after them. Kept: the
+        // agent's own names and those the MCP servers wired into its work declare.
+        let work = matches!(plan.kind, InvocationKind::Work);
+        let servers = work
+            .then_some(&invocation.mcp_servers)
+            .into_iter()
+            .flatten();
+        let keep: Vec<String> = (plan.agent_snapshot.env_names.iter().flatten())
+            .chain(servers.flat_map(|server| &server.env_names))
+            .cloned()
+            .collect();
         let agent = EnvFor {
             scope: EnvScope::Agent,
             agent_id: Some(&plan.agent_id),
-            keep_names: plan.agent_snapshot.env_names.as_deref().unwrap_or_default(),
+            keep_names: &keep,
             harness: Some(provider),
             only: None,
         };

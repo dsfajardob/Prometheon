@@ -83,7 +83,7 @@ fn count(dirs: &Dirs, file: &str) -> usize {
 async fn boot(dirs: &Dirs) -> TestResult<RunningDaemon> {
     let cli = dirs.2.path().join("hermes");
     let script = format!(
-        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\necho \"$1 $2\" >> \"$b/argv\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > round.txt\n\
+        "#!/bin/sh\nb='{}'\necho x >> \"$b/calls\"\na=''; for x in \"$@\"; do [ \"$x\" = -- ] && break; a=\"$a $x\"; done; echo \"$a\" >> \"$b/argv\"\n[ -f dirty.txt ] && echo y >> \"$b/replayed\"\n[ -f committed.txt ] && echo y >> \"$b/committed\"\nwc -l < \"$b/calls\" > round.txt\n\
          if [ -f \"$b/slow\" ] && [ \"$(wc -l < \"$b/calls\")\" -ge 2 ]; then echo c > committed.txt; git add committed.txt; \
          git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm c; echo d > dirty.txt; sleep 30 & echo $! > \"$b/pid\"; wait; fi\necho done\n",
         dirs.2.path().display()
@@ -606,8 +606,14 @@ async fn a_cut_node_whose_cli_resumes_still_replays_its_patch_and_runs_once_more
         count(&dirs, "committed"),
     );
     assert_eq!(counts, (3, 1, 1));
+    // A fresh run every time, never a resume: no call carries `resume`, every call `--json`.
     let argv = std::fs::read_to_string(dirs.2.path().join("argv"))?;
-    assert!(argv.lines().all(|l| l.starts_with("exec --json")), "{argv}");
+    let calls: Vec<Vec<&str>> = (argv.lines())
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert_eq!(calls.len(), 3, "{argv}");
+    let fresh = |call: &Vec<&str>| call.contains(&"--json") && !call.contains(&"resume");
+    assert!(calls.iter().all(fresh), "{argv}");
     d.shutdown().await;
     Ok(())
 }

@@ -1153,6 +1153,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
             },
             consult_system_parts: None,
             grants: ToolGrantSet::default(),
+            mcp_servers: Vec::new(),
         },
     );
     let cancel = CancellationToken::new();

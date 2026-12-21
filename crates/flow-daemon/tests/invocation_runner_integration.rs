@@ -617,6 +617,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
         prompt: ComposedPromptBundle::default(),
         consult_system_parts: None,
         grants: ToolGrantSet::default(),
+        mcp_servers: Vec::new(),
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);

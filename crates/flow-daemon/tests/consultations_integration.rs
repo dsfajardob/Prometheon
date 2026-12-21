@@ -262,6 +262,7 @@ fn asker(
                 prompt,
                 consult_system_parts: None,
                 grants: ToolGrantSet::default(),
+                mcp_servers: Vec::new(),
             },
         );
     }

@@ -31,7 +31,7 @@ use flow_engine::{
 };
 use flow_harnesses::{
     CustomInvocationKind, CustomProgramPaths, CustomProgramRequest, CustomProgramRunner,
-    CustomProgramStdinPayload,
+    CustomProgramStdinPayload, custom_program_runner::custom_program_basic_env_names,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -143,14 +143,16 @@ async fn start_custom_program_trial(
         .await
         .map_err(Spec002ApiError::from)?;
     let (source_path, model_hint, decl) = verify_approved_custom(&agent).await?;
-    // Of the names it declares, only those the run environment filter passes (the program's own
-    // basics come from `flow-harnesses`); its audit is kept with the invocation.
+    // It inherits what the run environment filter passes of its declared names (kept) and of
+    // the basics it needs to start (the project's rules decide those); its audit is kept with
+    // the invocation.
+    let inherits = [custom_program_basic_env_names(), decl.env_names.clone()].concat();
     let program = EnvFor {
         scope: EnvScope::Agent,
         agent_id: Some(&agent.id),
         keep_names: &decl.env_names,
         harness: None,
-        only: Some(&decl.env_names),
+        only: Some(&inherits),
     };
     let (catalog, registry) = (&state.environment.catalog, state.harness_registry.as_ref());
     let root = &workspace.workspace_root;

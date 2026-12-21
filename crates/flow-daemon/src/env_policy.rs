@@ -18,6 +18,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 
@@ -28,16 +29,17 @@ use axum::{
 use flow_contracts::{
     AgentId, ENV_CATALOG_SCHEMA_VERSION, EnvAuditSummary, EnvCatalogFile, EnvCliReadName,
     EnvFilterRequest, EnvScope, EnvStartPreview, FieldValidationError, HarnessEnvFacts, HarnessId,
-    HarnessRegistry, ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId, StartupWarning,
-    StartupWarningKind, WorkspacePaths,
+    HarnessRegistry, ProjectAgentOverride, ProjectEnvPolicy, ProjectEnvironmentResponse, ProjectId,
+    StartupWarning, StartupWarningKind, WorkspacePaths,
 };
 use flow_engine::env_filter::{filter_process_env, validate_env_patterns};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Value, error::Category};
 
 use crate::{
     definitions::{merge_json_objects, resolve_definitions_root},
     error::{DaemonError, Spec002ApiError},
+    overrides_db::ALL_AGENTS_SCOPE_KEY,
     projects_routes::open_project_store_for_write,
     routes::AppState,
     secret_scan::{ensure_no_secret, key_variable_names},
@@ -197,25 +199,37 @@ async fn project_root(state: &AppState, id: String) -> Result<PathBuf, Spec002Ap
 /// policy when the file or the key is missing.
 pub(crate) async fn read_project_policy(root: &Path) -> Result<ProjectEnvPolicy, DaemonError> {
     let path = WorkspacePaths::of(root).settings_file;
-    let raw = match tokio::fs::read_to_string(&path).await {
+    settings_key(&mut read_settings_keys(&path).await?, &path, "environment")
+}
+
+/// The keys of the settings file at `path`, read without a lock: none when it is missing.
+async fn read_settings_keys(path: &Path) -> Result<Map<String, Value>, DaemonError> {
+    let raw = match tokio::fs::read_to_string(path).await {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ProjectEnvPolicy::default());
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
         Err(err) => return Err(err.into()),
     };
-    let unreadable = |err: serde_json::Error| {
-        DaemonError::Unprocessable(format!(
-            "{} could not be read ({}). Fix or remove it; it is left as it is.",
-            path.display(),
-            json_reason(&err)
-        ))
-    };
-    let mut file: Map<String, Value> = serde_json::from_str(&raw).map_err(unreadable)?;
-    match file.remove("environment") {
-        None | Some(Value::Null) => Ok(ProjectEnvPolicy::default()),
-        Some(policy) => serde_json::from_value(policy).map_err(unreadable),
+    serde_json::from_str(&raw).map_err(|err| unreadable_settings(path, &err))
+}
+
+/// Key `key` of `file` (the settings file at `path`): the default when missing or null.
+fn settings_key<T: DeserializeOwned + Default>(
+    file: &mut Map<String, Value>,
+    path: &Path,
+    key: &str,
+) -> Result<T, DaemonError> {
+    match file.remove(key) {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value).map_err(|err| unreadable_settings(path, &err)),
     }
+}
+
+fn unreadable_settings(path: &Path, err: &serde_json::Error) -> DaemonError {
+    DaemonError::Unprocessable(format!(
+        "{} could not be read ({}). Fix or remove it; it is left as it is.",
+        path.display(),
+        json_reason(err)
+    ))
 }
 
 /// The environment facts of every registered harness that declares any.
@@ -388,28 +402,57 @@ pub(crate) fn process_env(
     filter_process_env(&host, catalog, policy, &request)
 }
 
-/// [`process_env`] under the policy of the workspace at `root`, read now: an edit counts from
-/// the next process on. A policy that cannot be read stops the process (its rules are never
-/// skipped); the reason names the file, never a value.
+/// [`process_env`] under the rules of the workspace at `root`, read now: an edit counts from
+/// the next process on. An agent's process also keeps the names the project says every agent,
+/// or this one, keeps (`env_names`, the `agent_overrides` entries for all agents and for it).
+/// A settings file that cannot be read stops the process (its rules are never skipped); the
+/// reason names the file, never a value.
 pub(crate) async fn workspace_process_env(
     catalog: &EnvCatalogFile,
     registry: Option<&dyn HarnessRegistry>,
     root: &Path,
     target: &EnvFor<'_>,
 ) -> Result<EnvAuditSummary, String> {
-    let policy = read_project_policy(root)
-        .await
+    let path = WorkspacePaths::of(root).settings_file;
+    let rules = async {
+        let mut file = read_settings_keys(&path).await?;
+        let policy: ProjectEnvPolicy = settings_key(&mut file, &path, "environment")?;
+        let mut keep = target.keep_names.to_vec();
+        if let Some(agent) = target.agent_id {
+            keep.extend(settings_key::<Vec<String>>(&mut file, &path, "env_names")?);
+            let layers: Vec<ProjectAgentOverride> =
+                settings_key(&mut file, &path, "agent_overrides")?;
+            let own = (layers.into_iter())
+                .filter(|o| o.agent_id == *agent || o.agent_id.as_str() == ALL_AGENTS_SCOPE_KEY);
+            keep.extend(own.flat_map(|o| o.changes.env_names.unwrap_or_default()));
+        }
+        Ok::<_, DaemonError>((policy, keep))
+    };
+    let (policy, keep) = (rules.await)
         .map_err(|err| format!("The project's environment rules could not be read: {err}"))?;
-    Ok(process_env(catalog, registry, &policy, target))
+    let target = EnvFor {
+        keep_names: &keep,
+        ..*target
+    };
+    Ok(process_env(catalog, registry, &policy, &target))
 }
 
-/// The daemon's own environment as text, and how many variables have a name or a value that
-/// is not UTF-8 (held back: the filter cannot read them).
+/// The daemon's own environment as text, and how many variables were left out (held back): a
+/// name or a value that is not UTF-8 (the filter cannot read it), or a name the adapter refuses
+/// to pass, such as the hidden `=C:` of a Windows shell.
 fn host_environment() -> (Vec<(String, String)>, u32) {
+    readable_environment(std::env::vars_os())
+}
+
+fn readable_environment(
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> (Vec<(String, String)>, u32) {
     let mut unreadable = 0_u32;
-    let host = std::env::vars_os()
+    let host = vars
         .filter_map(|(name, value)| {
-            if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) {
+            if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string())
+                && adapter_takes(&name)
+            {
                 Some((name, value))
             } else {
                 unreadable = unreadable.saturating_add(1);
@@ -418,6 +461,12 @@ fn host_environment() -> (Vec<(String, String)>, u32) {
         })
         .collect();
     (host, unreadable)
+}
+
+/// A name `flow-harnesses`' adapter passes to a child: not empty, no `=` or NUL in it, no space
+/// around it.
+fn adapter_takes(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.contains(['=', '\0'])
 }
 
 /// What agent runs of the project would not be given: the variables held back from at least
@@ -534,6 +583,15 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_name_the_adapter_refuses_is_left_out_and_counted_never_passed() {
+        let vars = ["PATH", "=C:", " SPACED", "TRAILING ", ""]
+            .map(|name| (OsString::from(name), OsString::from("v")));
+        let (host, left_out) = readable_environment(vars.into_iter());
+        assert_eq!(host, [("PATH".to_owned(), "v".to_owned())]);
+        assert_eq!(left_out, 4);
     }
 
     #[test]

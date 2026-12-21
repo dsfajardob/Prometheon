@@ -31,25 +31,29 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentConfigFile, AgentInvocation, AgentToolName, AssetStore, BillingEnvVar, CliHarnessBackend,
-    CliProviderDetector, CodeLanguage, CodeNodeTestRunRequest, CodeNodeTestRunResponse,
-    ComposedPromptBundle, ConversationMode, EdgeKind, EffortId, EnvAuditSummary, EnvHeldBackReason,
-    EnvScope, FlowEdge, FlowNode, FlowNodeUiMeta, HarnessCommandLine, HarnessDescriptor,
-    HarnessDetection, HarnessEnvFacts, HarnessId, HarnessRegistry, HarnessStreamEvent, LoginState,
-    NodeExecutionRequest, NodeExecutor, NodeId, NodeKind, NodePosition, OutputKind, PortId,
-    RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse, StepId, StreamSource,
-    ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, WorkspacePaths, default_ports_for_kind,
-    ports,
+    AgentConfigFile, AgentId, AgentInvocation, AgentOverride, AgentToolName, AssetStore,
+    BillingEnvVar, CliHarnessBackend, CliProviderDetector, CodeLanguage, CodeNodeTestRunRequest,
+    CodeNodeTestRunResponse, ComposedPromptBundle, ConversationMode, EdgeKind, EffectivePlugin,
+    EffortId, EnvAuditSummary, EnvHeldBackReason, EnvScope, FlowEdge, FlowGraph, FlowId, FlowNode,
+    FlowNodeUiMeta, HarnessCommandLine, HarnessDescriptor, HarnessDetection, HarnessEnvFacts,
+    HarnessId, HarnessRegistry, HarnessStreamEvent, LibrarySourceId, LoginState,
+    NodeExecutionRequest, NodeExecutor, NodeId, NodeKind, NodePosition, OutputKind, PluginId,
+    PluginRunKind, PortId, RunEvent, RunEventSink, RunId, RunStatus, SessionId, StartRunResponse,
+    StepId, StreamSource, ToolEndpoint, ToolGrantSet, TrialRunView, TurnId, WorkspacePaths,
+    default_ports_for_kind, ports,
     session_runtime::{InvocationDetailResponse, InvocationKind, InvocationPlan},
 };
 use flow_daemon::{
     AgentToolService, CodeExecutor, DaemonConfig, HarnessDetectionCache, InvocationRequest,
     InvocationRunner, RunningDaemon, WorkspaceStores,
+    code_executor::CodePluginTools,
     env_policy::StartupEnvironment,
     limit_holds::{AdapterProbe, LimitProbe},
+    plugin_context::SavedPluginLayers,
+    run_manager::RunLaunch,
     start_daemon_with_detector,
 };
-use flow_engine::executors::LeaseTrackingWorktreeDriver;
+use flow_engine::{executors::LeaseTrackingWorktreeDriver, library_inject::RunPlugin};
 use flow_git_cas::{FsAssetStore, GitWorktreeDriver};
 use flow_harnesses::HeadlessHarnessAdapter;
 use serde_json::{Value, json};
@@ -64,6 +68,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const PROBE: &str = "ENV04B_PROBE";
 /// A variable of the user's that starts like the daemon's own `FLOW_*` names.
 const USER_FLOW: &str = "FLOW_ENV04B_USER";
+/// A `UV_*` variable (one of a custom program's basics) that looks like a secret.
+const UV_SECRET: &str = "UV_ENV04B_PUBLISH_TOKEN";
 /// Appends one run's variable NAMES to the file next to the script (`$0.names`).
 const RECORD: &str =
     "{ echo '---RUN---'; awk 'BEGIN { for (k in ENVIRON) print k }'; } >> \"$0.names\"";
@@ -443,6 +449,172 @@ async fn an_agent_run_inherits_what_its_project_rules_pass_read_at_each_start() 
     Ok(())
 }
 
+#[tokio::test]
+async fn names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_runs() -> TestResult
+{
+    let kept = ["PROJECT", "AGENT", "NODE", "MCP"].map(|by| probe(&format!("KEPT_{by}_TOKEN")));
+    if std::env::var_os(probe("TOKEN")).is_none() {
+        let extra: Vec<(&str, &OsStr)> = (kept.iter())
+            .map(|name| (name.as_str(), OsStr::new("kept")))
+            .collect();
+        return run_in_child(
+            "names_the_project_a_node_and_a_wired_mcp_server_keep_reach_only_their_runs",
+            &extra,
+        );
+    }
+    let [by_project, by_agent, by_node, by_server] = kept.each_ref().map(String::as_str);
+    let tmp = TempDir::new()?;
+    let (bin, ws) = (tmp.path().join("bin"), tmp.path().join("ws"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&ws)?;
+    let ws = std::fs::canonicalize(ws)?;
+    let fixture = std::fs::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fake-cli-provider.mjs"),
+    )?;
+    // Each node's runs record their names in `claude.<node>.names`.
+    let claude = bin.join("claude");
+    let record = "{ echo '---RUN---'; awk 'BEGIN { for (k in ENVIRON) print k }'; } >> \"$0.$FLOW_NODE_ID.names\"";
+    let fx = fixture.display();
+    let script =
+        format!("#!/usr/bin/env sh\n{record}\nexec node '{fx}' --provider claude \"$@\"\n");
+    write_exec(&claude, &script)?;
+    let clis = At(vec![("ClaudeCode", claude.clone())]);
+    let daemon = start(&tmp.path().join("data"), clis).await?;
+    let mut client = Client {
+        daemon: &daemon,
+        bodies: Vec::new(),
+    };
+    client.create_project(&ws).await?;
+    let server = json!([{ "id": "mcp_env", "name": "mcp_env", "command": "node",
+        "args": ["server.mjs"], "env_names": [by_server], "enabled": true }]);
+    (client.call(Method::PUT, "/api/library/local-mcp", Some(server))).await?;
+    let mut agents = Vec::new();
+    for (name, items) in [("Env Wired", json!(["mcp_env"])), ("Env Plain", json!([]))] {
+        let tools = json!({ "read": true, "edit": false, "shell": false, "web": false,
+            "library_item_ids": items });
+        let body = json!({ "name": name, "role": "Engineer",
+            "runtime": { "runtime_kind": "cli_harness", "provider": "ClaudeCode",
+                "model": "claude-sonnet-4-6", "system_prompt": "", "main_prompt": "Do it.",
+                "tools": tools },
+            "output_contract": { "kind": "any" }, "budgets": { "timeout_secs": 30 } });
+        let made = client.call(Method::POST, "/api/agents", Some(body)).await?;
+        agents.push(made["id"].as_str().ok_or("no agent id")?.to_owned());
+    }
+    let [wired, plain] = <[String; 2]>::try_from(agents).map_err(|_| "two agents")?;
+    // Every agent of the project keeps one name, the wired agent one more.
+    let settings = WorkspacePaths::of(&ws).settings_file;
+    std::fs::create_dir_all(settings.parent().ok_or("no .prometheon")?)?;
+    let layers = json!({ "env_names": [by_project], "agent_overrides": [
+        { "agent_id": wired, "changes": { "env_names": [by_agent] } }] });
+    std::fs::write(&settings, layers.to_string())?;
+
+    let node = |id: &str, kind: NodeKind| {
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        let (position, ui_meta) = (NodePosition::default(), None);
+        let (id, label) = (NodeId::from(id), id.to_owned());
+        FlowNode {
+            id,
+            label,
+            kind,
+            position,
+            inputs,
+            outputs,
+            ui_meta,
+        }
+    };
+    let agent_node = |id: &str, agent: &str, overrides: Option<AgentOverride>| {
+        let agent_id = Some(AgentId::new(agent));
+        let required_output = Some(OutputKind::Text);
+        let output_globs = Vec::new();
+        let kind = NodeKind::Agent {
+            agent_id,
+            overrides,
+            output_globs,
+            required_output,
+        };
+        node(id, kind)
+    };
+    let by_node_layer = AgentOverride {
+        env_names: Some(vec![by_node.to_owned()]),
+        ..AgentOverride::default()
+    };
+    let nodes = vec![
+        node("start", NodeKind::Start {}),
+        agent_node("n_wired", &wired, Some(by_node_layer)),
+        agent_node("n_plain", &plain, None),
+    ];
+    let edges = ["n_wired", "n_plain"].map(|id| FlowEdge {
+        id: format!("e_{id}"),
+        source_node: NodeId::from("start"),
+        source_port: PortId::from(ports::START_OUT),
+        target_node: NodeId::from(id),
+        target_port: PortId::from(ports::HARNESS_IN_PROMPT),
+        kind: EdgeKind::Forward,
+        interaction: None,
+        when: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: None,
+    });
+    let (id, name) = (FlowId::from("flw_env_kept"), "Kept".to_owned());
+    let flow = FlowGraph {
+        id,
+        name,
+        description: String::new(),
+        nodes,
+        edges: edges.to_vec(),
+        ui_meta: None,
+    };
+    let workspace_root = Some(ws.clone());
+    let launch = RunLaunch::Graph {
+        flow,
+        workspace_root,
+        session: None,
+    };
+    let started = (daemon.state().run_manager.start_run(launch).await)
+        .map_err(|e| format!("start_run: {e:?}"))?;
+    let uri = format!("/api/runs/{}", started.run_id);
+    let mut status = String::new();
+    for _ in 0..600 {
+        let run = client.call(Method::GET, &uri, None).await?;
+        let now = run.pointer("/summary/status").and_then(Value::as_str);
+        status = now.unwrap_or_default().to_owned();
+        if !matches!(status.as_str(), "Queued" | "Running") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, "Succeeded");
+
+    let names = |node: &str| runs(&PathBuf::from(format!("{}.{node}.names", claude.display())));
+    let (on_wired, on_plain) = (names("n_wired"), names("n_plain"));
+    assert!(
+        !on_wired.is_empty() && !on_plain.is_empty(),
+        "a CLI did not run"
+    );
+    let token = probe("TOKEN");
+    for ran in &on_wired {
+        let seen = [by_project, by_agent, by_node, by_server];
+        assert_sees(ran, &seen, &[token.as_str()], "the wired node");
+    }
+    for ran in &on_plain {
+        let unseen = [by_agent, by_node, by_server, token.as_str()];
+        assert_sees(ran, &[by_project], &unseen, "the plain node");
+    }
+    // The audit lists the kept names as passed.
+    let audits: Vec<EnvAuditSummary> = (stored_audits(&ws).await?.into_iter().flatten())
+        .map(|raw| serde_json::from_str(&raw))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(audits.len(), 2);
+    let passed = |name: &str| {
+        let has = |audit: &&EnvAuditSummary| audit.passed.iter().any(|p| p == name);
+        audits.iter().filter(has).count()
+    };
+    assert_eq!((passed(by_project), passed(by_server)), (2, 1));
+    daemon.shutdown().await;
+    Ok(())
+}
+
 /// A CLI whose runs only record what they see.
 struct EnvCli(&'static str);
 
@@ -485,8 +657,14 @@ impl CliHarnessBackend for EnvCli {
     }
 }
 
-/// `envcli_a` and `envcli_b`; only `envcli_a` declares the billing probe variable.
+/// `envcli_a` and `envcli_b`; only `envcli_a` declares the billing probe variable and a sign-in
+/// name ([`login`]).
 struct EnvClis;
+
+/// The sign-in variable of `envcli_a`: it looks like a secret.
+fn login() -> String {
+    probe("LOGIN_TOKEN")
+}
 
 const CLI_A: &str = "envcli_a";
 const CLI_B: &str = "envcli_b";
@@ -504,7 +682,7 @@ impl HarnessRegistry for EnvClis {
     }
     fn env_facts(&self, id: &HarnessId) -> Option<HarnessEnvFacts> {
         (id.as_str() == CLI_A).then(|| HarnessEnvFacts {
-            login_env_names: Vec::new(),
+            login_env_names: vec![login()],
             billing_env_vars: vec![BillingEnvVar {
                 name: probe("BILLING"),
                 effect: "Bills another account than the user's plan.".to_owned(),
@@ -569,10 +747,11 @@ fn plan(ws: &Path, scratch: &Path, cli: &str, env_names: &[String]) -> TestResul
 #[tokio::test]
 async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules()
 -> TestResult {
+    let login = login();
     if std::env::var_os(probe("TOKEN")).is_none() {
         return run_in_child(
             "a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check_rules",
-            &[],
+            &[(login.as_str(), OsStr::new("signed-in"))],
         );
     }
     let value = the_value()?;
@@ -639,15 +818,15 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
 
     let [a, b] = scripts.map(|script| names_of(&script));
     assert!(!a.is_empty() && !b.is_empty(), "a CLI did not run");
-    // The billing variable reaches only the CLI that declares it, the agent's own name only its
-    // agent; the check rules hold back nothing of an agent run.
+    // The billing variable and the sign-in name reach only the CLI that declares them, the
+    // agent's own name only its agent; the check rules hold back nothing of an agent run.
     let own = ["FLOW_RUN_ID", "TMPDIR", "PROMETHEON_RUN_TICKET"];
     for ran in &a {
-        assert_sees(ran, &["PATH", &billing, &token, &plain], &[], CLI_A);
+        assert_sees(ran, &["PATH", &billing, &login, &token, &plain], &[], CLI_A);
         assert_sees(ran, &own, &[USER_FLOW], CLI_A);
     }
     for ran in &b {
-        assert_sees(ran, &["PATH", &plain], &[&billing, &token], CLI_B);
+        assert_sees(ran, &["PATH", &plain], &[&billing, &login, &token], CLI_B);
         assert_sees(ran, &own, &[USER_FLOW], CLI_B);
     }
     let checks = runs(&check_file);
@@ -672,6 +851,8 @@ async fn a_billing_variable_passes_only_to_its_cli_and_a_check_follows_the_check
     assert!(b.billing_passed.is_empty());
     assert_eq!(held_for(&b, &billing), Some(EnvHeldBackReason::Billing));
     assert_eq!(held_for(&b, &token), Some(EnvHeldBackReason::SecretName));
+    assert!(a.passed.contains(&login));
+    assert_eq!(held_for(&b, &login), Some(EnvHeldBackReason::SecretName));
     Ok(())
 }
 
@@ -932,6 +1113,46 @@ async fn code_nodes_and_their_test_runs_inherit_only_their_basics_and_what_they_
         &["HOME", &plain, &url],
         "the test run",
     );
+
+    // A plugin on for the node puts its helper's folder in front of the `PATH` the filter
+    // passed: here the project holds `PATH` back, so the folder is all there is.
+    let held = json!({ "environment": { "hold_back": ["PATH"] } });
+    std::fs::write(&paths.settings_file, held.to_string())?;
+    let helper = tmp.path().join("helper");
+    std::fs::create_dir_all(&helper)?;
+    write_exec(&helper.join("sh"), "#!/bin/sh\nexec /bin/sh \"$@\"\n")?;
+    let (run, service) = (RunId::from("run-env"), AgentToolService::default());
+    let plugin = EffectivePlugin {
+        plugin_id: PluginId::new("env-plugin"),
+        enabled: true,
+        deciding_layer: None,
+        settings: Default::default(),
+        defaulted_keys: Vec::new(),
+        forced_safe_keys: Vec::new(),
+    };
+    let on = RunPlugin {
+        plugin,
+        source_id: LibrarySourceId::new("env-source"),
+    };
+    let key = (&run, &NodeId::from("code_env"), PluginRunKind::Work);
+    (service.plugin_offers).offer(key, &[on], SavedPluginLayers::default());
+    let exec = exec.with_plugin_tools(CodePluginTools {
+        service,
+        endpoint: ToolEndpoint {
+            base_url: "http://127.0.0.1:9".into(),
+        },
+        helper: helper.join("prometheon-tool"),
+    });
+    let path_file = tmp.path().join("path.txt");
+    let file = path_file.display();
+    let script = format!("printf '%s\\n' \"$PATH\" > '{file}'\nprintf '{{\"ok\":true}}\\n'\n");
+    let node = code_node(script, Vec::new());
+    let (cancel, inputs) = (CancellationToken::new(), BTreeMap::new());
+    let req = NodeExecutionRequest::new(run, paths, node, 2, inputs, cancel, None);
+    let done = exec.execute(req).await?;
+    assert!(done.failure.is_none(), "the plugin's code node failed");
+    let path = std::fs::read_to_string(&path_file)?;
+    assert_eq!(path.trim_end(), helper.display().to_string());
     Ok(())
 }
 
@@ -948,7 +1169,10 @@ async fn a_custom_program_gets_the_declared_names_its_rules_pass_and_keeps_its_a
         )?;
         return run_in_child(
             "a_custom_program_gets_the_declared_names_its_rules_pass_and_keeps_its_audit",
-            &[("PROMETHEON_UV_BIN", uv.as_os_str())],
+            &[
+                ("PROMETHEON_UV_BIN", uv.as_os_str()),
+                (UV_SECRET, OsStr::new("uv-publish")),
+            ],
         );
     };
     let value = the_value()?;
@@ -985,15 +1209,27 @@ async fn a_custom_program_gets_the_declared_names_its_rules_pass_and_keeps_its_a
     client.call(Method::PUT, &env_uri, Some(rules)).await?;
     let run = client.trial(&agent, &ws).await?;
 
+    // Its basics go through the filter too: a `UV_*` name that looks like a secret is held back,
+    // and the audit lists every name it was given.
     let seen = names_of(Path::new(&uv));
     let ran = seen.first().ok_or("the program did not run")?;
-    assert_sees(ran, &["PATH", &token], &[&plain, &url], "the program");
+    let unseen = [plain.as_str(), &url, UV_SECRET];
+    assert_sees(ran, &["PATH", &token], &unseen, "the program");
     let (_, audit) = client.audit(&run).await?;
     let audit = audit.ok_or("the trial has no audit")?;
-    assert_eq!(audit.passed, std::slice::from_ref(&token));
+    let given = ["PATH", "HOME", token.as_str()];
+    assert!(
+        given
+            .iter()
+            .all(|n| audit.passed.iter().any(|p| p.as_str() == *n))
+    );
     assert_eq!(
         held_for(&audit, &plain),
         Some(EnvHeldBackReason::ProjectRule)
+    );
+    assert_eq!(
+        held_for(&audit, UV_SECRET),
+        Some(EnvHeldBackReason::SecretName)
     );
     let stored = stored_audits(&ws).await?;
     assert!(stored.iter().flatten().all(|raw| !raw.contains(&value)));
