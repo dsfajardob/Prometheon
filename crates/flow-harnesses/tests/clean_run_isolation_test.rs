@@ -9,7 +9,8 @@
 //! probe that writes what it sees: its arguments and, for each name in [`PROBED`], a
 //! fingerprint of the variable's value or `null` (a value is never written or printed).
 
-use std::{collections::BTreeMap, error::Error, path::Path, sync::Arc, time::Duration};
+use std::collections::{BTreeMap, BTreeSet};
+use std::{error::Error, path::Path, sync::Arc, time::Duration};
 
 use flow_contracts::{
     ContractResult, EnvChanges, HarnessAdapter, HarnessCommandLine, HarnessDefinitionFile,
@@ -42,19 +43,22 @@ fs.writeFileSync('probe.json', JSON.stringify({ args: process.argv.slice(2), env
 const SCRATCH: &str = "<scratch>";
 type Strs = &'static [&'static str];
 type Vars = &'static [(&'static str, &'static str)];
-/// Per class: the arguments every run carries side by side, the variables it sets, and the
-/// sign-in names its shipped definition file declares.
+/// Per class: the arguments every run carries side by side, the variables it sets, the
+/// sign-in names its shipped definition file declares, and some of the billing names it
+/// declares (none: the CLI's help names none, so it declares none).
 #[rustfmt::skip]
-const CLEAN_RUNS: [(&str, Strs, Vars, Strs); 6] = [
+const CLEAN_RUNS: [(&str, Strs, Vars, Strs, Strs); 6] = [
     ("ClaudeCode", &["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"],
-        &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")], &["CLAUDE_CODE_OAUTH_TOKEN"]),
+        &[("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")], &["CLAUDE_CODE_OAUTH_TOKEN"],
+        &["ANTHROPIC_API_KEY"]),
     ("Codex", &["exec", "--disable", "memories", "--disable", "hooks", "--disable", "plugins"],
-        &[], &[]),
+        &[], &[], &[]),
     ("OpenCode", &[],
-        &[("OPENCODE_DISABLE_PROJECT_CONFIG", "1"), ("OPENCODE_CONFIG_DIR", SCRATCH)], &[]),
-    ("Pi", &["--no-skills", "--no-prompt-templates", "--no-context-files"], &[], &[]),
-    ("Antigravity", &[], &[], &[]),
-    ("Hermes", &[], &[], &[]),
+        &[("OPENCODE_DISABLE_PROJECT_CONFIG", "1"), ("OPENCODE_CONFIG_DIR", SCRATCH)], &[], &[]),
+    ("Pi", &["--no-skills", "--no-prompt-templates", "--no-context-files"], &[],
+        &["ANTHROPIC_OAUTH_TOKEN"], &["OPENAI_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"]),
+    ("Antigravity", &[], &[], &[], &[]),
+    ("Hermes", &[], &[], &[], &[]),
 ];
 
 fn fnv(text: &str) -> Option<u64> {
@@ -129,15 +133,37 @@ fn env_of(seen: &Value) -> BTreeMap<&str, Option<u64>> {
         .collect()
 }
 
+/// The rule of `validate_env_names` in `flow-engine` (not a dependency of this crate).
+fn is_variable_name(name: &str) -> bool {
+    name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[test]
-fn shipped_descriptors_declare_sign_in_names_and_limits_for_every_class() -> TestResult {
+fn shipped_descriptors_declare_sign_in_billing_and_limits_for_every_class() -> TestResult {
     let registry = shipped_registry()?;
     assert_eq!(registry.all().len(), CLEAN_RUNS.len());
-    for (id, _, _, login) in CLEAN_RUNS {
+    // A billing name of any CLI is held back on every run, so none may be a sign-in name.
+    let sign_ins: Vec<&str> = CLEAN_RUNS.iter().flat_map(|run| run.3).copied().collect();
+    for (id, _, _, login, billing) in CLEAN_RUNS {
         let facts = registry.env_facts(&HarnessId::new(id)).ok_or(id)?;
         assert_eq!(facts.login_env_names, names(login), "sign-in names of {id}");
-        assert!(facts.billing_env_vars.is_empty(), "billing names of {id}");
         assert!(!facts.isolation_limits.is_empty(), "limits of {id}");
+        let declared = &facts.billing_env_vars;
+        assert_eq!(declared.is_empty(), billing.is_empty(), "billing of {id}");
+        for anchor in billing {
+            let found = declared.iter().any(|var| var.name == *anchor);
+            assert!(found, "{id} does not declare {anchor}");
+        }
+        let mut seen = BTreeSet::new();
+        for var in declared {
+            let name = var.name.to_ascii_uppercase();
+            assert!(is_variable_name(&var.name), "{id}: bad name {name}");
+            assert!(!var.effect.trim().is_empty(), "{id}: {name} has no effect");
+            assert!(!sign_ins.contains(&name.as_str()), "{name} is a sign-in");
+            assert!(seen.insert(name.clone()), "{id}: {name} twice");
+        }
     }
     Ok(())
 }
@@ -153,7 +179,7 @@ async fn every_class_switches_its_clean_run_on_work_and_consult_runs_with_only_p
     let tmp = TempDir::new()?;
     let registry = shipped_registry()?;
     let adapter = HeadlessHarnessAdapter::with_registry(registry.clone());
-    for (id, clean_args, clean_vars, _) in CLEAN_RUNS {
+    for (id, clean_args, clean_vars, ..) in CLEAN_RUNS {
         let backend = registry.get(&HarnessId::new(id)).ok_or(id)?;
         for (kind, work) in [("work", true), ("consult", false)] {
             let dir = tmp.path().join(format!("{id}-{kind}"));

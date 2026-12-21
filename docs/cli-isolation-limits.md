@@ -6,8 +6,8 @@ offers different switches for this, and some offer none. This page says, for eac
 switches off, what Prometheon sets but cannot confirm, and what it cannot prevent.
 
 Every switch below was read in that CLI's own `--help` (or `codex features list`) at the version
-named, on 2026-12-21. A variable cannot be confirmed that way: a CLI's help does not list the
-variables it reads, and a CLI ignores one it does not know.
+named, on 2026-12-21. The variables a clean run sets cannot be confirmed that way: none of them
+is in its CLI's help, and a CLI ignores one it does not know.
 
 ## How a run's environment is built
 
@@ -25,13 +25,31 @@ a CLI that cannot be found at all fails with a message that says the run has no 
 
 A CLI's definition file can name the variables it reads to find your sign-in (passed on to that
 CLI's runs, in a strict project too) and the variables that make it bill another account than
-your plan (held back unless the project ticks them).
+your plan (held back from every run unless the project ticks them, and then passed on only to
+the runs of a CLI that declares them). The billing variables are exactly the API key and account
+token variables that the CLI's own `--help` names, read on 2026-12-21. A variable the help shows
+only as an example piped into a command is not one of them.
 
-- Claude Code: `CLAUDE_CODE_OAUTH_TOKEN` is its sign-in variable. No billing variable is named.
-- Codex, OpenCode, Pi, Antigravity and Hermes: no sign-in variable and no billing variable is
-  named. In a strict project such a CLI gets no variable for its sign-in, so a CLI that signs in
-  only through a variable will not find its sign-in there. No variable is treated as one that changes who
-  pays; one whose name looks like a secret is still held back by the default rules.
+- Claude Code (`claude --help`, 2.1.352): `ANTHROPIC_API_KEY` changes who pays.
+  `CLAUDE_CODE_OAUTH_TOKEN` is its sign-in variable; the help does not name it.
+- Pi (`pi --help`, 1.8.0): its "Environment Variables" list names 36 API key and token
+  variables of the providers Pi can use, from `ANTHROPIC_AUTH_TOKEN` to
+  `AWS_BEARER_TOKEN_BEDROCK`; all of them change who pays, in the order the help lists them.
+  `ANTHROPIC_OAUTH_TOKEN` ("OAuth token, alternative to API key") is its sign-in variable. The
+  names of that list that are not a key or a token (addresses, regions, versions, names, ids
+  and a deployment map, `AWS_PROFILE`, Pi's own `PI_*` settings) are not declared.
+- Codex (`codex --help`, `codex exec --help`, `codex login --help`, codex-cli 0.179.0): its help
+  names no such variable. `codex login --help` shows `OPENAI_API_KEY` and `CODEX_ACCESS_TOKEN`
+  only as examples piped into `codex login`, not as variables a run reads, and
+  `--remote-auth-token-env` takes a name you choose, which a run does not pass.
+- OpenCode (`opencode --help`, 2.6.5): its help names no such variable.
+- Antigravity (`agy --help`, 1.6.1): its help names no such variable.
+- Hermes: not installed, so its help was not read; it declares none.
+
+In a strict project a CLI with no sign-in variable gets none, so a CLI that signs in only through
+a variable it does not declare will not find its sign-in there. A variable no CLI declares is not
+treated as one that changes who pays; one whose name looks like a secret is still held back by
+the default rules.
 
 ## Claude Code (`claude`, read at 2.1.352)
 
