@@ -3202,6 +3202,14 @@ mod tests {
         let from_minimal: InvocationDetailResponse = serde_json::from_str(&minimal_json)?;
         assert_eq!(
             (from_minimal.kind, from_minimal.agent_definition_snapshot),
+            (Some(InvocationKind::Work), None)
+        );
+        let mut bare_base = base.clone();
+        bare_base.kind = None;
+        let from_bare: InvocationDetailResponse =
+            serde_json::from_str(&serde_json::to_string(&bare_base)?)?;
+        assert_eq!(
+            (from_bare.kind, from_bare.agent_definition_snapshot),
             (None, None)
         );
         assert!(
