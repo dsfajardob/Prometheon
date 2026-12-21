@@ -269,6 +269,14 @@ pub fn detect_secret_pattern(text: &str) -> Option<&'static str> {
     detect_secret_pattern_from(text, patterns())
 }
 
+/// The `key_variables` of `definitions/secret-patterns.json`: names of variables that hold a
+/// key. The run environment catalog counts each as a secret name. Empty when the patterns
+/// cannot be loaded (every scan then refuses).
+#[must_use]
+pub fn key_variable_names() -> &'static [String] {
+    patterns().map_or(&[], |defs| defs.key_variables.as_slice())
+}
+
 fn find_secret_in_json<'a>(
     value: &serde_json::Value,
     defs: &'a SecretPatterns,

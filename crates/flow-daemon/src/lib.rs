@@ -47,6 +47,7 @@ pub mod delivery_routes;
 pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
+pub mod env_policy;
 pub mod error;
 pub mod estimate_routes;
 pub mod event_store;
@@ -495,6 +496,8 @@ async fn start_daemon_inner(
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
+        // The catalog in effect and the start warnings, read once before the first request.
+        environment: Arc::new(env_policy::StartupEnvironment::load(&config.data_dir)),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
     state.emergency_stop.restore(&state).await;
