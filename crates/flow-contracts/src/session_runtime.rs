@@ -1971,12 +1971,10 @@ pub enum EphemeralPayload {
         stream: LogStream,
         line: String,
     },
-    Progress {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        last_action: Option<String>,
-        #[specta(type = specta_typescript::Number)]
-        elapsed_ms: u64,
-    },
+    /// The live picture of the invocation (the spec's `invocation.progress`): at most two a
+    /// second per invocation, never stored. On the wire its fields sit next to `type`, so a
+    /// frame that holds only `last_action` and `elapsed_ms` still decodes.
+    Progress(crate::live::InvocationProgressEvent),
     InsideChanged {
         active_subagents: u32,
     },
@@ -3038,10 +3036,10 @@ mod tests {
             ),
             (
                 "progress",
-                EphemeralPayload::Progress {
+                EphemeralPayload::Progress(crate::live::InvocationProgressEvent {
                     last_action: Some("reading".to_owned()),
-                    elapsed_ms: 900,
-                },
+                    ..crate::live::InvocationProgressEvent::at(900)
+                }),
             ),
             (
                 "inside_changed",
