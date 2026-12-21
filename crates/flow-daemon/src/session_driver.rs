@@ -10031,7 +10031,6 @@ mod card_write_tests {
         }
     }
 
-<<<<<<< HEAD
     /// A re-awaited run resumes watching from the last loop round and checker move logged
     /// since its `StepRunStarted`, ignoring earlier runs of the same card.
     #[test]
