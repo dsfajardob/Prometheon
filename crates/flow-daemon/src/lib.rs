@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(clippy::large_futures)]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,7 +23,9 @@ pub mod builder_db;
 pub mod builder_mcp;
 pub mod builder_routes;
 pub mod builder_runner;
+pub mod card_comments_routes;
 pub(crate) mod card_git;
+pub mod card_reviews_routes;
 pub mod catalog_routes;
 pub mod code_executor;
 pub mod code_routes;
@@ -41,6 +44,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub mod delivery_db;
 pub mod delivery_routes;
+pub mod diff_routes;
 pub mod disclaimer;
 pub mod emergency_stop;
 pub mod error;

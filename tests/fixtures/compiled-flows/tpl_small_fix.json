@@ -126,7 +126,7 @@
     },
     {
       "source_node": "agent-reviewer",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "fix-loop",
       "target_port": "feedback",
       "kind": "LoopBack",

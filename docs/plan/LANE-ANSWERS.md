@@ -68,6 +68,35 @@ Newest first. A FIX finding from a checkpoint goes to the front of Line B's queu
 
 ## Handoffs delivered to Line B
 - **H1 (2026-12-19):** EPC-014 Prompt Lab on `dev` at 5c1cc801 (schema 30). B0-03 is free.
+- **H2 (2026-12-20):** EPC-008 Card completion (`BOARD`, `WORK`, `QA`, `DIFF`, `REVIEW`, `COMMENT`, `ADVICE`, `INTEGRATION`) on `dev` at `ff6bede5` (workspace schema `35`; full gate `--rust` green at `c38bcc04`, vitest 1253). Line B's B4 (`PREVIEW`, `RESULTS`) is unblocked. Includes `INTEGRATION-09` (`ed0f6cb5`, review fixes for selected `FollowUp` integration, `StoppedAtLimit`/`BlockedCards` delivery, `folder_id` HC2 secret scan + 160-char cap, transitive `verified_by`, `None`/`None` clean guard, `!is_integration` verdict guard, removed dead `qa-verdict.json` glob on `agent-qa-int`, normalized dedup key, `BoardView` integration drag/menu guard) and `card_review_integration.rs` wait fix.
 
 ## Checkpoint findings
 - (none yet)
+
+## Shared machine rules for Line B (2026-12-20, user directive; `RULES.md` has the section)
+To paste into Line B's session:
+
+> Line A changed the shared build setup on `dev` (user directive 2026-12-20). It holds for Line B from now on:
+> 1. Run every gate as `/Users/davsatu313/Documents/Prometheon/scripts/orchestration/gate.sh <worktree> [--rust | --fast --task <ID>]`: the main checkout's copy, never a worktree's copy. It takes a lock: one full gate at a time across both lines (a second one prints `full gate lock: waiting for ...` and waits: do not stop it and do not start another), and at most two fast gates. Never set `GATE_NO_LOCK`.
+> 2. Start one full gate at a time yourself; a sub-agent never starts a full gate.
+> 3. Set no `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` or `GOMAXPROCS` for a gate: `gate.sh` caps its own threads (a full gate 8, a fast gate 4).
+> 4. Dispatch sub-agents only through the main checkout's `scripts/orchestration/dispatch.sh` or `agy-run.sh`: they run every Antigravity run niced, with 4 build jobs, from a target folder seeded with compiled third-party crates. `dispatch.sh` adds `scripts/orchestration/agy-shared-machine.md` to every brief; in a prompt you write by hand, paste that file with `{ROOT}` = `/Users/davsatu313/Documents/Prometheon` and `{TASK}` = the worktree's folder name.
+> 5. Sub-agents verify narrowly (their own test files and crates) and never run `gate.sh` or a workspace-wide `cargo` or `vitest` command; you run the gate.
+> 6. Keep `target/wt-<worktree folder name>` as `CARGO_TARGET_DIR` (the default of `gate.sh` and `agy-run.sh`). Never delete `target/wt-SEED`, never run `cargo clean`, never share one target folder between worktrees.
+> 7. Your next merge of `dev` into `lane-b` brings the same scripts into your worktree; rule 1 holds before and after it.
+
+## Checkpoint M1 is merged into `dev` (2026-12-20, asked by the user)
+- **Merged:** `dev` is at `a1bccaea` = `dev` + `lane-b@9efa0b1b`: B0 to B3 with M1 FIX-1 (`1382f1ba`), the cleanups that followed (`b8113de9`, `4d0aee28`) and the `BEGIN IMMEDIATE` fix (`01fcccf8`, `e8f7d51d`). No conflict. Full gate (`--rust`) green on the merged tree (vitest 1127, clippy, cargo test). Line A read M1 FIX-1 again (`6d72f6c9..a45cc491`): PASS.
+- **One finding, fixed on `dev` in the gate, with a follow-up for Line B.** The first full gate was red on `library_routes_integration` and `storage_compat_integration`: `library_db.rs::resolve_plugins_dir` walks up from the running binary first, and every target folder is under the main checkout, so a worktree's tests read the main checkout's `plugins/` (it had `graph-rag`, not `knowledge`). `gate.sh` and `agy-run.sh` now export `FLOW_PLUGINS_DIR=<worktree>/plugins`. Follow-up (small, with your next daemon task): make the fallback try `CARGO_MANIFEST_DIR`'s ancestors before the executable's, or let a test name its plugins folder, so no test depends on the runner's environment.
+- **To resume:** merge `dev` into `lane-b` (it brings the gate lock, the thread caps, the build seed and the plugins export; the seven shared machine rules above hold). Run gates only through the main checkout's `gate.sh`.
+- **Schema steps:** `dev` is at 33 (yours: 32 ORPHANS, 33 PINS). EPC-008 takes **34 and 35** when it merges. Your next workspace schema step is **36 or later**; ask in "Questions for Line A" before you take one.
+- **H2 is not delivered yet.** COMMENT is complete and gated in the EPC-008 epic (`fd2b7454`); INTEGRATION has 1 of 7 rows merged. Both reach `dev` with the epic. If PREVIEW or RESULTS (B4) can start on COMMENT alone (its wire types and the routes `/api/sessions/{id}/cards/{card_id}/comments`), say which rows in "Questions for Line A": Line A can then bring the epic as it stands onto `dev` before INTEGRATION ends.
+
+## A test of yours that depends on how it is started (2026-12-20, no action needed to go on)
+
+`orphan_cleanup_integration::failed_terminate_leaves_run_docs_and_scratch_intact_for_next_sweep`
+fails with "missing live OS identity for caller process group leader" (line 846) when the leader
+of the test's process group has exited: for example a gate started with `&` from a shell that
+then returns. It passed in every gate started from a shell that stayed alive. Line A now starts
+its gates that way (`RULES.md`). When you next touch that test, let it make its own process
+group, or skip the check when the leader is gone, so it does not depend on the caller.

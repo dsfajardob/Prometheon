@@ -4,21 +4,21 @@
 //! ([`bring_target_in`]) and which app branches a tidy-up may delete ([`plan_tidy`]). The
 //! daemon does the Git work and feeds the facts back.
 //!
-//! Until the flows have an Integration step (EPC-008) the daemon sends
-//! `RoundIntegrated { clean: true }` at the end of each round and passes `regression: false`,
-//! `verified: false` and `has_integration: false`. Nothing here is derived from agent or step
-//! names.
+//! Flows with an Integration step wait on [`round_integration_clean`] before round-end delivery;
+//! flows without one keep delivering cleanly at round end. Nothing here is derived from agent or
+//! step names.
 
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    APP_BRANCH_PREFIX, BoardColumn, CardId, DeliveryOutcome, DeliveryPolicy, GateKind,
+    APP_BRANCH_PREFIX, BoardColumn, CardId, CardKind, DeliveryOutcome, DeliveryPolicy, GateKind,
     MergeOutcome, SessionEvent, SessionId, SessionStatus, TurnId, card_branch_name,
-    session_branch_name,
+    session_branch_name, session_runtime::GateDecision,
 };
 
 use super::{
     gates::declared_gates,
+    integration::IntegrationEnd,
     state::{ApplyError, EngineCard, EngineEvent, Reopened, SessionState, apply},
 };
 
@@ -99,6 +99,46 @@ pub struct DeliveryStatus {
     pub waiting: Option<DeliveryWait>,
     /// Some delivered work has not been through a clean Integration pass yet.
     pub unverified_by_integration: bool,
+}
+
+/// Whether the current round's integration cleared delivery: always `true` for a flow without
+/// an integration step (keeping today's rule), and for a flow with one, `true` only when this
+/// round's integration ended `Clean` or its fixes card was approved and moved `Done` (never
+/// when the round was passed over or left a Regression card).
+#[must_use]
+pub fn round_integration_clean(state: &SessionState) -> bool {
+    let Some(turn_id) = state.integration_turn.as_ref() else {
+        return true;
+    };
+    if !state.succeeded(turn_id, None) {
+        return false;
+    }
+    let card = state.round_integration_card();
+    if card.is_some_and(|c| c.kind == CardKind::Regression) {
+        return false;
+    }
+    match state.integration_end_for(turn_id) {
+        Some(IntegrationEnd::Clean) => card.is_none_or(|c| c.column == BoardColumn::Done),
+        None => card.is_some_and(|c| c.column == BoardColumn::Done),
+        Some(IntegrationEnd::FixesToReview) => match card {
+            Some(c) => {
+                c.column == BoardColumn::Done
+                    && state.card_gate(turn_id, &c.id).map(|g| &g.decision)
+                        == Some(&Some(GateDecision::Approve))
+            }
+            None => false,
+        },
+        Some(IntegrationEnd::NotFixed { .. }) => false,
+    }
+}
+
+/// The round-end delivery trigger derived from `state`: `RoundIntegrated { clean }` where
+/// `clean` comes from [`round_integration_clean`].
+#[must_use]
+pub fn round_integrated_trigger(state: &SessionState) -> DeliveryTrigger {
+    DeliveryTrigger::RoundIntegrated {
+        clean: round_integration_clean(state),
+    }
 }
 
 /// Whether `trigger` calls for a delivery under the view's timing. A regression card's merge
@@ -236,6 +276,7 @@ pub fn bring_target_in(
         depends_on_codes: Vec::new(),
         column: BoardColumn::Backlog,
         selected: true,
+        kind: CardKind::ConflictFix,
     };
     let state = apply(state, &EngineEvent::CardAdded { card })?;
     let mut state = select_fix_card(state, &card_id)?;
@@ -744,6 +785,7 @@ mod tests {
         let gate = EngineCommand::OpenGate {
             turn_id: TurnId::new("trn_plan"),
             kind: GateKind::SelectItems,
+            card_id: None,
         };
         assert_eq!(decide(&s), vec![gate]);
         let s = run(s, &[opened("g2", "plan", GateKind::SelectItems)?])?;
@@ -1009,6 +1051,7 @@ mod tests {
             depends_on_codes: Vec::new(),
             column: BoardColumn::Backlog,
             selected: true,
+            kind: CardKind::ConflictFix,
         };
         let mut rebuilt = run(s, &[EngineEvent::CardAdded { card: added }])?;
         let opened_ev = SessionEvent::GateOpened {
@@ -1079,5 +1122,115 @@ mod tests {
                 (unmerged, TidyKeep::NotMerged),
             ]
         );
+    }
+
+    #[test]
+    fn after_each_round_integration_delivers_only_when_clean_or_approved_never_after_regression()
+    -> Res<()> {
+        use super::super::decide::tests::{card_opened, decided};
+        use flow_contracts::StepId;
+        let waiting = vec![c("a", false, false, false)];
+        let policy = DeliveryPolicy::AfterEachRoundIntegration;
+        let check = |state: &SessionState, has_integration: bool| {
+            let mut v = view(policy, waiting.clone());
+            v.has_integration = has_integration;
+            decide_delivery(&v, round_integrated_trigger(state))
+        };
+        // Flow without an integration step keeps today's rule (clean = true -> Deliver).
+        let no_int = sess(
+            vec![turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?],
+            &[card("A", &[])],
+        )?;
+        assert!(round_integration_clean(&no_int));
+        assert_eq!(check(&no_int, false), DeliveryDecision::Deliver);
+
+        let setup = || -> Res<SessionState> {
+            let plan = vec![
+                turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?,
+                turn("int", 2, json!({ "output_kind": "Verdict" }))?,
+            ];
+            let mut s = SessionState::new(plan, NonZeroU32::MIN);
+            s.set_integration_step(Some(&StepId::from("int")));
+            run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])
+        };
+        let add_i1 = EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new("crd_I1"),
+                code: "I1".to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::InProgress,
+                selected: false,
+                kind: CardKind::Integration,
+            },
+        };
+        // Passed over (no integration run in this round): never due.
+        let passed_over = setup()?;
+        assert_eq!(check(&passed_over, true), DeliveryDecision::Wait);
+
+        // Clean end: Wait while card is InProgress, Deliver once Done.
+        let k = key("int", None, 1)?;
+        let base = pass(run(setup()?, &[add_i1])?, &k)?;
+        let clean = run(
+            base.clone(),
+            &[EngineEvent::IntegrationEnded {
+                key: k.clone(),
+                end: IntegrationEnd::Clean,
+            }],
+        )?;
+        assert_eq!(check(&clean, true), DeliveryDecision::Wait);
+        let clean_done = run(
+            clean,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_I1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        assert_eq!(check(&clean_done, true), DeliveryDecision::Deliver);
+
+        // FixesToReview: Wait while open/sent back/not Done, Deliver once approved and Done.
+        let fixes = run(
+            base.clone(),
+            &[
+                EngineEvent::IntegrationEnded {
+                    key: k.clone(),
+                    end: IntegrationEnd::FixesToReview,
+                },
+                EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_I1"),
+                    to: BoardColumn::HumanReview,
+                },
+                card_opened("g1", "int", "I1")?,
+            ],
+        )?;
+        assert_eq!(check(&fixes, true), DeliveryDecision::Wait);
+        let approved = run(fixes, &[decided("g1", 1, GateDecision::Approve)?])?;
+        assert_eq!(check(&approved, true), DeliveryDecision::Wait);
+        let approved_done = run(
+            approved,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_I1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        assert_eq!(check(&approved_done, true), DeliveryDecision::Deliver);
+
+        // NotFixed (Regression card left): never due.
+        let not_fixed = run(
+            base,
+            &[EngineEvent::IntegrationEnded {
+                key: k,
+                end: IntegrationEnd::NotFixed {
+                    finding: Some("failed".into()),
+                },
+            }],
+        )?;
+        assert_eq!(check(&not_fixed, true), DeliveryDecision::Wait);
+
+        // Missing integration end AND missing card (e.g. restart + deleted Regression card):
+        // never treated as clean.
+        let missing_both = pass(setup()?, &key("int", None, 1)?)?;
+        assert!(!round_integration_clean(&missing_both));
+        assert_eq!(check(&missing_both, true), DeliveryDecision::Wait);
+        Ok(())
     }
 }

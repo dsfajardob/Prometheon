@@ -6,6 +6,16 @@ export type AcceptDisclaimerRequest = {
 	text_version: number,
 };
 
+/**
+ *  A node of the session's flow that works on cards now. Never stored: the session read
+ *  derives it.
+ */
+export type ActiveNodeState = {
+	node_id: NodeId,
+	card_ids: CardId[],
+	active_count: number,
+};
+
 /**  Who did something. */
 export type Actor = { kind: "user" } | { kind: "agent"; agent_id: AgentId } | 
 /**  The engine itself: a rule of the flow, an automatic approval, a timer. */
@@ -856,12 +866,74 @@ export type CardActual = {
 };
 
 /**
+ *  One review adviser's verdict for a card in a card-gating step, computed from the latest
+ *  run of the card's unit there when read and never stored.
+ */
+export type CardAdvice = {
+	step_id: StepId,
+	node_id: NodeId,
+	agent_label: string,
+	approved: boolean,
+	finding?: string | null,
+	stops_yolo: boolean,
+	attempt: number,
+};
+
+/**
  *  One dependency between two cards of a session, by card code: `card_code` waits for
  *  `prerequisite_code` (an entry of the card's `depends_on_codes`).
  */
 export type CardDependencyEdge = {
 	prerequisite_code: string,
 	card_code: string,
+};
+
+/**  One dependency of a card changed by a person ([`SessionCommand::EditCard`]). */
+export type CardDependencyEdit = 
+/**  The card waits for the card with this code (nothing changes when it already does). */
+{ op: "add"; code: string } | 
+/**  The card no longer waits for the card with this code. */
+{ op: "remove"; code: string };
+
+/**  One file of a [`CardDiffResponse`]. */
+export type CardDiffFile = {
+	path: string,
+	/**  The path before a rename. */
+	old_path?: string | null,
+	status: DiffFileStatus,
+	insertions: number,
+	deletions: number,
+	is_binary: boolean,
+	is_image: boolean,
+	/**
+	 *  A lock file, a generated file or a patch too large to show: its hunks are left out until
+	 *  the user asks for them.
+	 */
+	is_large_or_generated: boolean,
+	/**
+	 *  BLAKE3 of the file's patch text (of a binary file, of its old and new blob ids); a viewed
+	 *  mark holds only while the patch is the same.
+	 */
+	patch_hash: Blake3Hash,
+	/**  The user marked this path viewed when its patch had this same `patch_hash`. */
+	viewed: boolean,
+	/**  Absent for a binary file and for a file whose hunks are left out. */
+	hunks?: DiffHunk[] | null,
+};
+
+/**  A card's change as the review screen reads it: the totals and one entry per file. */
+export type CardDiffResponse = {
+	base_sha: string,
+	head_sha: string,
+	/**  `base_sha` is the commit the card's last review saw, not the commit the card started from. */
+	since_last_review: boolean,
+	/**
+	 *  The card's worktree is gone (merged or tidied up), so this was read from the diff saved
+	 *  as an artifact rather than from Git.
+	 */
+	from_saved_artifact: boolean,
+	summary: DiffSummary,
+	files: CardDiffFile[],
 };
 
 /**  What one card of a size is expected to take, as labelled ranges. */
@@ -895,7 +967,90 @@ export type CardExecutionState = "pending" | "running" |
 /**  The attempt ended without a passing output; a retry is the next attempt. */
 "failed" | "skipped";
 
+/**
+ *  The commits of a card's work in one linked folder of its session
+ *  (`SessionCard::folder_commits`). Written only by the driver, by later tasks.
+ */
+export type CardFolderCommits = {
+	/**  A linked folder of the session (`SessionFolderBinding::folder_id`). */
+	folder_id: string,
+	/**
+	 *  The head of the card's branch in that folder when a person last decided at the card's
+	 *  gate: the diff "since the last review" starts there.
+	 */
+	reviewed_sha?: string | null,
+	/**
+	 *  The base commit of the card's diff as it was merged into the session branch. After the
+	 *  merge the card's branch no longer differs from the session branch, so the diff is read
+	 *  between `merged_base_sha` and `merged_head_sha`.
+	 */
+	merged_base_sha?: string | null,
+	/**  The head commit of the card's diff as it was merged into the session branch. */
+	merged_head_sha?: string | null,
+};
+
 export type CardId = string;
+
+/**  What a card represents on the board. Absent [`SessionCard::kind`] means [`CardKind::Work`]. */
+export type CardKind = "work" | "integration" | "regression" | "conflict_fix" | "follow_up";
+
+/**  Why a card changed column (`SessionEvent::CardMoved`). */
+export type CardMoveReason = 
+/**
+ *  The card passed its steps and is done. Where a writable Git folder holds its work, that
+ *  work is in the session branch; a plain folder or a card with no commits has no merge.
+ */
+"finished" | 
+/**  A taken-back card was put back on the Backlog. */
+"requeued" | 
+/**
+ *  A blocked card went back to its agent to fix what kept it from being done (a merge
+ *  that failed, a locked document it changed), and the card runs again. Also from Human
+ *  review, when the merge after an approval conflicted.
+ */
+"sent_back_to_fix" | 
+/**  What kept the card from being done is the user's to fix: it waits in Blocked. */
+"merge_blocked" | 
+/**  A person returned the card to the Backlog. */
+"returned" | 
+/**  The card's unit started or was retried (from Backlog or Blocked to In progress). */
+"started" | 
+/**  The card's checker started (from In progress to To test). */
+"checking" | 
+/**
+ *  The checker rejected the card and its developer starts the next round (from To test to
+ *  In progress).
+ */
+"findings_returned" | 
+/**  The card left its loop approved and a step or gate still reviews it (to Human review). */
+"passed_checks" | 
+/**  The card's loop ended without approval and a card gate waits (to Human review). */
+"checks_not_passed" | 
+/**  Not passed, with no card gate: the card runs again next round (to the Backlog). */
+"next_round" | 
+/**  The card's run or its output check failed (to Blocked). */
+"failed" | 
+/**  A person sent the card back at its card gate (from Human review to In progress). */
+"sent_back" | 
+/**
+ *  A prerequisite of the selected card is Blocked, gone or has left the selection (to
+ *  Blocked).
+ */
+"prerequisite_blocked";
+
+/**
+ *  One decision at a card's gate, as the card's review history shows it. Never stored: it is
+ *  read from `session_gate_decisions`.
+ */
+export type CardReviewEntry = {
+	gate_id: GateId,
+	round: number,
+	decision: GateDecision,
+	by: Actor,
+	decided_at_utc_ms: number,
+	/**  The commit that merged the card after an approval. */
+	merge_commit?: string | null,
+};
 
 export type CardSize = "S" | "M" | "L";
 
@@ -1580,6 +1735,27 @@ export type DiffFileStat = {
 
 export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
 
+/**  One hunk of a file's patch, as in its `@@ -old_start,old_lines +new_start,new_lines @@` header. */
+export type DiffHunk = {
+	old_start: number,
+	old_lines: number,
+	new_start: number,
+	new_lines: number,
+	header: string,
+	lines: SpecDiffLine[],
+};
+
+/**  The unchanged lines of a file around a hunk, read when the user asks to see more lines. */
+export type DiffLinesResponse = {
+	path: string,
+	/**
+	 *  The 1-based line number of the first entry of `lines`, counted in the file at the head
+	 *  commit; every entry carries its own `new_line`.
+	 */
+	start_line: number,
+	lines: SpecDiffLine[],
+};
+
 /**  What changed between two commits, without the patch text. */
 export type DiffSummary = {
 	files: DiffFileStat[],
@@ -1876,6 +2052,8 @@ export type FlowAgentBindingDef = {
 	turn_tasks?: FlowNodeTurnTask[] | null,
 	/**  See `FlowNodeUiMeta::owned_paths`. */
 	owned_paths?: string[] | null,
+	/**  See `FlowNodeUiMeta::stops_yolo`. */
+	stops_yolo?: boolean | null,
 };
 
 /**
@@ -2094,6 +2272,12 @@ export type FlowNodeUiMeta = {
 	 *  it). Feeds `OutputEvidence::owned_paths`; `None` means no limit.
 	 */
 	owned_paths?: string[] | null,
+	/**
+	 *  Whether a rejection from this adviser stops YOLO from approving the card.
+	 *  Absent (`None`) means `true`. Valid only on an adviser (an enabled agent node with a
+	 *  `Verdict` output inside a step that gates each card with `GateKind::ApproveCard`).
+	 */
+	stops_yolo?: boolean | null,
 };
 
 /**  High-level flow overview response summarizing turns, nodes, and talk lines. */
@@ -2384,7 +2568,9 @@ export type GateConflictReason =
 /**  The decision does not fit the gate (a selection on a gate that chooses no cards). */
 "wrong_kind" | 
 /**  A turn change that would pass the turn's open gate (decide the gate first). */
-"gate_open";
+"gate_open" | 
+/**  The card still has open inline review comments; confirm approval to continue anyway. */
+"open_comments";
 
 export type GateDecision = { decision: "approve" } | { decision: "send_back"; note: string } | 
 /**  The ids of the chosen items, for `GateKind::SelectItems`. */
@@ -2411,6 +2597,7 @@ export type GateDecisionRecord = {
 export type GateDecisionRequest = {
 	expected_version: number,
 	decision: GateDecision,
+	confirm_open_comments?: boolean | null,
 };
 
 export type GateId = string;
@@ -3700,6 +3887,18 @@ export type ModelPrice = {
  */
 export type MotionPreference = "system" | "reduced";
 
+/**  Request body to add a new draft inline review comment on a card's diff. */
+export type NewReviewComment = {
+	folder_id?: string | null,
+	commit_sha: string,
+	path: string,
+	side: ReviewCommentSide,
+	start_line: number,
+	end_line: number,
+	line_text: string,
+	body: string,
+};
+
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
 export type NodeContinuationMode = 
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
@@ -4945,6 +5144,61 @@ export type RestoreReplacementCounts = {
 	files_removed: number,
 };
 
+/**
+ *  The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
+ *  an optional comment from the person who returned it.
+ */
+export type ReturnCardRequest = {
+	comment?: string | null,
+};
+
+/**
+ *  A line-anchored comment left on a card's diff during review, stored per workspace in
+ *  `review_comments`.
+ */
+export type ReviewComment = {
+	id: ReviewCommentId,
+	session_id: SessionId,
+	card_id: CardId,
+	folder_id: string,
+	commit_sha: string,
+	path: string,
+	side: ReviewCommentSide,
+	start_line: number,
+	end_line: number,
+	/**  The quoted lines from the diff, joined with `\n`. */
+	line_text: string,
+	body: string,
+	state: ReviewCommentState,
+	developer_answer?: string | null,
+	anchor_status: ReviewCommentAnchorStatus,
+	created_at_ms: number,
+	updated_at_ms: number,
+};
+
+/**
+ *  Whether an inline review comment's quoted lines still match at a unique place in the
+ *  current diff (`Anchored`) or moved ambiguously / disappeared (`LineChanged`).
+ */
+export type ReviewCommentAnchorStatus = "Anchored" | "LineChanged";
+
+export type ReviewCommentId = string;
+
+/**  Request body to edit an existing inline review comment's text or state. */
+export type ReviewCommentPatch = {
+	body?: string | null,
+	state?: ReviewCommentState | null,
+};
+
+/**  Which side of a card's diff an inline review comment is anchored to. */
+export type ReviewCommentSide = "Old" | "New";
+
+/**
+ *  Lifecycle of an inline review comment: held as `Draft` until the card is sent back,
+ *  then promoted to `Open`, and `Resolved` once addressed or dismissed.
+ */
+export type ReviewCommentState = "Draft" | "Open" | "Resolved";
+
 export type ReviseSessionSpecRequest = {
 	spec_id?: SpecId | null,
 	spec_version?: number | null,
@@ -5258,6 +5512,8 @@ export type Session = {
 	resolved_appetite?: AppetiteChoice | null,
 	/**  When active work went past the appetite and the user was told. Set once. */
 	appetite_warned_at_utc_ms?: number | null,
+	/**  The flow's nodes that work on cards now. Filled when the session is read, never stored. */
+	active_nodes?: ActiveNodeState[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -5366,6 +5622,33 @@ export type SessionCard = {
 	 *  (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
 	 */
 	owner_tag?: string | null,
+	/**
+	 *  When the card entered its current column. Written by two paths only: the driver's move
+	 *  path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
+	 *  driver, `sessions_routes.rs`); absent on a card that has not moved since this field
+	 *  exists.
+	 */
+	column_entered_at_utc_ms?: number | null,
+	/**  The card's one retry after a merge that conflicted is used. Kept in the workspace store. */
+	conflict_retry_used?: boolean | null,
+	/**
+	 *  The commits of the card's work in each linked folder, at most one entry per folder.
+	 *  Written only by the driver, by later tasks; kept in the workspace store.
+	 */
+	folder_commits?: CardFolderCommits[] | null,
+	/**  What kind of card this is; absent means [`CardKind::Work`]. Kept in the workspace store. */
+	kind?: CardKind | null,
+	/**
+	 *  Cards this card relates to (the round's cards for an Integration card, the source card
+	 *  for a follow-up, or the cards a regression covers). Kept in the workspace store.
+	 */
+	related_card_ids?: CardId[] | null,
+	/**
+	 *  This Backlog card was chosen by this round's selection gate and its work has not
+	 *  started yet (the run holds it until it starts or is returned). Never stored: filled
+	 *  when the session is read.
+	 */
+	chosen_for_round?: boolean | null,
 };
 
 /**
@@ -5424,6 +5707,18 @@ export type SessionCommand =
  *  confirmed losing them (`confirm_delete_commits`).
  */
 { type: "delete_card"; card_id: CardId; confirm_delete_commits: boolean } | 
+/**  A person returns the card to the Backlog, with an optional comment kept on its move. */
+{ type: "return_card"; card_id: CardId; comment?: string | null } | 
+/**
+ *  A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
+ *  added or taken off): refused, with nothing changed, while the run holds the card.
+ */
+{ type: "edit_card"; card_id: CardId; edit: UpdateSessionCardRequest; 
+/**
+ *  One dependency added or taken off, applied to the card as the driver reads it, so
+ *  two such edits close together both hold.
+ */
+dependency?: CardDependencyEdit | null } | 
 /**
  *  Take the delivery back with one revert commit on its target and session branch, then
  *  mark its Done cards taken back. Refused, with nothing changed, as
@@ -5587,7 +5882,11 @@ code: string; draft: StructuredCardDraft } | { type: "card_moved"; card_id: Card
  *  The head of the card's own branch, deleted as the card went back to the Backlog
  *  after a take-back (it starts on a fresh branch from the session's head).
  */
-previous_branch_head?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
+previous_branch_head?: string | null; 
+/**  Why the card moved; absent on a move logged before reasons existed. */
+reason?: CardMoveReason | null; 
+/**  What the person who moved the card wrote about it. */
+comment?: string | null } | { type: "card_run_started"; card_id: CardId; run_id: RunId; agent_id: AgentId } | { type: "card_run_finished"; card_id: CardId; run_id: RunId; status: RunStatus } | 
 /**  A card's work was merged into the session branch, or could not be. */
 { type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | { type: "question_asked"; question_id: QuestionId; from: Actor; to: QuestionTarget; text: string; 
 /**  Answers offered to pick from. Empty for a free answer. */
@@ -5618,6 +5917,21 @@ cards?: CardId[] | null } |
  *  its own branch. Follows that card's `CardCreated`.
  */
 { type: "conflict_fix_card_added"; card_id: CardId; folder_id: string; files: string[] } | 
+/**
+ *  An Integration card was added for `round` to check and fix `related_card_ids` together
+ *  on its own branch. Follows that card's `CardCreated`.
+ */
+{ type: "integration_card_added"; card_id: CardId; round: number; related_card_ids: CardId[] } | 
+/**
+ *  A follow-up card was added to the Backlog from work or findings on `from_card_id`.
+ *  Follows that card's `CardCreated`.
+ */
+{ type: "follow_up_card_added"; card_id: CardId; from_card_id: CardId } | 
+/**
+ *  A round's Integration card was not fixed and became a preselected Regression card for
+ *  the next round, carrying the unresolved `finding`.
+ */
+{ type: "card_became_regression"; card_id: CardId; round: number; finding: string } | 
 /**  App branches proven merged into the folder's target were deleted. */
 { type: "branches_tidied"; folder_id: string; deleted: string[] } | 
 /**
@@ -5952,6 +6266,12 @@ export type SessionTurn = {
 	spec_checks?: SpecCheckAttempt[] | null,
 	/**  The output went on without a passing check (a person let it through). */
 	spec_unchecked?: boolean | null,
+	/**
+	 *  How many of a per-card turn's selected cards this round have moved on (to Human review,
+	 *  Done or Blocked), of how many are selected. Filled when the session is read, never
+	 *  stored.
+	 */
+	card_progress?: TurnCardProgress | null,
 };
 
 /**
@@ -6660,6 +6980,20 @@ export type TurnAgentExecution = {
 	override_audit?: RunOverrideAudit | null,
 };
 
+/**
+ *  How far a per-card turn's selected cards got this round. Never stored: the session read
+ *  derives it.
+ */
+export type TurnCardProgress = {
+	/**
+	 *  The selected cards that have left the step's line: they are in Human review, Done or
+	 *  Blocked.
+	 */
+	moved_on: number,
+	/**  The cards chosen for this round, less the cards returned to the Backlog in it. */
+	selected: number,
+};
+
 export type TurnConversationItem = {
 	id: string,
 	speaker: string,
@@ -6813,6 +7147,11 @@ export type UpdateStorageSettingsRequest = {
 	daily_backup_enabled?: boolean | null,
 };
 
+/**  Marks files of a card's diff as viewed or not viewed. */
+export type UpdateViewedFilesRequest = {
+	files: ViewedFile[],
+};
+
 /**  Request payload for `PUT /api/projects/{id}/agent-overrides`. */
 export type UpsertProjectAgentOverridesRequest = {
 	updates: ProjectAgentOverrideUpdate[],
@@ -6867,44 +7206,46 @@ export type ValidationDiagnostic = {
 
 export type ValidationError = ({ DuplicateNodeId: {
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ DuplicateEdgeId: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ DuplicateEdgeId: {
 	edge_id: string,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingNode: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingNode: {
 	edge_id: string,
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingPort: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ MissingPort: {
 	edge_id: string,
 	node_id: NodeId,
 	port_id: PortId,
 	direction: PortDirection,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ IncompatiblePortTypes: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ IncompatiblePortTypes: {
 	edge_id: string,
 	source_type: PortDataType,
 	target_type: PortDataType,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidLoopBackTarget: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidLoopBackTarget: {
 	edge_id: string,
 	target_node: NodeId,
 	target_port: PortId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidEndConnection: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidEndConnection: {
 	edge_id: string,
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnguardedCycle: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnguardedCycle: {
 	nodes: NodeId[],
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnknownAgent?: never } | ({ AgentNotChosen: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnknownAgent?: never } | ({ AgentNotChosen: {
 	node_id: NodeId,
-} }) & { AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnknownAgent: {
+} }) & { AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ UnknownAgent: {
 	node_id: NodeId,
 	agent_id: AgentId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never } | ({ AgentNotRunnable: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never } | ({ AgentNotRunnable: {
 	node_id: NodeId,
 	agent_id: AgentId,
 	reason: AgentNotRunnableReason,
-} }) & { AgentNotChosen?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ RawCommandNode: {
+} }) & { AgentNotChosen?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ RawCommandNode: {
 	node_id: NodeId,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidOutputGlob: {
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidOutputGlob: {
 	node_id: NodeId,
 	pattern: string,
-} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidStopsYolo?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never } | ({ InvalidStopsYolo: {
+	node_id: NodeId,
+} }) & { AgentNotChosen?: never; AgentNotRunnable?: never; DuplicateEdgeId?: never; DuplicateNodeId?: never; IncompatiblePortTypes?: never; InvalidEndConnection?: never; InvalidLoopBackTarget?: never; InvalidOutputGlob?: never; MissingNode?: never; MissingPort?: never; RawCommandNode?: never; UnguardedCycle?: never; UnknownAgent?: never };
 
 export type ValidationSeverity = "error" | "warning";
 
@@ -6966,6 +7307,14 @@ export type VersionOrigin = { kind: "manual_edit" } | { kind: "lab_experiment"; 
 { kind: "original" };
 
 export type VersionedEntityKind = "agent" | "flow";
+
+/**  One file of an [`UpdateViewedFilesRequest`]. */
+export type ViewedFile = {
+	path: string,
+	/**  The patch the user saw, so a mark does not survive a changed patch. */
+	patch_hash: Blake3Hash,
+	viewed: boolean,
+};
 
 /**  A day of the week, for a schedule that runs on some days only. */
 export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";

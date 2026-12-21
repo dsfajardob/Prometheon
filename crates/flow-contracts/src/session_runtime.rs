@@ -205,6 +205,8 @@ pub enum GateConflictReason {
     WrongKind,
     /// A turn change that would pass the turn's open gate (decide the gate first).
     GateOpen,
+    /// The card still has open inline review comments; confirm approval to continue anyway.
+    OpenComments,
 }
 
 /// The body of a 409 on a gate decision: the plain reason and the version the gate is at now.
@@ -235,6 +237,8 @@ pub struct GateDecisionRecord {
 pub struct GateDecisionRequest {
     pub expected_version: NonZeroU32,
     pub decision: GateDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_open_comments: Option<bool>,
 }
 
 /// The cards chosen at a select-cards gate (`POST /api/sessions/{id}/gates/{gate_id}/select-cards`).
@@ -242,6 +246,102 @@ pub struct GateDecisionRequest {
 pub struct SelectCardsRequest {
     pub expected_version: NonZeroU32,
     pub card_ids: Vec<CardId>,
+}
+
+/// Why a card changed column (`SessionEvent::CardMoved`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CardMoveReason {
+    /// The card passed its steps and is done. Where a writable Git folder holds its work, that
+    /// work is in the session branch; a plain folder or a card with no commits has no merge.
+    Finished,
+    /// A taken-back card was put back on the Backlog.
+    Requeued,
+    /// A blocked card went back to its agent to fix what kept it from being done (a merge
+    /// that failed, a locked document it changed), and the card runs again. Also from Human
+    /// review, when the merge after an approval conflicted.
+    SentBackToFix,
+    /// What kept the card from being done is the user's to fix: it waits in Blocked.
+    MergeBlocked,
+    /// A person returned the card to the Backlog.
+    Returned,
+    /// The card's unit started or was retried (from Backlog or Blocked to In progress).
+    Started,
+    /// The card's checker started (from In progress to To test).
+    Checking,
+    /// The checker rejected the card and its developer starts the next round (from To test to
+    /// In progress).
+    FindingsReturned,
+    /// The card left its loop approved and a step or gate still reviews it (to Human review).
+    PassedChecks,
+    /// The card's loop ended without approval and a card gate waits (to Human review).
+    ChecksNotPassed,
+    /// Not passed, with no card gate: the card runs again next round (to the Backlog).
+    NextRound,
+    /// The card's run or its output check failed (to Blocked).
+    Failed,
+    /// A person sent the card back at its card gate (from Human review to In progress).
+    SentBack,
+    /// A prerequisite of the selected card is Blocked, gone or has left the selection (to
+    /// Blocked).
+    PrerequisiteBlocked,
+}
+
+/// A node of the session's flow that works on cards now. Never stored: the session read
+/// derives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ActiveNodeState {
+    pub node_id: NodeId,
+    pub card_ids: Vec<CardId>,
+    pub active_count: u32,
+}
+
+/// How far a per-card turn's selected cards got this round. Never stored: the session read
+/// derives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TurnCardProgress {
+    /// The selected cards that have left the step's line: they are in Human review, Done or
+    /// Blocked.
+    pub moved_on: u32,
+    /// The cards chosen for this round, less the cards returned to the Backlog in it.
+    pub selected: u32,
+}
+
+/// One decision at a card's gate, as the card's review history shows it. Never stored: it is
+/// read from `session_gate_decisions`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardReviewEntry {
+    pub gate_id: GateId,
+    pub round: u32,
+    pub decision: GateDecision,
+    pub by: Actor,
+    #[specta(type = specta_typescript::Number)]
+    pub decided_at_utc_ms: i64,
+    /// The commit that merged the card after an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
+}
+
+/// One review adviser's verdict for a card in a card-gating step, computed from the latest
+/// run of the card's unit there when read and never stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardAdvice {
+    pub step_id: StepId,
+    pub node_id: NodeId,
+    pub agent_label: String,
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
+    pub stops_yolo: bool,
+    pub attempt: NonZeroU32,
+}
+
+/// The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
+/// an optional comment from the person who returned it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReturnCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// One dependency between two cards of a session, by card code: `card_code` waits for
@@ -1122,6 +1222,12 @@ pub enum SessionEvent {
         /// after a take-back (it starts on a fresh branch from the session's head).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_branch_head: Option<String>,
+        /// Why the card moved; absent on a move logged before reasons existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<CardMoveReason>,
+        /// What the person who moved the card wrote about it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
     },
     CardRunStarted {
         card_id: CardId,
@@ -1195,6 +1301,26 @@ pub enum SessionEvent {
         card_id: CardId,
         folder_id: String,
         files: Vec<String>,
+    },
+    /// An Integration card was added for `round` to check and fix `related_card_ids` together
+    /// on its own branch. Follows that card's `CardCreated`.
+    IntegrationCardAdded {
+        card_id: CardId,
+        round: u32,
+        related_card_ids: Vec<CardId>,
+    },
+    /// A follow-up card was added to the Backlog from work or findings on `from_card_id`.
+    /// Follows that card's `CardCreated`.
+    FollowUpCardAdded {
+        card_id: CardId,
+        from_card_id: CardId,
+    },
+    /// A round's Integration card was not fixed and became a preselected Regression card for
+    /// the next round, carrying the unresolved `finding`.
+    CardBecameRegression {
+        card_id: CardId,
+        round: u32,
+        finding: String,
     },
     /// App branches proven merged into the folder's target were deleted.
     BranchesTidied {
@@ -1435,6 +1561,23 @@ pub enum SessionCommand {
         card_id: CardId,
         confirm_delete_commits: bool,
     },
+    /// A person returns the card to the Backlog, with an optional comment kept on its move.
+    ReturnCard {
+        card_id: CardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+    },
+    /// A person edits the card (the body of `PATCH .../cards/{card_id}`, or a dependency
+    /// added or taken off): refused, with nothing changed, while the run holds the card.
+    EditCard {
+        card_id: CardId,
+        // Boxed: every command stays as small as before.
+        edit: Box<crate::UpdateSessionCardRequest>,
+        /// One dependency added or taken off, applied to the card as the driver reads it, so
+        /// two such edits close together both hold.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dependency: Option<CardDependencyEdit>,
+    },
     /// Take the delivery back with one revert commit on its target and session branch, then
     /// mark its Done cards taken back. Refused, with nothing changed, as
     /// `DeliveryDriver::take_back` refuses, or while a run will merge onto the session branch.
@@ -1476,6 +1619,16 @@ pub enum SessionCommand {
     FinishSession {
         status: SessionStatus,
     },
+}
+
+/// One dependency of a card changed by a person ([`SessionCommand::EditCard`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "op", content = "code", rename_all = "snake_case")]
+pub enum CardDependencyEdit {
+    /// The card waits for the card with this code (nothing changes when it already does).
+    Add(String),
+    /// The card no longer waits for the card with this code.
+    Remove(String),
 }
 
 /// The two streams of the durable log.
@@ -1833,6 +1986,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_sessions_and_moves_read_and_a_move_keeps_its_reason_and_comment()
+    -> Result<(), serde_json::Error> {
+        let session = r#"{"id":"ses_1","project_id":null,"project_name":"A","title":"T",
+            "brief":"","status":"Paused","yolo_enabled":false,"delivered_round":0,
+            "current_round":1,"delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[{"id":"trn_1",
+            "session_id":"ses_1","order_index":1,"round":1,"title":"Build","requires":"",
+            "output_spec":{"requirement":"Required","expected_kind":"Code","description":""},
+            "human_gate":false,"loop_label":null,"status":"Running","started_at_utc_ms":null,
+            "ended_at_utc_ms":null,"duration_ms":0,"tokens":{"input_tokens":0,
+            "output_tokens":0},"agents":[],"outputs":[],"conversation":[],"activity":[]}],
+            "cards":[{"id":"crd_1",
+            "session_id":"ses_1","code":"C-1","title":"t","brief":"b","column":"Done",
+            "group_name":null,"tags":[],"depends_on_codes":[],"assigned_agent_name":null,
+            "author_name":"me","round":1,"iteration":0,"max_iterations":3,"size":"M",
+            "branch_name":null,"commits_count":0,"passed_qa_first_try":true,
+            "sent_back_count":0,"total_tokens":0,"updated_at_utc_ms":1}],"timeline":[],
+            "assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}"#;
+        let session: crate::Session = serde_json::from_str(session)?;
+        let entered = session.cards.iter().map(|c| c.column_entered_at_utc_ms);
+        assert_eq!(entered.collect::<Vec<_>>(), vec![None]);
+        // WORK-01: the card's new marks and the read-only views are absent, and stay unwritten.
+        assert_eq!(session.active_nodes, None);
+        let progress = session.turns.iter().map(|t| t.card_progress);
+        assert_eq!(progress.collect::<Vec<_>>(), vec![None]);
+        for card in &session.cards {
+            let marks = (card.conflict_retry_used, &card.folder_commits);
+            assert_eq!(marks, (None, &None));
+            let json = serde_json::to_string(card)?;
+            for key in ["conflict_retry_used", "folder_commits"] {
+                assert!(!json.contains(key), "{key} in {json}");
+            }
+        }
+        let written = serde_json::to_string(&session)?;
+        for key in ["active_nodes", "card_progress"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
+        let old = r#"{"type":"card_moved","card_id":"crd_1","from":"InProgress","to":"Done","by":{"kind":"system"}}"#;
+        let parsed: SessionEvent = serde_json::from_str(old)?;
+        assert!(matches!(
+            parsed,
+            SessionEvent::CardMoved {
+                reason: None,
+                comment: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&parsed)?, old);
+        let returned = r#"{"type":"card_moved","card_id":"crd_1","from":"ToTest","to":"Backlog","by":{"kind":"user"},"reason":"returned","comment":"Split it"}"#;
+        let parsed: SessionEvent = serde_json::from_str(returned)?;
+        assert_eq!(serde_json::to_string(&parsed)?, returned);
+        let reason = serde_json::to_string(&CardMoveReason::SentBackToFix)?;
+        assert_eq!(reason, r#""sent_back_to_fix""#);
+        Ok(())
+    }
+
+    #[test]
     fn plan_estimated_and_pre_run_estimates_round_trip_with_their_provenance()
     -> Result<(), serde_json::Error> {
         let event = r#"{"type":"plan_estimated","estimate":{"duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"usd":{"min":0.4,"max":1.2},"cards":{"crd_1":{"size":"M","duration_secs":{"min":600,"max":1800},"tokens":{"min":20000,"max":60000},"provenance":{"source":"history","sample_count":7,"model":"m-1"}},"crd_2":{"size":"S","duration_secs":{"min":60,"max":300},"provenance":{"source":"history","sample_count":5}}},"unestimated_card_ids":["crd_3"],"computed_at_utc_ms":1}}"#;
@@ -2183,6 +2393,40 @@ mod tests {
         );
         assert_eq!(held.expected_output_kind, OutputKind::Code);
         assert!(!held.can_manual_replace && held.turn_id.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn integration_card_events_read_their_wire_form() -> Result<(), serde_json::Error> {
+        let cases = [
+            (
+                r#"{"type":"integration_card_added","card_id":"crd_int","round":2,"related_card_ids":["crd_1","crd_2"]}"#,
+                SessionEvent::IntegrationCardAdded {
+                    card_id: CardId::new("crd_int"),
+                    round: 2,
+                    related_card_ids: vec![CardId::new("crd_1"), CardId::new("crd_2")],
+                },
+            ),
+            (
+                r#"{"type":"follow_up_card_added","card_id":"crd_fu","from_card_id":"crd_1"}"#,
+                SessionEvent::FollowUpCardAdded {
+                    card_id: CardId::new("crd_fu"),
+                    from_card_id: CardId::new("crd_1"),
+                },
+            ),
+            (
+                r#"{"type":"card_became_regression","card_id":"crd_int","round":2,"finding":"auth test failed"}"#,
+                SessionEvent::CardBecameRegression {
+                    card_id: CardId::new("crd_int"),
+                    round: 2,
+                    finding: "auth test failed".to_owned(),
+                },
+            ),
+        ];
+        for (raw, event) in cases {
+            assert_eq!(serde_json::from_str::<SessionEvent>(raw)?, event);
+            assert_eq!(serde_json::to_string(&event)?, raw);
+        }
         Ok(())
     }
 }

@@ -629,6 +629,46 @@ impl WorkspaceStores {
         }
     }
 
+    /// The current store of `raw_root` opened read-only for one look and left out of the cache:
+    /// no folder lock, nothing evicted, and its pool is the caller's to close once the look is
+    /// done. `None` for a folder that is invalid, uninitialized, outdated or cannot be read.
+    pub async fn read_uncached(&self, raw_root: &Path) -> Option<Arc<WorkspaceStore>> {
+        let workspace = validate_workspace_dir(raw_root, self.data_dir.as_deref())
+            .await
+            .ok()?;
+        if !store_db_is_regular_file(&workspace).await {
+            return None;
+        }
+        let db = WorkspaceDb::connect_readonly(&workspace.store_db)
+            .await
+            .ok()??;
+        Some(self.build_store(workspace, db, None))
+    }
+
+    /// Closes the writable store cached for `root` and frees its folder lock once nothing but
+    /// the cache holds it and no run of the workspace is active. `false` while it is in use;
+    /// `true` when no writable store of `root` is cached any more.
+    pub async fn release_unused(&self, root: &Path) -> bool {
+        let _gate = self.open_gate.lock().await;
+        let removed = {
+            let mut cache = self.stores.write().await;
+            match cache.get(root) {
+                Some(store) if store.is_writable() => {
+                    // Under the cache's lock no one can take another handle of it.
+                    if Arc::strong_count(store) > 1 || self.has_active_runs(root) {
+                        return false;
+                    }
+                    cache.remove(root)
+                }
+                Some(_) | None => None,
+            }
+        };
+        if let Some(store) = removed {
+            store.close().await;
+        }
+        true
+    }
+
     /// Like [`Self::lookup`], except when `upgrade_outdated` is `true` an [`WorkspaceLookup::Outdated`]
     /// store is opened for writing (upgrading its schema) so write-side searches can proceed.
     pub async fn lookup_for_write_search(

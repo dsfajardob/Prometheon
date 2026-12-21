@@ -594,10 +594,31 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
   });
 
   it('updates LoopControllerNode max_iterations (clamped >= 1) and manages until_data predicates', () => {
-    const node = loopControllerNodePlugin.createDefaultNode('loop_edit', {
+    const baseNode = loopControllerNodePlugin.createDefaultNode('loop_edit', {
       x: 0,
       y: 0,
     });
+    const node: FlowNode =
+      'LoopController' in baseNode.kind
+        ? {
+            ...baseNode,
+            kind: {
+              LoopController: {
+                policy: {
+                  ...baseNode.kind.LoopController.policy,
+                  until_data: [
+                    {
+                      JsonPointerTruthy: {
+                        port: CANONICAL_PORTS.HARNESS_OUT_RESULT,
+                        pointer: '/tests_passed',
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }
+        : baseNode;
     const onChange = vi.fn<(updated: FlowNode) => void>();
     const ConfigEditor = loopControllerNodePlugin.ConfigEditorComponent;
 
@@ -662,6 +683,85 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       expect(removedUpdate.kind.LoopController.policy.until_data).toHaveLength(
         0,
       );
+    }
+  });
+
+  it('defaults a new Loop node to checker approval and shows exit_when cleanly in the panel and card', () => {
+    const node = loopControllerNodePlugin.createDefaultNode('loop_default', {
+      x: 0,
+      y: 0,
+    });
+    expect('LoopController' in node.kind).toBe(true);
+    if (!('LoopController' in node.kind)) {
+      return;
+    }
+    expect(node.kind.LoopController.policy.until_data).toEqual([]);
+    expect(node.kind.LoopController.policy.exit_when).toBe('approved == true');
+
+    const { unmount: unmountCard } = renderInReactFlow(
+      <LoopPackageContainer node={node} selected={false} runtime={undefined} />,
+    );
+    expect(screen.getByTestId('loop-guards-summary-loop_default').textContent).toContain(
+      'ends when the checker approves',
+    );
+    expect(screen.getByTestId('loop-predicate-count-loop_default').textContent).toBe('1 predicate');
+    unmountCard();
+
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const ConfigEditor = loopControllerNodePlugin.ConfigEditorComponent;
+    if (ConfigEditor === undefined) {
+      throw new Error('missing LoopController ConfigEditor');
+    }
+
+    const { rerender } = render(<ConfigEditor node={node} onChange={onChange} />);
+    const toggle = screen.getByLabelText('Ends when the checker approves');
+    expect(toggle instanceof HTMLInputElement && toggle.checked).toBe(true);
+    expect(screen.queryByTestId('loop-no-end-condition')).toBeNull();
+    expect(screen.getByText(/A data condition reads JSON/)).toBeDefined();
+
+    fireEvent.click(toggle);
+    const turnedOff = onChange.mock.calls[0]?.[0];
+    expect(turnedOff !== undefined && 'LoopController' in turnedOff.kind).toBe(true);
+    if (turnedOff !== undefined && 'LoopController' in turnedOff.kind) {
+      expect(turnedOff.kind.LoopController.policy.exit_when).toBeNull();
+      rerender(<ConfigEditor node={turnedOff} onChange={onChange} />);
+    }
+
+    expect(screen.getByTestId('loop-no-end-condition').textContent).toContain(
+      'no end condition: it stops at its round, time, token or quota limit',
+    );
+
+    fireEvent.click(screen.getByTestId('loop-exit-when-toggle'));
+    const turnedOn = onChange.mock.calls[1]?.[0];
+    expect(turnedOn !== undefined && 'LoopController' in turnedOn.kind).toBe(true);
+    if (turnedOn !== undefined && 'LoopController' in turnedOn.kind) {
+      expect(turnedOn.kind.LoopController.policy.exit_when).toBe('approved == true');
+    }
+
+    // Custom exit_when displays read-only in monospace and can be turned off.
+    const customNode: FlowNode = {
+      ...node,
+      kind: {
+        LoopController: {
+          policy: {
+            ...node.kind.LoopController.policy,
+            exit_when: "verdict == 'pass'",
+          },
+        },
+      },
+    };
+    rerender(<ConfigEditor node={customNode} onChange={onChange} />);
+    expect(screen.getByTestId('loop-exit-when-custom').textContent).toBe(
+      "Ends when: verdict == 'pass'",
+    );
+    expect(screen.queryByTestId('loop-no-end-condition')).toBeNull();
+    // The switch never says the checker decides while another expression does.
+    expect(screen.getByLabelText('Ends on its own condition')).toBe(screen.getByTestId('loop-exit-when-toggle'));
+    expect(screen.queryByLabelText('Ends when the checker approves')).toBeNull();
+    fireEvent.click(screen.getByTestId('loop-exit-when-toggle'));
+    const clearedCustom = onChange.mock.calls[2]?.[0];
+    if (clearedCustom !== undefined && 'LoopController' in clearedCustom.kind) {
+      expect(clearedCustom.kind.LoopController.policy.exit_when).toBeNull();
     }
   });
 
@@ -1707,5 +1807,46 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('code-node-language-badge-code_sh').textContent).toBe('Shell');
     expect(screen.getByTestId('code-node-output-pill-code_sh').textContent).toBe('cards');
     expect(screen.queryByTestId('code-node-unreviewed-badge-code_sh')).toBeNull();
+  });
+
+  it('shows the Stops YOLO switch only on a review adviser, defaults on when absent, and calls onStopsYoloChange', () => {
+    const ConfigEditor = agentNodePlugin.ConfigEditorComponent;
+    expect(ConfigEditor).toBeDefined();
+    if (ConfigEditor === undefined) return;
+
+    const node = agentNodePlugin.createDefaultNode('adviser_node', { x: 0, y: 0 });
+    const onChange = vi.fn<(updated: FlowNode) => void>();
+    const onStopsYoloChange = vi.fn<(stops: boolean) => void>();
+
+    // Non-adviser: switch is absent.
+    const { rerender } = render(
+      <ConfigEditor node={node} onChange={onChange} isReviewAdviser={false} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    expect(screen.queryByTestId('agent-node-stops-yolo-switch')).toBeNull();
+
+    // Adviser with stops_yolo absent: switch is rendered and defaults to on.
+    rerender(
+      <ConfigEditor node={node} onChange={onChange} isReviewAdviser={true} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    const toggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Stops YOLO when it rejects' });
+    expect(toggle.checked).toBe(true);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    const describedById = toggle.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    expect(document.getElementById(describedById ?? '')?.textContent).toContain('YOLO');
+
+    fireEvent.click(toggle);
+    expect(onStopsYoloChange).toHaveBeenCalledWith(false);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Adviser with stops_yolo=false renders off and toggles back on.
+    const softNode: FlowNode = { ...node, ui_meta: { ...(node.ui_meta ?? {}), stops_yolo: false } };
+    rerender(
+      <ConfigEditor node={softNode} onChange={onChange} isReviewAdviser={true} onStopsYoloChange={onStopsYoloChange} />,
+    );
+    const softToggle = screen.getByRole<HTMLInputElement>('switch', { name: 'Stops YOLO when it rejects' });
+    expect(softToggle.checked).toBe(false);
+    fireEvent.click(softToggle);
+    expect(onStopsYoloChange).toHaveBeenCalledWith(true);
   });
 });

@@ -18,13 +18,13 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use flow_contracts::session_runtime::{
-    Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord, LimitHoldReason,
-    LimitHoldSummary, PauseReason, SessionCommand,
+    Actor, CardDependencyEdit, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
+    LimitHoldReason, LimitHoldSummary, PauseReason, ReturnCardRequest, SessionCommand,
 };
 use flow_contracts::{
     APP_BRANCH_PREFIX, AddCardDependencyRequest, AgentId, AgentOverride, AgentProfile,
     AgentRuntimeConfig, AssetHandle, AssetKind, AssetStore, AttemptEnd, AttentionItem,
-    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId,
+    AvailableRoutesResponse, Blake3Hash, BoardColumn, CardExecutionState, CardId, CardMoveReason,
     CopySessionDocsRequest, CopySessionDocsResponse, CreateSessionCardRequest,
     CreateSessionRequest, CreateSessionTurnInput, EventStore, FieldValidationError, FlowConfigFile,
     FlowEngineBackend, FlowGraph, FlowId, FlowNodeUiMeta, FlowSettings, FolderAccessMode,
@@ -47,17 +47,20 @@ use flow_engine::{
     derive_session_title, effective_disabled_nodes, evaluate_session_preflight, flow_outputs_code,
     map_spec_documents_for_session, normalize_spec_doc_path, passive_mime, plan_spec_revision,
     session_engine::{
+        card_loop::loop_limit,
+        cards::{CardLocked, Mover, check_delete, check_edit, check_move},
         gates::EngineGate,
         lifecycle::{
             Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
         },
+        progress::{active_nodes, round_selection, running_card_runs, turn_card_progress},
         routing::{
             available_routes, blocking_step, checks_owners, draft_owner, owner_hint, same_owner,
         },
         run_graph::{session_run_graph, turn_steps},
         spec_check::{CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check},
         state::SessionState,
-        waves::{compute_waves, remove_card, validate_card_dependency_graph},
+        waves::{compute_waves, validate_card_dependency_graph},
         yolo::resolve_yolo_config,
     },
     skipped_step_ids, validate_card_folder_scope, validate_folderless_session,
@@ -87,7 +90,8 @@ use crate::{
     },
     routes::AppState,
     session_driver::{
-        Answer, RUN_GONE, StoredCheck, edit_session, findings_note, remove_session_card_worktrees,
+        Answer, RUN_GONE, SessionDrivers, StoredCheck, edit_session, findings_note,
+        remove_session_card_worktrees,
     },
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
@@ -173,6 +177,14 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/cards/{card_id}",
             patch(update_session_card).delete(delete_session_card),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/return",
+            post(return_session_card),
+        )
+        .route(
+            "/sessions/{id}/cards/{card_id}/retry-merge",
+            post(retry_card_merge),
         )
         .route("/sessions/{id}/plan", get(get_session_plan))
         .route("/sessions/{id}/routes", get(get_session_routes))
@@ -1830,6 +1842,7 @@ pub(crate) async fn create_session_as(
         updated_at_utc_ms: now,
         protected_documents: None,
         spec_unchecked: None,
+        active_nodes: None,
     };
 
     let turns_to_skip = select_turns_to_skip_for_spec(
@@ -1925,7 +1938,9 @@ async fn get_session(
                 return Ok(None);
             };
             // Card Git state is stored by whoever changes it (`card_git`): read, never Git.
-            Ok(Some(with_stopped_by(&store, session).await?))
+            Ok(Some(
+                with_stopped_by(&store, &state.session_drivers, session).await?,
+            ))
         })
         .await?;
     let WorkspaceSearch::Found(session) = found else {
@@ -1939,11 +1954,86 @@ async fn get_session(
 /// A session a route answers with, its stopped work marked from one read of its checkpoints.
 async fn with_stopped_by(
     store: &WorkspaceStore,
+    drivers: &SessionDrivers,
     mut session: Session,
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
+    Box::pin(fill_card_work(store, drivers, &mut session, &checkpoints)).await?;
     Ok(crate::card_git::present_card_git(session))
+}
+
+/// Fills what a read derives of the session's card work, only on the copy a route answers
+/// with (the store never keeps it): the flow's nodes that work on cards now, from the running
+/// nodes of the runs of the cards' current attempts, on each per-card turn how many of the
+/// round's selected cards moved on, and on each Backlog card whether this round's selection
+/// gate chose it while its work has not started. Reads only.
+async fn fill_card_work(
+    store: &WorkspaceStore,
+    drivers: &SessionDrivers,
+    session: &mut Session,
+    checkpoints: &[SessionCheckpoint],
+) -> Result<(), DaemonError> {
+    for card in &mut session.cards {
+        card.chosen_for_round = None;
+    }
+    let Some(snap) = session.launch_snapshot.as_ref() else {
+        return Ok(());
+    };
+    let db = store.db();
+    let card_runs = running_card_runs(checkpoints);
+    if !card_runs.is_empty() {
+        let runs: Vec<_> = card_runs.iter().map(|(_, run_id)| run_id.clone()).collect();
+        let graph = session_run_graph(snap).map(|g| g.nodes).unwrap_or_default();
+        let flow_nodes: BTreeSet<NodeId> = graph.into_iter().map(|n| n.id).collect();
+        let mut node_runs = db.running_nodes(&runs).await?;
+        node_runs.retain(|(_, node_id)| flow_nodes.contains(node_id));
+        let active = active_nodes(&card_runs, &node_runs);
+        session.active_nodes = (!active.is_empty()).then_some(active);
+    }
+    let steps = turn_steps(&session.turns, &snap.flow.turns).into_iter();
+    let steps: Vec<_> = steps
+        .filter(|(t, _)| t.status != TurnStatus::Skipped)
+        .collect();
+    let gated = (steps.iter().filter_map(|(_, step)| step.as_ref())).any(|s| {
+        s.gate
+            .as_ref()
+            .is_some_and(|g| g.kind == flow_contracts::GateKind::SelectItems)
+    });
+    let per_card: BTreeSet<TurnId> = (steps.iter())
+        .filter(|(_, step)| step.is_some_and(|s| s.step_mode == Some(StepMode::PerCardLoop)))
+        .map(|(turn, _)| turn.id.clone())
+        .collect();
+    if (per_card.is_empty() && !gated) || session.current_round == 0 {
+        return Ok(());
+    }
+    let log = (db.event_store().selection_events(&session.id).await).map_err(DaemonError::from)?;
+    let mut selected = round_selection(&session.cards, gated, &log).unwrap_or_default();
+    let unselected = drivers.unselected_in_round(&session.id, session.current_round);
+    if !unselected.is_empty() {
+        selected.retain(|id| !unselected.contains(id));
+    }
+    let progress = turn_card_progress(&session.cards, &selected);
+    for turn in (session.turns.iter_mut()).filter(|t| per_card.contains(&t.id)) {
+        turn.card_progress = progress;
+    }
+    if gated && !is_ended(session.status) {
+        let started: BTreeSet<&CardId> = checkpoints
+            .iter()
+            .filter(|cp| cp.round == Some(session.current_round))
+            .filter_map(|cp| cp.card_id.as_ref())
+            .collect();
+        let chosen: BTreeSet<&CardId> = selected.iter().collect();
+        for card in &mut session.cards {
+            if card.column == BoardColumn::Backlog
+                && chosen.contains(&card.id)
+                && !started.contains(&card.id)
+            {
+                card.chosen_for_round = Some(true);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Marks the turns and cards whose work stopped part-way and waits to run again. A unit (turn
@@ -2028,7 +2118,9 @@ async fn update_session(
             }
         });
     }
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`update_session`] on `session` as read: the saved session and whether YOLO and
@@ -2201,7 +2293,9 @@ async fn update_session_yolo(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved?).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved?).await?,
+    ))
 }
 
 async fn delete_session(
@@ -2242,7 +2336,7 @@ async fn create_session_turn(
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
     ))
 }
 
@@ -2302,7 +2396,9 @@ async fn update_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`update_session_turn`], its open-gate check included; `Ok(None)` when its write
@@ -2918,7 +3014,7 @@ async fn control_session_as(
             release_holds(false).await;
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(with_stopped_by(&store, session).await?),
+                Json(with_stopped_by(&store, &state.session_drivers, session).await?),
             ));
         }
         let now = now_utc_ms();
@@ -3002,7 +3098,7 @@ async fn control_session_as(
     wake_driver(state, &store, &sid).await;
     Ok((
         StatusCode::ACCEPTED,
-        Json(with_stopped_by(&store, session).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, session).await?),
     ))
 }
 
@@ -3022,7 +3118,9 @@ async fn delete_session_turn(
         }
     };
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`delete_session_turn`]; `Ok(None)` when its write met another write.
@@ -3068,6 +3166,158 @@ async fn delete_session_turn_once(
 
 // ─── BOARD CARDS ────────────────────────────────────────────────────────────
 
+const MAX_CARD_TITLE_CHARS: usize = 300;
+const MAX_CARD_BRIEF_CHARS: usize = 32_000;
+const MAX_CARD_CRITERIA_CHARS: usize = 32_000;
+const MAX_CARD_COMMENT_CHARS: usize = 4_000;
+
+/// Checks one text field a card route writes: refuses secrets (422, `forbidden_secret`),
+/// control characters other than line breaks and tabs (`control_characters`), and values over
+/// `max_chars` characters (`too_long`), naming `field`.
+fn check_card_text(
+    field: impl Into<String>,
+    text: &str,
+    max_chars: usize,
+) -> Result<(), FieldValidationError> {
+    let field = field.into();
+    if let Err(mut err) = ensure_no_secret(&text) {
+        err.field = field;
+        return Err(err);
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(field_err(
+            field,
+            "control_characters",
+            "Text must not contain control characters other than line breaks and tabs",
+        ));
+    }
+    if text.chars().count() > max_chars {
+        return Err(field_err(
+            field,
+            "too_long",
+            format!("Text must be at most {max_chars} characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn check_card_fields(
+    prefix: &str,
+    title: Option<&str>,
+    brief: Option<&str>,
+    acceptance_criteria: Option<&str>,
+    errors: &mut Vec<FieldValidationError>,
+) {
+    let name = |f: &str| {
+        if prefix.is_empty() {
+            f.to_owned()
+        } else {
+            format!("{prefix}.{f}")
+        }
+    };
+    if let Some(t) = title
+        && let Err(err) = check_card_text(name("title"), t, MAX_CARD_TITLE_CHARS)
+    {
+        errors.push(err);
+    }
+    if let Some(b) = brief
+        && let Err(err) = check_card_text(name("brief"), b, MAX_CARD_BRIEF_CHARS)
+    {
+        errors.push(err);
+    }
+    if let Some(c) = acceptance_criteria
+        && let Err(err) = check_card_text(name("acceptance_criteria"), c, MAX_CARD_CRITERIA_CHARS)
+    {
+        errors.push(err);
+    }
+}
+
+/// Refuses a secret in any other text of a card request (its group, tags, names and codes),
+/// which `check_card_fields` does not read one by one. Adds nothing when a field of the
+/// request was already refused as a secret.
+fn check_card_request<T: serde::Serialize>(
+    prefix: &str,
+    request: &T,
+    errors: &mut Vec<FieldValidationError>,
+) {
+    if errors.iter().any(|e| e.code == "forbidden_secret") {
+        return;
+    }
+    if let Err(mut err) = ensure_no_secret(request) {
+        if !prefix.is_empty() {
+            err.field = format!("{prefix}.{}", err.field);
+        }
+        errors.push(err);
+    }
+}
+
+fn validate_card_update_text(req: &UpdateSessionCardRequest) -> Result<(), Spec002ApiError> {
+    let mut errors = Vec::new();
+    if let Some(ref raw_title) = req.title
+        && raw_title.trim().is_empty()
+    {
+        errors.push(field_err(
+            "title",
+            "required",
+            "Card title must not be empty",
+        ));
+    }
+    check_card_fields(
+        "",
+        req.title.as_deref(),
+        req.brief.as_deref(),
+        req.acceptance_criteria.as_deref(),
+        &mut errors,
+    );
+    check_card_request("", req, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let detail = errors.first().map_or_else(
+            || "Card update validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        Err(Spec002ApiError::unprocessable(detail, errors))
+    }
+}
+
+fn validate_card_drafts_text(
+    drafts: &[flow_contracts::StructuredCardDraft],
+    require_title: bool,
+) -> Result<(), Spec002ApiError> {
+    let mut errors = Vec::new();
+    for (idx, draft) in drafts.iter().enumerate() {
+        let prefix = format!("cards.{idx}");
+        if require_title && draft.title.trim().is_empty() {
+            errors.push(field_err(
+                format!("{prefix}.title"),
+                "required",
+                "Card title must not be empty",
+            ));
+        }
+        check_card_fields(
+            &prefix,
+            Some(&draft.title),
+            Some(&draft.brief),
+            draft.acceptance_criteria.as_deref(),
+            &mut errors,
+        );
+        check_card_request(&prefix, draft, &mut errors);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        let detail = errors.first().map_or_else(
+            || "Card sync validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        Err(Spec002ApiError::unprocessable(detail, errors))
+    }
+}
+
 async fn create_session_card(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -3086,7 +3336,7 @@ async fn create_session_card(
     wake_driver(&state, &store, &session_id).await;
     Ok((
         StatusCode::CREATED,
-        Json(with_stopped_by(&store, saved).await?),
+        Json(with_stopped_by(&store, &state.session_drivers, saved).await?),
     ))
 }
 
@@ -3101,15 +3351,24 @@ async fn create_session_card_once(
     let read = session.updated_at_utc_ms;
 
     let trimmed_title = req.title.trim();
+    let mut errors = Vec::new();
     if trimmed_title.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Card validation failed",
-            vec![FieldValidationError {
-                field: "title".to_owned(),
-                code: "required".to_owned(),
-                message: "Card title is required".to_owned(),
-            }],
-        ));
+        errors.push(field_err("title", "required", "Card title is required"));
+    }
+    check_card_fields(
+        "",
+        Some(&req.title),
+        Some(&req.brief),
+        req.acceptance_criteria.as_deref(),
+        &mut errors,
+    );
+    check_card_request("", &req, &mut errors);
+    if !errors.is_empty() {
+        let detail = errors.first().map_or_else(
+            || "Card validation failed".to_owned(),
+            |e| e.message.clone(),
+        );
+        return Err(Spec002ApiError::unprocessable(detail, errors));
     }
 
     let code = req
@@ -3126,28 +3385,17 @@ async fn create_session_card_once(
         }
     };
 
-    if req.column == BoardColumn::InProgress {
-        let unfinished = find_unfinished_dependencies(&session.cards, &code, &req.depends_on_codes);
-        if !unfinished.is_empty() {
-            let message = format!(
-                "Cannot start card '{code}' before unfinished dependencies are Done: {}",
-                unfinished.join(", ")
-            );
-            return Err(Spec002ApiError::conflict(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "depends_on_codes".to_owned(),
-                    code: "unfinished_dependencies".to_owned(),
-                    message,
-                }],
-            ));
-        }
+    // A card starts on the Backlog; only its work moves it on.
+    if req.column != BoardColumn::Backlog {
+        let why = "A new card starts on the Backlog; its work moves it on from there";
+        return Err(unprocessable_field("column", "backlog_only", why));
     }
 
     let now = now_utc_ms();
     let new_deps = req.depends_on_codes.clone();
     let card = SessionCard {
         owner_tag: None,
+        column_entered_at_utc_ms: None,
         keep_unfinished_branch: None,
         taken_back_delivery_id: None,
         later: None,
@@ -3164,7 +3412,7 @@ async fn create_session_card_once(
             .acceptance_criteria
             .map(|c| c.trim().to_owned())
             .filter(|c| !c.is_empty()),
-        column: req.column,
+        column: BoardColumn::Backlog,
         group_name: req
             .group_name
             .map(|g| g.trim().to_owned())
@@ -3186,7 +3434,7 @@ async fn create_session_card_once(
             .to_owned(),
         round: req.round.unwrap_or(session.current_round),
         iteration: 1,
-        max_iterations: 3,
+        max_iterations: card_round_limit(&session),
         size: req.size.unwrap_or_default(),
         branch_name: None,
         commits_count: 0,
@@ -3196,6 +3444,11 @@ async fn create_session_card_once(
         total_tokens: 0,
         updated_at_utc_ms: now,
         stopped_by: None,
+        conflict_retry_used: None,
+        folder_commits: None,
+        kind: None,
+        related_card_ids: None,
+        chosen_for_round: None,
     };
 
     let code = card.code.clone();
@@ -3224,32 +3477,109 @@ async fn update_session_card(
     AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
     Json(req): Json<UpdateSessionCardRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
-    let session_id = SessionId::new(id);
-    let card_id = CardId::new(card_id_raw);
-
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
     let (store, session) = find_session_store_for_write(&state, &session_id).await?;
-    let mut tries = SessionTries::new(&store, session);
-    let saved = loop {
-        let session = tries.next().await?;
-        if let Some(saved) =
-            update_session_card_once(&store, session, &card_id, req.clone()).await?
-        {
-            break saved;
-        }
-    };
-    // A change on the Board emits no `CardMoved`: the estimate and its history follow it here.
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    if !session.cards.iter().any(|card| card.id == card_id) {
+        return Err(Spec002ApiError::not_found(format!(
+            "Card '{card_id}' not found in session '{session_id}'"
+        )));
+    }
+    validate_card_update_text(&req)?;
+    Box::pin(change_card(&state, &store, session, &card_id, req, None)).await
 }
 
-/// One try of [`update_session_card`]: its dependency and folder checks and the owner route are
-/// worked out on `session` as read; `Ok(None)` when its write met another write.
-async fn update_session_card_once(
+/// A person's edit of one card. For a session with a flow its driver decides it on its own
+/// state and writes it in one step ([`SessionCommand::EditCard`]): the run cannot take the card
+/// between the check and the write. Without a flow the same rule holds with nothing held by a
+/// run. An edit moves no card and emits no `CardMoved`: the estimate follows the edit here.
+/// `dependency` is applied to the card as each try reads it.
+async fn change_card(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session: Session,
+    card_id: &CardId,
+    req: UpdateSessionCardRequest,
+    dependency: Option<CardDependencyEdit>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let session_id = session.id.clone();
+    if session.launch_snapshot.is_some() {
+        let command = SessionCommand::EditCard {
+            card_id: card_id.clone(),
+            edit: Box::new(req),
+            dependency,
+        };
+        ask_card_change(state, store, &session_id, command).await?;
+    } else {
+        let mut tries = SessionTries::new(store, session);
+        loop {
+            let session = tries.next().await?;
+            let (req, dependency) = (req.clone(), dependency.as_ref());
+            let edited = update_session_card_once(store, session, card_id, req, dependency, None);
+            if edited.await?.is_some() {
+                break;
+            }
+        }
+    }
+    let saved = store.db().get_session(&session_id, None).await?;
+    let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
+    let saved = refreshed_session(store, &state.run_manager, saved).await;
+    Ok(Json(
+        with_stopped_by(store, &state.session_drivers, saved).await?,
+    ))
+}
+
+/// Hands a person's change of a card to the session's driver and answers what it decided.
+async fn ask_card_change(
+    state: &AppState,
+    store: &Arc<WorkspaceStore>,
+    session_id: &SessionId,
+    command: SessionCommand,
+) -> Result<(), Spec002ApiError> {
+    let runs = Arc::clone(&state.run_manager);
+    let drivers = &state.session_drivers;
+    let answers = drivers.ask(Arc::clone(store), runs, session_id.clone(), vec![command]);
+    match answers.await?.into_iter().next() {
+        Some(Answer::CardChanged(changed)) => changed,
+        Some(
+            Answer::Delivered(_)
+            | Answer::BroughtIn(_)
+            | Answer::Tidied(_)
+            | Answer::Committed
+            | Answer::CardDeleted(_)
+            | Answer::TakenBack(_)
+            | Answer::Requeued(_)
+            | Answer::TimingApplied,
+        )
+        | None => Err(crate::delivery_routes::unexpected()),
+    }
+}
+
+/// The 409 of a change to a card refused with `code`, `why` said as one sentence.
+pub(crate) fn card_refused(code: &str, why: String) -> Spec002ApiError {
+    let field = field_err("card_id", code, why.clone());
+    Spec002ApiError::conflict(why, vec![field])
+}
+
+/// The refusal code of a card the run holds, or that other cards wait for.
+pub(crate) const fn locked_code(locked: &CardLocked) -> &'static str {
+    match locked {
+        CardLocked::DependedOn(_) => "card_waited_for",
+        CardLocked::NotInBacklog(_) | CardLocked::Working | CardLocked::Chosen => "card_held",
+    }
+}
+
+/// One try of a card edit ([`change_card`]): an edit that changes the card is refused (409)
+/// while the run holds it ([`check_edit`] over `run`, the engine's state of a session whose run
+/// goes on); its dependency and folder checks and the owner route are worked out on `session`
+/// as read, and so is the card's new list of dependencies when `dependency` changes one of
+/// them; `Ok(None)` when its write met another write.
+pub(crate) async fn update_session_card_once(
     store: &WorkspaceStore,
     mut session: Session,
     card_id: &CardId,
-    req: UpdateSessionCardRequest,
+    mut req: UpdateSessionCardRequest,
+    dependency: Option<&CardDependencyEdit>,
+    run: Option<&SessionState>,
 ) -> Result<Option<Session>, Spec002ApiError> {
     let session_id = session.id.clone();
     let read = session.updated_at_utc_ms;
@@ -3260,18 +3590,7 @@ async fn update_session_card_once(
         )));
     };
 
-    if let Some(ref raw_title) = req.title
-        && raw_title.trim().is_empty()
-    {
-        return Err(Spec002ApiError::unprocessable(
-            "Card update validation failed",
-            vec![FieldValidationError {
-                field: "title".to_owned(),
-                code: "required".to_owned(),
-                message: "Card title must not be empty".to_owned(),
-            }],
-        ));
-    }
+    validate_card_update_text(&req)?;
 
     let Some(card_snapshot) = session.cards.get(card_idx).cloned() else {
         return Err(Spec002ApiError::not_found(format!(
@@ -3279,6 +3598,19 @@ async fn update_session_card_once(
         )));
     };
 
+    if let Some(change) = dependency {
+        let mut deps = card_snapshot.depends_on_codes.clone();
+        match change {
+            CardDependencyEdit::Add(code) if !deps.contains(code) => deps.push(code.clone()),
+            CardDependencyEdit::Add(_) => {}
+            CardDependencyEdit::Remove(code) if deps.contains(code) => deps.retain(|d| d != code),
+            CardDependencyEdit::Remove(code) => {
+                let why = format!("The card does not wait for '{code}'");
+                return Err(Spec002ApiError::not_found(why));
+            }
+        }
+        req.depends_on_codes = Some(deps);
+    }
     let deps_changed =
         (req.depends_on_codes.as_ref()).is_some_and(|d| *d != card_snapshot.depends_on_codes);
     let added: Vec<String> = (req.depends_on_codes.iter().flatten())
@@ -3286,28 +3618,12 @@ async fn update_session_card_once(
         .cloned()
         .collect();
 
-    if req.column == Some(BoardColumn::InProgress) {
-        let effective_deps = req
-            .depends_on_codes
-            .as_deref()
-            .unwrap_or(&card_snapshot.depends_on_codes);
-        let unfinished =
-            find_unfinished_dependencies(&session.cards, &card_snapshot.code, effective_deps);
-        if !unfinished.is_empty() {
-            let message = format!(
-                "Cannot move card '{}' to InProgress before unfinished dependencies are Done: {}",
-                card_snapshot.code,
-                unfinished.join(", ")
-            );
-            return Err(Spec002ApiError::conflict(
-                message.clone(),
-                vec![FieldValidationError {
-                    field: "depends_on_codes".to_owned(),
-                    code: "unfinished_dependencies".to_owned(),
-                    message,
-                }],
-            ));
-        }
+    // A card moves only when its work moves it, or when a person returns it (`/return`). The
+    // column it is in is accepted and changes nothing, so a whole card sent back still works.
+    if req.column.is_some_and(|c| c != card_snapshot.column) {
+        let why = "A card moves when its work moves it; you can return it to the Backlog";
+        let field = field_err("column", "moved_by_its_work", why);
+        return Err(Spec002ApiError::conflict(why, vec![field]));
     }
 
     if let Some(ref raw_folder_id) = req.folder_id {
@@ -3344,13 +3660,6 @@ async fn update_session_card_once(
             } else {
                 Some(trimmed.to_owned())
             };
-        }
-        if let Some(column) = req.column {
-            if column == BoardColumn::InProgress && card.column == BoardColumn::HumanReview {
-                card.sent_back_count = card.sent_back_count.saturating_add(1);
-                card.iteration = 1;
-            }
-            card.column = column;
         }
         if let Some(group_name) = req.group_name {
             let trimmed = group_name.trim();
@@ -3394,7 +3703,15 @@ async fn update_session_card_once(
         }
         card.updated_at_utc_ms = now;
     }
-    // Moving or closing a card leaves its owner as it is: only a new owner input is routed.
+    // A write that changes nothing on the card is no edit: the run may hold the card.
+    let edited = session.cards.get(card_idx).is_some_and(|c| {
+        let updated_at_utc_ms = card_snapshot.updated_at_utc_ms;
+        SessionCard {
+            updated_at_utc_ms,
+            ..c.clone()
+        } != card_snapshot
+    });
+    // An edit leaves the card's owner as it is: only a new owner input is routed.
     let owner_input_changed = session.cards.get(card_idx).is_some_and(|c| {
         (&c.tags, &c.assigned_agent_name, &c.folder_id)
             != (
@@ -3403,6 +3720,11 @@ async fn update_session_card_once(
                 &card_snapshot.folder_id,
             )
     });
+    // A dependency added on its own is checked before the groups, so that a cycle inside a
+    // linked group is named.
+    if deps_changed && dependency.is_some() {
+        check_card_dependencies(&session.cards, &added)?;
+    }
 
     let linked_folders =
         load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
@@ -3414,8 +3736,12 @@ async fn update_session_card_once(
     if owner_input_changed {
         route_cards(&mut session, &[&card_snapshot.code])?;
     }
-    if deps_changed {
+    if deps_changed && dependency.is_none() {
         check_card_dependencies(&session.cards, &added)?;
+    }
+    if edited {
+        let refused = |l: CardLocked| card_refused(locked_code(&l), l.to_string());
+        check_edit(&card_snapshot, run).map_err(refused)?;
     }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
@@ -3507,6 +3833,14 @@ pub(crate) fn card_routing(session: &Session) -> Option<CardRouting> {
         titles: titles.collect(),
         graph,
     })
+}
+
+/// The round limit of a new card of `session`: the loop of the first per-card step of the
+/// graph it runs ([`loop_limit`]), 1 with no such loop or no launch snapshot.
+pub(crate) fn card_round_limit(session: &Session) -> u32 {
+    let snap = session.launch_snapshot.as_ref();
+    let graph = snap.and_then(|s| Some((session_run_graph(s).ok()?, &s.flow.turns)));
+    graph.map_or(1, |(graph, steps)| loop_limit(&graph, steps))
 }
 
 /// The folder a card with no folder of its own is put in, resolved as
@@ -3674,12 +4008,12 @@ async fn add_card_dependency(
     Json(req): Json<AddCardDependencyRequest>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let code = req.prerequisite_code.trim().to_owned();
-    edit_card_dependencies(&state, id, card_id, |deps| {
-        if !deps.contains(&code) {
-            deps.push(code.clone());
-        }
-        Ok(vec![code.clone()])
-    })
+    Box::pin(edit_card_dependencies(
+        &state,
+        id,
+        card_id,
+        CardDependencyEdit::Add(code),
+    ))
     .await
 }
 
@@ -3688,59 +4022,51 @@ async fn remove_card_dependency(
     State(state): State<AppState>,
     AxumPath((id, card_id, code)): AxumPath<(String, String, String)>,
 ) -> Result<Json<Session>, Spec002ApiError> {
-    edit_card_dependencies(&state, id, card_id, |deps| {
-        let before = deps.len();
-        deps.retain(|d| *d != code);
-        if deps.len() == before {
-            let why = format!("The card does not wait for '{code}'");
-            return Err(Spec002ApiError::not_found(why));
-        }
-        Ok(Vec::new())
-    })
+    Box::pin(edit_card_dependencies(
+        &state,
+        id,
+        card_id,
+        CardDependencyEdit::Remove(code),
+    ))
     .await
 }
 
-/// Changes one card's dependencies with `edit`, which returns the codes it added, then refuses
-/// an unknown code or a cycle (422, checked before the linked groups so that a cycle inside a
-/// group is named) before the session is saved. Each try edits the session as read: a write
-/// that met another write is redone on the session read again ([`SessionTries`]).
+/// Saves one changed dependency as an edit of the card ([`change_card`]): the same rule, the
+/// new list built from the card as the write reads it, and an unknown code or a cycle refused
+/// (422, the cycle named also inside a linked group).
 async fn edit_card_dependencies(
     state: &AppState,
     id: String,
     card_id: String,
-    edit: impl Fn(&mut Vec<String>) -> Result<Vec<String>, Spec002ApiError>,
+    change: CardDependencyEdit,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id));
     let (store, session) = find_session_store_for_write(state, &session_id).await?;
-    let mut tries = SessionTries::new(&store, session);
-    let saved = loop {
-        let mut session = tries.next().await?;
-        let read = session.updated_at_utc_ms;
-        let now = now_utc_ms();
-        let Some(card) = session.cards.iter_mut().find(|c| c.id == card_id) else {
-            return Err(Spec002ApiError::not_found(format!(
-                "Card '{card_id}' not found in session '{session_id}'"
-            )));
-        };
-        let added = edit(&mut card.depends_on_codes)?;
-        card.updated_at_utc_ms = now;
-        // The cycle first: inside a linked group it is named, not answered as a group error.
-        check_card_dependencies(&session.cards, &added)?;
-        let linked_folders =
-            load_probed_project_folders(&store, session.project_id.as_ref(), now).await?;
-        validate_and_resolve_cards(
-            &mut session.cards,
-            session.folder_bindings.as_deref(),
-            &linked_folders,
-        )?;
-        session.updated_at_utc_ms = now;
-        if let Some(saved) = write_session(&store, &session, read).await? {
-            break saved;
-        }
+    let req = UpdateSessionCardRequest {
+        depends_on_codes: None,
+        title: None,
+        brief: None,
+        acceptance_criteria: None,
+        column: None,
+        group_name: None,
+        folder_id: None,
+        group_id: None,
+        tags: None,
+        assigned_agent_name: None,
+        size: None,
+        keep_unfinished_branch: None,
+        later: None,
+        preselected: None,
     };
-    let saved = refreshed_session(&store, &state.run_manager, saved).await;
-    wake_driver(state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Box::pin(change_card(
+        state,
+        &store,
+        session,
+        &card_id,
+        req,
+        Some(change),
+    ))
+    .await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -3787,7 +4113,9 @@ async fn delete_session_card(
                     Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
                 })?;
                 let saved = refreshed_session(&store, &state.run_manager, saved).await;
-                Ok(Json(with_stopped_by(&store, saved).await?))
+                Ok(Json(
+                    with_stopped_by(&store, &state.session_drivers, saved).await?,
+                ))
             }
             Some(Answer::CardDeleted(Err((code, why)))) => {
                 let field = field_err("card_id", code, why.clone());
@@ -3800,7 +4128,8 @@ async fn delete_session_card(
                 | Answer::Committed
                 | Answer::TakenBack(_)
                 | Answer::Requeued(_)
-                | Answer::TimingApplied,
+                | Answer::TimingApplied
+                | Answer::CardChanged(_),
             )
             | None => Err(crate::delivery_routes::unexpected()),
         };
@@ -3815,8 +4144,14 @@ async fn delete_session_card(
                 "Card '{card_id}' not found in session '{session_id}'"
             )));
         }
-        // No card is left waiting for the card that is gone.
-        remove_card(&mut session.cards, &card_id);
+        // The same rule as the driver's, with nothing held by a run.
+        let card = session.cards.iter().find(|card| card.id == card_id);
+        if let Some(card) = card
+            && let Err(locked) = check_delete(card, &session.cards, None)
+        {
+            return Err(card_refused(locked_code(&locked), locked.to_string()));
+        }
+        session.cards.retain(|card| card.id != card_id);
         recompute_status_preserving_explicit_pause(&mut session, false);
         session.updated_at_utc_ms = now_utc_ms();
         if let Some(saved) = write_session(&store, &session, read).await? {
@@ -3825,7 +4160,138 @@ async fn delete_session_card(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
+}
+
+/// A person returns the card to the Backlog, with an optional comment kept on its move. For a
+/// session with a flow its driver does it ([`SessionCommand::ReturnCard`]): the card's running
+/// work is cut and the round goes on without it. Without a flow only the board changes, under
+/// the same rule. A card the rule refuses (Done, or already on the Backlog) answers 409.
+async fn return_session_card(
+    State(state): State<AppState>,
+    AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
+    body: Option<Json<ReturnCardRequest>>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
+    let raw_comment = body.and_then(|Json(b)| b.comment);
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    let missing = || Spec002ApiError::not_found(format!("Card '{card_id}' not found"));
+    if !session.cards.iter().any(|card| card.id == card_id) {
+        return Err(missing());
+    }
+    if let Some(ref raw) = raw_comment {
+        check_card_text("comment", raw, MAX_CARD_COMMENT_CHARS)?;
+    }
+    let comment = raw_comment
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    let refused = |why: String| {
+        let field = field_err("card_id", "card_not_returned", why.clone());
+        Spec002ApiError::conflict(why, vec![field])
+    };
+    if session.launch_snapshot.is_some() {
+        let command = SessionCommand::ReturnCard {
+            card_id: card_id.clone(),
+            comment,
+        };
+        let runs = Arc::clone(&state.run_manager);
+        let drivers = &state.session_drivers;
+        let answers =
+            (drivers.ask(Arc::clone(&store), runs, session_id.clone(), vec![command])).await?;
+        match answers.into_iter().next() {
+            Some(Answer::Requeued(Ok(()))) => {}
+            Some(Answer::Requeued(Err((_, why)))) => return Err(refused(why)),
+            Some(
+                Answer::Delivered(_)
+                | Answer::BroughtIn(_)
+                | Answer::Tidied(_)
+                | Answer::Committed
+                | Answer::CardDeleted(_)
+                | Answer::TakenBack(_)
+                | Answer::TimingApplied
+                | Answer::CardChanged(_),
+            )
+            | None => return Err(crate::delivery_routes::unexpected()),
+        }
+    } else {
+        // No driver: the same rule, and the card with its `CardMoved` in one write. This repeats
+        // the body of the driver's `move_card`: the two change together.
+        let mut tries = SessionTries::new(&store, session);
+        loop {
+            let mut session = tries.next().await?;
+            let read = session.updated_at_utc_ms;
+            let card = session.cards.iter_mut().find(|c| c.id == card_id);
+            let card = card.ok_or_else(missing)?;
+            let from = card.column;
+            let reason = CardMoveReason::Returned;
+            let to = check_move(reason, Mover::Person, from).map_err(|r| refused(r.to_string()))?;
+            let now = now_utc_ms();
+            (
+                card.column,
+                card.column_entered_at_utc_ms,
+                card.updated_at_utc_ms,
+            ) = (to, Some(now), now);
+            recompute_status_preserving_explicit_pause(&mut session, false);
+            let event = SessionEvent::CardMoved {
+                card_id: card_id.clone(),
+                from,
+                to,
+                by: Actor::User,
+                previous_branch_head: None,
+                reason: Some(reason),
+                comment: comment.clone(),
+            };
+            let event = NewEvent::session(session_id.clone(), None, event);
+            match store
+                .db()
+                .update_session_logged(&session, read, vec![event])
+                .await
+            {
+                Err(DaemonError::Conflict { .. }) => {}
+                written => {
+                    written?.ok_or_else(missing)?;
+                    break;
+                }
+            }
+        }
+    }
+    let saved = store.db().get_session(&session_id, None).await?;
+    let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
+}
+
+/// Tries the merge of a card that a failed merge left in Blocked again, through the session's
+/// driver ([`SessionCommand::MergeCard`]), and answers the session once the merge was tried:
+/// the card is Done, or still Blocked with why on its turn. 409 when the card is not Blocked by
+/// a merge, or the session has no flow or has ended; 404 for an unknown card.
+async fn retry_card_merge(
+    State(state): State<AppState>,
+    AxumPath((id, card_id_raw)): AxumPath<(String, String)>,
+) -> Result<Json<Session>, Spec002ApiError> {
+    let (session_id, card_id) = (SessionId::new(id), CardId::new(card_id_raw));
+    let (store, session) = find_session_store_for_write(&state, &session_id).await?;
+    if !session.cards.iter().any(|card| card.id == card_id) {
+        return Err(Spec002ApiError::not_found(format!(
+            "Card '{card_id}' not found"
+        )));
+    }
+    if session.launch_snapshot.is_none() {
+        let why = "This session has no flow; nothing merges its cards.";
+        return Err(card_refused("not_blocked_by_merge", why.to_owned()));
+    }
+    let command = SessionCommand::MergeCard { card_id };
+    ask_card_change(&state, &store, &session_id, command).await?;
+    let saved = store.db().get_session(&session_id, None).await?;
+    let saved = saved.ok_or_else(|| Spec002ApiError::not_found("Session not found"))?;
+    let saved = refreshed_session(&store, &state.run_manager, saved).await;
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// Puts taken-back cards (one, some, or every one; an empty body means every one) from Done
@@ -3852,7 +4318,9 @@ async fn requeue_taken_back_cards(
             let saved = saved.ok_or_else(|| {
                 Spec002ApiError::not_found(format!("Session '{session_id}' not found"))
             })?;
-            Ok(Json(with_stopped_by(&store, saved).await?))
+            Ok(Json(
+                with_stopped_by(&store, &state.session_drivers, saved).await?,
+            ))
         }
         Some(Answer::Requeued(Err((code, why)))) => {
             Err(crate::delivery_routes::refused("card_ids", code, why))
@@ -3864,34 +4332,14 @@ async fn requeue_taken_back_cards(
             | Answer::Committed
             | Answer::CardDeleted(_)
             | Answer::TakenBack(_)
-            | Answer::TimingApplied,
+            | Answer::TimingApplied
+            | Answer::CardChanged(_),
         )
         | None => Err(crate::delivery_routes::unexpected()),
     }
 }
 
 // ─── STRUCTURED PM CARD SYNC & DEPENDENCY GUARDS ────────────────────────────
-
-fn find_unfinished_dependencies(
-    cards: &[SessionCard],
-    self_code: &str,
-    deps: &[String],
-) -> Vec<String> {
-    let mut unfinished = Vec::new();
-    for raw_dep in deps {
-        let dep_code = raw_dep.trim();
-        if dep_code.is_empty() || dep_code == self_code {
-            continue;
-        }
-        if let Some(dep_card) = cards.iter().find(|c| c.code == dep_code)
-            && dep_card.column != BoardColumn::Done
-            && !unfinished.iter().any(|existing| existing == dep_code)
-        {
-            unfinished.push(dep_code.to_owned());
-        }
-    }
-    unfinished
-}
 
 async fn resolve_flow_graph_for_lookup(state: &AppState, flow_id: &FlowId) -> Option<FlowGraph> {
     if let Ok(Some(graph)) = state.db.get_flow(flow_id).await {
@@ -3995,9 +4443,11 @@ async fn turn_declares_cards_contract(
 }
 
 /// Puts card drafts on the board the way a card sync does: a draft with the code of a card on
-/// the board updates that card, any other becomes a new Backlog card; the turn at `turn_idx`
-/// gets one Cards output that lists them. A new card without a code of its own gets the next
-/// code above `issued` ([`crate::db::WorkspaceDb::card_code_high`]).
+/// the board updates that card unless the run holds it ([`check_edit`] over `run`; a held card
+/// is left as it is), any other becomes a new Backlog card; the turn at `turn_idx` gets one
+/// Cards output that lists them. A new card without a code of its own gets the next code above
+/// `issued` ([`crate::db::WorkspaceDb::card_code_high`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_card_drafts(
     session: &mut Session,
     turn_idx: usize,
@@ -4006,8 +4456,10 @@ pub(crate) fn apply_card_drafts(
     linked_folders: &[LinkedFolder],
     now: i64,
     issued: u32,
+    run: Option<&SessionState>,
 ) -> Result<(), Spec002ApiError> {
     let session_id = session.id.clone();
+    validate_card_drafts_text(&drafts, false)?;
     let author_name = {
         let trimmed = author_name.trim();
         if trimmed.is_empty() {
@@ -4017,6 +4469,7 @@ pub(crate) fn apply_card_drafts(
         }
     };
 
+    let round_limit = card_round_limit(session);
     let mut synced_summaries: Vec<String> = Vec::with_capacity(drafts.len());
     let mut synced_codes: Vec<String> = Vec::with_capacity(drafts.len());
     let turn_round = session.turns.get(turn_idx).map_or(1, |t| t.round);
@@ -4058,21 +4511,8 @@ pub(crate) fn apply_card_drafts(
                 .iter_mut()
                 .find(|c| c.session_id == session_id && c.code == *target_code)
         {
-            if let Some(ref next_fid) = cleaned_folder_id
-                && existing.column != BoardColumn::Backlog
-                && existing.folder_id.as_deref() != Some(next_fid.as_str())
-            {
-                return Err(Spec002ApiError::unprocessable(
-                    "Card folder_id cannot be changed outside Backlog",
-                    vec![FieldValidationError {
-                        field: "folder_id".to_owned(),
-                        code: "folder_locked_outside_backlog".to_owned(),
-                        message: format!(
-                            "Cannot change folder_id on card '{}' once it has moved out of Backlog",
-                            existing.code
-                        ),
-                    }],
-                ));
+            if check_edit(existing, run).is_err() {
+                continue;
             }
             existing.title = trimmed_title.clone();
             existing.brief = draft.brief;
@@ -4106,6 +4546,7 @@ pub(crate) fn apply_card_drafts(
 
         session.cards.push(SessionCard {
             owner_tag: None,
+            column_entered_at_utc_ms: None,
             keep_unfinished_branch: None,
             taken_back_delivery_id: None,
             later: draft.later,
@@ -4129,7 +4570,7 @@ pub(crate) fn apply_card_drafts(
             author_name: author_name.clone(),
             round: turn_round,
             iteration: 1,
-            max_iterations: 3,
+            max_iterations: round_limit,
             size: draft.size.unwrap_or_default(),
             branch_name: None,
             commits_count: 0,
@@ -4139,6 +4580,11 @@ pub(crate) fn apply_card_drafts(
             total_tokens: 0,
             updated_at_utc_ms: now,
             stopped_by: None,
+            conflict_retry_used: None,
+            folder_commits: None,
+            kind: None,
+            related_card_ids: None,
+            chosen_for_round: None,
         });
     }
 
@@ -4202,7 +4648,9 @@ async fn sync_turn_cards(
     };
     let saved = refreshed_session(&store, &state.run_manager, saved).await;
     wake_driver(&state, &store, &session_id).await;
-    Ok(Json(with_stopped_by(&store, saved).await?))
+    Ok(Json(
+        with_stopped_by(&store, &state.session_drivers, saved).await?,
+    ))
 }
 
 /// One try of [`sync_turn_cards`]: the drafts are applied to `session` as read; `Ok(None)` when
@@ -4235,27 +4683,13 @@ async fn sync_turn_cards_once(
         ));
     }
 
-    let mut errors = Vec::new();
-    for (idx, draft) in req.cards.iter().enumerate() {
-        if draft.title.trim().is_empty() {
-            errors.push(FieldValidationError {
-                field: format!("cards.{idx}.title"),
-                code: "required".to_owned(),
-                message: "Card title must not be empty".to_owned(),
-            });
-        }
-    }
-    if !errors.is_empty() {
-        return Err(Spec002ApiError::unprocessable(
-            "Card sync validation failed",
-            errors,
-        ));
-    }
+    validate_card_drafts_text(&req.cards, true)?;
 
     let now = now_utc_ms();
     let linked_folders =
         load_probed_project_folders(store, session.project_id.as_ref(), now).await?;
     let issued = store.db().card_code_high(&session_id).await?;
+    // No engine state here: a card the run moved on from the Backlog is left as it is.
     apply_card_drafts(
         &mut session,
         turn_idx,
@@ -4264,6 +4698,7 @@ async fn sync_turn_cards_once(
         &linked_folders,
         now,
         issued,
+        None,
     )?;
 
     recompute_status_preserving_explicit_pause(&mut session, false);
@@ -5123,7 +5558,7 @@ async fn revise_session_spec(
     wake_driver(&state, &store, &session_id).await;
 
     Ok(Json(ReviseSessionSpecResponse {
-        session: with_stopped_by(&store, saved).await?,
+        session: with_stopped_by(&store, &state.session_drivers, saved).await?,
         spec_version: Some(next_spec_version),
         reset_turn_id: plan.reset_turn_id,
         reopened_turn_ids: plan.reopened_turn_ids,

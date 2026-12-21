@@ -18,6 +18,7 @@ use flow_contracts::{
     WorkspacePaths, is_safe_relative_path,
 };
 use flow_engine::{FolderPreflightFacts, normalize_spec_doc_path};
+use flow_git_cas::worktree::ensure_workspace_git_exclude;
 use tokio::{fs::OpenOptions, io::AsyncWriteExt, process::Command};
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -206,6 +207,22 @@ pub async fn inspect_folder_for_field(
     })
 }
 
+/// Like [`inspect_folder`], but probes write capability inside `<workspace>/.prometheon/`
+/// (kept out of Git status by `.git/info/exclude`) so the workspace root stays untouched.
+pub async fn inspect_workspace_folder(
+    raw_path: &Path,
+) -> Result<FolderInspection, FieldValidationError> {
+    let (canonical_path, metadata) = validate_directory_path(raw_path, "root_path").await?;
+    let is_writable_on_disk = probe_workspace_writable(&canonical_path, &metadata).await;
+    let git_branch = detect_git_branch(&canonical_path).await;
+
+    Ok(FolderInspection {
+        canonical_path,
+        is_writable_on_disk,
+        git_branch,
+    })
+}
+
 /// Read-only equivalent of [`inspect_folder_for_field`] for GET routes: writes no probe file
 /// and spawns no subprocesses.
 pub async fn inspect_folder_readonly_for_field(
@@ -356,8 +373,64 @@ pub fn list_branches_readonly(dir: &Path) -> Vec<String> {
     branches.into_iter().collect()
 }
 
+/// The full commit id the local branch `branch` points at (its loose ref, else its line of
+/// `packed-refs`), via pure `std::fs` (zero subprocesses); `None` when it does not exist.
+#[must_use]
+pub fn branch_head_readonly(dir: &Path, branch: &str) -> Option<String> {
+    let dirs = resolve_git_dirs_readonly(dir)?;
+    let full = format!("refs/heads/{branch}");
+    let loose = (is_safe_relative_path(branch) && !branch.contains(".."))
+        .then(|| std::fs::read_to_string(dirs.common_dir.join(&full)).ok())
+        .flatten();
+    let packed = || {
+        let packed = std::fs::read_to_string(dirs.common_dir.join("packed-refs")).ok()?;
+        let line = packed
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(&full))?;
+        line.split_whitespace().next().map(str::to_owned)
+    };
+    let id = loose.map(|s| s.trim().to_owned()).or_else(packed)?;
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+/// Whether the repository of `dir` stores its refs as a reftable, which
+/// [`branch_head_readonly`] cannot read (zero subprocesses).
+#[must_use]
+pub fn refs_are_reftable(dir: &Path) -> bool {
+    resolve_git_dirs_readonly(dir).is_some_and(|dirs| dirs.common_dir.join("reftable").is_dir())
+}
+
 /// Refreshes `(is_writable_on_disk, git_branch, is_git_repo, link_status)` on `folder`.
 pub async fn probe_existing_folder(folder: &mut LinkedFolder, live: bool) {
+    probe_existing_folder_with(folder, live, false).await;
+}
+
+async fn same_resolved_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(ca), Ok(cb)) = (
+        tokio::fs::canonicalize(a).await,
+        tokio::fs::canonicalize(b).await,
+    ) else {
+        return false;
+    };
+    ca == cb
+}
+
+/// Refreshes `(is_writable_on_disk, git_branch, is_git_repo, link_status)` on a project's linked
+/// folder when a run starts: only the workspace root itself (compared after path resolution) is
+/// write-probed inside its own `<workspace>/.prometheon/`; every other linked folder is probed
+/// read-only so a run's start writes nothing into non-root folders.
+pub async fn probe_existing_workspace_folder(folder: &mut LinkedFolder, workspace_root: &Path) {
+    if same_resolved_path(&folder.path, workspace_root).await {
+        probe_existing_folder_with(folder, true, true).await;
+    } else {
+        probe_existing_folder(folder, false).await;
+    }
+}
+
+async fn probe_existing_folder_with(folder: &mut LinkedFolder, live: bool, in_workspace_dir: bool) {
     let Some(meta) = tokio::fs::metadata(&folder.path)
         .await
         .ok()
@@ -371,11 +444,14 @@ pub async fn probe_existing_folder(folder: &mut LinkedFolder, live: bool) {
         ) = (false, None, Some(false), Some(FolderLinkStatus::NotFound));
         return;
     };
-    let writable = if live {
-        probe_directory_writable(&folder.path, &meta).await
-    } else {
-        is_path_writable_readonly(&folder.path, &meta)
-    };
+    let writable =
+        if !live || (in_workspace_dir && matches!(folder.access, FolderAccessMode::ReadOnly)) {
+            is_path_writable_readonly(&folder.path, &meta)
+        } else if in_workspace_dir {
+            probe_workspace_writable(&folder.path, &meta).await
+        } else {
+            probe_directory_writable(&folder.path, &meta).await
+        };
     let is_git = detect_git_repo_readonly(&folder.path);
     let branch = if !is_git {
         None
@@ -577,19 +653,38 @@ pub async fn probe_existing_folder_status(path: &Path) -> (bool, Option<String>)
     (is_writable, git_branch)
 }
 
-/// Probes whether `dir` can be written to by the current OS user without leaving any files behind.
-async fn probe_directory_writable(dir: &Path, metadata: &Metadata) -> bool {
+fn has_write_mode_bit(metadata: &Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if (metadata.permissions().mode() & 0o222) == 0 {
-            return false;
-        }
+        (metadata.permissions().mode() & 0o222) != 0
     }
 
     #[cfg(not(unix))]
     {
         let _ = metadata;
+        true
+    }
+}
+
+fn is_workspace_root_writable(workspace_root: &Path, root_metadata: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        has_write_mode_bit(root_metadata)
+            && rustix::fs::access(workspace_root, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (workspace_root, root_metadata);
+        true
+    }
+}
+
+/// Creates a uniquely named probe file inside `dir` and returns its path when writable.
+async fn create_write_probe_in(dir: &Path, metadata: &Metadata) -> Option<PathBuf> {
+    if !has_write_mode_bit(metadata) {
+        return None;
     }
 
     let probe_path = dir.join(format!(".prometheon_write_probe_{}", uuid::Uuid::new_v4()));
@@ -601,17 +696,77 @@ async fn probe_directory_writable(dir: &Path, metadata: &Metadata) -> bool {
     {
         Ok(file) => {
             drop(file);
-            if let Err(err) = tokio::fs::remove_file(&probe_path).await {
-                tracing::warn!(
-                    path = %probe_path.display(),
-                    error = %err,
-                    "failed to remove temporary write-probe file"
-                );
-            }
-            true
+            Some(probe_path)
         }
-        Err(_) => false,
+        Err(_) => None,
     }
+}
+
+async fn remove_write_probe(probe_path: &Path) {
+    if let Err(err) = tokio::fs::remove_file(probe_path).await {
+        tracing::warn!(
+            path = %probe_path.display(),
+            error = %err,
+            "failed to remove temporary write-probe file"
+        );
+    }
+}
+
+/// Probes whether `dir` can be written to by the current OS user without leaving any files behind.
+async fn probe_directory_writable(dir: &Path, metadata: &Metadata) -> bool {
+    let Some(probe_path) = create_write_probe_in(dir, metadata).await else {
+        return false;
+    };
+    remove_write_probe(&probe_path).await;
+    true
+}
+
+/// Creates a write-probe file inside `<workspace>/.prometheon/` (excluding `.prometheon/` via
+/// `.git/info/exclude` first) and returns its path, keeping the workspace root untouched.
+async fn create_workspace_write_probe(
+    workspace_root: &Path,
+    root_metadata: &Metadata,
+) -> Option<PathBuf> {
+    if !is_workspace_root_writable(workspace_root, root_metadata) {
+        return None;
+    }
+
+    let workspace = WorkspacePaths::of(workspace_root);
+    let probe_dir = &workspace.root;
+    match tokio::fs::symlink_metadata(probe_dir).await {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return None,
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+
+    if ensure_workspace_git_exclude(&workspace.workspace_root)
+        .await
+        .is_err()
+    {
+        return None;
+    }
+    if tokio::fs::create_dir_all(probe_dir).await.is_err() {
+        return None;
+    }
+    let Ok(probe_meta) = tokio::fs::symlink_metadata(probe_dir).await else {
+        return None;
+    };
+    if probe_meta.file_type().is_symlink() || !probe_meta.is_dir() {
+        return None;
+    }
+
+    create_write_probe_in(probe_dir, &probe_meta).await
+}
+
+/// Probes whether a run workspace is writable via `<workspace>/.prometheon/` without creating
+/// any file in the workspace root.
+async fn probe_workspace_writable(workspace_root: &Path, root_metadata: &Metadata) -> bool {
+    let Some(probe_path) = create_workspace_write_probe(workspace_root, root_metadata).await else {
+        return false;
+    };
+    remove_write_probe(&probe_path).await;
+    true
 }
 
 /// Detects the current Git branch for `dir` via `git -C <dir> rev-parse --abbrev-ref HEAD`.
@@ -887,6 +1042,173 @@ mod tests {
             1,
             "no temporary files should remain in docs/"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn workspace_write_probe_stays_inside_prometheon_dir_even_when_kept()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let canonical = tokio::fs::canonicalize(tmp.path()).await?;
+        run_git(&canonical, &["init"]).await?;
+        let meta = tokio::fs::metadata(&canonical).await?;
+
+        // Skip removal so the probe file stays on disk while we inspect root and Git status.
+        let probe_path = create_workspace_write_probe(&canonical, &meta)
+            .await
+            .ok_or("expected workspace probe file to be created")?;
+        let workspace = WorkspacePaths::of(&canonical);
+        assert_eq!(probe_path.parent(), Some(workspace.root.as_path()));
+        assert!(probe_path.is_file());
+
+        let root_names: Vec<String> = std::fs::read_dir(&canonical)?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !root_names
+                .iter()
+                .any(|name| name.starts_with(".prometheon_write_probe_")),
+            "workspace root must never contain a probe file: {root_names:?}"
+        );
+
+        let mut status_cmd = Command::new("git");
+        status_cmd
+            .arg("-C")
+            .arg(&canonical)
+            .args(["status", "--porcelain", "-uall"])
+            .stdin(Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0");
+        for key in ISOLATED_GIT_ENV_KEYS {
+            status_cmd.env_remove(key);
+        }
+        let status_out = status_cmd.output().await?;
+        assert!(status_out.status.success());
+        assert!(
+            String::from_utf8_lossy(&status_out.stdout)
+                .trim()
+                .is_empty(),
+            "held probe file must stay hidden from git status, got: {}",
+            String::from_utf8_lossy(&status_out.stdout)
+        );
+
+        remove_write_probe(&probe_path).await;
+        assert!(!probe_path.exists());
+
+        let inspected = inspect_workspace_folder(&canonical)
+            .await
+            .map_err(|err| err.message)?;
+        assert!(inspected.is_writable_on_disk);
+        let store_entries: Vec<_> =
+            std::fs::read_dir(&workspace.root)?.collect::<Result<Vec<_>, _>>()?;
+        assert!(
+            store_entries.is_empty(),
+            "workspace probe must clean up its file inside .prometheon/"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // Read-only .prometheon/ reports unwritable even while the root is writable.
+            std::fs::set_permissions(&workspace.root, std::fs::Permissions::from_mode(0o555))?;
+            let ro_store = inspect_workspace_folder(&canonical).await;
+            std::fs::set_permissions(&workspace.root, std::fs::Permissions::from_mode(0o755))?;
+            assert!(!ro_store.map_err(|err| err.message)?.is_writable_on_disk);
+
+            // Read-only workspace root reports unwritable even when .prometheon/ already exists.
+            std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o555))?;
+            let ro_root = inspect_workspace_folder(&canonical).await;
+            std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o755))?;
+            assert!(!ro_root.map_err(|err| err.message)?.is_writable_on_disk);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn probe_existing_workspace_folder_writes_only_in_root()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let base = tokio::fs::canonicalize(tmp.path()).await?;
+        let (ws, extra_git, extra_plain) = (
+            base.join("ws"),
+            base.join("extra_git"),
+            base.join("extra_plain"),
+        );
+        for dir in [&ws, &extra_git, &extra_plain] {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        run_git(&ws, &["init", "-b", "main"]).await?;
+        run_git(&extra_git, &["init", "-b", "develop"]).await?;
+        let exclude = extra_git.join(".git/info/exclude");
+        let before_exclude = tokio::fs::read(&exclude).await?;
+
+        let folder = |id: &str, path: PathBuf| LinkedFolder {
+            id: id.to_owned(),
+            path,
+            label: id.to_owned(),
+            is_primary_output: false,
+            access: FolderAccessMode::ReadWrite,
+            is_writable_on_disk: false,
+            git_branch: None,
+            description: String::new(),
+            default_target_branch: None,
+            check_command: None,
+            hooks_enabled: None,
+            allow_submodule_commits: None,
+            ignored_files_to_copy: None,
+            is_git_repo: None,
+            link_status: None,
+        };
+        let mut cases = [
+            // Non-canonical root path still resolves to `ws`.
+            (
+                folder("root", ws.join(".")),
+                true,
+                Some("main"),
+                FolderLinkStatus::Ready,
+                true,
+            ),
+            (
+                folder("git", extra_git.clone()),
+                true,
+                Some("develop"),
+                FolderLinkStatus::Ready,
+                false,
+            ),
+            (
+                folder("plain", extra_plain.clone()),
+                false,
+                None,
+                FolderLinkStatus::NonGit,
+                false,
+            ),
+        ];
+        for (f, is_git, branch, status, is_root) in &mut cases {
+            probe_existing_workspace_folder(f, &ws).await;
+            assert!(f.is_writable_on_disk);
+            assert_eq!(f.is_git_repo, Some(*is_git));
+            assert_eq!(f.git_branch.as_deref(), *branch);
+            assert_eq!(f.link_status, Some(*status));
+            assert_eq!(WorkspacePaths::of(&f.path).root.exists(), *is_root);
+        }
+        assert_eq!(tokio::fs::read(&exclude).await?, before_exclude);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = base.join("ro_non_root");
+            tokio::fs::create_dir_all(&ro).await?;
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555))?;
+            let mut f = folder("ro", ro.clone());
+            probe_existing_workspace_folder(&mut f, &ws).await;
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755))?;
+            assert!(!f.is_writable_on_disk);
+            assert_eq!(f.link_status, Some(FolderLinkStatus::NotWritable));
+            assert!(!ro.join(".prometheon").exists());
+        }
         Ok(())
     }
 }

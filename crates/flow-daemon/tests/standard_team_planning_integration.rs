@@ -514,11 +514,11 @@ async fn waves(d: &RunningDaemon, sid: &str) -> TestResult<(Value, Vec<Vec<Strin
 /// `GET .../routes` resolves to the backend developer, and `frontend` to the frontend developer.
 /// When the per-card step starts on the selection, the round team names who works on which card.
 ///
-/// Part c pins TODAY's behaviour of talk lines: a step's run keeps only the talk lines whose two
-/// ends run in it. The architect's question to the PM (talk line `talk-sf-architect-pm`, both in
-/// Spec) is answered and recorded; its question to the backend developer (talk line
-/// `talk-sf-architect-backend`, whose other end runs in Implementation) is refused with the
-/// product's text, which names only the peer the Spec run offers.
+/// Part c checks talk lines across both peers of the step and cross-step answer-only peers:
+/// the architect's question to the PM (talk line `talk-sf-architect-pm`, both in Spec) and its
+/// question to the backend developer (talk line `talk-sf-architect-backend`, answered as an
+/// answer-only peer outside the Spec graph) are both answered and recorded, while the Spec
+/// run's node list holds no backend developer node.
 #[tokio::test]
 async fn the_team_specs_plans_to_the_named_size_and_starts_the_round_the_person_selects()
 -> TestResult {
@@ -541,11 +541,16 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     assert_eq!(shown, ["select_items"], "{:?}", activity(&s));
 
     // Spec: the PM and then the architect wrote, the checker rejected, they revised (the PM
-    // first again), it approved. In each of the two runs the PM is invoked once more while the
-    // architect works: to answer the architect's question.
+    // first again), it approved. In each of the two runs the PM and the backend developer are
+    // invoked while the architect works: to answer the architect's questions.
     let spec = turn(&s, "turn_1_spec")?;
     assert_eq!(spec.status, TurnStatus::Done);
-    let run = ["agent-pm-spec", "agent-architect", "agent-pm-spec"];
+    let run = [
+        "agent-pm-spec",
+        "agent-architect",
+        "agent-pm-spec",
+        "agent-backend-dev",
+    ];
     let wrote = invoked(d, &step_runs(&log, &spec.id)).await?;
     assert_eq!(wrote, [run, run].concat());
     let checks = spec.spec_checks.clone().unwrap_or_default();
@@ -727,21 +732,29 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     assert_eq!(before, [&json!("select_items")], "{gates:?}");
     assert_eq!(gates.first().map(|(k, _)| k), Some(&json!("select_items")));
 
-    // Part c: the in-step question is answered and recorded (once per architect run: it wrote,
-    // then revised); the question across steps is refused and never becomes a conversation.
+    // Part c: both the in-step question and the cross-step answer-only question are answered and
+    // recorded (once per architect run: it wrote, then revised), without scheduling the backend
+    // developer as a node of the Spec run.
     let talks = get(d, &format!("/api/conversations?session_id={sid}")).await?;
-    let lines: Vec<[&str; 4]> = (talks["conversations"].as_array().into_iter().flatten())
+    let mut lines: Vec<[&str; 4]> = (talks["conversations"].as_array().into_iter().flatten())
         .map(|c| {
             ["talk_line_id", "step_id", "from_node", "to_node"].map(|k| c[k].as_str().unwrap_or(""))
         })
         .collect();
+    lines.sort_unstable();
     let in_spec = [
         "talk-sf-architect-pm",
         "turn_1_spec",
         "agent-architect",
         "agent-pm-spec",
     ];
-    assert_eq!(lines, [in_spec, in_spec]);
+    let cross_dev = [
+        "talk-sf-architect-backend",
+        "turn_1_spec",
+        "agent-architect",
+        "agent-backend-dev",
+    ];
+    assert_eq!(lines, [cross_dev, cross_dev, in_spec, in_spec]);
     let said: Vec<(&str, &str)> = (talks["messages"].as_array().into_iter().flatten())
         .map(|m| {
             (
@@ -756,13 +769,24 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
             ("question", QUESTION),
             ("answer", ANSWER),
             ("question", QUESTION),
-            ("answer", ANSWER)
+            ("answer", ANSWER),
+            ("question", QUESTION),
+            ("answer", ANSWER),
+            ("question", QUESTION),
+            ("answer", ANSWER),
         ]
     );
     let run = talks["conversations"][0]["run_id"]
         .as_str()
         .ok_or("no run id")?;
     let details = get(d, &format!("/api/runs/{run}")).await?;
+    let spec_nodes: Vec<&str> = (details["nodes"].as_array().into_iter().flatten())
+        .filter_map(|n| n["node_id"].as_str())
+        .collect();
+    assert!(
+        !spec_nodes.contains(&"agent-backend-dev"),
+        "answer-only peer must not be in Spec run nodes: {spec_nodes:?}"
+    );
     let architect = (details["nodes"].as_array().into_iter().flatten())
         .find(|n| n["node_id"] == "agent-architect")
         .and_then(|n| n["outputs"]["result"]["Json"]["result"].as_str())
@@ -772,7 +796,7 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
         reported,
         [
             format!("Answered by agent-pm-spec: {ANSWER}"),
-            "Refused for agent-backend-dev: You cannot consult agent-backend-dev. You can consult: agent-pm-spec.".to_owned(),
+            format!("Answered by agent-backend-dev: {ANSWER}"),
         ]
     );
     Ok(())
@@ -852,8 +876,8 @@ async fn build_the_persons_cards(d: &RunningDaemon, project: &Value, ws: &Path) 
     let sid = launch(d, project, json!({"cards_by": "user"})).await?;
     let a = add_card(d, &sid, "A", &[]).await?;
     let b = add_card(d, &sid, "B", &["A"]).await?;
-    let (s, shown) = wait_for(d, &sid, "the end of Implementation", |s, _| {
-        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::Done)
+    let (s, shown) = wait_for(d, &sid, "wave one to reach Review", |s, _| {
+        turn(s, "turn_4_assets").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
     })
     .await?;
     assert_eq!(turn(&s, "turn_1_spec")?.status, TurnStatus::Done);

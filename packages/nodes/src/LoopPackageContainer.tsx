@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  describeLoopEndCondition,
 } from '@prometheon/contracts';
 import type {
   DataPredicate,
@@ -229,12 +230,14 @@ export function LoopPackageContainer(
 
   const policy =
     'LoopController' in node.kind ? node.kind.LoopController.policy : null;
+  const endCondition =
+    policy !== null ? describeLoopEndCondition(policy) : null;
   const stepCount = sanitizeStepCount(packagedStepCount);
   const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
   const loopMemberCount = loopMemberIds.length;
 
   const activeBreakGuards: string[] = [];
-  if (policy !== null) {
+  if (policy !== null && endCondition !== null) {
     activeBreakGuards.push(`${String(policy.max_iterations)} rounds`);
     if (
       policy.max_duration_ms !== null &&
@@ -249,10 +252,8 @@ export function LoopPackageContainer(
     ) {
       activeBreakGuards.push('token cap');
     }
-    if (policy.until_data.length > 0) {
-      activeBreakGuards.push(
-        `${String(policy.until_data.length)} predicate${policy.until_data.length === 1 ? '' : 's'}`,
-      );
+    if (endCondition.count > 0) {
+      activeBreakGuards.push(endCondition.text);
     }
     if (policy.break_on_quota_warning) {
       activeBreakGuards.push('quota');
@@ -293,7 +294,7 @@ export function LoopPackageContainer(
         )
       : 0;
 
-  const predicateCount = policy !== null ? policy.until_data.length : 0;
+  const predicateCount = endCondition !== null ? endCondition.count : 0;
   const firstPredicate = policy !== null ? policy.until_data[0] : undefined;
   const timeoutText =
     policy !== null &&
@@ -502,6 +503,10 @@ export function LoopPackageContainer(
               {firstPredicate !== undefined ? (
                 <span data-testid={`loop-predicate-preview-${node.id}`}>
                   {formatPredicateSummary(firstPredicate)}
+                </span>
+              ) : endCondition !== null && endCondition.hasExitWhen ? (
+                <span data-testid={`loop-predicate-preview-${node.id}`}>
+                  {endCondition.text}
                 </span>
               ) : null}
             </>

@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::{
-    CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId, DeliveryOutcome,
-    OutputContract, ProjectSettings, SessionId, is_safe_relative_path,
+    Blake3Hash, CardId, CommitAuthorMode, ContractError, ContractResult, DeliveryId,
+    DeliveryOutcome, OutputContract, ProjectSettings, SessionId, SpecDiffLine,
+    is_safe_relative_path,
 };
 
 /// Every branch the app creates starts with this. Tidy-up never deletes any other branch.
@@ -242,6 +243,81 @@ pub struct DiffSummary {
     pub files: Vec<DiffFileStat>,
     pub insertions: u32,
     pub deletions: u32,
+}
+
+/// A card's change as the review screen reads it: the totals and one entry per file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardDiffResponse {
+    pub base_sha: String,
+    pub head_sha: String,
+    /// `base_sha` is the commit the card's last review saw, not the commit the card started from.
+    pub since_last_review: bool,
+    /// The card's worktree is gone (merged or tidied up), so this was read from the diff saved
+    /// as an artifact rather than from Git.
+    pub from_saved_artifact: bool,
+    pub summary: DiffSummary,
+    pub files: Vec<CardDiffFile>,
+}
+
+/// One file of a [`CardDiffResponse`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardDiffFile {
+    pub path: String,
+    /// The path before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    pub status: DiffFileStatus,
+    pub insertions: u32,
+    pub deletions: u32,
+    pub is_binary: bool,
+    pub is_image: bool,
+    /// A lock file, a generated file or a patch too large to show: its hunks are left out until
+    /// the user asks for them.
+    pub is_large_or_generated: bool,
+    /// BLAKE3 of the file's patch text (of a binary file, of its old and new blob ids); a viewed
+    /// mark holds only while the patch is the same.
+    pub patch_hash: Blake3Hash,
+    /// The user marked this path viewed when its patch had this same `patch_hash`.
+    pub viewed: bool,
+    /// Absent for a binary file and for a file whose hunks are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunks: Option<Vec<DiffHunk>>,
+}
+
+/// One hunk of a file's patch, as in its `@@ -old_start,old_lines +new_start,new_lines @@` header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DiffHunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub header: String,
+    pub lines: Vec<SpecDiffLine>,
+}
+
+/// The unchanged lines of a file around a hunk, read when the user asks to see more lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DiffLinesResponse {
+    pub path: String,
+    /// The 1-based line number of the first entry of `lines`, counted in the file at the head
+    /// commit; every entry carries its own `new_line`.
+    pub start_line: u32,
+    pub lines: Vec<SpecDiffLine>,
+}
+
+/// Marks files of a card's diff as viewed or not viewed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateViewedFilesRequest {
+    pub files: Vec<ViewedFile>,
+}
+
+/// One file of an [`UpdateViewedFilesRequest`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ViewedFile {
+    pub path: String,
+    /// The patch the user saw, so a mark does not survive a changed patch.
+    pub patch_hash: Blake3Hash,
+    pub viewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -815,5 +891,76 @@ mod tests {
         for (contracts, expected) in cases {
             assert_eq!(documents_of_record_paths(&contracts), expected);
         }
+    }
+
+    #[test]
+    fn card_diff_response_round_trips_renamed_binary_and_hunked_files()
+    -> Result<(), serde_json::Error> {
+        use crate::SpecDiffLineKind;
+        let line = |kind, text: &str, old_line, new_line| SpecDiffLine {
+            kind,
+            text: text.to_owned(),
+            old_line,
+            new_line,
+        };
+        let file = |path: &str, status, hash: &str| CardDiffFile {
+            path: path.to_owned(),
+            old_path: None,
+            status,
+            insertions: 0,
+            deletions: 0,
+            is_binary: false,
+            is_image: false,
+            is_large_or_generated: false,
+            patch_hash: Blake3Hash::new(hash),
+            viewed: false,
+            hunks: None,
+        };
+        let renamed = CardDiffFile {
+            old_path: Some("src/old.rs".to_owned()),
+            viewed: true,
+            ..file("src/new.rs", DiffFileStatus::Renamed, "h1")
+        };
+        let binary = CardDiffFile {
+            is_binary: true,
+            is_image: true,
+            ..file("logo.png", DiffFileStatus::Added, "h2")
+        };
+        let hunked = CardDiffFile {
+            insertions: 1,
+            deletions: 1,
+            hunks: Some(vec![DiffHunk {
+                old_start: 3,
+                old_lines: 2,
+                new_start: 3,
+                new_lines: 2,
+                header: "@@ -3,2 +3,2 @@ fn main()".to_owned(),
+                lines: vec![
+                    line(SpecDiffLineKind::Context, "let a = 1;", Some(3), Some(3)),
+                    line(SpecDiffLineKind::Removed, "let b = 2;", Some(4), None),
+                    line(SpecDiffLineKind::Added, "let b = 3;", None, Some(4)),
+                ],
+            }]),
+            ..file("src/lib.rs", DiffFileStatus::Modified, "h3")
+        };
+        let response = CardDiffResponse {
+            base_sha: "a1".to_owned(),
+            head_sha: "b2".to_owned(),
+            since_last_review: false,
+            from_saved_artifact: true,
+            summary: DiffSummary::default(),
+            files: vec![renamed, binary, hunked],
+        };
+        let wire = round_trip(&response)?;
+        assert_eq!(wire["files"][0]["old_path"], json!("src/old.rs"));
+        assert_eq!(wire["files"][0]["status"], json!("renamed"));
+        assert!(wire["files"][1].get("hunks").is_none());
+        assert!(wire["files"][1].get("old_path").is_none());
+        assert_eq!(
+            wire["files"][2]["hunks"][0]["lines"][1]["kind"],
+            json!("removed")
+        );
+        assert_eq!(wire["files"][2]["patch_hash"], json!("h3"));
+        Ok(())
     }
 }

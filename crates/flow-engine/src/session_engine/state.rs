@@ -8,12 +8,15 @@ use std::{
 };
 
 use flow_contracts::{
-    BoardColumn, CardId, FindingSeverity, FlowTurnDef, FlowValue, OutputFinding, OutputKind,
-    OutputValidationRecord, StepMode, TurnId,
+    BoardColumn, CardId, CardKind, FindingSeverity, FlowGraph, FlowTurnDef, FlowValue, GateKind,
+    OutputFinding, OutputKind, OutputValidationRecord, StepId, StepMode, TurnId,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
-use super::gates::{EngineGate, GateConflictError, apply_gate_decision};
+use super::{
+    gates::{EngineGate, GateConflictError, apply_gate_decision},
+    integration::{IntegrationEnd, all_settled, integration_due, integration_step},
+};
 use crate::output_checks::{RepairDecision, decide_repair, verdict_approval};
 
 /// One attempt at one unit of a turn's work: the checkpoint key without its session.
@@ -74,6 +77,14 @@ impl PlannedTurn {
     pub fn reviews(&self) -> bool {
         self.step.output_kind == Some(OutputKind::Verdict)
     }
+
+    /// Whether the step holds each card at a review gate of its own: a per-card step that
+    /// declares `gate: approve_card`.
+    #[must_use]
+    pub fn gates_cards(&self) -> bool {
+        self.per_card()
+            && (self.step.gate.as_ref()).is_some_and(|g| g.kind == GateKind::ApproveCard)
+    }
 }
 
 /// What the engine knows of one board card.
@@ -85,6 +96,8 @@ pub struct EngineCard {
     pub column: BoardColumn,
     /// Whether the user picked this card for the session's per-card steps.
     pub selected: bool,
+    /// What kind of card this is (`Work` by default).
+    pub kind: CardKind,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +125,15 @@ pub struct SessionState {
     /// A `Completed` session went on again to fix a delivery conflict: nothing runs in the
     /// round it was given until its selection gate is decided again.
     pub reopened: Option<Reopened>,
+    /// The cards a person returned to the Backlog in this round: the round goes on without
+    /// them (none is started again in it) and a later round may take them up.
+    pub returned: BTreeSet<CardId>,
+    /// The turn of this flow's integration step (found by shape), when the flow has one.
+    pub integration_turn: Option<TurnId>,
+    /// Each round's Integration card, keyed by round number.
+    pub integration_cards: BTreeMap<u32, CardId>,
+    /// How each integration attempt ended, once its run finished and was classified.
+    pub integration_ends: BTreeMap<UnitKey, IntegrationEnd>,
 }
 
 /// The round a reopened session was given and the turn whose selection gate opens it.
@@ -130,6 +152,11 @@ pub enum EngineEvent {
     CardMoved {
         card_id: CardId,
         to: BoardColumn,
+    },
+    /// A person returned the card to the Backlog: its work of this round that had not passed
+    /// was cut, and the round goes on without it.
+    CardReturned {
+        card_id: CardId,
     },
     RoundStarted {
         round: u32,
@@ -166,6 +193,22 @@ pub enum EngineEvent {
     VerdictGiven {
         key: UnitKey,
         approved: bool,
+    },
+    /// Ties an existing Integration card to `round` (for live runs and log replay).
+    IntegrationCardLinked {
+        round: u32,
+        card_id: CardId,
+    },
+    /// The integration unit's passing run was classified as `Clean`, `FixesToReview`, or
+    /// `NotFixed`.
+    IntegrationEnded {
+        key: UnitKey,
+        end: IntegrationEnd,
+    },
+    /// A round's Integration card was not fixed and became a selected `Backlog` `Regression`
+    /// card for the next round.
+    CardBecameRegression {
+        card_id: CardId,
     },
 }
 
@@ -211,7 +254,77 @@ impl SessionState {
             verdicts: BTreeMap::new(),
             default_max_parallel_cards: None,
             reopened: None,
+            returned: BTreeSet::new(),
+            integration_turn: None,
+            integration_cards: BTreeMap::new(),
+            integration_ends: BTreeMap::new(),
         }
+    }
+
+    /// Marks the turn whose step id is `step_id` as this session's integration step (`None`
+    /// clears it).
+    pub fn set_integration_step(&mut self, step_id: Option<&StepId>) {
+        self.integration_turn = step_id.and_then(|id| {
+            self.turns
+                .iter()
+                .find(|t| &t.step.id == id)
+                .map(|t| t.turn_id.clone())
+        });
+    }
+
+    /// Finds the integration step by its shape in `graph` (`integration_step`) and marks its
+    /// turn on this state.
+    pub fn set_integration_from_graph(&mut self, graph: &FlowGraph) {
+        let steps: Vec<FlowTurnDef> = self.turns.iter().map(|t| t.step.clone()).collect();
+        let step_id = integration_step(graph, &steps).map(|s| s.step_id);
+        self.set_integration_step(step_id.as_ref());
+    }
+
+    #[must_use]
+    pub fn is_integration_turn(&self, turn: &PlannedTurn) -> bool {
+        self.integration_turn.as_ref() == Some(&turn.turn_id)
+    }
+
+    /// The card linked as the current round's Integration card, if any.
+    #[must_use]
+    pub fn round_integration_card(&self) -> Option<&EngineCard> {
+        let id = self.integration_cards.get(&self.round)?;
+        self.cards.iter().find(|c| &c.id == id)
+    }
+
+    /// How the current round's latest attempt of `turn_id` ended, if classified.
+    #[must_use]
+    pub fn integration_end_for(&self, turn_id: &TurnId) -> Option<&IntegrationEnd> {
+        let unit = self.current_unit(turn_id, None)?;
+        let key = UnitKey {
+            turn_id: turn_id.clone(),
+            card_id: None,
+            attempt: unit.attempt,
+        };
+        self.integration_ends.get(&key)
+    }
+
+    /// The current round's Integration card when the integration step approved it (ended
+    /// `Clean` or its fixes gate was approved) and it is not `Done` yet.
+    #[must_use]
+    pub fn integration_card_to_done(&self) -> Option<CardId> {
+        let turn_id = self.integration_turn.as_ref()?;
+        if self.completed_this_round(turn_id) || !self.succeeded(turn_id, None) {
+            return None;
+        }
+        let card = self.round_integration_card()?;
+        if card.kind != CardKind::Integration || card.column == BoardColumn::Done {
+            return None;
+        }
+        let ready = match self.integration_end_for(turn_id) {
+            Some(IntegrationEnd::Clean) => true,
+            Some(IntegrationEnd::FixesToReview) => {
+                self.card_gate(turn_id, &card.id).map(|g| &g.decision)
+                    == Some(&Some(GateDecision::Approve))
+            }
+            Some(IntegrationEnd::NotFixed { .. }) | None => false,
+        };
+        ready.then(|| card.id.clone())
     }
 
     #[must_use]
@@ -220,13 +333,36 @@ impl SessionState {
     }
 
     /// Whether the turn completed this round. A Cards (planning) step that completed once
-    /// stays completed: later rounds work on its cards and do not plan them again.
+    /// stays completed: later rounds work on its cards and do not plan them again. A per-card
+    /// turn with a unit to run again this round (a card sent back at its gate) is open again,
+    /// unless [`Self::turn_done`] leaves that card out: not open (Done, returned to the Backlog,
+    /// deferred) or sent back by an earlier step to the next round. It will not run this round.
     #[must_use]
     pub fn is_completed(&self, turn: &PlannedTurn) -> bool {
         let plans = turn.step.output_kind == Some(OutputKind::Cards);
-        self.completed
-            .get(&turn.turn_id)
-            .is_some_and(|r| *r == self.round || plans)
+        let reopened = turn.per_card()
+            && (self.units.iter()).any(|((t, c), u)| {
+                t == &turn.turn_id
+                    && u.round == self.round
+                    && u.phase == UnitPhase::Retry
+                    && (self.open_cards()).any(|o| {
+                        c.as_ref() == Some(&o.id)
+                            && !self.deferred(o)
+                            && !self.sent_back(&o.id, turn.step.order_index)
+                    })
+            });
+        !reopened
+            && self
+                .completed
+                .get(&turn.turn_id)
+                .is_some_and(|r| *r == self.round || plans)
+    }
+
+    /// Whether the turn's completion is already recorded this round: completing it again
+    /// changes nothing (the driver counts it as no progress), also while a unit reopens it.
+    #[must_use]
+    pub fn completed_this_round(&self, turn_id: &TurnId) -> bool {
+        self.completed.get(turn_id) == Some(&self.round)
     }
 
     /// The prerequisite outputs of `turn` that do not exist yet.
@@ -253,27 +389,68 @@ impl SessionState {
             .is_some_and(|u| u.phase == UnitPhase::Succeeded)
     }
 
-    /// Whether the unit passed and, for a reviewing turn, its verdict approved it. Passing
-    /// the output check alone is no approval.
+    /// Whether the turn approved the unit. On a step that holds each card at a gate of its
+    /// own: its unit succeeded and the card's latest gate this round approved it, whatever its
+    /// checks said. Elsewhere: [`Self::checks_passed`].
     #[must_use]
     pub fn approved(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
+        match card_id.filter(|_| turn.gates_cards()) {
+            Some(card) => {
+                let decision = self.card_gate(&turn.turn_id, card).map(|g| &g.decision);
+                self.succeeded(&turn.turn_id, Some(card))
+                    && decision == Some(&Some(GateDecision::Approve))
+            }
+            None => self.checks_passed(turn, card_id),
+        }
+    }
+
+    /// The latest review gate of this round on `card_id` at `turn_id`.
+    #[must_use]
+    pub fn card_gate(&self, turn_id: &TurnId, card_id: &CardId) -> Option<&EngineGate> {
+        self.gates.iter().rev().find(|g| {
+            g.round == self.round
+                && g.gate.kind == GateKind::ApproveCard
+                && g.gate.turn_id.as_ref() == Some(turn_id)
+                && g.gate.card_id.as_ref() == Some(card_id)
+        })
+    }
+
+    /// Whether a per-card step after `turn` holds each card at a gate: a card `turn` passed
+    /// without approving goes on to wait there instead of waiting for the next round.
+    #[must_use]
+    pub fn gate_after(&self, turn: &PlannedTurn) -> bool {
+        (self.turns.iter()).any(|t| t.gates_cards() && t.step.order_index > turn.step.order_index)
+    }
+
+    /// Whether the unit passed and, for a reviewing turn, its verdict approved it. Passing
+    /// the output check alone is no approval. A per-card unit of a turn that hands in no
+    /// verdict is approved unless a verdict on it rejected (its loop ended not passed).
+    #[must_use]
+    pub fn checks_passed(&self, turn: &PlannedTurn, card_id: Option<&CardId>) -> bool {
         self.current_unit(&turn.turn_id, card_id).is_some_and(|u| {
             let key = UnitKey {
                 turn_id: turn.turn_id.clone(),
                 card_id: card_id.cloned(),
                 attempt: u.attempt,
             };
+            let verdict = self.verdicts.get(&key).copied();
+            let rejected = card_id.is_some() && verdict == Some(false);
             u.phase == UnitPhase::Succeeded
-                && (!turn.reviews() || self.verdicts.get(&key) == Some(&true))
+                && if turn.reviews() {
+                    verdict == Some(true)
+                } else {
+                    !rejected
+                }
         })
     }
 
-    /// The steps that run once over all cards after the first per-card step and review them.
+    /// The steps that run once over all cards after the first per-card step and review them
+    /// (excluding the flow's integration step, which has its own rules).
     pub fn whole_reviews(&self) -> impl Iterator<Item = &PlannedTurn> {
         let first = self.turns.iter().position(PlannedTurn::per_card);
         let after = first.map_or(self.turns.len(), |p| p.saturating_add(1));
         let later = self.turns.iter().skip(after);
-        later.filter(|t| !t.per_card() && t.reviews())
+        later.filter(|t| !t.per_card() && t.reviews() && !self.is_integration_turn(t))
     }
 
     #[must_use]
@@ -288,11 +465,16 @@ impl SessionState {
         line.take_while(|t| t.per_card()).collect()
     }
 
-    /// Whether every per-card step approved the card this round.
+    /// Whether every per-card step approved the card this round. A step with a card gate after
+    /// it counts once the card's unit there succeeded: the later gate's approval decides.
     #[must_use]
     pub fn passed(&self, card_id: &CardId) -> bool {
         let mut per_card = self.turns.iter().filter(|t| t.per_card()).peekable();
-        per_card.peek().is_some() && per_card.all(|t| self.approved(t, Some(card_id)))
+        per_card.peek().is_some()
+            && per_card.all(|t| {
+                self.approved(t, Some(card_id))
+                    || (self.gate_after(t) && self.succeeded(&t.turn_id, Some(card_id)))
+            })
     }
 
     /// Whether the current attempt of the whole review `review` looks at the card: the card
@@ -326,11 +508,13 @@ impl SessionState {
 
     /// The cards a whole review that approved still waits for before it completes: those in
     /// the per-card line, about to start it, or passed it since the review's attempt started.
+    /// A Blocked card is awaited by no step.
     #[must_use]
     pub fn awaited_by_review(&self, review: &PlannedTurn) -> Vec<&EngineCard> {
         let line = self.card_line();
         let first = line.first().map(|t| &t.turn_id);
         self.open_cards()
+            .filter(|c| !self.blocked_out(c))
             .filter(|c| {
                 let ran = first.and_then(|t| self.current_unit(t, Some(&c.id)));
                 let ready = c.depends_on_codes.iter().all(|code| self.code_done(code));
@@ -343,13 +527,13 @@ impl SessionState {
     }
 
     /// Whether a per-card step before `turn` passed the card this round without approving it:
-    /// the card goes back and waits for the next round.
+    /// the card goes back and waits for the next round. A card that waits at a card gate, or
+    /// goes on to one, is not sent back.
     #[must_use]
     pub fn sent_back(&self, card_id: &CardId, before: u32) -> bool {
-        let earlier = self
-            .turns
-            .iter()
-            .filter(|t| t.per_card() && t.step.order_index < before);
+        let earlier = self.turns.iter().filter(|t| {
+            t.per_card() && t.step.order_index < before && !t.gates_cards() && !self.gate_after(t)
+        });
         earlier
             .filter(|t| self.succeeded(&t.turn_id, Some(card_id)))
             .any(|t| !self.approved(t, Some(card_id)))
@@ -365,6 +549,7 @@ impl SessionState {
             return true;
         };
         card.selected
+            && !self.returned.contains(&card.id)
             && self.whole_reviews().next().is_none()
             && !self.sent_back(&card.id, u32::MAX)
             && card.depends_on_codes.iter().all(|code| {
@@ -391,10 +576,58 @@ impl SessionState {
         })
     }
 
+    /// The selected cards to move to Blocked, each with the code of the prerequisite it waits
+    /// for, in card order: a card not Done, not Blocked and not returned whose prerequisite can
+    /// no longer finish this round. That is a prerequisite not Done whose every card on the board
+    /// is [`Self::blocked_out`] (not one whose merge only waits), was returned to the Backlog
+    /// this round or is named here (each card waiting on a named card, in turn), or a code no
+    /// card on the board has any more (deleted).
+    #[must_use]
+    pub fn prerequisites_lost(&self) -> Vec<(CardId, String)> {
+        let mut named: Vec<(CardId, String)> = Vec::new();
+        loop {
+            let is_named = |id: &CardId| named.iter().any(|(n, _)| n == id);
+            let lost = |code: &String| {
+                let blocked = |d: &EngineCard| self.blocked_out(d) && !self.card_approved(&d.id);
+                let mut holders = self.cards.iter().filter(|d| &d.code == code);
+                !self.code_done(code)
+                    && holders
+                        .all(|d| blocked(d) || self.returned.contains(&d.id) || is_named(&d.id))
+            };
+            let waiting = self
+                .open_cards()
+                .filter(|c| c.column != BoardColumn::Blocked);
+            let more: Vec<_> = (waiting.filter(|c| !is_named(&c.id)))
+                .filter_map(|c| Some((c.id.clone(), c.depends_on_codes.iter().find(|d| lost(d))?)))
+                .map(|(id, code)| (id, code.clone()))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            named.extend(more);
+        }
+        let at = |id: &CardId| self.cards.iter().position(|c| &c.id == id);
+        named.sort_by_key(|(id, _)| at(id));
+        named
+    }
+
+    /// Whether the card is Blocked and none of its units is asked to run again this round (a
+    /// person's retry, a send back at a review node): it holds no step and is left for no
+    /// round; it waits for the person, who takes it up again by returning it to the Backlog.
+    #[must_use]
+    pub fn blocked_out(&self, card: &EngineCard) -> bool {
+        card.column == BoardColumn::Blocked
+            && !(self.units.iter()).any(|((_, c), u)| {
+                c.as_ref() == Some(&card.id) && u.round == self.round && u.phase == UnitPhase::Retry
+            })
+    }
+
     /// Whether the user picked any card for the per-card steps.
     #[must_use]
     pub fn has_cards(&self) -> bool {
-        self.cards.iter().any(|c| c.selected)
+        self.cards
+            .iter()
+            .any(|c| c.selected && c.kind != CardKind::Integration)
     }
 
     /// Whether a card with this code is on the board and `Done`.
@@ -405,11 +638,15 @@ impl SessionState {
             .any(|c| c.code == code && c.column == BoardColumn::Done)
     }
 
-    /// The selected cards that still have per-card work, `Done` cards left out.
+    /// The selected cards that still have per-card work, `Done` cards, `Integration` cards and
+    /// the cards returned to the Backlog this round left out.
     pub fn open_cards(&self) -> impl Iterator<Item = &EngineCard> {
-        self.cards
-            .iter()
-            .filter(|c| c.selected && c.column != BoardColumn::Done)
+        self.cards.iter().filter(|c| {
+            c.selected
+                && c.kind != CardKind::Integration
+                && c.column != BoardColumn::Done
+                && !self.returned.contains(&c.id)
+        })
     }
 
     /// Whether every unit of `turn` passed its output check this round. A per-card turn
@@ -423,8 +660,33 @@ impl SessionState {
         })
     }
 
+    fn integration_turn_done(&self, turn: &PlannedTurn) -> bool {
+        let Some(unit) = self.current_unit(&turn.turn_id, None) else {
+            return all_settled(self) && integration_due(self).is_none();
+        };
+        if unit.phase != UnitPhase::Succeeded {
+            return false;
+        }
+        let card = self.round_integration_card();
+        match self.integration_end_for(&turn.turn_id) {
+            Some(IntegrationEnd::NotFixed { .. }) => true,
+            Some(IntegrationEnd::FixesToReview) => match card {
+                Some(c) => {
+                    c.column == BoardColumn::Done
+                        && self.card_gate(&turn.turn_id, &c.id).map(|g| &g.decision)
+                            == Some(&Some(GateDecision::Approve))
+                }
+                None => true,
+            },
+            Some(IntegrationEnd::Clean) => card.is_none_or(|c| c.column == BoardColumn::Done),
+            None => false,
+        }
+    }
+
     pub fn turn_done(&self, turn: &PlannedTurn) -> bool {
-        if self.is_whole_review(turn) {
+        if self.is_integration_turn(turn) {
+            self.integration_turn_done(turn)
+        } else if self.is_whole_review(turn) {
             self.approved(turn, None)
                 && !self.open_cards().any(|c| self.card_approved(&c.id))
                 && self.awaited_by_review(turn).is_empty()
@@ -434,8 +696,15 @@ impl SessionState {
             if !self.has_cards() {
                 return self.selected_nothing();
             }
+            // A step that holds each card at a gate is done with a card once it approved it. A
+            // card Blocked for good (its unit failed, its prerequisite can no longer finish, and
+            // nothing of it runs again this round) holds no step: it waits for the person.
             self.open_cards().all(|c| {
-                self.succeeded(&turn.turn_id, Some(&c.id))
+                (if turn.gates_cards() {
+                    self.approved(turn, Some(&c.id))
+                } else {
+                    self.succeeded(&turn.turn_id, Some(&c.id))
+                }) || self.blocked_out(c)
                     || self.sent_back(&c.id, order)
                     || self.deferred(c)
             })
@@ -458,13 +727,46 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 }
             });
             let mut card = card.clone();
-            card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+            match card.kind {
+                CardKind::Integration => {
+                    card.selected = false;
+                    if state.round > 0 {
+                        state.integration_cards.insert(state.round, card.id.clone());
+                    }
+                }
+                CardKind::FollowUp => {
+                    // A FollowUp card is never selected by a round on its own; only an explicit
+                    // selection decision that names it selects it.
+                    card.selected = chosen.is_some_and(|ids| ids.contains(&card.id.0));
+                }
+                CardKind::Work | CardKind::Regression | CardKind::ConflictFix => {
+                    card.selected &= chosen.is_none_or(|ids| ids.contains(&card.id.0));
+                }
+            }
             state.cards.push(card);
         }
         EngineEvent::CardMoved { card_id, to } => {
             let card = state.cards.iter_mut().find(|c| &c.id == card_id);
             card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
                 .column = *to;
+        }
+        EngineEvent::CardReturned { card_id } => {
+            let card = state.cards.iter_mut().find(|c| &c.id == card_id);
+            card.ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?
+                .column = BoardColumn::Backlog;
+            // Its attempts of this round no longer count in it, as attempts of an earlier round
+            // (the unfinished ones failed): none is retried, checked or waited for, and a later
+            // round starts the next attempt.
+            let round = state.round;
+            let cut = (state.units.iter_mut())
+                .filter(|((_, c), u)| c.as_ref() == Some(card_id) && u.round == round);
+            for (_, unit) in cut {
+                if unit.phase != UnitPhase::Succeeded {
+                    unit.phase = UnitPhase::Failed;
+                }
+                unit.round = 0;
+            }
+            state.returned.insert(card_id.clone());
         }
         EngineEvent::RoundStarted { round } => {
             let expected = state.round.saturating_add(1);
@@ -475,6 +777,7 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 });
             }
             state.round = *round;
+            state.returned.clear();
         }
         EngineEvent::TurnStarted { key } => {
             let turn = state
@@ -566,12 +869,70 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
             gate_id,
             version,
             decision,
-        } => apply_gate_decision(&mut state, gate_id, *version, decision)?,
+        } => {
+            apply_gate_decision(&mut state, gate_id, *version, decision)?;
+            match decision {
+                GateDecision::Select { .. } => {
+                    for card in &mut state.cards {
+                        if card.kind == CardKind::Integration {
+                            card.selected = false;
+                        }
+                    }
+                }
+                GateDecision::SendBack { .. } => {
+                    let is_int = state.gates.iter().any(|g| {
+                        &g.gate.gate_id == gate_id
+                            && g.gate.turn_id.is_some()
+                            && g.gate.turn_id == state.integration_turn
+                    });
+                    if is_int
+                        && let Some(turn_id) = state.integration_turn.clone()
+                        && let Some(unit) = state.units.get_mut(&(turn_id, None))
+                        && unit.round == state.round
+                        && unit.phase == UnitPhase::Succeeded
+                    {
+                        unit.phase = UnitPhase::Retry;
+                    }
+                }
+                GateDecision::Approve | GateDecision::Stop => {}
+            }
+        }
         EngineEvent::VerdictGiven { key, approved } => {
             if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
                 return Err(ApplyError::UnexpectedUnit(key.clone()));
             }
             state.verdicts.insert(key.clone(), *approved);
+        }
+        EngineEvent::IntegrationCardLinked { round, card_id } => {
+            if !state.cards.iter().any(|c| &c.id == card_id) {
+                return Err(ApplyError::UnknownCard(card_id.clone()));
+            }
+            state.integration_cards.insert(*round, card_id.clone());
+        }
+        EngineEvent::IntegrationEnded { key, end } => {
+            if unit_mut(&mut state, key)?.phase != UnitPhase::Succeeded {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            state.integration_ends.insert(key.clone(), end.clone());
+            if matches!(end, IntegrationEnd::NotFixed { .. })
+                && let Some(card_id) = state.integration_cards.get(&state.round).cloned()
+                && let Some(card) = state.cards.iter_mut().find(|c| c.id == card_id)
+                && card.kind == CardKind::Integration
+            {
+                card.kind = CardKind::Regression;
+                card.column = BoardColumn::Backlog;
+                card.selected = true;
+            }
+        }
+        EngineEvent::CardBecameRegression { card_id } => {
+            let card = state
+                .cards
+                .iter_mut()
+                .find(|c| &c.id == card_id)
+                .ok_or_else(|| ApplyError::UnknownCard(card_id.clone()))?;
+            card.kind = CardKind::Regression;
+            card.column = BoardColumn::Backlog;
+            card.selected = true;
         }
     }
     Ok(state)
@@ -596,4 +957,380 @@ fn unit_mut<'a>(state: &'a mut SessionState, key: &UnitKey) -> Result<&'a mut Un
         .get_mut(&(key.turn_id.clone(), key.card_id.clone()))
         .filter(|u| u.attempt == key.attempt && u.round == round)
         .ok_or_else(|| ApplyError::UnexpectedUnit(key.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::decide::{
+        EngineCommand, HoldReason, decide,
+        tests::{Res, card, key, pass, run, turn},
+    };
+    use super::*;
+
+    fn starts(s: &SessionState) -> Vec<UnitKey> {
+        let commands = decide(s).into_iter();
+        let start = |c| {
+            if let EngineCommand::StartTurn { key, .. } = c {
+                Some(key)
+            } else {
+                None
+            }
+        };
+        commands.filter_map(start).collect()
+    }
+
+    /// A rejecting verdict on a per-card unit of a step that hands in no verdict (its loop
+    /// ended not passed) is no approval: the card is sent back and never moved to Done. An
+    /// approving verdict, or none, approves it as a passing output check does.
+    #[test]
+    fn a_rejecting_verdict_on_a_code_card_is_no_approval() -> Res<()> {
+        let code = json!({"step_mode": "per_card_loop", "output_kind": "Code"});
+        for verdict in [Some(false), Some(true), None] {
+            let rounds = NonZeroU32::MIN;
+            let s = SessionState::new(vec![turn("build", 1, code.clone())?], rounds);
+            let s = run(s, &[card("A", &[]), EngineEvent::RoundStarted { round: 1 }])?;
+            let k = key("build", Some("A"), 1)?;
+            let mut s = pass(s, &k)?;
+            if let Some(approved) = verdict {
+                s = run(
+                    s,
+                    &[EngineEvent::VerdictGiven {
+                        key: k.clone(),
+                        approved,
+                    }],
+                )?;
+            }
+            let card_id = k.card_id.clone().ok_or("A")?;
+            let to_done = EngineCommand::MoveCard {
+                card_id: card_id.clone(),
+                to: BoardColumn::Done,
+            };
+            let approves = verdict != Some(false);
+            assert_eq!(s.sent_back(&card_id, u32::MAX), !approves, "{verdict:?}");
+            assert_eq!(decide(&s).contains(&to_done), approves, "{verdict:?}");
+        }
+        Ok(())
+    }
+
+    /// A card returned while its unit runs leaves the round: its place goes to the next card,
+    /// it is never started, checked or waited for again in the round, the step completes
+    /// without it, and the next round starts its next attempt.
+    #[test]
+    fn a_returned_card_leaves_the_round_and_a_later_round_takes_it_up() -> Res<()> {
+        let one_at_a_time = json!({"step_mode": "per_card_loop", "max_parallel_cards": 1});
+        let build = turn("build", 1, one_at_a_time)?;
+        let rounds = NonZeroU32::new(2).ok_or("two rounds")?;
+        let started = [
+            card("A", &[]),
+            card("B", &[]),
+            EngineEvent::RoundStarted { round: 1 },
+        ];
+        let s = run(SessionState::new(vec![build], rounds), &started)?;
+        let (a, b) = (key("build", Some("A"), 1)?, key("build", Some("B"), 1)?);
+        let s = run(s, &[EngineEvent::TurnStarted { key: a.clone() }])?;
+        assert!(starts(&s).is_empty(), "one card at a time");
+        let a_id = a.card_id.clone().ok_or("A")?;
+        let s = run(
+            s,
+            &[EngineEvent::CardReturned {
+                card_id: a_id.clone(),
+            }],
+        )?;
+        let a_card = s.cards.iter().find(|c| c.id == a_id).ok_or("A")?;
+        assert_eq!(
+            (a_card.column, a_card.selected),
+            (BoardColumn::Backlog, true)
+        );
+        assert_eq!(
+            starts(&s),
+            std::slice::from_ref(&b),
+            "B takes A's place; A is not started again"
+        );
+        let late = apply(s.clone(), &EngineEvent::RunFinished { key: a.clone() });
+        assert_eq!(late, Err(ApplyError::UnexpectedUnit(a.clone())));
+        let s = pass(s, &b)?;
+        let b_id = b.card_id.clone().ok_or("B")?;
+        let done = EngineCommand::MoveCard {
+            card_id: b_id.clone(),
+            to: BoardColumn::Done,
+        };
+        let complete = EngineCommand::CompleteTurn {
+            turn_id: b.turn_id.clone(),
+        };
+        assert_eq!(decide(&s), [done, complete]);
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: b_id,
+                    to: BoardColumn::Done,
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: b.turn_id.clone(),
+                },
+                EngineEvent::RoundStarted { round: 2 },
+            ],
+        )?;
+        assert!(s.returned.is_empty());
+        assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
+        Ok(())
+    }
+
+    /// The rule names each chosen card whose prerequisite can no longer finish (Blocked,
+    /// returned, deleted) and each card waiting on it in turn, with the code it waits for; a
+    /// prerequisite still to do, Done or Blocked only for its merge names none. `decide` asks
+    /// for each named card's move to Blocked.
+    #[test]
+    fn a_chosen_card_whose_prerequisite_can_no_longer_finish_is_blocked() -> Res<()> {
+        let moved = |code: &str, to| EngineEvent::CardMoved {
+            card_id: CardId::new(format!("crd_{code}")),
+            to,
+        };
+        let returned = EngineEvent::CardReturned {
+            card_id: CardId::new("crd_P"),
+        };
+        let chain = vec![("A", "P"), ("B", "A")];
+        // (the prerequisite P on the board, what happens to it, the cards named)
+        for (on_board, events, merged, want) in [
+            (
+                true,
+                vec![moved("P", BoardColumn::Blocked)],
+                false,
+                chain.clone(),
+            ),
+            (true, vec![returned], false, chain.clone()),
+            (false, vec![], false, chain.clone()),
+            (true, vec![], false, vec![]),
+            (true, vec![moved("P", BoardColumn::Done)], false, vec![]),
+            (true, vec![moved("P", BoardColumn::Blocked)], true, vec![]),
+            (
+                true,
+                vec![moved("A", BoardColumn::Blocked)],
+                false,
+                vec![("B", "A")],
+            ),
+        ] {
+            let build = turn("build", 1, json!({"step_mode": "per_card_loop"}))?;
+            let mut cards = vec![card("A", &["P"]), card("B", &["A"]), card("C", &[])];
+            if on_board {
+                cards.insert(0, card("P", &[]));
+            }
+            cards.push(EngineEvent::RoundStarted { round: 1 });
+            let s = run(SessionState::new(vec![build], NonZeroU32::MIN), &cards)?;
+            let s = if merged {
+                pass(s, &key("build", Some("P"), 1)?)?
+            } else {
+                s
+            };
+            let s = run(s, &events)?;
+            let got: Vec<(String, String)> = (s.prerequisites_lost().into_iter())
+                .map(|(id, code)| (id.0, code))
+                .collect();
+            let want: Vec<(String, String)> = (want.iter())
+                .map(|(c, p)| (format!("crd_{c}"), (*p).to_owned()))
+                .collect();
+            assert_eq!(got, want, "{on_board} {events:?} {merged}");
+            let blocks = decide(&s).into_iter().filter_map(|c| {
+                let EngineCommand::MoveCard {
+                    card_id,
+                    to: BoardColumn::Blocked,
+                } = c
+                else {
+                    return None;
+                };
+                Some(card_id.0)
+            });
+            let named: Vec<String> = want.into_iter().map(|(id, _)| id).collect();
+            assert_eq!(blocks.collect::<Vec<_>>(), named);
+        }
+        Ok(())
+    }
+
+    /// A card waiting on a returned card cannot run this round: it is Blocked with its
+    /// prerequisite named (WORK-06) and the per-card steps complete without both (nothing stalls
+    /// on the returned card), every attempt of the returned card leaves the round, and the next
+    /// round takes the returned card up again while the Blocked one waits for the person: once
+    /// nothing else is left the session waits naming it, and after the person returns it the
+    /// following round builds it.
+    #[test]
+    fn a_card_waiting_on_a_returned_card_is_blocked_and_the_round_goes_on() -> Res<()> {
+        let per_card = json!({"step_mode": "per_card_loop"});
+        let turns = vec![
+            turn("build", 1, per_card.clone())?,
+            turn("check", 2, per_card)?,
+        ];
+        let rounds = NonZeroU32::new(3).ok_or("three rounds")?;
+        let started = [
+            card("A", &[]),
+            card("B", &["A"]),
+            EngineEvent::RoundStarted { round: 1 },
+        ];
+        let s = run(SessionState::new(turns, rounds), &started)?;
+        let (build_a, check_a) = (key("build", Some("A"), 1)?, key("check", Some("A"), 1)?);
+        let s = pass(s, &build_a)?;
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted {
+                key: check_a.clone(),
+            }],
+        )?;
+        let a_id = build_a.card_id.clone().ok_or("A")?;
+        let s = run(
+            s,
+            &[EngineEvent::CardReturned {
+                card_id: a_id.clone(),
+            }],
+        )?;
+        let in_round = |t: &UnitKey| s.current_unit(&t.turn_id, Some(&a_id)).is_some();
+        assert!(
+            !in_round(&build_a) && !in_round(&check_a),
+            "no attempt of A is left in it"
+        );
+        let complete = |t: &UnitKey| EngineCommand::CompleteTurn {
+            turn_id: t.turn_id.clone(),
+        };
+        let (b_id, blocked) = (CardId::new("crd_B"), BoardColumn::Blocked);
+        let block_b = EngineCommand::MoveCard {
+            card_id: b_id.clone(),
+            to: blocked,
+        };
+        assert_eq!(
+            decide(&s),
+            [block_b, complete(&build_a), complete(&check_a)]
+        );
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: b_id.clone(),
+                    to: blocked,
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: build_a.turn_id.clone(),
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: check_a.turn_id.clone(),
+                },
+                EngineEvent::RoundStarted { round: 2 },
+            ],
+        )?;
+        let open: Vec<_> = s
+            .open_cards()
+            .map(|c| (c.code.as_str(), c.column))
+            .collect();
+        assert_eq!(open, [("A", BoardColumn::Backlog), ("B", blocked)]);
+        assert_eq!(starts(&s), [key("build", Some("A"), 2)?]);
+        // B stays Blocked: nothing names or starts it again once A is Done.
+        let s = pass(s, &key("build", Some("A"), 2)?)?;
+        let s = run(
+            s,
+            &[EngineEvent::CardMoved {
+                card_id: a_id,
+                to: BoardColumn::Done,
+            }],
+        )?;
+        assert!(s.prerequisites_lost().is_empty() && starts(&s).is_empty());
+        let s = run(
+            s,
+            &[
+                EngineEvent::TurnCompleted {
+                    turn_id: build_a.turn_id.clone(),
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: check_a.turn_id.clone(),
+                },
+            ],
+        )?;
+        let held = EngineCommand::Hold {
+            turn_id: Some(check_a.turn_id.clone()),
+            reason: HoldReason::BlockedCards(vec!["B".into()]),
+        };
+        assert_eq!(decide(&s), [held]);
+        let s = run(s, &[EngineEvent::CardReturned { card_id: b_id }])?;
+        assert_eq!(decide(&s), [EngineCommand::StartRound { round: 3 }]);
+        let s = run(s, &[EngineEvent::RoundStarted { round: 3 }])?;
+        assert_eq!(starts(&s), [key("build", Some("B"), 1)?]);
+        Ok(())
+    }
+
+    /// An integration attempt whose end was never classified never counts as clean: it neither
+    /// moves the round's Integration card to `Done` nor completes the integration turn until
+    /// `IntegrationEnded` classifies it.
+    #[test]
+    fn unclassified_integration_end_neither_finishes_its_card_nor_completes_its_turn() -> Res<()> {
+        let turns = vec![
+            turn("build", 1, json!({"step_mode": "per_card_loop"}))?,
+            turn("int", 2, json!({"output_kind": "Verdict"}))?,
+        ];
+        let mut s = SessionState::new(turns, NonZeroU32::MIN);
+        s.set_integration_step(Some(&StepId::from("int")));
+        let int_card = EngineEvent::CardAdded {
+            card: EngineCard {
+                id: CardId::new("crd_I1"),
+                code: "I1".to_owned(),
+                depends_on_codes: Vec::new(),
+                column: BoardColumn::InProgress,
+                selected: false,
+                kind: CardKind::Integration,
+            },
+        };
+        let s = run(
+            s,
+            &[
+                card("A", &[]),
+                EngineEvent::RoundStarted { round: 1 },
+                int_card,
+            ],
+        )?;
+        let s = pass(s, &key("build", Some("A"), 1)?)?;
+        let s = run(
+            s,
+            &[
+                EngineEvent::CardMoved {
+                    card_id: CardId::new("crd_A"),
+                    to: BoardColumn::Done,
+                },
+                EngineEvent::TurnCompleted {
+                    turn_id: TurnId::new("trn_build"),
+                },
+            ],
+        )?;
+        let int_key = key("int", None, 1)?;
+        let unclassified = pass(s, &int_key)?;
+        let int_turn = unclassified.turn(&int_key.turn_id).ok_or("int")?;
+        assert_eq!(unclassified.integration_card_to_done(), None);
+        assert!(!unclassified.turn_done(int_turn));
+        assert!(
+            !decide(&unclassified).iter().any(|c| matches!(
+                c,
+                EngineCommand::MoveCard { .. } | EngineCommand::CompleteTurn { .. }
+            )),
+            "unclassified integration must not move Done or complete: {:?}",
+            decide(&unclassified)
+        );
+
+        let classified = run(
+            unclassified,
+            &[EngineEvent::IntegrationEnded {
+                key: int_key.clone(),
+                end: IntegrationEnd::Clean,
+            }],
+        )?;
+        assert_eq!(
+            classified.integration_card_to_done(),
+            Some(CardId::new("crd_I1"))
+        );
+        let done = run(
+            classified,
+            &[EngineEvent::CardMoved {
+                card_id: CardId::new("crd_I1"),
+                to: BoardColumn::Done,
+            }],
+        )?;
+        let int_turn = done.turn(&int_key.turn_id).ok_or("int")?;
+        assert!(done.turn_done(int_turn));
+        Ok(())
+    }
 }

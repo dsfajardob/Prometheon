@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "definition_version": 2,
+  "definition_version": 5,
   "flow_id": "tpl_software_factory",
   "sort_index": 10,
   "name": "Standard product team",
-  "description": "PM and Architect write a specification that QA checks and locks, the PM plans it as cards, Backend or Frontend builds each card until QA approves, you review, and the team integrates the result.",
+  "description": "PM and Architect write a specification that QA checks and locks, the PM plans it as cards, Backend or Frontend builds each card until QA approves, you review each card, and the team integrates the result.",
   "is_template": true,
   "template_badge": "5 Steps · Card Rounds",
   "engine_class": "TurnRoundFlowEngine",
@@ -72,18 +72,19 @@
       "id": "turn_4_assets",
       "order_index": 4,
       "title": "4 Review",
-      "description": "You review the approved cards and sign off",
+      "description": "You review each card and approve or send it back",
       "output_name": "review_verdict",
       "output_kind": "Verdict",
-      "prerequisite_outputs": [
-        "implementation"
-      ]
+      "step_mode": "per_card_loop",
+      "gate": {
+        "kind": "approve_card"
+      }
     },
     {
       "id": "turn_5_ship",
       "order_index": 5,
       "title": "5 Integration",
-      "description": "Backend and Frontend integrate the approved work and QA checks the whole, for up to three rounds until QA approves",
+      "description": "Backend and Frontend integrate the approved work and QA checks the whole for up to three rounds; fixes made here come to you for review, and a round QA does not approve leaves a card for the next round.",
       "output_name": "integration",
       "output_kind": "Any"
     }
@@ -232,6 +233,9 @@
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Check this work for {{project.name}} against its acceptance criteria and the specification. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe developer's report:\n{{prompt}}"
+      },
       "turn_id": "turn_3_impl",
       "round_id": null,
       "parent_loop_id": "dev-loop",
@@ -255,7 +259,7 @@
       "turn_id": "turn_4_assets",
       "round_id": null,
       "parent_loop_id": null,
-      "gate_role": "HumanReview",
+      "gate_role": null,
       "output_globs": [
         "review-verdict.json"
       ],
@@ -270,7 +274,7 @@
       "agent_id": "agt_starter_backend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed:\n\n{{brief}}"
+        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed. From the second round on, you receive QA's finding: fix what it names, and only that.\n\n{{brief}}"
       },
       "turn_id": "turn_5_ship",
       "round_id": null,
@@ -288,7 +292,7 @@
       "agent_id": "agt_starter_frontend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed:\n\n{{brief}}"
+        "main_prompt": "Integrate the approved cards of {{project.name}} into one working whole: run the project's full checks, fix what breaks where the parts meet, and report what you ran and what it showed. From the second round on, you receive QA's finding: fix what it names, and only that.\n\n{{brief}}"
       },
       "turn_id": "turn_5_ship",
       "round_id": null,
@@ -305,13 +309,14 @@
       "label": "QA",
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Check the integrated whole of {{project.name}} (the approved cards merged together) against the specification and the cards' acceptance criteria by running the project's own checks. Change no file. Answer with the bare word approved or rejected on its own line, followed by your evidence — when rejecting, name the one finding the developers must fix in at most 600 characters. Only when there are follow-ups to record, end your answer with one JSON object {\"follow_ups\": [...]}. List at most 10 follow_ups, each with title (at most 160 characters), brief (at most 2000 characters), and optional folder_id; a follow-up is work outside this round that can wait, never a way to approve a check that fails.\n\n{{brief}}"
+      },
       "turn_id": "turn_5_ship",
       "round_id": null,
       "parent_loop_id": "int-loop",
       "gate_role": null,
-      "output_globs": [
-        "qa-verdict.json"
-      ],
+      "output_globs": [],
       "position": {
         "x": 1280,
         "y": 840
@@ -584,9 +589,27 @@
       "interaction": "OutputHandoff"
     },
     {
+      "id": "edge-sf-backend-report-qa",
+      "from_node": "agent-backend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-frontend-report-qa",
+      "from_node": "agent-frontend-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
       "id": "edge-sf-qa-loopback",
       "from_node": "agent-qa",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "dev-loop",
       "to_port": "feedback",
       "kind": "LoopBack",
@@ -667,7 +690,7 @@
     {
       "id": "edge-sf-qa-int-loopback",
       "from_node": "agent-qa-int",
-      "from_port": "result",
+      "from_port": "text",
       "to_node": "int-loop",
       "to_port": "feedback",
       "kind": "LoopBack",

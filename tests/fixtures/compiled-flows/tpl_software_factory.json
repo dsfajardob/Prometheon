@@ -214,6 +214,14 @@
     },
     {
       "source_node": "agent-backend-dev",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-backend-dev",
       "source_port": "workspace",
       "target_node": "agent-qa",
       "target_port": "workspace",
@@ -225,6 +233,14 @@
       "source_port": "workspace",
       "target_node": "agent-frontend-int",
       "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-frontend-dev",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
@@ -302,7 +318,7 @@
     },
     {
       "source_node": "agent-qa",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "dev-loop",
       "target_port": "feedback",
       "kind": "LoopBack",
@@ -318,7 +334,7 @@
     },
     {
       "source_node": "agent-qa-int",
-      "source_port": "result",
+      "source_port": "text",
       "target_node": "int-loop",
       "target_port": "feedback",
       "kind": "LoopBack",

@@ -54,6 +54,7 @@ pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod prompt_lab;
+pub mod review_comments;
 pub mod session_engine;
 pub mod spec_rules;
 pub mod storage_compat;
@@ -207,6 +208,7 @@ pub use prompt_lab::{
     build_lab_execution_plan, compute_lab_preflight, estimate_cost_usd, prepare_blind_judge_prompt,
     resolve_variant_agent, unblind_judge_verdict,
 };
+pub use review_comments::{open_comments_brief, reanchor_comments};
 pub use session_engine::gates::{
     GateConflictError, evaluate_gate_decision, review_feeders, send_back_checkpoints,
 };

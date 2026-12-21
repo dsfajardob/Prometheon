@@ -16,17 +16,18 @@ use crate::{
     BuilderDraftSnapshot, BuilderDraftStep, BuilderElementRationale, BuilderMessage,
     BuilderMessageId, BuilderMessageRole, BuilderPermissionKind, BuilderProposedPermission,
     BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest, BuilderSaveResponse,
-    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardId, CardSize, CardWorktree,
-    CheckCommandEvidence, CheckDirectoryRequest, CheckDirectoryResponse, CodeLanguage,
-    CodeNodeStdinPayload, CodeNodeTestRunRequest, CodeNodeTestRunResponse, CommitAuthorMode,
-    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
-    ContextMode, ConversationMode, CopySessionDocsRequest, CopySessionDocsResponse,
-    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
-    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
-    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
-    DashboardPinSource, DashboardPointRecord, DashboardValueKind, DataPredicate, DeliverRequest,
-    DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat,
-    DiffFileStatus, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
+    BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile, CardDiffResponse,
+    CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
+    CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
+    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
+    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextMode, ConversationMode,
+    CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
+    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
+    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
+    CreateSessionTurnInput, CutRunReason, DashboardPinSource, DashboardPointRecord,
+    DashboardValueKind, DataPredicate, DeliverRequest, DeliverResponse, DeliveryId,
+    DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffHunk,
+    DiffLinesResponse, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges,
     EventFilter, EventPayload, ExecutionContext, ExportSecretWarning, FieldProvenance,
     FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile,
@@ -45,9 +46,9 @@ use crate::{
     ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
     InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
     LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NodeExecutionSnapshot, NodeId, NodeKind,
-    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
-    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId,
+    NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
+    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
     PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
     PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
     ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
@@ -55,26 +56,27 @@ use crate::{
     ProjectSpecSummary, ProjectSpecVersion, PromptPartOrigin, ProtectedDocumentSnapshot,
     QuestionId, QuestionTarget, QuotaStatus, RagStrategyInfo, RecentlyDeletedItem, ReportFact,
     ReportKpiToolArgs, ReportMeter, ReportTone, ResolvedAgent, ResolvedAgentSettings,
-    ReviseSessionSpecRequest, ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse,
-    RunEvent, RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus,
-    RunSummary, SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch,
-    SessionCard, SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
-    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
-    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartRunRequest,
-    StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent, StreamSource,
-    StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
+    ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId, ReviewCommentPatch,
+    ReviewCommentSide, ReviewCommentState, ReviseSessionSpecRequest, ReviseSessionSpecResponse,
+    RouterBranchRule, RunDetailsResponse, RunEvent, RunHarnessCommandRequest, RunId,
+    RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary, SampledMetric, ScratchFile,
+    Session, SessionAssetRecord, SessionBranch, SessionCard, SessionCommand, SessionDashboardPin,
+    SessionDashboardResponse, SessionEvent, SessionFolderBinding, SessionId,
+    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
+    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
+    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
     TalkLineStepOverride, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
     ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
     TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateFlowBindingRequest,
     UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest, UpdateSessionCardRequest,
     UpdateSessionRequest, UpdateSessionTurnRequest, UpdateSessionYoloRequest,
-    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
-    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
-    VersionDiffResponse, VersionedEntityKind, WorkspacePaths,
+    UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
+    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
+    VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths,
 };
 
 use crate::AppSettings;
@@ -221,6 +223,13 @@ pub fn collect_types() -> Types {
         .register::<SessionId>()
         .register::<TurnId>()
         .register::<CardId>()
+        .register::<ReviewCommentId>()
+        .register::<ReviewCommentSide>()
+        .register::<ReviewCommentState>()
+        .register::<ReviewCommentAnchorStatus>()
+        .register::<ReviewComment>()
+        .register::<NewReviewComment>()
+        .register::<ReviewCommentPatch>()
         .register::<SessionStatus>()
         .register::<DeliveryPolicy>()
         .register::<CommitAuthorMode>()
@@ -235,6 +244,7 @@ pub fn collect_types() -> Types {
         .register::<BoardColumn>()
         .register::<CardSize>()
         .register::<SessionCard>()
+        .register::<crate::sessions_turns::CardFolderCommits>()
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
         .register::<SessionAssetRecord>()
@@ -342,6 +352,12 @@ pub fn collect_types() -> Types {
         .register::<GateDecisionRecord>()
         .register::<crate::session_runtime::GateDecisionRequest>()
         .register::<crate::session_runtime::SelectCardsRequest>()
+        .register::<crate::session_runtime::CardMoveReason>()
+        .register::<crate::session_runtime::ActiveNodeState>()
+        .register::<crate::session_runtime::TurnCardProgress>()
+        .register::<crate::session_runtime::CardReviewEntry>()
+        .register::<crate::session_runtime::CardAdvice>()
+        .register::<crate::session_runtime::ReturnCardRequest>()
         .register::<crate::session_runtime::GateConflict>()
         .register::<crate::session_runtime::GateConflictReason>()
         .register::<crate::session_runtime::SessionGuardLimits>()
@@ -390,6 +406,12 @@ pub fn collect_types() -> Types {
         .register::<DiffFileStatus>()
         .register::<DiffFileStat>()
         .register::<DiffSummary>()
+        .register::<DiffHunk>()
+        .register::<CardDiffFile>()
+        .register::<CardDiffResponse>()
+        .register::<DiffLinesResponse>()
+        .register::<ViewedFile>()
+        .register::<UpdateViewedFilesRequest>()
         .register::<MergeCardRequest>()
         .register::<MergeOutcome>()
         .register::<DeliverRequest>()

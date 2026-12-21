@@ -74,6 +74,11 @@ impl_session_prefixed_id!(TurnId, "trn");
 pub struct CardId(pub String); // "crd_01J..."
 impl_session_prefixed_id!(CardId, "crd");
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct ReviewCommentId(pub String); // "cmt_01J..."
+impl_session_prefixed_id!(ReviewCommentId, "cmt");
+
 // ─── 1. HOST FILESYSTEM FOLDER BROWSER CONTRACTS ────────────────────────────
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -277,6 +282,11 @@ pub struct SessionTurn {
     /// The output went on without a passing check (a person let it through).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_unchecked: Option<bool>,
+    /// How many of a per-card turn's selected cards this round have moved on (to Human review,
+    /// Done or Blocked), of how many are selected. Filled when the session is read, never
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_progress: Option<crate::TurnCardProgress>,
 }
 
 /// One check of a step's output by the agent node its step names in `check_by`.
@@ -322,6 +332,18 @@ pub enum CardSize {
     #[default]
     M,
     L,
+}
+
+/// What a card represents on the board. Absent [`SessionCard::kind`] means [`CardKind::Work`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CardKind {
+    #[default]
+    Work,
+    Integration,
+    Regression,
+    ConflictFix,
+    FollowUp,
 }
 
 /// How much active work the user means a session to take. The minutes of each size are the
@@ -405,6 +427,52 @@ pub struct SessionCard {
     /// (`RouteTarget::tag`). `None`: the card has no owner route. Kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_tag: Option<String>,
+    /// When the card entered its current column. Written by two paths only: the driver's move
+    /// path (BOARD-02), and the return of a card to the Backlog in a session with no flow (no
+    /// driver, `sessions_routes.rs`); absent on a card that has not moved since this field
+    /// exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub column_entered_at_utc_ms: Option<i64>,
+    /// The card's one retry after a merge that conflicted is used. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_retry_used: Option<bool>,
+    /// The commits of the card's work in each linked folder, at most one entry per folder.
+    /// Written only by the driver, by later tasks; kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_commits: Option<Vec<CardFolderCommits>>,
+    /// What kind of card this is; absent means [`CardKind::Work`]. Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CardKind>,
+    /// Cards this card relates to (the round's cards for an Integration card, the source card
+    /// for a follow-up, or the cards a regression covers). Kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_card_ids: Option<Vec<CardId>>,
+    /// This Backlog card was chosen by this round's selection gate and its work has not
+    /// started yet (the run holds it until it starts or is returned). Never stored: filled
+    /// when the session is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_for_round: Option<bool>,
+}
+
+/// The commits of a card's work in one linked folder of its session
+/// (`SessionCard::folder_commits`). Written only by the driver, by later tasks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardFolderCommits {
+    /// A linked folder of the session (`SessionFolderBinding::folder_id`).
+    pub folder_id: String,
+    /// The head of the card's branch in that folder when a person last decided at the card's
+    /// gate: the diff "since the last review" starts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_sha: Option<String>,
+    /// The base commit of the card's diff as it was merged into the session branch. After the
+    /// merge the card's branch no longer differs from the session branch, so the diff is read
+    /// between `merged_base_sha` and `merged_head_sha`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_base_sha: Option<String>,
+    /// The head commit of the card's diff as it was merged into the session branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_head_sha: Option<String>,
 }
 
 /// Where one unit of a step's work stands: the whole step for `StepMode::Standard`, one card
@@ -772,6 +840,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub appetite_warned_at_utc_ms: Option<i64>,
+    /// The flow's nodes that work on cards now. Filled when the session is read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,
@@ -1097,7 +1168,82 @@ pub struct ReviseSessionSpecResponse {
     pub replaced_card_ids: Vec<CardId>,
 }
 
-// ─── 7. ROUND DASHBOARD PINS & POINTS ───────────────────────────────────────
+// ─── 7. INLINE CARD DIFF REVIEW COMMENTS (EPC-008 FTR-COMMENT) ───────────────
+
+/// Which side of a card's diff an inline review comment is anchored to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentSide {
+    Old,
+    New,
+}
+
+/// Lifecycle of an inline review comment: held as `Draft` until the card is sent back,
+/// then promoted to `Open`, and `Resolved` once addressed or dismissed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentState {
+    Draft,
+    Open,
+    Resolved,
+}
+
+/// Whether an inline review comment's quoted lines still match at a unique place in the
+/// current diff (`Anchored`) or moved ambiguously / disappeared (`LineChanged`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+pub enum ReviewCommentAnchorStatus {
+    Anchored,
+    LineChanged,
+}
+
+/// A line-anchored comment left on a card's diff during review, stored per workspace in
+/// `review_comments`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviewComment {
+    pub id: ReviewCommentId,
+    pub session_id: SessionId,
+    pub card_id: CardId,
+    pub folder_id: String,
+    pub commit_sha: String,
+    pub path: String,
+    pub side: ReviewCommentSide,
+    pub start_line: u32,
+    pub end_line: u32,
+    /// The quoted lines from the diff, joined with `\n`.
+    pub line_text: String,
+    pub body: String,
+    pub state: ReviewCommentState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_answer: Option<String>,
+    pub anchor_status: ReviewCommentAnchorStatus,
+    #[specta(type = specta_typescript::Number)]
+    pub created_at_ms: i64,
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at_ms: i64,
+}
+
+/// Request body to add a new draft inline review comment on a card's diff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct NewReviewComment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    pub commit_sha: String,
+    pub path: String,
+    pub side: ReviewCommentSide,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub line_text: String,
+    pub body: String,
+}
+
+/// Request body to edit an existing inline review comment's text or state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct ReviewCommentPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ReviewCommentState>,
+}
+
+// ─── 8. ROUND DASHBOARD PINS & POINTS ───────────────────────────────────────
 
 /// One persisted round dashboard observation for a session (workspace store `dashboard_points`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1669,6 +1815,72 @@ mod tests {
     }
 
     #[test]
+    fn review_comment_wire_types_round_trip() -> Result<(), serde_json::Error> {
+        let id = ReviewCommentId::generate();
+        assert!(id.as_str().starts_with("cmt_"));
+        let comment = ReviewComment {
+            id,
+            session_id: SessionId::new("ses_1"),
+            card_id: CardId::new("crd_1"),
+            folder_id: "fld_1".to_owned(),
+            commit_sha: "abc1234".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            side: ReviewCommentSide::New,
+            start_line: 10,
+            end_line: 12,
+            line_text: "let a = 1;\nlet b = 2;\nlet c = 3;".to_owned(),
+            body: "Extract a helper".to_owned(),
+            state: ReviewCommentState::Draft,
+            developer_answer: None,
+            anchor_status: ReviewCommentAnchorStatus::Anchored,
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        };
+        let wire = serde_json::to_string(&comment)?;
+        assert!(!wire.contains("developer_answer"));
+        assert_eq!(serde_json::from_str::<ReviewComment>(&wire)?, comment);
+
+        let answered = ReviewComment {
+            state: ReviewCommentState::Open,
+            developer_answer: Some("Extracted into helper().".to_owned()),
+            anchor_status: ReviewCommentAnchorStatus::LineChanged,
+            ..comment
+        };
+        assert_eq!(
+            serde_json::from_str::<ReviewComment>(&serde_json::to_string(&answered)?)?,
+            answered
+        );
+
+        let new_req = NewReviewComment {
+            folder_id: None,
+            commit_sha: "abc1234".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            side: ReviewCommentSide::Old,
+            start_line: 4,
+            end_line: 4,
+            line_text: "old()".to_owned(),
+            body: "Why removed?".to_owned(),
+        };
+        let new_json = serde_json::to_string(&new_req)?;
+        assert!(!new_json.contains("folder_id"));
+        assert_eq!(
+            serde_json::from_str::<NewReviewComment>(&new_json)?,
+            new_req
+        );
+
+        let patch = ReviewCommentPatch {
+            body: None,
+            state: Some(ReviewCommentState::Resolved),
+        };
+        assert_eq!(serde_json::to_string(&patch)?, r#"{"state":"Resolved"}"#);
+        assert_eq!(
+            serde_json::from_str::<ReviewCommentPatch>(r#"{"state":"Resolved"}"#)?,
+            patch
+        );
+        Ok(())
+    }
+
+    #[test]
     fn dashboard_point_and_pin_contracts_round_trip() -> Result<(), serde_json::Error> {
         let minimal = DashboardPointRecord {
             session_id: SessionId::new("ses_1"),
@@ -1723,6 +1935,69 @@ mod tests {
             serde_json::from_str::<PinDashboardMetricRequest>(&serde_json::to_string(&req)?)?,
             req
         );
+        Ok(())
+    }
+
+    #[test]
+    fn card_kind_and_related_cards_leave_old_sessions_unchanged_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let card = r#"{"id":"crd_1","session_id":"ses_1","code":"C-1","title":"T","brief":"",
+            "column":"Backlog","group_name":null,"tags":[],"depends_on_codes":[],
+            "assigned_agent_name":null,"author_name":"PM","round":1,"iteration":0,
+            "max_iterations":3,"size":"M","branch_name":null,"commits_count":0,
+            "passed_qa_first_try":false,"sent_back_count":0,"total_tokens":0,
+            "updated_at_utc_ms":1}"#;
+        let old = format!(
+            r#"{{"id":"ses_1","project_id":null,"project_name":"A","title":"T","brief":"",
+            "status":"Running","yolo_enabled":false,"delivered_round":0,"current_round":1,
+            "delivery_policy":"Manual","commit_author_mode":"KeepAgentName",
+            "active_turn_id":null,"linked_run_id":null,"turns":[],"cards":[{card}],
+            "timeline":[],"assets":[],"created_at_utc_ms":1,"updated_at_utc_ms":2}}"#
+        );
+        let session: Session = serde_json::from_str(&old)?;
+        let Some(parsed_card) = session.cards.first() else {
+            panic!("expected one card");
+        };
+        assert_eq!(
+            (parsed_card.kind, &parsed_card.related_card_ids),
+            (None, &None)
+        );
+        assert_eq!(
+            serde_json::to_value(&session)?,
+            serde_json::from_str::<serde_json::Value>(&old)?
+        );
+        let card_json = serde_json::to_string(parsed_card)?;
+        assert!(!card_json.contains("\"kind\"") && !card_json.contains("related_card_ids"));
+
+        for (kind, wire, related) in [
+            (CardKind::Work, "work", None),
+            (
+                CardKind::Integration,
+                "integration",
+                Some(vec![CardId::new("crd_2"), CardId::new("crd_3")]),
+            ),
+            (
+                CardKind::Regression,
+                "regression",
+                Some(vec![CardId::new("crd_2")]),
+            ),
+            (CardKind::ConflictFix, "conflict_fix", None),
+            (
+                CardKind::FollowUp,
+                "follow_up",
+                Some(vec![CardId::new("crd_1")]),
+            ),
+        ] {
+            let typed = SessionCard {
+                kind: Some(kind),
+                related_card_ids: related.clone(),
+                ..parsed_card.clone()
+            };
+            let val = serde_json::to_value(&typed)?;
+            assert_eq!(val["kind"], wire);
+            assert_eq!(val.get("related_card_ids").is_some(), related.is_some());
+            assert_eq!(serde_json::from_value::<SessionCard>(val)?, typed);
+        }
         Ok(())
     }
 }

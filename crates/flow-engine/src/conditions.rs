@@ -156,6 +156,7 @@ mod tests {
             "iteration": 2,
             "context": {"node_id": "qa"},
             "verdict": "approved",
+            "approved": true,
         });
         for (raw, want) in [
             ("output.score >= 0.8 && verdict == 'approved'", true),

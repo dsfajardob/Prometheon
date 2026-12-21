@@ -35,7 +35,7 @@ import type {
   TriggerId,
   TurnId,
 } from '@prometheon/contracts';
-import { sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
+import { computeAttentionItems, sessionYoloSwitches, useDisclaimerStore, useFlowGraphStore, useNavigationStore, useProjectStore, useSessionStore, withYoloFlips } from '@prometheon/domain';
 import type { EstimateApiClient, GitDeliveryApiClient, SessionControlAction, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { getOfflineBundledFlows } from '../offlineDefinitions';
 import { ActionMenu, Button, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, Skeleton, toast } from '@prometheon/ui';
@@ -67,6 +67,7 @@ import { CopyToProjectModal } from './CopyToProjectModal';
 import { PARTIAL_LABEL, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
+import { CardReviewPanel } from './CardReviewPanel';
 
 export interface SessionWorkspaceProps {
   readonly session: Session;
@@ -355,11 +356,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
+  // The rows Home's "Needs you" lists for this session, counted by the same function.
+  const attentionGates = useSessionStore((state) => state.gates);
+  const daemonAttention = useSessionStore((state) => state.daemonAttention);
   const waitingItemsCount =
-    session.turns.filter((t) => t.status === 'WaitingForYou').length +
-    session.cards.filter(
-      (c) => c.column === 'HumanReview' || c.column === 'Blocked',
-    ).length;
+    computeAttentionItems([session], [], attentionGates ?? []).length +
+    daemonAttention.filter((item) => item.session_id === session.id).length;
 
   const progressSummaryText =
     session.cards.length > 0
@@ -491,6 +493,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       ? `Delivered · ${String(deliveredCount)} card${deliveredCount === 1 ? '' : 's'}`
       : 'Not delivered';
   const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
+  // No bindings, or an empty list, means every folder of the project.
+  const boundFolderIds = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
+  const sessionFolders = boundFolderIds.size === 0 ? projectFolders : projectFolders.filter((f) => boundFolderIds.has(f.id));
+  const openDiff = useSessionStore((s) => s.cardDiff);
+  const diffCard = openDiff?.sessionId === session.id ? session.cards.find((c) => c.id === openDiff.cardId) : undefined;
+  const diffExpanded = diffCard !== undefined && openDiff?.expanded === true;
+  // The open diff belongs to this session: leaving it, or showing another, closes it.
+  useEffect(() => {
+    const shown = session.id;
+    return (): void => { if (useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); };
+  }, [session.id]);
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
@@ -590,8 +603,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <>
                 <span aria-hidden="true">·</span>
                 <span
+                  data-testid="session-needs-you"
                   className="tabular-nums text-status-warning"
-                  title="Turns and cards waiting for your review"
+                  title="What Home lists for this session under Needs you"
                 >
                   Needs you: {String(waitingItemsCount)}
                 </span>
@@ -846,6 +860,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               data-testid={`session-tab-${view.id}`}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
+                useSessionStore.getState().closeCardDiff();
                 onChangeTab(view.id);
               }}
               className={
@@ -861,8 +876,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </nav>
 
       {/* Active View Panel */}
-      <main className="flex-1">
-        {activeView === undefined ? null : (
+      <main className={diffExpanded ? 'flex min-h-0 flex-1 flex-col' : 'flex-1'}>
+        {activeView === undefined || diffExpanded ? null : (
           <EstimateClientContext value={estimateClient ?? null}>
             <Suspense fallback={<SessionViewFallback />}>
               <SessionViewSlot
@@ -873,7 +888,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </Suspense>
           </EstimateClientContext>
         )}
-        {pluginScope === null ? null : (
+        {diffCard === undefined ? null : (
+          <CardReviewPanel key={diffCard.id} session={session} card={diffCard} folders={sessionFolders} client={effectiveClient} expanded={diffExpanded} />
+        )}
+        {pluginScope === null || diffExpanded ? null : (
           <ScopedPluginSlot slot="session_view_section" scope={pluginScope} projectId={session.project_id ?? null} entries={pluginScopes.entries} className="mx-auto max-w-4xl px-6 pb-12" />
         )}
       </main>
