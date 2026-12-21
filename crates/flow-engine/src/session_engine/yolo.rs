@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    CardId, GateKind, YoloConfig,
+    CardId, FlowSettings, GateKind, QuestionId, UserQuestion, YoloConfig,
     session_runtime::{GateDecision, GateId, OpenGate},
 };
 
@@ -169,6 +169,29 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
     })
 }
 
+/// The askings (by the run that asked, oldest first) to hand to the agent that answers for the
+/// person, each once: those with a pending question, none of whose pending questions was handed
+/// to it already (`routed`, also those it left to the person). None unless the session's
+/// `auto_answer_questions` is on.
+#[must_use]
+pub fn askings_to_auto_answer(
+    pending: &[UserQuestion],
+    settings: &FlowSettings,
+    routed: &BTreeSet<QuestionId>,
+) -> Vec<String> {
+    let mut askings: Vec<(&str, bool)> = Vec::new();
+    let on = settings.auto_answer_questions == Some(true);
+    for q in pending.iter().filter(|q| on && q.answered_by.is_none()) {
+        let handed = routed.contains(&q.id);
+        match askings.iter_mut().find(|(id, _)| *id == q.invocation_id) {
+            Some((_, seen)) => *seen |= handed,
+            None => askings.push((&q.invocation_id, handed)),
+        }
+    }
+    let fresh = askings.into_iter().filter(|(_, handed)| !handed);
+    fresh.map(|(id, _)| id.to_owned()).collect()
+}
+
 /// Delivered work waits for the user while a delivery gate is open (YOLO's delivery stop).
 #[must_use]
 pub fn delivery_waits(state: &SessionState) -> bool {
@@ -223,7 +246,11 @@ fn deadlock(
         };
         match reason {
             HoldReason::Gate(gate_id) if held_gates.contains(gate_id) => {}
-            HoldReason::Gate(_) | HoldReason::WaitingDelivery | HoldReason::PlanLimit => {
+            // A question waits for its answer, from the person or the agent answering for them.
+            HoldReason::Gate(_)
+            | HoldReason::WaitingDelivery
+            | HoldReason::PlanLimit
+            | HoldReason::Answers(_) => {
                 return None;
             }
             // Only the user can add cards to a plan that made none.
@@ -555,6 +582,46 @@ mod tests {
             let starts =
                 (out.commands.iter()).any(|c| matches!(c, EngineCommand::StartRound { .. }));
             assert_eq!((out.decided.len(), starts), (0, !open));
+        }
+        Ok(())
+    }
+
+    /// With the session's auto answer on, each asking with a pending question is handed to the
+    /// answering agent once, oldest first; off, none is.
+    #[test]
+    fn askings_go_to_the_answering_agent_once_and_only_with_auto_answer_on() -> Res<()> {
+        let q = |id: &str, invocation: &str, answered: bool| -> Res<UserQuestion> {
+            let mut raw = json!({ "id": id, "session_id": "ses_1", "turn_id": "trn_t",
+                "node_id": "n", "invocation_id": invocation, "round_number": 1, "dedup_key": id,
+                "prompt_text": "Which?", "rationale": "Why.", "choices": [],
+                "default_answer": "A", "asked_at_utc_ms": 1 });
+            if answered {
+                raw["answer_mode"] = json!("default");
+                raw["answered_by"] = json!("human");
+            }
+            serde_json::from_value(raw).map_err(|e| e.to_string())
+        };
+        let pending = [
+            q("q1", "inv_1", false)?,
+            q("q2", "inv_1", false)?,
+            q("q3", "inv_2", false)?,
+            q("q4", "inv_3", true)?,
+        ];
+        // (auto answer, handed to the agent already, askings to hand)
+        for (auto, routed, want) in [
+            (None, &[][..], &[][..]),
+            (Some(false), &[], &[]),
+            (Some(true), &[], &["inv_1", "inv_2"]),
+            (Some(true), &["q2"], &["inv_2"]),
+            (Some(true), &["q1", "q3"], &[]),
+        ] {
+            let settings = FlowSettings {
+                auto_answer_questions: auto,
+                ..FlowSettings::default()
+            };
+            let routed: BTreeSet<QuestionId> = routed.iter().map(|i| QuestionId::new(*i)).collect();
+            let got = askings_to_auto_answer(&pending, &settings, &routed);
+            assert_eq!(got, want, "{auto:?} {routed:?}");
         }
         Ok(())
     }

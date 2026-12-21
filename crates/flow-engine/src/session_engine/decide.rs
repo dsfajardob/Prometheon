@@ -86,6 +86,11 @@ pub enum EngineCommand {
     BlockSession {
         blocked_by: Vec<CardId>,
     },
+    /// Hand the pending questions of one asking (the run `invocation_id`) to the agent that
+    /// answers for the person: one per asking [`super::yolo::askings_to_auto_answer`] names.
+    DispatchAutoAnswer {
+        invocation_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +111,9 @@ pub enum HoldReason {
     PlanLimit,
     /// A per-card turn has no cards to work on yet.
     NoCards,
+    /// Units of the turn wait for the person's answers: the codes of its cards that asked,
+    /// none for the turn's own questions.
+    Answers(Vec<String>),
 }
 
 /// The commands that move the session on from `state`.
@@ -141,7 +149,11 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
                 key,
                 message: message.clone(),
             }),
-            UnitPhase::Running | UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Retry => {}
+            UnitPhase::Running
+            | UnitPhase::Succeeded
+            | UnitPhase::Failed
+            | UnitPhase::Retry
+            | UnitPhase::Asked => {}
         }
     }
     for card in state.open_cards().filter(|c| state.card_approved(&c.id)) {
@@ -226,12 +238,19 @@ pub fn decide(state: &SessionState) -> Vec<EngineCommand> {
     }
     // A unit to run again that cannot start now (the step before it has not passed it) is no
     // work going on: the failure that stops it is shown, beside the card gates that wait. Cards
-    // that wait at their gates are never reported as blocked cards.
+    // that wait at their gates or for answers are never reported as blocked cards.
     let active = (state.units.values()).any(|u| u.round == state.round && in_flight(&u.phase));
     let card_holds = (out.iter())
         .filter(|c| {
             matches!(c, EngineCommand::Hold { reason: HoldReason::Gate(id), .. }
             if state.gates.iter().any(|g| &g.gate.gate_id == id && g.gate.card_id.is_some()))
+                || matches!(
+                    c,
+                    EngineCommand::Hold {
+                        reason: HoldReason::Answers(_),
+                        ..
+                    }
+                )
         })
         .count();
     if let (true, false, Some(turn)) = (out.len() == card_holds, active, open.first()) {
@@ -483,9 +502,10 @@ fn card_gates(
     holds
 }
 
-/// [`dispatch`], then the `holds` of the turn's waiting card gates, only when it starts nothing
-/// and none of its units is in flight: a turn whose other cards still run is not shown as
-/// waiting, while one whose unit only waits to start (on a rework in an earlier step) is.
+/// [`dispatch`], then the `holds` of the turn's waiting card gates and its wait for answers,
+/// only when it starts nothing and none of its units is in flight: a turn whose other cards
+/// still run is not shown as waiting, while one whose unit only waits to start (on a rework in
+/// an earlier step) is.
 fn dispatch_then_hold(
     state: &SessionState,
     turn: &PlannedTurn,
@@ -499,7 +519,21 @@ fn dispatch_then_hold(
         .any(|((t, _), u)| t == &turn.turn_id && u.round == state.round && in_flight(&u.phase));
     if out.len() == before && !busy {
         out.extend(holds);
+        out.extend(answers_hold(state, turn));
     }
+}
+
+/// The turn's wait for answers, when a unit of it asked: the codes of its cards that asked, in
+/// board order, or none for the turn's own questions.
+fn answers_hold(state: &SessionState, turn: &PlannedTurn) -> Option<EngineCommand> {
+    let asked = |card: Option<&CardId>| {
+        (state.current_unit(&turn.turn_id, card)).is_some_and(|u| u.phase == UnitPhase::Asked)
+    };
+    let codes: Vec<String> = (state.cards.iter())
+        .filter(|c| asked(Some(&c.id)))
+        .map(|c| c.code.clone())
+        .collect();
+    (asked(None) || !codes.is_empty()).then(|| hold(Some(turn), HoldReason::Answers(codes)))
 }
 
 /// Why nothing runs and nothing can start in `turn`.
@@ -1471,6 +1505,65 @@ pub(super) mod tests {
         let finished = EngineEvent::RunFinished { key: k.clone() };
         let (first, second) = (checked(k, false, 1)?, checked(k, false, 2)?);
         run(s, &[started, finished.clone(), first, finished, second])
+    }
+
+    /// A card whose run asked frees its place at once and the other card goes on; the turn
+    /// waits for the answers only when nothing else of it starts or runs (a failure of its own
+    /// is shown instead), a step's own questions hold it too, and the answers start the unit's
+    /// next attempt.
+    #[test]
+    fn a_unit_that_asked_frees_its_place_waits_only_when_nothing_moves_and_resumes() -> Res<()> {
+        let one_at_once = json!({ "step_mode": "per_card_loop", "max_parallel_cards": 1 });
+        let plan = vec![turn("impl", 1, one_at_once)?];
+        let s = sess(plan.clone(), &[card("C1", &[]), card("C2", &[])])?;
+        let (c1, c2) = (key("impl", Some("C1"), 1)?, key("impl", Some("C2"), 1)?);
+        let asked = |k: &UnitKey| EngineEvent::QuestionsAsked { key: k.clone() };
+        let s = run(
+            s,
+            &[EngineEvent::TurnStarted { key: c1.clone() }, asked(&c1)],
+        )?;
+        let start =
+            |card: &str, attempt| vec![("trn_impl".to_owned(), Some(card.to_owned()), attempt)];
+        assert_eq!(started(&decide(&s)), start("crd_C2", 1));
+        let waits = hold(plan.first(), HoldReason::Answers(vec!["C1".to_owned()]));
+        let done = EngineEvent::CardMoved {
+            card_id: CardId::new("crd_C2"),
+            to: BoardColumn::Done,
+        };
+        let c2_done = run(pass(s.clone(), &c2)?, &[done])?;
+        // (what C2 did, what the session does)
+        for (state, want) in [
+            (
+                run(s.clone(), &[EngineEvent::TurnStarted { key: c2.clone() }])?,
+                vec![],
+            ),
+            (c2_done.clone(), vec![waits]),
+            (fail(s, &c2)?, vec![hold(plan.first(), HoldReason::Failed)]),
+        ] {
+            assert_eq!(decide(&state), want);
+        }
+        let spec = sess(vec![turn("spec", 1, json!({}))?], &[])?;
+        let k = key("spec", None, 1)?;
+        let spec = run(
+            spec,
+            &[EngineEvent::TurnStarted { key: k.clone() }, asked(&k)],
+        )?;
+        let own = hold(spec.turns.first(), HoldReason::Answers(Vec::new()));
+        assert_eq!(decide(&spec), [own]);
+        // Only a unit that waits takes answers, and only a run going on can ask.
+        let answered = EngineEvent::QuestionsAnswered {
+            turn_id: c1.turn_id.clone(),
+            card_id: c1.card_id.clone(),
+        };
+        let s = run(c2_done, &[answered.clone()])?;
+        assert_eq!(started(&decide(&s)), start("crd_C1", 2));
+        assert_eq!(
+            apply(s, &answered),
+            Err(ApplyError::UnexpectedUnit(c1.clone()))
+        );
+        let s = pass(sess(plan, &[card("C1", &[])])?, &c1)?;
+        assert_eq!(apply(s, &asked(&c1)), Err(ApplyError::UnexpectedUnit(c1)));
+        Ok(())
     }
 
     /// After a send back at a card's gate, the rework fails for good: the session shows the

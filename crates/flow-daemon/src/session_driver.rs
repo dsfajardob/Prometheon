@@ -1183,7 +1183,7 @@ impl Driver {
         self.store.db().save_checkpoint(&cp).await?;
         self.state
             .units
-            .insert(slot, checkpoint_unit(&cp, unit.seq));
+            .insert(slot, checkpoint_unit(&cp, unit.seq, false));
         Ok(())
     }
 
@@ -1903,7 +1903,7 @@ impl Driver {
                     }
                 }
             }
-            let unit = checkpoint_unit(&cp, seq);
+            let unit = checkpoint_unit(&cp, seq, false);
             let slot = (cp.turn_id.clone(), cp.card_id.clone());
             state.units.insert(slot.clone(), unit);
             if let Some(before) = latest.insert(slot.clone(), cp) {
@@ -2420,6 +2420,8 @@ impl Driver {
                 }
                 return Ok(false);
             }
+            // No agent answers for the person here yet: the questions wait for the person.
+            EngineCommand::DispatchAutoAnswer { .. } => return Ok(false),
             EngineCommand::EndSession { status } => {
                 if !std::mem::replace(&mut self.finished, true) {
                     self.ended = Some(status);
@@ -6119,6 +6121,10 @@ impl Driver {
             HoldReason::NoCards => "waiting for cards to work on".to_owned(),
             HoldReason::WaitingDelivery => "waiting for the delivery to be decided".to_owned(),
             HoldReason::PlanLimit => "waiting for a plan limit to clear".to_owned(),
+            HoldReason::Answers(codes) if codes.is_empty() => "waiting for your answer".to_owned(),
+            HoldReason::Answers(codes) => {
+                format!("waiting for your answer on {}", codes.join(", "))
+            }
         }
     }
 
@@ -8226,7 +8232,8 @@ const fn closes_round(command: &EngineCommand) -> bool {
         | EngineCommand::MoveCard { .. }
         | EngineCommand::Hold { .. }
         | EngineCommand::OpenGate { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 
@@ -8242,7 +8249,8 @@ const fn settles(command: &EngineCommand) -> bool {
         | EngineCommand::OpenGate { .. }
         | EngineCommand::FinishSession
         | EngineCommand::EndSession { .. }
-        | EngineCommand::BlockSession { .. } => false,
+        | EngineCommand::BlockSession { .. }
+        | EngineCommand::DispatchAutoAnswer { .. } => false,
     }
 }
 

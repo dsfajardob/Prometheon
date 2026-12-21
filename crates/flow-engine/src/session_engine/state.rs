@@ -43,6 +43,9 @@ pub enum UnitPhase {
     Failed,
     /// The user asked for the failed unit again; it starts as the next attempt.
     Retry,
+    /// The run asked the person and ended: the unit waits for the answers, as long as they
+    /// take. It is no work going on, so its card's place among the cards run at once is free.
+    Asked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +170,15 @@ pub enum EngineEvent {
     /// The run of an attempt (or its repair) ended and its output is ready to check.
     RunFinished {
         key: UnitKey,
+    },
+    /// The run of an attempt (or its repair) asked the person and ended without output.
+    QuestionsAsked {
+        key: UnitKey,
+    },
+    /// No question of the unit's asking waits any more: it starts again as its next attempt.
+    QuestionsAnswered {
+        turn_id: TurnId,
+        card_id: Option<CardId>,
     },
     OutputChecked {
         key: UnitKey,
@@ -817,7 +829,30 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 UnitPhase::AwaitingCheck
                 | UnitPhase::Succeeded
                 | UnitPhase::Failed
-                | UnitPhase::Retry => return Err(ApplyError::UnexpectedUnit(key.clone())),
+                | UnitPhase::Retry
+                | UnitPhase::Asked => return Err(ApplyError::UnexpectedUnit(key.clone())),
+            }
+        }
+        EngineEvent::QuestionsAsked { key } => {
+            let unit = unit_mut(&mut state, key)?;
+            if !matches!(unit.phase, UnitPhase::Running | UnitPhase::Repairing { .. }) {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            unit.phase = UnitPhase::Asked;
+        }
+        EngineEvent::QuestionsAnswered { turn_id, card_id } => {
+            let round = state.round;
+            let unit = (state.units.get_mut(&(turn_id.clone(), card_id.clone())))
+                .filter(|u| u.round == round);
+            match unit {
+                Some(unit) if unit.phase == UnitPhase::Asked => unit.phase = UnitPhase::Retry,
+                other => {
+                    return Err(ApplyError::UnexpectedUnit(UnitKey {
+                        turn_id: turn_id.clone(),
+                        card_id: card_id.clone(),
+                        attempt: other.map_or(NonZeroU32::MIN, |u| u.attempt),
+                    }));
+                }
             }
         }
         EngineEvent::OutputChecked { key, record } => {
