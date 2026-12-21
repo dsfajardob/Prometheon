@@ -424,7 +424,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     loadSessionInvocations: effectiveClient?.listSessionInvocations,
     loadRunInvocations,
     apiBaseUrl: resolvedApiBaseUrl,
-    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph'),
+    enabled: effectiveClient !== null && (activeTab === 'turn' || activeTab === 'graph' || activeTab === 'usage'),
     refreshKey: session.updated_at_utc_ms,
   });
   const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
@@ -736,6 +736,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             testId="session-yolo-toggle"
             value={yoloSwitches}
             error={yoloError}
+            explainChat={chatClient !== undefined}
             onToggle={(kind, on) => { void useSessionStore.getState().flipSessionYolo(session.id, kind, on); }}
           />
 

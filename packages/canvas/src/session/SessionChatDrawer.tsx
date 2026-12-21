@@ -1,7 +1,10 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, KeyboardEvent, ReactElement } from 'react';
-import type { ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, SessionId } from '@prometheon/contracts';
-import { findSecretPatternMatches, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply, useChatStore, useSessionStore } from '@prometheon/domain';
+import type { AgentAttribution, ChatId, ChatLimits, ChatMentionTarget, ChatMessage, ChatMessageId, ChatRole, HarnessOverview, SessionId } from '@prometheon/contracts';
+import {
+  findSecretPatternMatches, getModelsForProvider, selectChatMessages, selectChatSession, selectChatThread, selectIsAwaitingReply,
+  useAgentRosterStore, useChatStore, useNavigationStore, useSessionStore,
+} from '@prometheon/domain';
 import type { ArtifactsApiClient, ChatApiClient, EventStreamClient } from '@prometheon/domain';
 import { Button, DrawerShell, FIELD_CLASS, Select, SelectItem, cn, isEditableElementFocused } from '@prometheon/ui';
 import { MessageSquare, Paperclip, Plus, X } from 'lucide-react';
@@ -42,6 +45,9 @@ const STRINGS = {
   agent: 'Agent',
   note: 'Note',
   file: 'File',
+  answers: 'Replies from',
+  defaultModel: 'default model',
+  changeAnswers: 'Change who answers in Settings',
 } as const;
 
 const DRAWER_WIDTH_KEY = 'prometheon.session-chat.drawer-width.v1';
@@ -100,9 +106,36 @@ function roleLabel(message: ChatMessage, targets: readonly ChatMentionTarget[]):
   }
 }
 
+/** `<agent> · <CLI> · <model>`, the model by its label in that CLI's descriptor; null without an attribution. */
+function attributionText(attribution: AgentAttribution | null | undefined, harnesses: readonly HarnessOverview[]): string | null {
+  if (attribution == null) return null;
+  const id = attribution.model_id ?? null;
+  const model = id === null ? STRINGS.defaultModel : getModelsForProvider(harnesses, attribution.harness_id).find((m) => m.id === id)?.label ?? id;
+  return `${attribution.agent_name} · ${attribution.harness_display_name} · ${model}`;
+}
+
+const openOrchestratorSettings = (): void => { useNavigationStore.getState().openSettings('orchestrator'); };
+
+/** An attribution as one muted link to Settings > Orchestrator, where who answers is chosen. */
+function AttributionLink(props: { readonly text: string; readonly testId: string }): ReactElement {
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      title={STRINGS.changeAnswers}
+      onClick={openOrchestratorSettings}
+      className="min-w-0 truncate rounded-sm text-left underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+    >
+      {props.text}
+    </button>
+  );
+}
+
 interface MessageItemProps {
   readonly message: ChatMessage;
   readonly label: string;
+  /** Who wrote it, as one line; null on a person's message, a note, or one stored without it. */
+  readonly attribution: string | null;
   /** The names of the thread's files known so far, by artifact id. */
   readonly fileNames: Readonly<Record<string, string>>;
   readonly artifacts: ArtifactsApiClient | null;
@@ -110,7 +143,7 @@ interface MessageItemProps {
 
 /** One message; drawn again only when one of its props changes, not on each keystroke. */
 const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactElement {
-  const { message, label, fileNames, artifacts } = props;
+  const { message, label, attribution, fileNames, artifacts } = props;
   const time = new Date(message.created_at_utc_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const fileList = message.attachment_ids.length === 0 ? null : (
     <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
@@ -140,6 +173,13 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
       </header>
       {message.content.length > 0 ? <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">{message.content}</p> : null}
       {fileList}
+      {attribution === null ? null : (
+        <p className="mt-1 flex min-w-0 text-[11px] text-muted-foreground">
+          {message.role === 'orchestrator'
+            ? <AttributionLink text={attribution} testId={`chat-attribution-${message.id}`} />
+            : <span data-testid={`chat-attribution-${message.id}`} className="min-w-0 truncate">{attribution}</span>}
+        </p>
+      )}
     </article>
   );
 });
@@ -199,6 +239,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const storeStream = useSessionStore((s) => s.eventStreamClient);
   const stream = streamClient ?? storeStream;
   const artifacts = useSessionStore((s) => s.artifactsClient);
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
   const chat = useChatStore(selectChatSession(sessionId));
   const listing = chat?.listing ?? null;
   const [chosenId, setChosenId] = useState<ChatId | null>(null);
@@ -280,6 +321,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   }, [artifacts, chatId, unnamed]);
 
   const targets = listing?.mention_targets ?? [];
+  const answers = attributionText(listing?.responder, harnesses);
   const mention = leadingMention(draft, caret);
   const candidates = mention === null ? [] : targets.filter((t) => [t.name, t.node_id].some((word) => word.toLowerCase().startsWith(mention.query)));
   const caretKey = `${draft}\0${String(caret)}`;
@@ -410,6 +452,12 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   return (
     <DrawerShell title={STRINGS.title} onClose={onClose} headerActions={threadActions} testId="session-chat-drawer" defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
+        {answers === null ? null : (
+          <p data-testid="chat-responder" className="mb-2 flex min-w-0 shrink-0 items-baseline gap-1 text-[11px] text-muted-foreground">
+            <span className="shrink-0">{STRINGS.answers}</span>{' '}
+            <AttributionLink text={answers} testId="chat-responder-link" />
+          </p>
+        )}
         <div
           ref={feedRef}
           role="log"
@@ -420,7 +468,14 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
         >
           {feedState === null ? null : <p role={feedState === STRINGS.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
           {messages.map((message) => (
-            <MessageItem key={message.id} message={message} label={roleLabel(message, targets)} fileNames={fileNames} artifacts={artifacts} />
+            <MessageItem
+              key={message.id}
+              message={message}
+              label={roleLabel(message, targets)}
+              attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses) : null}
+              fileNames={fileNames}
+              artifacts={artifacts}
+            />
           ))}
           {footer === null ? null : <p role="status" data-testid="chat-reply-state" className="px-1 text-[11px] text-muted-foreground">{footer}</p>}
         </div>

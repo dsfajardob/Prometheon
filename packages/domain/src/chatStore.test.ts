@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   ChatMessage, ChatThread, PostChatMessageResponse, SessionChatsResponse, SessionEvent,
 } from '@prometheon/contracts';
-import { createChatApiClient, parseChatMessage, type ChatApiClient } from './chatApiClient';
+import { createChatApiClient, parseChatMessage, parseSessionChatsResponse, type ChatApiClient } from './chatApiClient';
 import { createChatStore } from './chatStore';
 import { parseDurableEventFrame, type DurableEventFrame } from './eventStreamClient';
 
@@ -87,6 +87,21 @@ describe('chatApiClient', () => {
     expect((await client.postMessage('cht_2', { content: '@n q' })).route).toEqual({ kind: 'direct_consult', node_id: 'n', agent_id: 'a', question: 'q' });
     await expect(client.listMessages('bad')).rejects.toThrow('role');
     await expect(client.postMessage('bad', { content: 'x' })).rejects.toThrow('route');
+  });
+
+  it('carries who wrote a message and who answers the session; a missing or malformed one reads as absent', () => {
+    const noModel = { agent_id: 'agt_chat', agent_name: 'Planner', harness_id: 'fake_cli', harness_display_name: 'Fake CLI' };
+    const who = { ...noModel, model_id: 'fast-1' };
+    expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: who }).attribution).toEqual(who);
+    expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: { ...who, model_id: null } }).attribution).toEqual(noModel);
+    expect(parseSessionChatsResponse({ ...LISTING, responder: who }).responder).toEqual(who);
+    // As an older daemon answers, and as a broken value: exactly what it was before, no throw.
+    expect(parseChatMessage(reply('cmg_1', 'cmg_0'))).toEqual(reply('cmg_1', 'cmg_0'));
+    expect(parseSessionChatsResponse(LISTING)).toEqual(LISTING);
+    for (const broken of [null, 'Planner', [who], { ...who, agent_name: 7 }, { ...who, model_id: 3 }, { agent_id: 'agt_chat' }]) {
+      expect(parseChatMessage({ ...reply('cmg_1', 'cmg_0'), attribution: broken })).toEqual(reply('cmg_1', 'cmg_0'));
+      expect(parseSessionChatsResponse({ ...LISTING, responder: broken })).toEqual(LISTING);
+    }
   });
 });
 
