@@ -34,8 +34,8 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 
 | | Rows | Done | % | Now | Next handoff |
 |---|---|---|---|---|---|
-| **Whole plan** | 685 | 483 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
-| **Line A** | 235 | 132 | 56% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
+| **Whole plan** | 685 | 484 | 71% | 10 epics on `dev` (+ EPC-008 Line A `ff6bede5`, EPC-012 H3 `45c6b6da`) | — |
+| **Line A** | 235 | 133 | 57% | `LIVE` (012), `CHAT` (011), `ENVIRONMENT` (018) and `COACH` (014) side by side since 2026-12-21 | H4: 011 ORCHESTRATOR, ATTENTION |
 | **Line B** (second harness) | 145 | 43 | 30% | B0 to B3 on `dev` (M1 `a1bccaea`); B4 (`RESULTS`, `PREVIEW`) done on `lane-b` (`19a61b69`); **H3 delivered (`45c6b6da`), B5 unblocked** | H5: EXPORT and SUMMARY from 012 |
 
 ## 2. Epics
@@ -47,7 +47,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | 018 Local trust | 29 | 20 | 69% | STORE, SECURITY, LOCK, CONSENT, ORPHANS, BACKUP on dev; ENVIRONMENT in progress (04 split into 04 and 04B) |
 | 008 Card completion | 75 | 68 | 91% | Line A done on `dev` (`ff6bede5`, schema 35); PREVIEW and RESULTS are Line B's (B4, unblocked) |
 | 012 Run visibility | 55 | 20 | 36% | `PINS` (M1), `EVENTS` & `INSPECT` (H3, `45c6b6da`, schema 37) on `dev`; `LIVE` (Line A) & B5 unblocked |
-| 011 Human coordination | 31 | 6 | 19% | CHAT: only its daemon task (03) left; ORCHESTRATOR contract merged, rows 03, 04, 05 split in two each |
+| 011 Human coordination | 31 | 7 | 23% | CHAT: all five tasks merged, full gate and feature review running; ORCHESTRATOR contract merged, rows 03, 04, 05 split in two each |
 | 010 Knowledge plugin | 19 | 16 | 84% | B1 on dev (M1); FILES is B7 |
 | 013 Consumption | 20 | 0 | 0% | — |
 | 006 Custom and composite | 40 | 0 | 0% | — |
@@ -73,7 +73,7 @@ in `STATUS.md`; Line B's are in `docs/plan/LANE-B-STATUS.md`.
 | A3 | 012 | EVENTS (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 36) | — | 2026-12-21 |
 | A3 | 012 | INSPECT (H3) | 5 | 5 | 100% | on `dev` (`45c6b6da`, schema 37) | — | 2026-12-21 |
 | A3 | 012 | LIVE (01-07, 04B) | 8 | 6 | 75% | in progress (01, 02, 04, 04B, 05, 06 merged; 03 in review; 07 after 03) | `feature/EPC-012-LIVE` | 2026-12-21 |
-| A4 | 011 | CHAT (01-04, 04B) | 5 | 4 | 80% | in progress (01, 02, 04, 04B merged; 03 implementing) | `feature/EPC-011-CHAT` | 2026-12-21 |
+| A4 | 011 | CHAT (01-04, 04B) | 5 | 5 | 100% | all tasks merged into the feature; full gate, Fable feature review and the visual check before it goes to the epic | `feature/EPC-011-CHAT` | 2026-12-21 |
 | A4 | 011 | ORCHESTRATOR (H4; 01-07, 03B, 04B, 05B) | 10 | 2 | 20% | in progress (01, 05 merged; 02 and 05B implementing; daemon chain after CHAT-03) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
 | A4 | 011 | QUESTIONS | 8 | 0 | 0% | queued | — | |
 | A4 | 011 | ATTENTION (H4) | 3 | 0 | 0% | queued | — | |
@@ -134,7 +134,7 @@ When a feature starts, A8 and A9 get split into one line per feature.
 | LIVE-05 | A | merged (`2f81f4ac`) | PASS (fast) | feature review pending | `feature/EPC-012-LIVE` | 2026-12-21 |
 | CHAT-01 | A | merged (`eea1717a`; also on the epic branch) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-02 | A | merged (`c2e78a01`) | PASS (fast) | SHIP (orchestrator read the routing; one fix added) | `feature/EPC-011-CHAT` | 2026-12-21 |
-| CHAT-03 | A | implementing (Opus xhigh) | — | — | `task/CHAT-03` | 2026-12-21 |
+| CHAT-03 | A | merged (`c3a76c9a`) | PASS (fast) | feature review running | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-04 | A | merged (`2311f0bc`) | PASS (fast) | feature review pending | `feature/EPC-011-CHAT` | 2026-12-21 |
 | CHAT-04B | A | merged (`a2e10791`) | PASS (fast) | feature review and visual check pending | `feature/EPC-011-CHAT` | 2026-12-21 |
 | ORCHESTRATOR-01 | A | merged (`df3bab8e`) | PASS (fast) | SHIP (orchestrator; rulings in the feature notes) | `feature/EPC-011-ORCHESTRATOR` | 2026-12-21 |
