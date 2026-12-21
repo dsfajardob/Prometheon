@@ -3,8 +3,8 @@
 Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 
 ## Now
-- **B4 `FTR-RESULTS` (`feature/EPC-008-RESULTS`):** `RESULTS-01` merged (`SHIP`, fast gate `--rust` green, vitest 1253/1253, schema 36); `RESULTS-02` in flight (Neon XHigh).
-- Sub-agent: 1 active (`RESULTS-02`, max 2-3 cap).
+- **B4 `FTR-RESULTS` (`feature/EPC-008-RESULTS`):** `RESULTS-01` & `RESULTS-02` merged (`SHIP`, fast gates green); `RESULTS-03` in flight (Neon XHigh).
+- Sub-agent: 1 active (`RESULTS-03`, max 2-3 cap).
 
 ## Done on lane-b
 - `B0` (9/9): `7ecf11c7`, `ffafd716`, `12695bd0`, `90fece8b`, `66221955`, `e5159dd6`, `51ab6a06`, `1dfd4642`, `8828b935`.
@@ -40,7 +40,7 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | B1 | 010 | Knowledge plugin (5 features) | 16 | 16 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B2 | 018 | ORPHANS, BACKUP | 7 | 7 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
 | B3 | 012 | PINS | 4 | 4 | 100% | on `dev` (M1 `a1bccaea`) | now | 2026-12-20 |
-| B4 | 008 | PREVIEW, RESULTS | 7 | 1 | 14% | implementing (`RESULTS-02`) | H2 | 2026-12-20 |
+| B4 | 008 | PREVIEW, RESULTS | 7 | 2 | 29% | implementing (`RESULTS-03`) | H2 | 2026-12-20 |
 | B5 | 012 | EXPORT, TIMELINE, SUMMARY, PROJECTDASH, CALENDAR, COMPARE, WALL | 25 | 0 | 0% | waiting | H3 | |
 | B6 | 011 | SEARCH | 5 | 0 | 0% | waiting | H4 | |
 | B7 | 010 | FILES | 3 | 0 | 0% | waiting | H4 | |
@@ -58,7 +58,8 @@ Live status of Line B (`docs/plan/LANE-B.md`), kept under 6 KB on `lane-b`.
 | Task | Line | Stage | Gate | Review | Branch / worktree | Updated |
 |---|---|---|---|---|---|---|
 | RESULTS-01 | B | merged | PASS (`--fast`, vitest 1253, rust) | SHIP | feature/EPC-008-RESULTS | 2026-12-20 |
-| RESULTS-02 | B | implementing | — | — | task/RESULTS-02 (`.worktrees/RESULTS-02`) | 2026-12-20 |
+| RESULTS-02 | B | merged | PASS (`--fast`, rust) | SHIP | feature/EPC-008-RESULTS | 2026-12-20 |
+| RESULTS-03 | B | implementing | — | — | task/RESULTS-03 (`.worktrees/RESULTS-03`) | 2026-12-20 |
 
 ## Ledger
 - 2026-12-20 16:34 -05 (`agy usage`): Gemini W 87%, 5h 85%; Claude/GPT W 96%, 5h 100%.
