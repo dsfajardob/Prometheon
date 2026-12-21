@@ -50,6 +50,7 @@ pub mod overrides;
 pub mod plugin_enablement;
 pub mod plugin_manifest;
 pub mod preferences;
+pub mod preview_policy;
 pub mod project_rules;
 pub mod prompt_composer;
 pub mod prompt_history;
@@ -191,6 +192,11 @@ pub use plugin_manifest::{
     check_plugin_compatibility, diff_trust_reviews, trust_review_hash, validate_plugin_manifest,
 };
 pub use preferences::{MAX_DISPLAY_NAME_CHARS, resolve_preferences, validate_preferences};
+pub use preview_policy::{
+    MAX_ACTIVE_PREVIEWS_TOTAL, MAX_PREVIEWS_PER_WORKTREE, PREVIEW_IDLE_TIMEOUT_MS, PreviewRefusal,
+    PreviewStartDecision, accept_proposed_preview_command, build_loopback_preview_url,
+    expired_preview_ids, is_preview_active, validate_preview_start,
+};
 pub use project_rules::{
     CLEAN_REPO_FOOTER, CORE_INSTRUCTION_WARN_CHARS, DEFAULT_INSTRUCTION_HEADINGS,
     FlowBindingEvaluation, ResolvedFallbacks, SUPPORTED_PROMPT_VARIABLES, bind_flow_config,
