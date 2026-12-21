@@ -86,6 +86,26 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::BreakpointReached { .. } => "session.breakpoint_reached",
             SessionEvent::BreakpointResolved { .. } => "session.breakpoint_resolved",
             SessionEvent::OrphanProcessTerminated { .. } => "session.orphan_process_terminated",
+            SessionEvent::TurnSkipped { .. } => "session.turn_skipped",
+            SessionEvent::TurnProgress { .. } => "session.turn_progress",
+            SessionEvent::CardUpdated { .. } => "session.card_updated",
+            SessionEvent::CardDeleted { .. } => "session.card_deleted",
+            SessionEvent::LoopIteration { .. } => "session.loop_iteration",
+            SessionEvent::InvocationStarted { .. } => "session.invocation_started",
+            SessionEvent::InvocationFinished { .. } => "session.invocation_finished",
+            SessionEvent::ToolCalled { .. } => "session.tool_called",
+            SessionEvent::ToolReturned { .. } => "session.tool_returned",
+            SessionEvent::ConsultAsked { .. } => "session.consult_asked",
+            SessionEvent::ConsultAnswered { .. } => "session.consult_answered",
+            SessionEvent::HandoffSent { .. } => "session.handoff_sent",
+            SessionEvent::IntegrationResult { .. } => "session.integration_result",
+            SessionEvent::ArtifactCreated { .. } => "session.artifact_created",
+            SessionEvent::AssetSaved { .. } => "session.asset_saved",
+            SessionEvent::LimitHit { .. } => "session.limit_hit",
+            SessionEvent::LimitCleared { .. } => "session.limit_cleared",
+            SessionEvent::SubagentStarted { .. } => "session.subagent_started",
+            SessionEvent::SubagentEnded { .. } => "session.subagent_ended",
+            SessionEvent::ErrorOccurred { .. } => "session.error_occurred",
         },
     }
 }
@@ -225,6 +245,12 @@ impl WorkspaceEventStore {
     ) -> ContractResult<StoredEvent> {
         let session_id = event.session_id().cloned();
         let run_id = event.run_id().cloned();
+        let turn_id = event.turn_id().cloned();
+        let card_id = event.card_id().cloned();
+        let node_id = event.node_id().cloned();
+        let invocation_id = event.invocation_id().map(str::to_owned);
+        let top_session_id = event.top_session_id().cloned();
+        let session_path = event.session_path().map(<[SessionId]>::to_vec);
         let payload = event.into_payload();
         let kind = event_kind_label(&payload);
         let payload_json = serde_json::to_string(&payload)
@@ -251,6 +277,12 @@ impl WorkspaceEventStore {
             ts_utc_ms,
             session_id,
             run_id,
+            turn_id,
+            card_id,
+            node_id,
+            invocation_id,
+            top_session_id,
+            session_path,
             payload,
         })
     }
@@ -369,6 +401,12 @@ fn row_to_stored_event(row: &SqliteRow) -> ContractResult<StoredEvent> {
         ts_utc_ms,
         session_id: session_id.map(SessionId::new),
         run_id: run_id.map(RunId::new),
+        turn_id: None,
+        card_id: None,
+        node_id: None,
+        invocation_id: None,
+        top_session_id: None,
+        session_path: None,
         payload,
     })
 }

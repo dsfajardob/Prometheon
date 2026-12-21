@@ -29,26 +29,27 @@ use crate::{
     DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffHunk,
     DiffLinesResponse, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges,
-    EventFilter, EventPayload, ExecutionContext, ExportSecretWarning, FieldProvenance,
-    FieldValidationError, FindingSeverity, FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile,
-    FlowConfigFileDocument, FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef,
-    FlowGateRole, FlowGraph, FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind,
-    FlowLoopBindingDef, FlowNode, FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse,
-    FlowOverviewTurnSummary, FlowRoleSlot, FlowRoundDef, FlowRouterBindingDef, FlowSettings,
-    FlowSlotEdge, FlowSlotLoopBack, FlowSummary, FlowTalkLineDef, FlowTemplate, FlowTemplateId,
-    FlowTemplateListEntry, FlowTurnDef, FlowValue, FolderAccessMode, FolderDeliveryResult,
-    FolderLinkStatus, FolderPreflightCategory, FolderPreflightCheck, FolderPreflightReport,
-    FolderPreflightStatus, FsDirectoryEntry, FsShortcut, GateDecision, GateDecisionRecord, GateId,
-    GateKind, GitIdentity, GitInitPreview, GitSnapshot, HandoffMode, HarnessCapabilities,
-    HarnessCommandDef, HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport,
-    HarnessCommandSpec, HarnessDefinitionFile, HarnessDescriptor, HarnessDetection, HarnessId,
-    HarnessModelDef, HarnessOverview, HarnessReportSection, HarnessStreamEvent, ImportFlowResponse,
-    ImportProjectSpecRequest, ImportQuarantineReport, InstantiateTemplateRequest,
-    InstantiateTemplateResponse, InvocationBudgets, InvocationPreview, InvocationPreviewRequest,
-    LimitKind, LinkedFolder, LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec,
-    MergeCardRequest, MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId,
-    NodeKind, NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult,
-    OutputContract, OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
+    EphemeralEvent, EphemeralPayload, EventFilter, EventPayload, ExecutionContext,
+    ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
+    FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
+    FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph,
+    FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
+    FlowNodeTurnTask, FlowNodeUiMeta, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRoleSlot,
+    FlowRoundDef, FlowRouterBindingDef, FlowSettings, FlowSlotEdge, FlowSlotLoopBack, FlowSummary,
+    FlowTalkLineDef, FlowTemplate, FlowTemplateId, FlowTemplateListEntry, FlowTurnDef, FlowValue,
+    FolderAccessMode, FolderDeliveryResult, FolderLinkStatus, FolderPreflightCategory,
+    FolderPreflightCheck, FolderPreflightReport, FolderPreflightStatus, FsDirectoryEntry,
+    FsShortcut, GateDecision, GateDecisionRecord, GateId, GateKind, GitIdentity, GitInitPreview,
+    GitSnapshot, HandoffMode, HarnessCapabilities, HarnessCommandDef, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandReport, HarnessCommandSpec, HarnessDefinitionFile,
+    HarnessDescriptor, HarnessDetection, HarnessId, HarnessModelDef, HarnessOverview,
+    HarnessReportSection, HarnessStreamEvent, ImportFlowResponse, ImportProjectSpecRequest,
+    ImportQuarantineReport, InstantiateTemplateRequest, InstantiateTemplateResponse,
+    InvocationBudgets, InvocationPreview, InvocationPreviewRequest, LimitKind, LinkedFolder,
+    LinkedFolderInput, LogStream, LoginState, LoopPolicy, McpServerSpec, MergeCardRequest,
+    MergeOutcome, ModelPrice, NewReviewComment, NodeExecutionSnapshot, NodeId, NodeKind,
+    NodePosition, NodeRunStatus, OpenGate, OutputCheckContext, OutputCheckResult, OutputContract,
+    OutputEvidence, OutputFinding, OutputKind, OverrideLayer, PauseReason,
     PinDashboardMetricRequest, PlanQuotaWindow, PortDataType, PortDirection, PortId, PortSpec,
     PredictDisabledEffectsRequest, Project, ProjectAgentOverride, ProjectAgentOverrideRow,
     ProjectAgentOverrideUpdate, ProjectAgentOverridesResponse, ProjectFlowBinding, ProjectFlowView,
@@ -77,6 +78,7 @@ use crate::{
     UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest,
     ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
     VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths,
+    WsClientCommand,
 };
 
 use crate::AppSettings;
@@ -400,6 +402,9 @@ pub fn collect_types() -> Types {
         .register::<EventPayload>()
         .register::<StoredEvent>()
         .register::<EventFilter>()
+        .register::<EphemeralPayload>()
+        .register::<EphemeralEvent>()
+        .register::<WsClientCommand>()
         .register::<GitIdentity>()
         .register::<SessionBranch>()
         .register::<CardWorktree>()
