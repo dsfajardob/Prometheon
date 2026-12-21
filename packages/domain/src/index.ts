@@ -10,6 +10,7 @@ export * from './flowWorkspacePrefs';
 export * from './apiClient';
 export * from './agentFormRules';
 export * from './spec002ApiClient';
+export * from './previewApiClient';
 export * from './spec003ApiClient';
 export * from './projectStore';
 export * from './agentRosterStore';

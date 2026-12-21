@@ -167,6 +167,8 @@ export interface Spec002ApiClient {
   previewFolderGitInit?: ((folderId: string) => Promise<GitInitPreview>) | undefined;
   /** `POST /api/folders/git-init` with `confirm: true` and the accepted `.gitignore` lines. */
   initFolderGit?: ((folderId: string, gitignore: readonly string[]) => Promise<LinkedFolder>) | undefined;
+  /** `POST /api/folders/{id}/preview/accept`: marks a proposed or unread preview command accepted. */
+  acceptFolderPreview?: ((folderId: string) => Promise<LinkedFolder>) | undefined;
 }
 
 function parseJsonValue(value: unknown, field: string): Value {
@@ -300,7 +302,7 @@ function parseFolderPreflightReport(v: unknown, f: string): FolderPreflightRepor
   });
   return { ...(r['folder_id'] !== undefined ? { folder_id: expectNullableString(r['folder_id'], `${f}.folder_id`) } : {}), path: expectString(r['path'], `${f}.path`), is_git_repo: expectBoolean(r['is_git_repo'], `${f}.is_git_repo`), overall_status: parsePreflightStatus(r['overall_status'], `${f}.overall_status`), checks };
 }
-function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
+export function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec['id'], `${field}.id`), path: expectString(rec['path'], `${field}.path`), label: expectString(rec['label'], `${field}.label`),
@@ -310,6 +312,11 @@ function parseLinkedFolder(value: unknown, field: string): LinkedFolder {
     ...(rec['default_target_branch'] !== undefined ? { default_target_branch: expectNullableString(rec['default_target_branch'], `${field}.default_target_branch`) } : {}),
     ...(rec['check_command'] !== undefined ? { check_command: expectNullableString(rec['check_command'], `${field}.check_command`) } : {}),
     ...(rec['junit_report_path'] !== undefined ? { junit_report_path: expectNullableString(rec['junit_report_path'], `${field}.junit_report_path`) } : {}),
+    ...(rec['preview_command'] !== undefined ? { preview_command: expectNullableString(rec['preview_command'], `${field}.preview_command`) } : {}),
+    ...(rec['preview_path'] !== undefined ? { preview_path: expectNullableString(rec['preview_path'], `${field}.preview_path`) } : {}),
+    ...(rec['proposed_preview_command'] !== undefined ? { proposed_preview_command: expectNullableString(rec['proposed_preview_command'], `${field}.proposed_preview_command`) } : {}),
+    ...(rec['preview_command_read_at_utc_ms'] !== undefined ? { preview_command_read_at_utc_ms: expectNullableNumber(rec['preview_command_read_at_utc_ms'], `${field}.preview_command_read_at_utc_ms`) } : {}),
+    ...(rec['preview_first_start_warned_at_utc_ms'] !== undefined ? { preview_first_start_warned_at_utc_ms: expectNullableNumber(rec['preview_first_start_warned_at_utc_ms'], `${field}.preview_first_start_warned_at_utc_ms`) } : {}),
     ...(rec['hooks_enabled'] !== undefined ? { hooks_enabled: parseOpt(rec['hooks_enabled'], (v) => expectBoolean(v, `${field}.hooks_enabled`)) } : {}),
     ...(rec['allow_submodule_commits'] !== undefined ? { allow_submodule_commits: parseOpt(rec['allow_submodule_commits'], (v) => expectBoolean(v, `${field}.allow_submodule_commits`)) } : {}),
     ...(rec['ignored_files_to_copy'] !== undefined ? { ignored_files_to_copy: parseOpt(rec['ignored_files_to_copy'], (v) => expectStringArray(v, `${field}.ignored_files_to_copy`)) } : {}),
@@ -1312,6 +1319,11 @@ export function createSpec002ApiClient(baseUrl: string): Spec002ApiClient {
     },
     initFolderGit(folderId, gitignore) {
       return fetchJson(`${normalizedBase}/api/folders/git-init`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder_id: folderId, confirm: true, gitignore: [...gitignore] }) }, (raw) =>
+        parseLinkedFolder(raw, 'LinkedFolder'),
+      );
+    },
+    acceptFolderPreview(folderId) {
+      return fetchJson(`${normalizedBase}/api/folders/${encodeURIComponent(folderId)}/preview/accept`, { method: 'POST' }, (raw) =>
         parseLinkedFolder(raw, 'LinkedFolder'),
       );
     },
