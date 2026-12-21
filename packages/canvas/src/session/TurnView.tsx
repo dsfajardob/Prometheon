@@ -10,6 +10,7 @@ import type {
   SessionCard,
   SessionTurn,
   SessionViewProps,
+  TestRunReport,
   TurnActivityItem,
   TurnId,
   TurnOutputRecord,
@@ -21,6 +22,7 @@ import {
   useAppSettingsStore,
   useSessionStore,
 } from '@prometheon/domain';
+import { TestResultsPanel } from '@prometheon/inspectors';
 import { AlertTriangle, Check, FileText, Kanban, Pencil, Play, RotateCcw, Send } from 'lucide-react';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, SectionHeading, isEditableElementFocused } from '@prometheon/ui';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
@@ -227,6 +229,27 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const [renderClockMs] = useState<number>(() => Date.now());
   const [retryError, setRetryError] = useState<string | null>(null);
   const allGates = useSessionStore((state) => state.gates);
+  const client = useSessionStore((state) => state.client);
+  const [sessionTestRunsState, setSessionTestRunsState] = useState<{ readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ updatedAt: 0, runs: [] });
+  useEffect(() => {
+    const getTests = client?.getSessionTestResults;
+    if (getTests === undefined) return undefined;
+    let cancelled = false;
+    void getTests(session.id).then((res) => {
+      if (!cancelled) setSessionTestRunsState({ updatedAt: session.updated_at_utc_ms, runs: res.runs });
+    }).catch(() => undefined);
+    return (): void => { cancelled = true; };
+  }, [client, session.id, session.updated_at_utc_ms]);
+  const turnTestRuns = useMemo(() => {
+    const linkedIntegrationCardIds = new Set(
+      session.cards
+        .filter((c) => c.kind === 'integration' && turn.outputs.some((o) => o.card_code === c.code))
+        .map((c) => c.id),
+    );
+    return sessionTestRunsState.runs.filter(
+      (run) => run.turn_id === turn.id || (run.card_id != null && linkedIntegrationCardIds.has(run.card_id)),
+    );
+  }, [sessionTestRunsState.runs, turn.id, turn.outputs, session.cards]);
   const gatesRead = allGates !== null;
   const gatesReadFailed = useSessionStore((state) => state.gatesReadFailed);
   const [rereading, setRereading] = useState<boolean>(false);
@@ -822,6 +845,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </ul>
         )}
       </section>
+
+      {/* Test results */}
+      {turnTestRuns.length > 0 ? (
+        <section data-testid="turn-test-results" className="space-y-2">
+          <SectionHeading title="Test results" count={turnTestRuns.length} />
+          <TestResultsPanel runs={turnTestRuns} testIdPrefix="turn-tests" />
+        </section>
+      ) : null}
 
       {/* Agents, or for a per-card turn how far its selected cards got */}
       {turn.card_progress != null ? (

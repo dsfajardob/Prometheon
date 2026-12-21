@@ -1296,6 +1296,81 @@ pub struct PinDashboardMetricRequest {
     pub unit: Option<String>,
 }
 
+// ─── TEST RUN RESULTS (EPC-008 FTR-RESULTS) ─────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TestRunnerFormat {
+    JunitXml,
+    Pytest,
+    Vitest,
+    Jest,
+    GoTest,
+    CargoTest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TestCaseState {
+    Failed,
+    Passed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestCaseEntry {
+    pub name: String,
+    pub state: TestCaseState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestIterationDelta {
+    pub fixed: u32,
+    pub broken: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestRunReport {
+    pub id: String,
+    pub session_id: SessionId,
+    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+    pub turn_id: TurnId,
+    pub folder_id: String,
+    pub iteration: u32,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_format: Option<TestRunnerFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    pub parsed: bool,
+    pub total_count: u32,
+    pub passed_count: u32,
+    pub failed_count: u32,
+    pub skipped_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<TestIterationDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output_hash: Option<Blake3Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_output: Option<String>,
+    pub entries: Vec<TestCaseEntry>,
+    #[specta(type = specta_typescript::Number)]
+    pub recorded_at_utc_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TestResultsResponse {
+    pub runs: Vec<TestRunReport>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1998,6 +2073,55 @@ mod tests {
             assert_eq!(val.get("related_card_ids").is_some(), related.is_some());
             assert_eq!(serde_json::from_value::<SessionCard>(val)?, typed);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_run_report_and_results_response_round_trip() -> Result<(), serde_json::Error> {
+        let report = TestRunReport {
+            id: "tr_01TEST".to_owned(),
+            session_id: SessionId::new("ses_1"),
+            run_id: RunId::new("run_1"),
+            card_id: Some(CardId::new("crd_1")),
+            turn_id: TurnId::new("trn_1"),
+            folder_id: "fld_1".to_owned(),
+            iteration: 2,
+            command: "cargo test".to_owned(),
+            runner_format: Some(TestRunnerFormat::CargoTest),
+            exit_code: Some(1),
+            passed: false,
+            parsed: true,
+            total_count: 2,
+            passed_count: 1,
+            failed_count: 1,
+            skipped_count: 0,
+            delta: Some(TestIterationDelta {
+                fixed: 2,
+                broken: 1,
+            }),
+            raw_output_hash: Some(Blake3Hash::new("abc123")),
+            raw_output: None,
+            entries: vec![
+                TestCaseEntry {
+                    name: "tests::fails".to_owned(),
+                    state: TestCaseState::Failed,
+                    duration_ms: Some(12),
+                    message: Some("boom".to_owned()),
+                },
+                TestCaseEntry {
+                    name: "tests::passes".to_owned(),
+                    state: TestCaseState::Passed,
+                    duration_ms: None,
+                    message: None,
+                },
+            ],
+            recorded_at_utc_ms: 1_700_000_000_000,
+        };
+        let resp = TestResultsResponse { runs: vec![report] };
+        let json = serde_json::to_string(&resp)?;
+        assert!(json.contains("\"cargo_test\""));
+        assert!(!json.contains("raw_output\""));
+        assert_eq!(serde_json::from_str::<TestResultsResponse>(&json)?, resp);
         Ok(())
     }
 }

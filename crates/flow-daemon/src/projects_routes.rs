@@ -144,6 +144,7 @@ fn default_root_folder(project_id: &ProjectId, root_path: &Path) -> LinkedFolder
         description: String::new(),
         default_target_branch: None,
         check_command: None,
+        junit_report_path: None,
         hooks_enabled: None,
         allow_submodule_commits: None,
         ignored_files_to_copy: None,
@@ -477,6 +478,7 @@ async fn create_project(
                     description: String::new(),
                     default_target_branch: None,
                     check_command: None,
+                    junit_report_path: None,
                     hooks_enabled: None,
                     allow_submodule_commits: None,
                     ignored_files_to_copy: None,
@@ -936,6 +938,32 @@ async fn validate_folder_input(
             }
         }
     });
+    let junit_report_path = opt_trimmed(input.junit_report_path);
+    if let Some(ref p) = junit_report_path {
+        let forbidden_segment = p
+            .split(['/', '\\'])
+            .any(|seg| seg.eq_ignore_ascii_case(".git") || seg.eq_ignore_ascii_case(".prometheon"));
+        if p.chars().count() > 1024
+            || p.chars().any(char::is_control)
+            || forbidden_segment
+            || !flow_contracts::is_safe_relative_path(p)
+        {
+            errors.push(f_err(
+                prefix,
+                "junit_report_path",
+                "invalid_junit_report_path",
+                "JUnit report path must be a safe relative path inside the folder.",
+            ));
+        }
+        if let Err(err) = crate::definitions::ensure_no_secret(p) {
+            errors.push(f_err(
+                prefix,
+                "junit_report_path",
+                "secret_detected",
+                err.message,
+            ));
+        }
+    }
     let path_field = prefix.map_or_else(|| "path".to_owned(), |p| format!("{p}.path"));
     let inspected = match inspect_folder_for_field(&input.path, &path_field).await {
         Ok(ok) => ok,
@@ -983,6 +1011,7 @@ async fn validate_folder_input(
         description: input.description,
         default_target_branch: opt_trimmed(input.default_target_branch),
         check_command: opt_trimmed(input.check_command),
+        junit_report_path,
         hooks_enabled: input.hooks_enabled,
         allow_submodule_commits: input.allow_submodule_commits,
         ignored_files_to_copy,

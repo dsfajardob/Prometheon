@@ -293,6 +293,7 @@ async fn live_core_instruction_edit_and_4_layer_composed_prompt_persisted_on_run
             description: "Architecture references".to_owned(),
             default_target_branch: None,
             check_command: None,
+            junit_report_path: None,
             hooks_enabled: None,
             allow_submodule_commits: None,
             ignored_files_to_copy: None,
