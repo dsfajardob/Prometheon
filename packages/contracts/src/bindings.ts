@@ -3719,6 +3719,11 @@ export type LinkedFolder = {
 	default_target_branch?: string | null,
 	check_command?: string | null,
 	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -3736,6 +3741,11 @@ export type LinkedFolderInput = {
 	default_target_branch?: string | null,
 	check_command?: string | null,
 	junit_report_path?: string | null,
+	preview_command?: string | null,
+	preview_path?: string | null,
+	proposed_preview_command?: string | null,
+	preview_command_read_at_utc_ms?: number | null,
+	preview_first_start_warned_at_utc_ms?: number | null,
 	hooks_enabled?: boolean | null,
 	allow_submodule_commits?: boolean | null,
 	ignored_files_to_copy?: string[] | null,
@@ -4686,9 +4696,38 @@ export type PrepareCustomAgentResponse = {
 	duration_ms: number,
 };
 
+/**  A live or recently stopped preview instance for a linked folder worktree. */
+export type PreviewInstance = {
+	id: string,
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	worktree_key: string,
+	url: string,
+	port?: number | null,
+	mode: PreviewMode,
+	started_at_utc_ms: number,
+	last_active_utc_ms: number,
+	status: PreviewStatus,
+	exit_code?: number | null,
+	error?: string | null,
+};
+
 export type PreviewLibrarySourceRequest = {
 	location: string,
 };
+
+/**  Preview instance metadata paired with its buffered stdout/stderr logs. */
+export type PreviewLogResponse = {
+	preview: PreviewInstance,
+	logs: string,
+};
+
+/**  How a linked folder's preview is served. */
+export type PreviewMode = "command" | "static_files";
+
+/**  Lifecycle state of a running or recently ended preview instance. */
+export type PreviewStatus = "starting" | "running" | "stopped" | "failed";
 
 export type Project = {
 	id: ProjectId,
@@ -6434,6 +6473,15 @@ export type SpecVersionDiff = {
 
 /**  The screen the app opens on. */
 export type StartPage = "home" | "flows" | "builder" | "agents" | "library" | "watch" | "dashboard";
+
+/**  Request body to start a preview for a linked folder. */
+export type StartPreviewRequest = {
+	folder_id: string,
+	session_id?: SessionId | null,
+	card_id?: CardId | null,
+	acknowledge_first_start_warning?: boolean | null,
+	open_on_start?: boolean | null,
+};
 
 export type StartRunRequest = {
 	workspace_root?: string | null,

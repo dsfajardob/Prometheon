@@ -79,6 +79,8 @@ pub mod plugin_host_routes;
 pub mod plugin_modules;
 pub mod plugins_routes;
 pub mod preferences_routes;
+pub mod preview_manager;
+pub mod preview_routes;
 pub mod processes_db;
 pub mod projects_db;
 pub mod projects_routes;
@@ -135,6 +137,9 @@ pub use lock::{
 };
 pub use orphan_reaper::{
     ORPHAN_REAP_INTERVAL, OrphanReaper, OrphanSweepReport, WorkspaceProcessRegistry,
+};
+pub use preview_manager::{
+    HostPreviewOpener, PreviewManager, PreviewOpener, RecordingPreviewOpener,
 };
 pub use projects_db::ProjectsDbError;
 pub use routes::{
@@ -195,6 +200,8 @@ pub struct RunningDaemon {
     /// Opt-in daily workspace backup scheduler task and its cancellation token.
     daily_backup_task: JoinHandle<()>,
     daily_backup_stop: CancellationToken,
+    preview_reaper_task: JoinHandle<()>,
+    preview_reaper_stop: CancellationToken,
     db_lock: StateDbLock,
 }
 
@@ -245,6 +252,9 @@ impl RunningDaemon {
         if let Err(err) = self.daily_backup_task.await {
             tracing::warn!(error = %err, "daily backup scheduler task panicked or was aborted");
         }
+        self.preview_reaper_stop.cancel();
+        let _ = self.preview_reaper_task.await;
+        self.state.previews.stop_all().await;
         self.state.run_manager.cancel_all_active().await;
         recovery::pause_sessions_for_shutdown(&self.state.workspaces).await;
         self.state.limit_holds.shutdown();
@@ -472,6 +482,13 @@ async fn start_daemon_inner(
 
     let trigger_clock =
         trigger_clock.unwrap_or_else(|| Arc::new(triggers_service::SystemClock::new(db.clone())));
+    let no_open =
+        config.git_config_global.is_some() || std::env::var_os("FLOW_DISABLE_OS_OPEN").is_some();
+    let previews = Arc::new(PreviewManager::new(if no_open {
+        Arc::new(RecordingPreviewOpener::default()) as Arc<dyn PreviewOpener>
+    } else {
+        Arc::new(HostPreviewOpener)
+    }));
     let state = AppState {
         data_dir: config.data_dir.clone(),
         listen_addr: addr,
@@ -494,6 +511,7 @@ async fn start_daemon_inner(
         triggers: Arc::new(triggers_service::TriggerService::new(trigger_clock)),
         // Read before the first request, so it finds the global identity.
         git_identity: git_identity_cache::GitIdentityCache::boot(Arc::new(identity_probe)).await,
+        previews,
         plugin_clone_dir: config.plugin_clone_dir.clone(),
     };
     // An emergency stop's hold on triggers outlives the daemon that made it.
@@ -558,6 +576,10 @@ async fn start_daemon_inner(
     let daily_backup_stop = CancellationToken::new();
     let daily_backup_task =
         backup_routes::spawn_daily_backup_scheduler(state.clone(), daily_backup_stop.clone());
+    let preview_reaper_stop = CancellationToken::new();
+    let preview_reaper_task = state
+        .previews
+        .spawn_idle_reaper(preview_reaper_stop.clone());
 
     tracing::info!(
         origin = %format!("http://{addr}"),
@@ -579,6 +601,8 @@ async fn start_daemon_inner(
         orphan_reaper_stop,
         daily_backup_task,
         daily_backup_stop,
+        preview_reaper_task,
+        preview_reaper_stop,
         db_lock,
     })
 }

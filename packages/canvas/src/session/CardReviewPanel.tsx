@@ -3,7 +3,7 @@ import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
 import type { Actor, CardAdvice, CardReviewEntry, GateDecision, IdentityOverview, LinkedFolder, ReviewComment, Session, SessionCard, TestRunReport } from '@prometheon/contracts';
 import { useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import type { PreviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import {
   AlertDialog,
@@ -17,6 +17,7 @@ import {
 } from '@prometheon/ui';
 import { ChevronDown } from 'lucide-react';
 import { CardDiffPage } from './CardDiffPage';
+import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { formatDateTimeStamp } from './sessionFormatters';
 
 export interface CardReviewPanelProps {
@@ -24,6 +25,7 @@ export interface CardReviewPanelProps {
   readonly card: SessionCard;
   readonly folders: readonly LinkedFolder[];
   readonly client: Spec003ApiClient | null;
+  readonly previewClient?: PreviewApiClient | null | undefined;
   readonly expanded: boolean;
 }
 
@@ -216,7 +218,14 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
       : card.column === 'InProgress' && card.conflict_retry_used === true ? 'Being reworked after a refused merge.'
         : null;
 
-  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || testRuns.length > 0 || reviews.length > 0;
+  const effectivePreviewClient = props.previewClient ?? client;
+  const showPreview = folders.length > 0 && effectivePreviewClient?.startPreview !== undefined;
+  const handlePreviewComment = useCallback((body: string): void => {
+    setNote((prev) => (prev.trim().length > 0 ? `${prev.trim()}\n\n${body}` : body));
+    if (openGate !== null && gateCanSendBack(openGate)) setSendBackOpen(true);
+  }, [openGate]);
+
+  const hasBar = openGate !== null || waitingSentence !== null || notices.length > 0 || refusal !== null || advice.length > 0 || testRuns.length > 0 || reviews.length > 0 || showPreview;
   const showHistory = historyExpanded ?? reviews.length <= 3;
 
   const topBar = hasBar ? (
@@ -276,6 +285,10 @@ export function CardReviewPanel(props: CardReviewPanelProps): ReactElement {
         <div className={advice.length > 0 ? 'border-t border-border pt-2' : undefined}>
           <TestResultsPanel runs={testRuns} testIdPrefix="card-review-tests" />
         </div>
+      ) : null}
+
+      {showPreview ? (
+        <PreviewControlsPanel folders={folders} defaultFolderId={cardFolderId} sessionId={session.id} cardId={card.id} client={effectivePreviewClient} testIdPrefix="card-preview" embedded onSubmitComment={handlePreviewComment} />
       ) : null}
 
       {reviews.length > 0 ? (

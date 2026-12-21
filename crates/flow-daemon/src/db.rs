@@ -84,10 +84,12 @@ const MIGRATION_EPC008_CARD_FILE_VIEWS: &str =
 const MIGRATION_EPC008_REVIEW_COMMENTS: &str =
     include_str!("../migrations/epc008_review_comments.sql");
 const MIGRATION_EPC008_TEST_RESULTS: &str = include_str!("../migrations/epc008_test_results.sql");
+const MIGRATION_EPC008_FOLDER_PREVIEW: &str =
+    include_str!("../migrations/epc008_folder_preview.sql");
 
 /// Current workspace `store.db` schema version recorded in `PRAGMA user_version`.
 /// Bump this constant whenever a migration is added to `run_workspace_migrations`.
-pub const WORKSPACE_SCHEMA_VERSION: i64 = 36;
+pub const WORKSPACE_SCHEMA_VERSION: i64 = 37;
 /// Current app `state.db` schema version recorded in `PRAGMA user_version` (0: written before the
 /// app index was versioned). Bump it with each numbered step added to `run_daemon_migrations`.
 pub const DAEMON_SCHEMA_VERSION: u32 = 1;
@@ -1289,6 +1291,8 @@ async fn run_workspace_migrations(pool: &SqlitePool) -> Result<(), DaemonError> 
     apply_additive_migration(pool, MIGRATION_EPC008_REVIEW_COMMENTS).await?;
     // Per-folder JUnit path plus test_runs and test_results tables (step 36).
     apply_additive_migration(pool, MIGRATION_EPC008_TEST_RESULTS).await?;
+    // Per-folder preview settings and approval timestamps (step 37).
+    apply_additive_migration(pool, MIGRATION_EPC008_FOLDER_PREVIEW).await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}"
@@ -2609,7 +2613,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (36, 36));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%review_comments%'",
         )
@@ -2678,7 +2682,7 @@ mod tests {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(upgraded.pool())
             .await?;
-        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (36, 36));
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
         let in_state_db: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%test_run%' OR name LIKE '%test_result%'",
         )
@@ -2711,6 +2715,93 @@ mod tests {
                 "test_runs",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_store_at_36_upgrades_with_folder_preview() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let data_tmp = TempDir::new()?;
+        let ws_tmp = TempDir::new()?;
+        let daemon_db = DaemonDb::connect(data_tmp.path()).await?;
+        let store_path = WorkspacePaths::of(ws_tmp.path()).store_db;
+        let ws_db = WorkspaceDb::connect(&store_path).await?;
+        sqlx::raw_sql(
+            "ALTER TABLE project_linked_folders DROP COLUMN preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_path;
+             ALTER TABLE project_linked_folders DROP COLUMN proposed_preview_command;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_command_read_at_utc_ms;
+             ALTER TABLE project_linked_folders DROP COLUMN preview_first_start_warned_at_utc_ms;
+             INSERT INTO project_linked_folders
+                 (id, path, label, is_primary_output, access, git_branch, description)
+                 VALUES ('fld_legacy', '/tmp/ws', 'Root', 1, 'ReadWrite', 'main', '');
+             PRAGMA user_version = 36",
+        )
+        .execute(ws_db.pool())
+        .await?;
+        ws_db.pool().close().await;
+        drop(ws_db);
+
+        let upgraded = WorkspaceDb::connect(&store_path).await?;
+        run_workspace_migrations(upgraded.pool()).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(upgraded.pool())
+            .await?;
+        assert_eq!((version, WORKSPACE_SCHEMA_VERSION), (37, 37));
+
+        let in_state_db: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'project_linked_folders'",
+        )
+        .fetch_one(daemon_db.pool())
+        .await?;
+        assert_eq!(
+            in_state_db, 0,
+            "HC8: project_linked_folders preview columns belong only in WorkspaceDb"
+        );
+
+        let expected_cols = [
+            "preview_command",
+            "preview_path",
+            "proposed_preview_command",
+            "preview_command_read_at_utc_ms",
+            "preview_first_start_warned_at_utc_ms",
+        ];
+        for col in expected_cols {
+            let present: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_optional(upgraded.pool())
+            .await?;
+            assert_eq!(
+                present,
+                Some(1),
+                "missing project_linked_folders.{col} in store.db"
+            );
+            let in_daemon_cols: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pragma_table_info('project_linked_folders') WHERE name = ?1",
+            )
+            .bind(col)
+            .fetch_one(daemon_db.pool())
+            .await?;
+            assert_eq!(in_daemon_cols, 0, "unexpected {col} in state.db");
+        }
+
+        type PreviewCols = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<i64>,
+        );
+        let legacy_vals: PreviewCols = sqlx::query_as(
+            "SELECT preview_command, preview_path, proposed_preview_command,
+                    preview_command_read_at_utc_ms, preview_first_start_warned_at_utc_ms
+             FROM project_linked_folders WHERE id = 'fld_legacy'",
+        )
+        .fetch_one(upgraded.pool())
+        .await?;
+        assert_eq!(legacy_vals, (None, None, None, None, None));
         Ok(())
     }
 
