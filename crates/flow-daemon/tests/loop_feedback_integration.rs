@@ -646,3 +646,159 @@ async fn the_bounded_loops_node_reads_its_own_last_answer_in_round_2() -> TestRe
     );
     Ok(())
 }
+
+/// A per-card loop with two checkers (`check_a` on the earlier `LoopBack` edge, `check_b` on the
+/// later `LoopBack` edge): when `check_a` rejects while `check_b` approves, the loop does not end
+/// as `DataConditionMet`, the owner's next round reads both checkers' feedback, and when `check_a`
+/// never approves the loop exhausts its round limit and the card is not approved even with YOLO on.
+#[tokio::test]
+async fn a_per_card_loop_with_two_checkers_ends_only_when_both_approve() -> TestResult {
+    for (reject_a_rounds, want_done, want_rounds, want_break) in [
+        (
+            1_usize,
+            true,
+            2_usize,
+            json!({"DataConditionMet": {"predicate_index": 0}}),
+        ),
+        (3_usize, false, 3_usize, json!("MaxIterationsReached")),
+    ] {
+        let tmp = tempfile::TempDir::new()?;
+        let root = std::fs::canonicalize(tmp.path())?;
+        let ws = root.join("ws");
+        std::fs::create_dir_all(&ws)?;
+        git(&ws, &["init", "-q", "-b", "main"])?;
+        git(&ws, &["commit", "-q", "--allow-empty", "-m", "base"])?;
+
+        let (cli, r) = (root.join("hermes"), root.display());
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n\
+             *OWNER_WORK*) n=$(ls '{r}' | grep -c '^owner\\.'); printf '%s' \"$*\" > '{r}'/owner.$n; echo built ;;\n\
+             *CHECK_A*) n=$(wc -l < '{r}/check_a.log' 2>/dev/null || echo 0); echo a >> '{r}/check_a.log';\n\
+               if [ \"$n\" -lt {reject_a_rounds} ]; then echo 'rejected: MARK-A1 missing tests'; else echo 'approved'; fi ;;\n\
+             *CHECK_B*) echo b >> '{r}/check_b.log'; echo 'approved'; echo 'MARK-B1 security ok' ;;\n\
+             *MAKE_CARDS*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"x\"}}]' ;;\n\
+             esac\n"
+        );
+        std::fs::write(&cli, script)?;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+
+        let config = DaemonConfig {
+            data_dir: root.join("data"),
+            port: 0,
+            git_config_global: support::test_git_config(),
+            ..DaemonConfig::default()
+        };
+        let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeHermes(cli)))
+            .await?;
+        let req = json!({"name": "P", "description": "", "root_path": ws});
+        let project = send(&d, Method::POST, "/api/projects", req).await?;
+
+        let mut agents = Vec::new();
+        for (node, step, prompt, parent) in [
+            ("n_plan", "plan", "MAKE_CARDS", None),
+            (
+                "owner",
+                "build",
+                "OWNER_WORK feedback=[{{feedback}}]",
+                Some("rounds"),
+            ),
+            ("check_a", "build", "CHECK_A", Some("rounds")),
+            ("check_b", "build", "CHECK_B", Some("rounds")),
+        ] {
+            let tools = json!({"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []});
+            let profile = json!({"project_id": null, "name": format!("Two-checker {node}"), "role": "Worker", "avatar_cas_hash": null,
+                "runtime": {"runtime_kind": "cli_harness", "provider": "Hermes", "model": "hermes-default", "effort": null, "system_prompt": "", "main_prompt": prompt, "tools": tools},
+                "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}, "ui_meta": null, "loop_guard": null});
+            let body = send(&d, Method::POST, "/api/agents", profile).await?;
+            agents.push(json!({"node_id": node, "label": node, "agent_id": body["id"], "turn_id": step, "parent_loop_id": parent, "position": {"x": 1, "y": 0}}));
+        }
+
+        let policy = json!({"max_iterations": 3, "max_duration_ms": null, "max_loop_tokens": null, "max_run_tokens": null,
+            "break_on_quota_warning": false, "until_data": [], "exit_when": "approved == true"});
+        let flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_two_checkers", "name": "two_checkers", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "plan", "order_index": 1, "title": "plan", "description": "", "output_kind": "Cards"},
+                {"id": "build", "order_index": 2, "title": "build", "description": "", "step_mode": "per_card_loop"}],
+            "routers": [],
+            "loops": [{"node_id": "rounds", "label": "rounds", "turn_id": "build", "member_node_ids": ["owner", "check_a", "check_b"], "policy": policy, "position": {"x": 3, "y": 1}}],
+            "agents": agents, "inputs": [], "code_nodes": [],
+            "connections": [
+                link("e_plan", ("start", "out"), ("n_plan", "prompt"), "Forward"),
+                link("e_loop", ("n_plan", "text"), ("rounds", "in"), "Forward"),
+                link("e_continue", ("rounds", "continue"), ("owner", "feedback"), "Forward"),
+                link("e_check_a", ("owner", "text"), ("check_a", "prompt"), "Forward"),
+                link("e_check_b", ("owner", "text"), ("check_b", "prompt"), "Forward"),
+                link("e_back_a", ("check_a", "text"), ("rounds", "feedback"), "LoopBack"),
+                link("e_back_b", ("check_b", "text"), ("rounds", "feedback"), "LoopBack"),
+            ],
+        }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+        send(&d, Method::POST, "/api/flows", graph).await?;
+        let req = json!({"project_id": project["id"], "flow_id": "flw_two_checkers", "title": "tc", "brief": "Goal", "yolo_enabled": true, "turns": [], "delivery_policy": "Manual"});
+        let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+            return Err("workspace store not open".into());
+        };
+        let uri = format!("/api/sessions/{sid}");
+        let (mut card, mut ended) = (None, None);
+        for _ in 0..300 {
+            let s: Session =
+                serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?)?;
+            card = s.cards.into_iter().find(|c| c.code == "K-1");
+            let cps = store.db().list_checkpoints(&SessionId::new(&sid)).await?;
+            ended = cps.into_iter().find(|cp| {
+                cp.card_id.is_some()
+                    && cp.card_id == card.as_ref().map(|c| c.id.clone())
+                    && !matches!(
+                        cp.state,
+                        CardExecutionState::Pending | CardExecutionState::Running
+                    )
+            });
+            if ended.is_some()
+                && (!want_done || card.as_ref().is_some_and(|c| c.column == BoardColumn::Done))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let run = match ended.as_ref().and_then(|cp| cp.run_id.as_ref()) {
+            Some(run) => send(&d, Method::GET, &format!("/api/runs/{run}"), Value::Null).await?,
+            None => Value::Null,
+        };
+        d.shutdown().await;
+
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+        let card = card.ok_or("no card K-1")?;
+        assert!(
+            ended.is_some(),
+            "K-1 attempt never ended (reject_a_rounds={reject_a_rounds})"
+        );
+        assert_eq!(
+            card.column == BoardColumn::Done,
+            want_done,
+            "reject_a_rounds={reject_a_rounds}, column={:?}",
+            card.column
+        );
+        assert_eq!(
+            loop_end(&run, "rounds"),
+            (json!(want_rounds), want_break),
+            "reject_a_rounds={reject_a_rounds}"
+        );
+        let owners = saved(&root, "owner");
+        assert_eq!(owners.len(), want_rounds, "owners: {owners:?}");
+        assert!(
+            owners[1].contains("MARK-A1") && owners[1].contains("MARK-B1"),
+            "round 2 owner should see both checkers: {}",
+            owners[1]
+        );
+        assert_eq!(read("check_a.log").lines().count(), want_rounds);
+        assert_eq!(read("check_b.log").lines().count(), want_rounds);
+    }
+    Ok(())
+}
