@@ -14,7 +14,7 @@ use flow_contracts::{
     AssetHandle, AssetKind, AssetStore, ChatId, ChatMessage, ChatMessageId, ChatRole, ChatThread,
     NewEvent, NodeId, Session, SessionEvent, SessionId, generate_prefixed_ulid, now_utc_ms,
 };
-use flow_engine::{default_chat_id, default_chat_thread};
+use flow_engine::{default_chat_id, default_chat_thread, session_of_default_chat};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use crate::{
@@ -24,8 +24,8 @@ use crate::{
 
 const THREAD_COLUMNS: &str =
     "SELECT id, session_id, title, is_default, created_at_utc_ms FROM chats";
-const MESSAGE_COLUMNS: &str = "SELECT id, chat_id, role, agent_node_id, content, attachment_ids, \
-     in_reply_to, invocation_id, created_at_utc_ms FROM chat_messages";
+const MESSAGE_COLUMNS: &str = "SELECT seq, id, chat_id, role, agent_node_id, content, \
+     attachment_ids, in_reply_to, invocation_id, created_at_utc_ms FROM chat_messages";
 const ROLES: [ChatRole; 4] = [
     ChatRole::User,
     ChatRole::Orchestrator,
@@ -75,6 +75,7 @@ fn row_to_message(row: &SqliteRow) -> Result<ChatMessage, DaemonError> {
         // Filled from `attribution_json` by ORCHESTRATOR-04; nothing writes that column before it.
         attribution: None,
         created_at_utc_ms: row.try_get("created_at_utc_ms")?,
+        seq: Some(row.try_get("seq")?),
     })
 }
 
@@ -174,7 +175,7 @@ impl WorkspaceDb {
 }
 
 /// A message for [`post_chat_message`] to store: who wrote it and what it says.
-pub(crate) struct NewChatMessage {
+pub struct NewChatMessage {
     pub role: ChatRole,
     /// The node whose agent wrote it: set exactly when `role` is [`ChatRole::Agent`].
     pub agent_node_id: Option<NodeId>,
@@ -190,7 +191,8 @@ pub(crate) struct NewChatMessage {
 
 impl NewChatMessage {
     /// A message of `role` without files that answers nothing and names no node or run.
-    pub(crate) const fn new(role: ChatRole, content: String) -> Self {
+    #[must_use]
+    pub const fn new(role: ChatRole, content: String) -> Self {
         Self {
             role,
             agent_node_id: None,
@@ -203,7 +205,7 @@ impl NewChatMessage {
 }
 
 /// One file of a [`NewChatMessage`]: a plain file name and its bytes, within the limits.
-pub(crate) struct ChatFile {
+pub struct ChatFile {
     pub name: String,
     pub kind: AssetKind,
     pub mime: String,
@@ -249,12 +251,17 @@ async fn insert_attachment(
 /// message's author), the message and its `session.chat_message` event, commits, and only then
 /// broadcasts the event (scoped to the session, and to the agent's node and run when they are
 /// set). A message is never stored without its event or its files' records, and the event is
-/// never broadcast before it is committed. Any other thread must be stored already.
+/// never broadcast before it is committed. The message and its event carry its `seq`.
+///
+/// The thread's session is read from the thread itself (its id for a default thread, its row
+/// for any other), so a message never lands in another session's thread or stream.
 ///
 /// # Errors
-/// An agent's message without its node or another message with one, or a store failure; then
-/// no row is stored (bytes already in the content-addressed store stay, unreferenced).
-pub(crate) async fn post_chat_message(
+/// [`DaemonError::NotFound`] when `chat_id` is no thread of `session` (another session's, or
+/// none at all); an agent's message without its node or another message with one; a store
+/// failure. Then no row is stored (bytes already in the content-addressed store stay,
+/// unreferenced).
+pub async fn post_chat_message(
     store: &WorkspaceStore,
     session: &Session,
     chat_id: &ChatId,
@@ -265,6 +272,13 @@ pub(crate) async fn post_chat_message(
             "a chat message names a node exactly when an agent wrote it".to_owned(),
         ));
     }
+    let owner = match session_of_default_chat(chat_id) {
+        Some(session_id) => Some(session_id),
+        None => store.db().chat_session_id(chat_id).await?,
+    };
+    if owner.as_ref() != Some(&session.id) {
+        return Err(DaemonError::NotFound(format!("Chat '{chat_id}' not found")));
+    }
     let author = (new.agent_node_id.clone()).unwrap_or_else(|| NodeId::from(role_str(new.role)));
     let mut blobs = Vec::with_capacity(new.files.len());
     for file in &new.files {
@@ -273,7 +287,7 @@ pub(crate) async fn post_chat_message(
             .await?;
         blobs.push((generate_prefixed_ulid("art"), blob));
     }
-    let message = ChatMessage {
+    let mut message = ChatMessage {
         id: ChatMessageId::generate(),
         chat_id: chat_id.clone(),
         role: new.role,
@@ -284,22 +298,9 @@ pub(crate) async fn post_chat_message(
         invocation_id: new.invocation_id,
         attribution: None,
         created_at_utc_ms: now_utc_ms(),
+        seq: None,
     };
     let attachment_ids = serde_json::to_string(&message.attachment_ids)?;
-    let mut event = NewEvent::session(
-        session.id.clone(),
-        None,
-        SessionEvent::ChatMessage {
-            message: message.clone(),
-        },
-    );
-    // The store fills an event's scope from its top-level keys only, not the nested message.
-    if let Some(node_id) = &message.agent_node_id {
-        event = event.with_node(node_id.clone());
-    }
-    if let Some(invocation_id) = &message.invocation_id {
-        event = event.with_invocation(invocation_id.clone());
-    }
 
     let log = store.db().event_store();
     let _writer = log.lock_writes().await;
@@ -312,7 +313,7 @@ pub(crate) async fn post_chat_message(
         let at = message.created_at_utc_ms;
         insert_attachment(&mut tx, id, &session.id, chat_id, blob, at).await?;
     }
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO chat_messages (id, chat_id, role, agent_node_id, content, attachment_ids,
             in_reply_to, invocation_id, created_at_utc_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -328,6 +329,22 @@ pub(crate) async fn post_chat_message(
     .bind(message.created_at_utc_ms)
     .execute(&mut *tx)
     .await?;
+    // `seq` is the row's id (`INTEGER PRIMARY KEY`): the order the thread is listed in.
+    message.seq = Some(inserted.last_insert_rowid());
+    let mut event = NewEvent::session(
+        session.id.clone(),
+        None,
+        SessionEvent::ChatMessage {
+            message: message.clone(),
+        },
+    );
+    // The store fills an event's scope from its top-level keys only, not the nested message.
+    if let Some(node_id) = &message.agent_node_id {
+        event = event.with_node(node_id.clone());
+    }
+    if let Some(invocation_id) = &message.invocation_id {
+        event = event.with_invocation(invocation_id.clone());
+    }
     let stored = WorkspaceEventStore::insert(&mut tx, event).await?;
     tx.commit().await?;
     log.announce(&stored);
